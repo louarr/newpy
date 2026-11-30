@@ -1,0 +1,33 @@
+# Geometry module demonstrating exports, __init__, __str__, __eq__, and __add__
+
+PI = 3.14159
+
+class Vec2
+    x: float
+    y: float
+
+    def __init__(self, x: float, y: float)
+        self.x = x
+        self.y = y
+    end
+
+    def __str__(self) -> str
+        return f"Vec2({self.x}, {self.y})"
+    end
+
+    def __eq__(self, other: Vec2) -> bool
+        return self.x == other.x and self.y == other.y
+    end
+
+    def __add__(self, other: Vec2) -> Vec2
+        return Vec2(self.x + other.x, self.y + other.y)
+    end
+
+    def mag(self) -> float
+        return sqrt(self.x * self.x + self.y * self.y)
+    end
+end
+
+def scale(v: Vec2, factor: float) -> Vec2
+    return Vec2(v.x * factor, v.y * factor)
+end

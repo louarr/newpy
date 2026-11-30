@@ -1,0 +1,53 @@
+# Slicing, string/list methods, tuples, multiple return values, and unpacking
+
+# Multiple return values (returns a statically typed tuple[int, int])
+def divmod(a: int, b: int) -> tuple[int, int]
+    return a // b, a % b
+end
+
+q, r = divmod(17, 5)
+print(f"divmod(17, 5) -> q={q}, r={r}")
+
+# Tuple swap
+a = 10
+b = 20
+a, b = b, a
+print(f"swapped: a={a}, b={b}")
+
+# Slicing lists and strings (including negative indices & step)
+nums = [10, 20, 30, 40, 50, 60]
+print("nums[1:4]  =", nums[1:4])
+print("nums[::-1] =", nums[::-1])
+print("nums[-3:]  =", nums[-3:])
+
+greeting = "Hello, NewPy!"
+print("greeting[7:-1] =", greeting[7:-1])
+print("greeting[::2]  =", greeting[::2])
+
+# String & list methods
+csv = "  alice, bob ,charlie  "
+parts = csv.strip().replace(" ", "").split(",")
+print("split parts:", parts)
+print("joined:     ", " | ".join(parts).upper())
+print("starts/ends:", greeting.startswith("Hello"), greeting.endswith("!"), greeting.find("NewPy"))
+
+copied = nums.copy()
+copied.reverse()
+combined = copied[:2] + [99]
+combined.extend([100, 101])
+print("combined:   ", combined)
+
+# enumerate(), zip(), and dict.items() unpacking
+for idx, name in enumerate(parts)
+    print(f"  #{idx}: {name}")
+end
+
+scores = [95, 88, 92]
+for name, sc in zip(parts, scores)
+    print(f"  {name} scored {sc}")
+end
+
+ages = {"alice": 30, "bob": 25}
+for k, v in ages.items()
+    print(f"  {k} -> {v}")
+end

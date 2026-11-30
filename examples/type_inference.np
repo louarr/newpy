@@ -1,0 +1,38 @@
+# Demonstrating static typing with full type inference & polymorphic monomorphization
+
+# Unannotated function: parameter & return types are statically inferred per call site!
+def add(a, b)
+    return a + b
+end
+
+# Unannotated recursive function: inferred as (int) -> int
+def fib(n)
+    if n <= 1
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+
+# Explicit type annotations work seamlessly alongside inference
+def clamp(val: float, lo: float, hi: float) -> float
+    if val < lo
+        return lo
+    elif val > hi
+        return hi
+    else
+        return val
+    end
+end
+
+# Empty list type inferred from subsequent .append()!
+nums = []
+for i in range(1, 6)
+    nums.append(i * i)
+end
+
+print("add(int, int)     =", add(10, 32))
+print("add(float, float) =", add(1.5, 2.75))
+print("add(str, str)     =", add("Static ", "Inference!"))
+print("fib(12)           =", fib(12))
+print("clamp(15.5, 0.0, 10.0) =", clamp(15.5, 0.0, 10.0))
+print("squares           =", nums)

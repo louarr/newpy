@@ -1,0 +1,10 @@
+# Hello World in NewPy (Python-like syntax, no colons, no required indentation, 'end' blocks)
+
+name = "NewPy"
+version = 1
+print("Hello from", name, "v" + str(version) + "!")
+
+# Indentation is completely optional:
+if version >= 1
+print("Compiled via LLVM IR -> MSVC link.exe -> native Windows .exe!")
+end

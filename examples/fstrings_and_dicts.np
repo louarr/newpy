@@ -1,0 +1,35 @@
+# f-strings, statically typed dictionaries, type inference, and membership (`in` / `not in`)
+
+lang = "NewPy"
+year = 2026
+print(f"Welcome to {lang} ({year})! 6 * 7 = {6 * 7}")
+print(f"Escaped braces look like {{this}} and work with expressions: {10 + 5}")
+
+# Empty dictionary type inferred automatically from subsequent assignments!
+counts = {}
+words = ["apple", "banana", "apple", "cherry", "banana", "apple"]
+
+for w in words
+    if w in counts
+        counts[w] += 1
+    else
+        counts[w] = 1
+    end
+end
+
+print(f"Word counts (len={len(counts)}): {counts}")
+print("Keys:", counts.keys())
+print("Values:", counts.values())
+print("Lookup missing with get():", counts.get("durian", 0))
+
+removed = counts.pop("cherry")
+print(f"Popped cherry ({removed}); cherry still in counts? {'cherry' in counts}")
+assert("cherry" not in counts, "cherry should have been removed")
+assert("pp" in "apple", "substring check")
+assert(2 in [1, 2, 3], "list membership check")
+
+# Explicit dict[K, V] annotation with int keys
+squares: dict[int, int] = {1: 1, 2: 4, 3: 9}
+for k in squares
+    print(f"  {k}^2 = {squares[k]}")
+end

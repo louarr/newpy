@@ -1,0 +1,24 @@
+# Multi-file imports, class dunder methods, file I/O, and CLI args
+
+import geom
+from geom import Vec2, PI
+
+v1 = Vec2(3.0, 4.0)
+v2 = geom.scale(Vec2(1.0, 2.0), 2.0)
+v3 = v1 + v2
+
+print(f"PI={PI}, v1={v1}, v2={v2}, v1+v2={v3}")
+print("mag(v1) =", v1.mag())
+print("v1 == Vec2(3.0, 4.0):", v1 == Vec2(3.0, 4.0))
+print("v1 == v2:", v1 == v2)
+assert(v3 in [Vec2(0.0, 0.0), Vec2(5.0, 8.0)], "custom __eq__ in list membership")
+
+cli = args()
+out_path = "build/demo_vec.txt"
+if len(cli) > 1
+    out_path = cli[1]
+end
+
+write_file(out_path, f"{v3}\n")
+print("exists:", file_exists(out_path))
+print("file content:", read_file(out_path).strip())

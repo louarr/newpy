@@ -1,0 +1,20 @@
+# Direct C / MSVC UCRT interop with `extern def`
+extern def puts(s: str) -> int
+
+puts("Hello directly from MSVC UCRT puts()!")
+
+# Loops with break, continue, negative step, and string iteration
+countdown = []
+for i in range(5, 0, -1)
+    countdown.append(i)
+end
+print("Countdown:", countdown)
+
+letters = ""
+for ch in "NewPy!"
+    if ch == "!"
+        continue
+    end
+    letters += ch + "-"
+end
+print("Spelled:", letters)

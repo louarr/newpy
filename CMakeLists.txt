@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.20)
+project(newpy LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# Runtime static library linked into compiled NewPy executables
+add_library(newpy_rt STATIC
+    runtime/newpy_rt.c
+)
+
+if(MSVC)
+    target_compile_options(newpy_rt PRIVATE /W3 /O2 /MD)
+endif()
+
+# NewPy compiler executable
+add_executable(newpyc
+    src/lexer.cpp
+    src/parser.cpp
+    src/module_loader.cpp
+    src/typechecker.cpp
+    src/codegen.cpp
+    src/toolchain.cpp
+    src/main.cpp
+)
+
+target_include_directories(newpyc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+if(MSVC)
+    target_compile_options(newpyc PRIVATE /W4 /EHsc /permissive- /Zc:__cplusplus /utf-8)
+    target_compile_definitions(newpyc PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+    target_compile_options(newpyc PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+# Ensure runtime library is built alongside compiler and copied next to newpyc.exe
+add_dependencies(newpyc newpy_rt)
+add_custom_command(TARGET newpyc POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:newpy_rt>
+        $<TARGET_FILE_DIR:newpyc>/newpy_rt.lib
+    COMMENT "Copying newpy_rt.lib next to newpyc.exe"
+)

@@ -1,0 +1,1033 @@
+#define _CRT_SECURE_NO_WARNINGS
+#include <ctype.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdbool.h>
+
+/* =========================================================================
+ * Memory & Panic helpers
+ * ========================================================================= */
+
+void* np_alloc(int64_t bytes) {
+    if (bytes <= 0) bytes = 1;
+    void* p = calloc(1, (size_t)bytes);
+    if (!p) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory (requested %lld bytes)\n", (long long)bytes);
+        exit(1);
+    }
+    return p;
+}
+
+void np_assert_fail(const char* msg, int64_t line) {
+    if (msg && msg[0] != '\0') {
+        fprintf(stderr, "AssertionError (line %lld): %s\n", (long long)line, msg);
+    } else {
+        fprintf(stderr, "AssertionError (line %lld)\n", (long long)line);
+    }
+    exit(1);
+}
+
+/* =========================================================================
+ * Arithmetic helpers (Python-like semantics)
+ * ========================================================================= */
+
+int64_t np_ipow(int64_t base, int64_t exp) {
+    if (exp < 0) return 0;
+    int64_t result = 1;
+    int64_t b = base;
+    int64_t e = exp;
+    while (e > 0) {
+        if (e & 1) result *= b;
+        b *= b;
+        e >>= 1;
+    }
+    return result;
+}
+
+int64_t np_floordiv(int64_t a, int64_t b) {
+    if (b == 0) {
+        fprintf(stderr, "ZeroDivisionError: integer division by zero\n");
+        exit(1);
+    }
+    int64_t q = a / b;
+    int64_t r = a % b;
+    if ((r != 0) && ((r < 0) != (b < 0))) {
+        q -= 1;
+    }
+    return q;
+}
+
+int64_t np_floormod(int64_t a, int64_t b) {
+    if (b == 0) {
+        fprintf(stderr, "ZeroDivisionError: integer modulo by zero\n");
+        exit(1);
+    }
+    int64_t r = a % b;
+    if ((r != 0) && ((r < 0) != (b < 0))) {
+        r += b;
+    }
+    return r;
+}
+
+/* =========================================================================
+ * String helpers (null-terminated UTF-8 C strings)
+ * ========================================================================= */
+
+int64_t np_str_len(const char* s) {
+    if (!s) return 0;
+    return (int64_t)strlen(s);
+}
+
+char* np_str_concat(const char* a, const char* b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    size_t la = strlen(a);
+    size_t lb = strlen(b);
+    char* out = (char*)np_alloc((int64_t)(la + lb + 1));
+    memcpy(out, a, la);
+    memcpy(out + la, b, lb);
+    out[la + lb] = '\0';
+    return out;
+}
+
+char* np_str_repeat(const char* s, int64_t count) {
+    if (!s || count <= 0) {
+        char* empty = (char*)np_alloc(1);
+        empty[0] = '\0';
+        return empty;
+    }
+    size_t ls = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(ls * (size_t)count + 1));
+    for (int64_t i = 0; i < count; ++i) {
+        memcpy(out + (size_t)i * ls, s, ls);
+    }
+    out[ls * (size_t)count] = '\0';
+    return out;
+}
+
+char* np_str_index(const char* s, int64_t idx) {
+    if (!s) s = "";
+    int64_t len = (int64_t)strlen(s);
+    if (idx < 0) idx += len;
+    if (idx < 0 || idx >= len) {
+        fprintf(stderr, "IndexError: string index %lld out of range (len=%lld)\n",
+                (long long)idx, (long long)len);
+        exit(1);
+    }
+    char* out = (char*)np_alloc(2);
+    out[0] = s[idx];
+    out[1] = '\0';
+    return out;
+}
+
+int64_t np_str_cmp(const char* a, const char* b) {
+    if (!a) a = "";
+    if (!b) b = "";
+    int r = strcmp(a, b);
+    return (r < 0) ? -1 : (r > 0 ? 1 : 0);
+}
+
+bool np_str_eq(const char* a, const char* b) {
+    return np_str_cmp(a, b) == 0;
+}
+
+char* np_int_to_str(int64_t v) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    char* out = (char*)np_alloc((int64_t)(strlen(buf) + 1));
+    strcpy(out, buf);
+    return out;
+}
+
+char* np_float_to_str(double v) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.15g", v);
+    /* Ensure floats look like floats if exact integer value? Keep Python-ish clean formatting */
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v)) {
+        strcat(buf, ".0");
+    }
+    char* out = (char*)np_alloc((int64_t)(strlen(buf) + 1));
+    strcpy(out, buf);
+    return out;
+}
+
+char* np_bool_to_str(bool v) {
+    const char* src = v ? "True" : "False";
+    char* out = (char*)np_alloc((int64_t)(strlen(src) + 1));
+    strcpy(out, src);
+    return out;
+}
+
+int64_t np_str_to_int(const char* s) {
+    if (!s) return 0;
+    return (int64_t)strtoll(s, NULL, 10);
+}
+
+double np_str_to_float(const char* s) {
+    if (!s) return 0.0;
+    return strtod(s, NULL);
+}
+
+bool np_str_contains(const char* haystack, const char* needle) {
+    if (!haystack) haystack = "";
+    if (!needle) needle = "";
+    return strstr(haystack, needle) != NULL;
+}
+
+/* =========================================================================
+ * Printing helpers
+ * ========================================================================= */
+
+void np_print_int(int64_t v) {
+    printf("%lld", (long long)v);
+}
+
+void np_print_float(double v) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%.15g", v);
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v)) {
+        strcat(buf, ".0");
+    }
+    fputs(buf, stdout);
+}
+
+void np_print_bool(bool v) {
+    fputs(v ? "True" : "False", stdout);
+}
+
+void np_print_str(const char* s) {
+    fputs(s ? s : "", stdout);
+}
+
+void np_print_space(void) {
+    putchar(' ');
+}
+
+void np_print_newline(void) {
+    putchar('\n');
+    fflush(stdout);
+}
+
+/* =========================================================================
+ * Dynamic typed list (stores 8-byte slots: i64, f64 bitcast, bool, or ptr)
+ * ========================================================================= */
+
+typedef struct NpList {
+    int64_t* data;
+    int64_t len;
+    int64_t cap;
+} NpList;
+
+NpList* np_list_new(int64_t initial_cap) {
+    if (initial_cap < 4) initial_cap = 4;
+    NpList* list = (NpList*)np_alloc((int64_t)sizeof(NpList));
+    list->data = (int64_t*)np_alloc(initial_cap * (int64_t)sizeof(int64_t));
+    list->len = 0;
+    list->cap = initial_cap;
+    return list;
+}
+
+static void np_list_ensure(NpList* list, int64_t needed) {
+    if (needed <= list->cap) return;
+    int64_t new_cap = list->cap * 2;
+    if (new_cap < needed) new_cap = needed;
+    int64_t* new_data = (int64_t*)realloc(list->data, (size_t)new_cap * sizeof(int64_t));
+    if (!new_data) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory resizing list\n");
+        exit(1);
+    }
+    list->data = new_data;
+    list->cap = new_cap;
+}
+
+int64_t np_list_len(NpList* list) {
+    if (!list) return 0;
+    return list->len;
+}
+
+void np_list_push(NpList* list, int64_t raw_val) {
+    np_list_ensure(list, list->len + 1);
+    list->data[list->len++] = raw_val;
+}
+
+int64_t np_list_pop(NpList* list) {
+    if (!list || list->len <= 0) {
+        fprintf(stderr, "IndexError: pop from empty list\n");
+        exit(1);
+    }
+    return list->data[--list->len];
+}
+
+int64_t np_list_get(NpList* list, int64_t idx) {
+    if (!list) {
+        fprintf(stderr, "RuntimeError: null list access\n");
+        exit(1);
+    }
+    if (idx < 0) idx += list->len;
+    if (idx < 0 || idx >= list->len) {
+        fprintf(stderr, "IndexError: list index %lld out of range (len=%lld)\n",
+                (long long)idx, (long long)list->len);
+        exit(1);
+    }
+    return list->data[idx];
+}
+
+void np_list_set(NpList* list, int64_t idx, int64_t raw_val) {
+    if (!list) {
+        fprintf(stderr, "RuntimeError: null list assignment\n");
+        exit(1);
+    }
+    if (idx < 0) idx += list->len;
+    if (idx < 0 || idx >= list->len) {
+        fprintf(stderr, "IndexError: list assignment index %lld out of range (len=%lld)\n",
+                (long long)idx, (long long)list->len);
+        exit(1);
+    }
+    list->data[idx] = raw_val;
+}
+
+/* =========================================================================
+ * Dynamic insertion-ordered hash map (NpDict)
+ * key_kind: 0 = int/bool, 1 = float (bitcast), 2 = str (const char*)
+ * ========================================================================= */
+
+typedef struct NpDictEntry {
+    int64_t key;
+    int64_t val;
+    uint8_t deleted;
+} NpDictEntry;
+
+typedef struct NpDict {
+    int64_t key_kind;
+    NpDictEntry* entries;
+    int64_t entries_len;
+    int64_t entries_cap;
+    int64_t count;
+    int64_t* buckets;
+    int64_t bucket_cap;
+} NpDict;
+
+static uint64_t np_splitmix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static uint64_t np_dict_hash(int64_t key_kind, int64_t key) {
+    if (key_kind == 0) {
+        return np_splitmix64((uint64_t)key);
+    } else if (key_kind == 1) {
+        double d = 0.0;
+        memcpy(&d, &key, sizeof(d));
+        if (d == 0.0) d = 0.0; /* normalize -0.0 to +0.0 */
+        uint64_t bits = 0;
+        memcpy(&bits, &d, sizeof(bits));
+        return np_splitmix64(bits);
+    } else {
+        const char* s = (const char*)(uintptr_t)key;
+        if (!s) s = "";
+        uint64_t h = 14695981039346656037ULL;
+        while (*s) {
+            h ^= (unsigned char)(*s++);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    }
+}
+
+static bool np_dict_key_eq(int64_t key_kind, int64_t a, int64_t b) {
+    if (key_kind == 0) {
+        return a == b;
+    } else if (key_kind == 1) {
+        double da = 0.0, db = 0.0;
+        memcpy(&da, &a, sizeof(da));
+        memcpy(&db, &b, sizeof(db));
+        return da == db;
+    } else {
+        const char* sa = (const char*)(uintptr_t)a;
+        const char* sb = (const char*)(uintptr_t)b;
+        if (!sa) sa = "";
+        if (!sb) sb = "";
+        return strcmp(sa, sb) == 0;
+    }
+}
+
+static void np_dict_rehash(NpDict* d, int64_t new_bucket_cap) {
+    NpDictEntry* new_entries = (NpDictEntry*)np_alloc(new_bucket_cap * (int64_t)sizeof(NpDictEntry));
+    int64_t* new_buckets = (int64_t*)np_alloc(new_bucket_cap * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < new_bucket_cap; ++i) {
+        new_buckets[i] = -1;
+    }
+
+    int64_t new_len = 0;
+    int64_t mask = new_bucket_cap - 1;
+    for (int64_t i = 0; i < d->entries_len; ++i) {
+        if (d->entries[i].deleted) continue;
+        new_entries[new_len] = d->entries[i];
+        uint64_t h = np_dict_hash(d->key_kind, new_entries[new_len].key);
+        int64_t slot = (int64_t)(h & (uint64_t)mask);
+        while (new_buckets[slot] != -1) {
+            slot = (slot + 1) & mask;
+        }
+        new_buckets[slot] = new_len;
+        new_len++;
+    }
+
+    free(d->entries);
+    free(d->buckets);
+    d->entries = new_entries;
+    d->entries_len = new_len;
+    d->entries_cap = new_bucket_cap;
+    d->count = new_len;
+    d->buckets = new_buckets;
+    d->bucket_cap = new_bucket_cap;
+}
+
+static int64_t np_dict_find_bucket(NpDict* d, int64_t key, int64_t* out_first_tombstone) {
+    int64_t mask = d->bucket_cap - 1;
+    uint64_t h = np_dict_hash(d->key_kind, key);
+    int64_t slot = (int64_t)(h & (uint64_t)mask);
+    int64_t first_tomb = -1;
+
+    while (1) {
+        int64_t idx = d->buckets[slot];
+        if (idx == -1) {
+            if (out_first_tombstone) *out_first_tombstone = (first_tomb != -1) ? first_tomb : slot;
+            return -1;
+        }
+        if (idx == -2) {
+            if (first_tomb == -1) first_tomb = slot;
+        } else if (np_dict_key_eq(d->key_kind, d->entries[idx].key, key)) {
+            if (out_first_tombstone) *out_first_tombstone = slot;
+            return slot;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
+NpDict* np_dict_new(int64_t key_kind) {
+    NpDict* d = (NpDict*)np_alloc((int64_t)sizeof(NpDict));
+    d->key_kind = key_kind;
+    d->bucket_cap = 16;
+    d->entries_cap = 16;
+    d->entries_len = 0;
+    d->count = 0;
+    d->entries = (NpDictEntry*)np_alloc(d->entries_cap * (int64_t)sizeof(NpDictEntry));
+    d->buckets = (int64_t*)np_alloc(d->bucket_cap * (int64_t)sizeof(int64_t));
+    for (int64_t i = 0; i < d->bucket_cap; ++i) {
+        d->buckets[i] = -1;
+    }
+    return d;
+}
+
+int64_t np_dict_len(NpDict* d) {
+    if (!d) return 0;
+    return d->count;
+}
+
+void np_dict_set(NpDict* d, int64_t key, int64_t val) {
+    if (!d) {
+        fprintf(stderr, "RuntimeError: null dict assignment\n");
+        exit(1);
+    }
+    if ((d->entries_len + 1) * 10 >= d->bucket_cap * 7) {
+        int64_t next_cap = (d->count * 2 >= d->bucket_cap) ? (d->bucket_cap * 2) : d->bucket_cap;
+        if (next_cap < 16) next_cap = 16;
+        np_dict_rehash(d, next_cap);
+    }
+
+    int64_t insert_slot = -1;
+    int64_t found_slot = np_dict_find_bucket(d, key, &insert_slot);
+    if (found_slot != -1) {
+        int64_t eidx = d->buckets[found_slot];
+        d->entries[eidx].val = val;
+        return;
+    }
+
+    if (d->entries_len >= d->entries_cap) {
+        int64_t new_cap = d->entries_cap * 2;
+        NpDictEntry* new_entries = (NpDictEntry*)realloc(d->entries, (size_t)new_cap * sizeof(NpDictEntry));
+        if (!new_entries) {
+            fprintf(stderr, "NewPy Runtime Error: out of memory resizing dict\n");
+            exit(1);
+        }
+        d->entries = new_entries;
+        d->entries_cap = new_cap;
+    }
+
+    int64_t eidx = d->entries_len++;
+    d->entries[eidx].key = key;
+    d->entries[eidx].val = val;
+    d->entries[eidx].deleted = 0;
+    d->buckets[insert_slot] = eidx;
+    d->count++;
+}
+
+static void np_dict_key_error(int64_t key_kind, int64_t key) {
+    if (key_kind == 0) {
+        fprintf(stderr, "KeyError: %lld\n", (long long)key);
+    } else if (key_kind == 1) {
+        double dv = 0.0;
+        memcpy(&dv, &key, sizeof(dv));
+        fprintf(stderr, "KeyError: %.15g\n", dv);
+    } else {
+        const char* s = (const char*)(uintptr_t)key;
+        fprintf(stderr, "KeyError: '%s'\n", s ? s : "");
+    }
+    exit(1);
+}
+
+int64_t np_dict_get(NpDict* d, int64_t key) {
+    if (!d) {
+        fprintf(stderr, "RuntimeError: null dict access\n");
+        exit(1);
+    }
+    int64_t slot = np_dict_find_bucket(d, key, NULL);
+    if (slot == -1) {
+        np_dict_key_error(d->key_kind, key);
+    }
+    return d->entries[d->buckets[slot]].val;
+}
+
+int64_t np_dict_get_default(NpDict* d, int64_t key, int64_t default_val) {
+    if (!d) return default_val;
+    int64_t slot = np_dict_find_bucket(d, key, NULL);
+    if (slot == -1) return default_val;
+    return d->entries[d->buckets[slot]].val;
+}
+
+bool np_dict_contains(NpDict* d, int64_t key) {
+    if (!d) return false;
+    return np_dict_find_bucket(d, key, NULL) != -1;
+}
+
+int64_t np_dict_pop(NpDict* d, int64_t key) {
+    if (!d) {
+        fprintf(stderr, "RuntimeError: null dict pop\n");
+        exit(1);
+    }
+    int64_t slot = np_dict_find_bucket(d, key, NULL);
+    if (slot == -1) {
+        np_dict_key_error(d->key_kind, key);
+    }
+    int64_t eidx = d->buckets[slot];
+    int64_t val = d->entries[eidx].val;
+    d->entries[eidx].deleted = 1;
+    d->buckets[slot] = -2; /* tombstone */
+    d->count--;
+    return val;
+}
+
+NpList* np_dict_keys(NpDict* d) {
+    if (!d) return np_list_new(4);
+    NpList* out = np_list_new(d->count > 4 ? d->count : 4);
+    for (int64_t i = 0; i < d->entries_len; ++i) {
+        if (!d->entries[i].deleted) {
+            np_list_push(out, d->entries[i].key);
+        }
+    }
+    return out;
+}
+
+NpList* np_dict_values(NpDict* d) {
+    if (!d) return np_list_new(4);
+    NpList* out = np_list_new(d->count > 4 ? d->count : 4);
+    for (int64_t i = 0; i < d->entries_len; ++i) {
+        if (!d->entries[i].deleted) {
+            np_list_push(out, d->entries[i].val);
+        }
+    }
+    return out;
+}
+
+NpList* np_dict_items(NpDict* d) {
+    if (!d) return np_list_new(4);
+    NpList* out = np_list_new(d->count > 4 ? d->count : 4);
+    for (int64_t i = 0; i < d->entries_len; ++i) {
+        if (!d->entries[i].deleted) {
+            int64_t* pair = (int64_t*)np_alloc(2 * (int64_t)sizeof(int64_t));
+            pair[0] = d->entries[i].key;
+            pair[1] = d->entries[i].val;
+            np_list_push(out, (int64_t)(uintptr_t)pair);
+        }
+    }
+    return out;
+}
+
+/* =========================================================================
+ * Pythonic Slicing (strings & lists)
+ * ========================================================================= */
+
+static void np_normalize_slice(
+    int64_t len,
+    int64_t has_start, int64_t start,
+    int64_t has_stop, int64_t stop,
+    int64_t step,
+    int64_t* out_start, int64_t* out_count
+) {
+    if (step == 0) {
+        fprintf(stderr, "ValueError: slice step cannot be zero\n");
+        exit(1);
+    }
+
+    if (step > 0) {
+        if (!has_start) {
+            start = 0;
+        } else {
+            if (start < 0) start += len;
+            if (start < 0) start = 0;
+            if (start > len) start = len;
+        }
+        if (!has_stop) {
+            stop = len;
+        } else {
+            if (stop < 0) stop += len;
+            if (stop < 0) stop = 0;
+            if (stop > len) stop = len;
+        }
+        *out_start = start;
+        *out_count = (stop <= start) ? 0 : ((stop - start - 1) / step + 1);
+    } else {
+        if (!has_start) {
+            start = len - 1;
+        } else {
+            if (start < 0) start += len;
+            if (start < -1) start = -1;
+            if (start >= len) start = len - 1;
+        }
+        if (!has_stop) {
+            stop = -1;
+        } else {
+            if (stop < 0) stop += len;
+            if (stop < -1) stop = -1;
+            if (stop >= len) stop = len - 1;
+        }
+        *out_start = start;
+        *out_count = (stop >= start) ? 0 : ((start - stop - 1) / (-step) + 1);
+    }
+}
+
+char* np_str_slice(
+    const char* s,
+    int64_t has_start, int64_t start,
+    int64_t has_stop, int64_t stop,
+    int64_t step
+) {
+    if (!s) s = "";
+    int64_t len = (int64_t)strlen(s);
+    int64_t s_start = 0, count = 0;
+    np_normalize_slice(len, has_start, start, has_stop, stop, step, &s_start, &count);
+
+    char* out = (char*)np_alloc(count + 1);
+    for (int64_t i = 0, idx = s_start; i < count; ++i, idx += step) {
+        out[i] = s[idx];
+    }
+    out[count] = '\0';
+    return out;
+}
+
+NpList* np_list_slice(
+    NpList* list,
+    int64_t has_start, int64_t start,
+    int64_t has_stop, int64_t stop,
+    int64_t step
+) {
+    if (!list) return np_list_new(4);
+    int64_t s_start = 0, count = 0;
+    np_normalize_slice(list->len, has_start, start, has_stop, stop, step, &s_start, &count);
+
+    NpList* out = np_list_new(count > 4 ? count : 4);
+    for (int64_t i = 0, idx = s_start; i < count; ++i, idx += step) {
+        np_list_push(out, list->data[idx]);
+    }
+    return out;
+}
+
+/* =========================================================================
+ * String Methods
+ * ========================================================================= */
+
+static char* np_str_dup_range(const char* s, size_t len) {
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    if (len > 0) memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+char* np_str_strip(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    size_t start = 0;
+    while (start < len && isspace((unsigned char)s[start])) start++;
+    size_t end = len;
+    while (end > start && isspace((unsigned char)s[end - 1])) end--;
+    return np_str_dup_range(s + start, end - start);
+}
+
+char* np_str_upper(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    for (size_t i = 0; i < len; ++i) {
+        out[i] = (char)toupper((unsigned char)s[i]);
+    }
+    out[len] = '\0';
+    return out;
+}
+
+char* np_str_lower(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    for (size_t i = 0; i < len; ++i) {
+        out[i] = (char)tolower((unsigned char)s[i]);
+    }
+    out[len] = '\0';
+    return out;
+}
+
+bool np_str_startswith(const char* s, const char* prefix) {
+    if (!s) s = "";
+    if (!prefix) prefix = "";
+    size_t ls = strlen(s);
+    size_t lp = strlen(prefix);
+    if (lp > ls) return false;
+    return memcmp(s, prefix, lp) == 0;
+}
+
+bool np_str_endswith(const char* s, const char* suffix) {
+    if (!s) s = "";
+    if (!suffix) suffix = "";
+    size_t ls = strlen(s);
+    size_t lf = strlen(suffix);
+    if (lf > ls) return false;
+    return memcmp(s + (ls - lf), suffix, lf) == 0;
+}
+
+int64_t np_str_find(const char* s, const char* sub) {
+    if (!s) s = "";
+    if (!sub) sub = "";
+    const char* hit = strstr(s, sub);
+    if (!hit) return -1;
+    return (int64_t)(hit - s);
+}
+
+char* np_str_replace(const char* s, const char* old_s, const char* new_s) {
+    if (!s) s = "";
+    if (!old_s) old_s = "";
+    if (!new_s) new_s = "";
+
+    size_t ls = strlen(s);
+    size_t lold = strlen(old_s);
+    size_t lnew = strlen(new_s);
+
+    if (lold == 0) {
+        size_t out_len = ls + (ls + 1) * lnew;
+        char* out = (char*)np_alloc((int64_t)(out_len + 1));
+        char* dst = out;
+        for (size_t i = 0; i < ls; ++i) {
+            if (lnew > 0) {
+                memcpy(dst, new_s, lnew);
+                dst += lnew;
+            }
+            *dst++ = s[i];
+        }
+        if (lnew > 0) {
+            memcpy(dst, new_s, lnew);
+            dst += lnew;
+        }
+        *dst = '\0';
+        return out;
+    }
+
+    size_t count = 0;
+    const char* p = s;
+    while ((p = strstr(p, old_s)) != NULL) {
+        count++;
+        p += lold;
+    }
+
+    size_t out_len = ls - count * lold + count * lnew;
+    char* out = (char*)np_alloc((int64_t)(out_len + 1));
+    char* dst = out;
+    p = s;
+    const char* hit;
+    while ((hit = strstr(p, old_s)) != NULL) {
+        size_t chunk = (size_t)(hit - p);
+        if (chunk > 0) {
+            memcpy(dst, p, chunk);
+            dst += chunk;
+        }
+        if (lnew > 0) {
+            memcpy(dst, new_s, lnew);
+            dst += lnew;
+        }
+        p = hit + lold;
+    }
+    size_t rem = strlen(p);
+    if (rem > 0) {
+        memcpy(dst, p, rem);
+        dst += rem;
+    }
+    *dst = '\0';
+    return out;
+}
+
+NpList* np_str_split(const char* s, const char* sep) {
+    if (!s) s = "";
+    NpList* out = np_list_new(4);
+
+    if (sep == NULL) {
+        size_t len = strlen(s);
+        size_t i = 0;
+        while (i < len) {
+            while (i < len && isspace((unsigned char)s[i])) i++;
+            if (i >= len) break;
+            size_t start = i;
+            while (i < len && !isspace((unsigned char)s[i])) i++;
+            char* part = np_str_dup_range(s + start, i - start);
+            np_list_push(out, (int64_t)(uintptr_t)part);
+        }
+        return out;
+    }
+
+    size_t lsep = strlen(sep);
+    if (lsep == 0) {
+        fprintf(stderr, "ValueError: empty separator\n");
+        exit(1);
+    }
+
+    const char* p = s;
+    const char* hit;
+    while ((hit = strstr(p, sep)) != NULL) {
+        char* part = np_str_dup_range(p, (size_t)(hit - p));
+        np_list_push(out, (int64_t)(uintptr_t)part);
+        p = hit + lsep;
+    }
+    char* tail = np_str_dup_range(p, strlen(p));
+    np_list_push(out, (int64_t)(uintptr_t)tail);
+    return out;
+}
+
+char* np_str_join(const char* sep, NpList* parts) {
+    if (!sep) sep = "";
+    if (!parts || parts->len == 0) {
+        return np_str_dup_range("", 0);
+    }
+    size_t lsep = strlen(sep);
+    size_t total = lsep * (size_t)(parts->len - 1);
+    for (int64_t i = 0; i < parts->len; ++i) {
+        const char* p = (const char*)(uintptr_t)parts->data[i];
+        if (p) total += strlen(p);
+    }
+    char* out = (char*)np_alloc((int64_t)(total + 1));
+    char* dst = out;
+    for (int64_t i = 0; i < parts->len; ++i) {
+        if (i > 0 && lsep > 0) {
+            memcpy(dst, sep, lsep);
+            dst += lsep;
+        }
+        const char* p = (const char*)(uintptr_t)parts->data[i];
+        if (p) {
+            size_t lp = strlen(p);
+            if (lp > 0) {
+                memcpy(dst, p, lp);
+                dst += lp;
+            }
+        }
+    }
+    *dst = '\0';
+    return out;
+}
+
+/* =========================================================================
+ * Additional List & Tuple-Pair Helpers
+ * ========================================================================= */
+
+void np_list_reverse(NpList* list) {
+    if (!list || list->len <= 1) return;
+    int64_t i = 0;
+    int64_t j = list->len - 1;
+    while (i < j) {
+        int64_t tmp = list->data[i];
+        list->data[i] = list->data[j];
+        list->data[j] = tmp;
+        i++;
+        j--;
+    }
+}
+
+void np_list_clear(NpList* list) {
+    if (!list) return;
+    list->len = 0;
+}
+
+NpList* np_list_copy(NpList* list) {
+    if (!list) return np_list_new(4);
+    NpList* out = np_list_new(list->len > 4 ? list->len : 4);
+    if (list->len > 0) {
+        memcpy(out->data, list->data, (size_t)list->len * sizeof(int64_t));
+        out->len = list->len;
+    }
+    return out;
+}
+
+void np_list_extend(NpList* dst, NpList* src) {
+    if (!dst || !src || src->len == 0) return;
+    int64_t n = src->len; /* snapshot in case dst == src */
+    np_list_ensure(dst, dst->len + n);
+    memcpy(dst->data + dst->len, src->data, (size_t)n * sizeof(int64_t));
+    dst->len += n;
+}
+
+NpList* np_list_concat(NpList* a, NpList* b) {
+    int64_t la = a ? a->len : 0;
+    int64_t lb = b ? b->len : 0;
+    NpList* out = np_list_new(la + lb > 4 ? la + lb : 4);
+    if (la > 0) {
+        memcpy(out->data, a->data, (size_t)la * sizeof(int64_t));
+    }
+    if (lb > 0) {
+        memcpy(out->data + la, b->data, (size_t)lb * sizeof(int64_t));
+    }
+    out->len = la + lb;
+    return out;
+}
+
+NpList* np_list_enumerate(NpList* list) {
+    if (!list) return np_list_new(4);
+    NpList* out = np_list_new(list->len > 4 ? list->len : 4);
+    for (int64_t i = 0; i < list->len; ++i) {
+        int64_t* pair = (int64_t*)np_alloc(2 * (int64_t)sizeof(int64_t));
+        pair[0] = i;
+        pair[1] = list->data[i];
+        np_list_push(out, (int64_t)(uintptr_t)pair);
+    }
+    return out;
+}
+
+NpList* np_list_zip(NpList* a, NpList* b) {
+    if (!a || !b) return np_list_new(4);
+    int64_t n = a->len < b->len ? a->len : b->len;
+    NpList* out = np_list_new(n > 4 ? n : 4);
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t* pair = (int64_t*)np_alloc(2 * (int64_t)sizeof(int64_t));
+        pair[0] = a->data[i];
+        pair[1] = b->data[i];
+        np_list_push(out, (int64_t)(uintptr_t)pair);
+    }
+    return out;
+}
+
+/* =========================================================================
+ * CLI Args, Console Input, File I/O, and Process Exit
+ * ========================================================================= */
+
+static int g_np_argc = 0;
+static char** g_np_argv = NULL;
+
+void np_init_args(int argc, char** argv) {
+    g_np_argc = argc;
+    g_np_argv = argv;
+}
+
+NpList* np_args(void) {
+    NpList* out = np_list_new(g_np_argc > 4 ? g_np_argc : 4);
+    for (int i = 0; i < g_np_argc; ++i) {
+        const char* src = (g_np_argv && g_np_argv[i]) ? g_np_argv[i] : "";
+        size_t len = strlen(src);
+        char* copy = (char*)np_alloc((int64_t)(len + 1));
+        memcpy(copy, src, len);
+        copy[len] = '\0';
+        np_list_push(out, (int64_t)(uintptr_t)copy);
+    }
+    return out;
+}
+
+char* np_input(const char* prompt) {
+    if (prompt && prompt[0] != '\0') {
+        fputs(prompt, stdout);
+        fflush(stdout);
+    }
+    size_t cap = 128;
+    size_t len = 0;
+    char* buf = (char*)np_alloc((int64_t)cap);
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (ch == '\n') break;
+        if (len + 2 >= cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                fprintf(stderr, "NewPy Runtime Error: out of memory reading input\n");
+                exit(1);
+            }
+            buf = nb;
+        }
+        buf[len++] = (char)ch;
+    }
+    if (len > 0 && buf[len - 1] == '\r') {
+        len--;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+char* np_read_file(const char* path) {
+    if (!path) path = "";
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "IOError: cannot read file '%s'\n", path);
+        exit(1);
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        fprintf(stderr, "IOError: cannot seek file '%s'\n", path);
+        exit(1);
+    }
+    long sz = ftell(f);
+    if (sz < 0) sz = 0;
+    rewind(f);
+
+    char* buf = (char*)np_alloc((int64_t)sz + 1);
+    size_t nread = fread(buf, 1, (size_t)sz, f);
+    buf[nread] = '\0';
+    fclose(f);
+    return buf;
+}
+
+void np_write_file(const char* path, const char* content) {
+    if (!path) path = "";
+    if (!content) content = "";
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        fprintf(stderr, "IOError: cannot write file '%s'\n", path);
+        exit(1);
+    }
+    size_t len = strlen(content);
+    if (len > 0) {
+        size_t written = fwrite(content, 1, len, f);
+        if (written != len) {
+            fclose(f);
+            fprintf(stderr, "IOError: failed writing file '%s'\n", path);
+            exit(1);
+        }
+    }
+    fclose(f);
+}
+
+bool np_file_exists(const char* path) {
+    if (!path) return false;
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
+void np_exit(int64_t code) {
+    exit((int)code);
+}

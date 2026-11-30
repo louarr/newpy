@@ -1,0 +1,19 @@
+# Build output & compiled artifacts
+build/
+*.exe
+*.obj
+*.lib
+*.pdb
+*.ilk
+*.ll
+*.o
+*.out
+
+# IDE / Editor directories
+.vs/
+.vscode/
+CMakeUserPresets.json
+
+# Temporary test/example outputs
+demo_vec.txt
+*.tmp

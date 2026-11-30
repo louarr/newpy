@@ -1,0 +1,33 @@
+# Classes, fields (annotated & inferred defaults), methods, and mutation
+
+class Vec2
+    x: float
+    y: float
+    label = "vec"
+
+    def length(self) -> float
+        return sqrt(self.x * self.x + self.y * self.y)
+    end
+
+    def scale(self, factor)
+        self.x *= factor
+        self.y *= factor
+    end
+
+    def add(self, other: Vec2) -> Vec2
+        return Vec2(self.x + other.x, self.y + other.y, self.label + "+" + other.label)
+    end
+end
+
+a = Vec2(3.0, 4.0, "A")
+b = Vec2(1.0, 2.0)
+
+print("a =", a.label, a.x, a.y, "len =", a.length())
+print("b =", b.label, b.x, b.y)
+
+c = a.add(b)
+print("c =", c.label, c.x, c.y)
+
+a.scale(2.0)
+print("a scaled by 2.0 =", a.x, a.y, "len =", a.length())
+assert(a.length() == 10.0, "scaled length should be 10.0")

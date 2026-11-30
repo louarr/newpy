@@ -1,0 +1,1952 @@
+#include "codegen.hpp"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iomanip>
+
+namespace newpy {
+
+std::string CodeGen::llvm_type(const TypePtr& t) const {
+    if (!t) return "void";
+    switch (t->kind) {
+        case TypeKind::Int: return "i64";
+        case TypeKind::Float: return "double";
+        case TypeKind::Bool: return "i1";
+        case TypeKind::Str: return "ptr";
+        case TypeKind::Void: return "void";
+        case TypeKind::List: return "ptr";
+        case TypeKind::Dict: return "ptr";
+        case TypeKind::Tuple: return "ptr";
+        case TypeKind::Class: return "ptr";
+        case TypeKind::TypeVar: return "i64";
+    }
+    return "void";
+}
+
+std::string CodeGen::llvm_zero(const TypePtr& t) const {
+    if (!t) return "0";
+    switch (t->kind) {
+        case TypeKind::Int: return "0";
+        case TypeKind::Float: return "0.0";
+        case TypeKind::Bool: return "false";
+        case TypeKind::Str:
+        case TypeKind::List:
+        case TypeKind::Dict:
+        case TypeKind::Tuple:
+        case TypeKind::Class:
+            return "null";
+        default: return "0";
+    }
+}
+
+std::string CodeGen::format_double(double v) const {
+    if (!std::isfinite(v)) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(bits));
+        return buf;
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.17e", v);
+    return buf;
+}
+
+std::string CodeGen::next_reg(const std::string& hint) {
+    return "%" + hint + "." + std::to_string(reg_counter_++);
+}
+
+std::string CodeGen::next_label(const std::string& hint) {
+    return hint + "." + std::to_string(label_counter_++);
+}
+
+void CodeGen::emit_label(const std::string& label) {
+    body_out_ << label << ":\n";
+    current_block_ = label;
+    block_terminated_ = false;
+}
+
+void CodeGen::emit(const std::string& line) {
+    if (block_terminated_) return;
+    body_out_ << "  " << line << "\n";
+}
+
+std::string CodeGen::intern_string(const std::string& s) {
+    auto it = string_intern_.find(s);
+    if (it != string_intern_.end()) return it->second;
+    std::string gname = "@.str." + std::to_string(string_literals_.size());
+    string_literals_.push_back({gname, s});
+    string_intern_[s] = gname;
+    return gname;
+}
+
+std::string CodeGen::var_ptr(const std::string& name) const {
+    auto it = local_ptrs_.find(name);
+    if (it != local_ptrs_.end()) return it->second;
+    return "@np_glob_" + name;
+}
+
+TypePtr CodeGen::var_type(const std::string& name) const {
+    auto it = local_types_.find(name);
+    if (it != local_types_.end()) return it->second;
+    return global_types_.at(name);
+}
+
+std::string CodeGen::pack_to_i64(const std::string& val, const TypePtr& ty) {
+    switch (ty->kind) {
+        case TypeKind::Int:
+            return val;
+        case TypeKind::Float: {
+            std::string r = next_reg("pack");
+            emit(r + " = bitcast double " + val + " to i64");
+            return r;
+        }
+        case TypeKind::Bool: {
+            std::string r = next_reg("pack");
+            emit(r + " = zext i1 " + val + " to i64");
+            return r;
+        }
+        case TypeKind::Str:
+        case TypeKind::List:
+        case TypeKind::Dict:
+        case TypeKind::Tuple:
+        case TypeKind::Class: {
+            std::string r = next_reg("pack");
+            emit(r + " = ptrtoint ptr " + val + " to i64");
+            return r;
+        }
+        default:
+            return "0";
+    }
+}
+
+std::string CodeGen::unpack_from_i64(const std::string& raw, const TypePtr& ty) {
+    switch (ty->kind) {
+        case TypeKind::Int:
+            return raw;
+        case TypeKind::Float: {
+            std::string r = next_reg("unpack");
+            emit(r + " = bitcast i64 " + raw + " to double");
+            return r;
+        }
+        case TypeKind::Bool: {
+            std::string r = next_reg("unpack");
+            emit(r + " = trunc i64 " + raw + " to i1");
+            return r;
+        }
+        case TypeKind::Str:
+        case TypeKind::List:
+        case TypeKind::Dict:
+        case TypeKind::Tuple:
+        case TypeKind::Class: {
+            std::string r = next_reg("unpack");
+            emit(r + " = inttoptr i64 " + raw + " to ptr");
+            return r;
+        }
+        default:
+            return "0";
+    }
+}
+
+std::string CodeGen::to_double(const std::string& val, const TypePtr& ty) {
+    if (ty->kind == TypeKind::Float) return val;
+    std::string r = next_reg("itof");
+    emit(r + " = sitofp i64 " + val + " to double");
+    return r;
+}
+
+int CodeGen::dict_key_kind(const TypePtr& key_ty) const {
+    if (!key_ty) return 0;
+    if (key_ty->kind == TypeKind::Float) return 1;
+    if (key_ty->kind == TypeKind::Str) return 2;
+    return 0; // Int or Bool
+}
+
+std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
+    if (!ty) return intern_string("");
+    switch (ty->kind) {
+        case TypeKind::Str:
+            return val;
+        case TypeKind::Int: {
+            std::string r = next_reg("str");
+            emit(r + " = call ptr @np_int_to_str(i64 " + val + ")");
+            return r;
+        }
+        case TypeKind::Float: {
+            std::string r = next_reg("str");
+            emit(r + " = call ptr @np_float_to_str(double " + val + ")");
+            return r;
+        }
+        case TypeKind::Bool: {
+            std::string r = next_reg("str");
+            emit(r + " = call ptr @np_bool_to_str(i1 " + val + ")");
+            return r;
+        }
+        case TypeKind::Class: {
+            const TypedClass* tcls = class_map_.at(ty->class_name);
+            if (!tcls->str_symbol.empty()) {
+                std::string r = next_reg("cstr");
+                emit(r + " = call ptr @" + tcls->str_symbol + "(ptr " + val + ")");
+                return r;
+            }
+            return intern_string("<" + tcls->display_name + " object>");
+        }
+        case TypeKind::List: {
+            std::string acc_slot = next_reg("lstr_acc");
+            emit(acc_slot + " = alloca ptr");
+            emit("store ptr " + intern_string("[") + ", ptr " + acc_slot);
+
+            std::string len = next_reg("lslen");
+            emit(len + " = call i64 @np_list_len(ptr " + val + ")");
+            std::string islot = next_reg("lsi");
+            emit(islot + " = alloca i64");
+            emit("store i64 0, ptr " + islot);
+
+            std::string cond_lbl = next_label("lstr.cond");
+            std::string body_lbl = next_label("lstr.body");
+            std::string comma_lbl = next_label("lstr.comma");
+            std::string elem_lbl = next_label("lstr.elem");
+            std::string end_lbl = next_label("lstr.end");
+
+            emit("br label %" + cond_lbl);
+            emit_label(cond_lbl);
+            std::string ci = next_reg("lsci");
+            std::string cmp = next_reg("lscmp");
+            emit(ci + " = load i64, ptr " + islot);
+            emit(cmp + " = icmp slt i64 " + ci + ", " + len);
+            emit("br i1 " + cmp + ", label %" + body_lbl + ", label %" + end_lbl);
+
+            emit_label(body_lbl);
+            std::string gt0 = next_reg("lsgt0");
+            emit(gt0 + " = icmp sgt i64 " + ci + ", 0");
+            emit("br i1 " + gt0 + ", label %" + comma_lbl + ", label %" + elem_lbl);
+
+            emit_label(comma_lbl);
+            std::string cur_c = next_reg("lscurc");
+            std::string with_c = next_reg("lswcomma");
+            emit(cur_c + " = load ptr, ptr " + acc_slot);
+            emit(with_c + " = call ptr @np_str_concat(ptr " + cur_c + ", ptr " + intern_string(", ") + ")");
+            emit("store ptr " + with_c + ", ptr " + acc_slot);
+            emit("br label %" + elem_lbl);
+
+            emit_label(elem_lbl);
+            std::string raw = next_reg("lsraw");
+            emit(raw + " = call i64 @np_list_get(ptr " + val + ", i64 " + ci + ")");
+            std::string ev = unpack_from_i64(raw, ty->elem);
+            std::string es = emit_to_string(ev, ty->elem);
+            std::string cur_e = next_reg("lscure");
+            std::string with_e = next_reg("lswelem");
+            emit(cur_e + " = load ptr, ptr " + acc_slot);
+            emit(with_e + " = call ptr @np_str_concat(ptr " + cur_e + ", ptr " + es + ")");
+            emit("store ptr " + with_e + ", ptr " + acc_slot);
+            std::string nxt = next_reg("lsnxt");
+            emit(nxt + " = add i64 " + ci + ", 1");
+            emit("store i64 " + nxt + ", ptr " + islot);
+            emit("br label %" + cond_lbl);
+
+            emit_label(end_lbl);
+            std::string cur_end = next_reg("lscurend");
+            std::string res = next_reg("lstr");
+            emit(cur_end + " = load ptr, ptr " + acc_slot);
+            emit(res + " = call ptr @np_str_concat(ptr " + cur_end + ", ptr " + intern_string("]") + ")");
+            return res;
+        }
+        case TypeKind::Dict: {
+            std::string acc_slot = next_reg("dstr_acc");
+            emit(acc_slot + " = alloca ptr");
+            emit("store ptr " + intern_string("{") + ", ptr " + acc_slot);
+
+            std::string keys = next_reg("dkeys");
+            std::string vals = next_reg("dvals");
+            std::string len = next_reg("dslen");
+            emit(keys + " = call ptr @np_dict_keys(ptr " + val + ")");
+            emit(vals + " = call ptr @np_dict_values(ptr " + val + ")");
+            emit(len + " = call i64 @np_list_len(ptr " + keys + ")");
+            std::string islot = next_reg("dsi");
+            emit(islot + " = alloca i64");
+            emit("store i64 0, ptr " + islot);
+
+            std::string cond_lbl = next_label("dstr.cond");
+            std::string body_lbl = next_label("dstr.body");
+            std::string comma_lbl = next_label("dstr.comma");
+            std::string elem_lbl = next_label("dstr.elem");
+            std::string end_lbl = next_label("dstr.end");
+
+            emit("br label %" + cond_lbl);
+            emit_label(cond_lbl);
+            std::string ci = next_reg("dsci");
+            std::string cmp = next_reg("dscmp");
+            emit(ci + " = load i64, ptr " + islot);
+            emit(cmp + " = icmp slt i64 " + ci + ", " + len);
+            emit("br i1 " + cmp + ", label %" + body_lbl + ", label %" + end_lbl);
+
+            emit_label(body_lbl);
+            std::string gt0 = next_reg("dsgt0");
+            emit(gt0 + " = icmp sgt i64 " + ci + ", 0");
+            emit("br i1 " + gt0 + ", label %" + comma_lbl + ", label %" + elem_lbl);
+
+            emit_label(comma_lbl);
+            std::string cur_c = next_reg("dscurc");
+            std::string with_c = next_reg("dswcomma");
+            emit(cur_c + " = load ptr, ptr " + acc_slot);
+            emit(with_c + " = call ptr @np_str_concat(ptr " + cur_c + ", ptr " + intern_string(", ") + ")");
+            emit("store ptr " + with_c + ", ptr " + acc_slot);
+            emit("br label %" + elem_lbl);
+
+            emit_label(elem_lbl);
+            std::string raw_k = next_reg("dsrk");
+            std::string raw_v = next_reg("dsrv");
+            emit(raw_k + " = call i64 @np_list_get(ptr " + keys + ", i64 " + ci + ")");
+            emit(raw_v + " = call i64 @np_list_get(ptr " + vals + ", i64 " + ci + ")");
+            std::string kv = unpack_from_i64(raw_k, ty->key_type);
+            std::string vv = unpack_from_i64(raw_v, ty->val_type);
+            std::string ks = emit_to_string(kv, ty->key_type);
+            std::string vs = emit_to_string(vv, ty->val_type);
+
+            std::string cur_e = next_reg("dscure");
+            std::string s1 = next_reg("dss1");
+            std::string s2 = next_reg("dss2");
+            std::string s3 = next_reg("dss3");
+            emit(cur_e + " = load ptr, ptr " + acc_slot);
+            emit(s1 + " = call ptr @np_str_concat(ptr " + cur_e + ", ptr " + ks + ")");
+            emit(s2 + " = call ptr @np_str_concat(ptr " + s1 + ", ptr " + intern_string(": ") + ")");
+            emit(s3 + " = call ptr @np_str_concat(ptr " + s2 + ", ptr " + vs + ")");
+            emit("store ptr " + s3 + ", ptr " + acc_slot);
+
+            std::string nxt = next_reg("dsnxt");
+            emit(nxt + " = add i64 " + ci + ", 1");
+            emit("store i64 " + nxt + ", ptr " + islot);
+            emit("br label %" + cond_lbl);
+
+            emit_label(end_lbl);
+            std::string cur_end = next_reg("dscurend");
+            std::string res = next_reg("dstr");
+            emit(cur_end + " = load ptr, ptr " + acc_slot);
+            emit(res + " = call ptr @np_str_concat(ptr " + cur_end + ", ptr " + intern_string("}") + ")");
+            return res;
+        }
+        case TypeKind::Tuple: {
+            std::string acc = intern_string("(");
+            for (size_t i = 0; i < ty->tuple_elems.size(); ++i) {
+                if (i > 0) {
+                    std::string c = next_reg("tcat");
+                    emit(c + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(", ") + ")");
+                    acc = c;
+                }
+                std::string ep = next_reg("telem_p");
+                std::string raw = next_reg("telem_r");
+                emit(ep + " = getelementptr inbounds i64, ptr " + val + ", i64 " + std::to_string(i));
+                emit(raw + " = load i64, ptr " + ep);
+                std::string ev = unpack_from_i64(raw, ty->tuple_elems[i]);
+                std::string es = emit_to_string(ev, ty->tuple_elems[i]);
+                std::string joined = next_reg("tjoin");
+                emit(joined + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + es + ")");
+                acc = joined;
+            }
+            std::string tail = (ty->tuple_elems.size() == 1) ? ",)" : ")";
+            std::string res = next_reg("tstr");
+            emit(res + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(tail) + ")");
+            return res;
+        }
+        default:
+            return intern_string("");
+    }
+}
+
+std::string CodeGen::emit_value_eq(const std::string& lhs, const std::string& rhs, const TypePtr& ty) {
+    if (ty->kind == TypeKind::Str) {
+        std::string r = next_reg("seq");
+        emit(r + " = call i1 @np_str_eq(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (ty->kind == TypeKind::Float) {
+        std::string r = next_reg("feq");
+        emit(r + " = fcmp oeq double " + lhs + ", " + rhs);
+        return r;
+    }
+    if (ty->kind == TypeKind::Tuple) {
+        std::string acc = "true";
+        for (size_t i = 0; i < ty->tuple_elems.size(); ++i) {
+            std::string lp = next_reg("tlp");
+            std::string rp = next_reg("trp");
+            std::string lr = next_reg("tlr");
+            std::string rr = next_reg("trr");
+            emit(lp + " = getelementptr inbounds i64, ptr " + lhs + ", i64 " + std::to_string(i));
+            emit(rp + " = getelementptr inbounds i64, ptr " + rhs + ", i64 " + std::to_string(i));
+            emit(lr + " = load i64, ptr " + lp);
+            emit(rr + " = load i64, ptr " + rp);
+            std::string lv = unpack_from_i64(lr, ty->tuple_elems[i]);
+            std::string rv = unpack_from_i64(rr, ty->tuple_elems[i]);
+            std::string eq_i = emit_value_eq(lv, rv, ty->tuple_elems[i]);
+            if (i == 0) {
+                acc = eq_i;
+            } else {
+                std::string nxt = next_reg("teq");
+                emit(nxt + " = and i1 " + acc + ", " + eq_i);
+                acc = nxt;
+            }
+        }
+        return acc;
+    }
+    if (ty->kind == TypeKind::Class) {
+        const TypedClass* tcls = class_map_.at(ty->class_name);
+        if (!tcls->eq_symbol.empty()) {
+            std::string r = next_reg("ceq");
+            emit(r + " = call i1 @" + tcls->eq_symbol + "(ptr " + lhs + ", ptr " + rhs + ")");
+            return r;
+        }
+    }
+    std::string r = next_reg("veq");
+    emit(r + " = icmp eq " + llvm_type(ty) + " " + lhs + ", " + rhs);
+    return r;
+}
+
+void CodeGen::emit_store_target(const Expr& target, const std::string& val, const TypePtr& val_ty) {
+    if (auto* var = std::get_if<VarExpr>(&target.node)) {
+        std::string ptr = !var->resolved_global_symbol.empty() ? var->resolved_global_symbol : var_ptr(var->name);
+        emit("store " + llvm_type(val_ty) + " " + val + ", ptr " + ptr);
+    } else if (auto* idx = std::get_if<IndexExpr>(&target.node)) {
+        std::string obj_ptr = emit_expr(*idx->object);
+        std::string idx_val = emit_expr(*idx->index);
+        if (idx->object->inferred_type->kind == TypeKind::Dict) {
+            std::string pk = pack_to_i64(idx_val, idx->index->inferred_type);
+            std::string pv = pack_to_i64(val, val_ty);
+            emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pk + ", i64 " + pv + ")");
+        } else {
+            std::string pv = pack_to_i64(val, val_ty);
+            emit("call void @np_list_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + pv + ")");
+        }
+    } else if (auto* mem = std::get_if<MemberExpr>(&target.node)) {
+        std::string obj_ptr = emit_expr(*mem->object);
+        const std::string& cname = mem->object->inferred_type->class_name;
+        std::string fptr = next_reg("fptr");
+        emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj_ptr +
+             ", i32 0, i32 " + std::to_string(mem->field_index));
+        emit("store " + llvm_type(val_ty) + " " + val + ", ptr " + fptr);
+    }
+}
+
+static std::string escape_llvm_string(const std::string& s) {
+    std::ostringstream out;
+    for (unsigned char c : s) {
+        if (c >= 32 && c <= 126 && c != '"' && c != '\\') {
+            out << static_cast<char>(c);
+        } else {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\%02X", c);
+            out << buf;
+        }
+    }
+    out << "\\00";
+    return out.str();
+}
+
+std::string CodeGen::generate(const TypedProgram& prog) {
+    prog_ = &prog;
+    class_map_.clear();
+    global_types_.clear();
+    string_literals_.clear();
+    string_intern_.clear();
+    body_out_.str("");
+    body_out_.clear();
+
+    for (const auto& cls : prog.classes) {
+        class_map_[cls.name] = &cls;
+    }
+    for (const auto& g : prog.globals) {
+        global_types_[g.llvm_name] = g.type;
+    }
+
+    // Generate all functions first (so string literals are collected before emitting header)
+    for (const auto& fn : prog.functions) {
+        emit_function(fn);
+    }
+    emit_main(prog);
+
+    // Assemble final LLVM IR module
+    std::ostringstream mod;
+    mod << "; =========================================================================\n";
+    mod << "; LLVM IR generated by NewPy Compiler (newpyc)\n";
+    mod << "; Target: x86_64-pc-windows-msvc\n";
+    mod << "; =========================================================================\n\n";
+    mod << "target datalayout = \"e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\n";
+    mod << "target triple = \"x86_64-pc-windows-msvc\"\n\n";
+
+    // Class struct type definitions
+    if (!prog.classes.empty()) {
+        mod << "; Class definitions\n";
+        for (const auto& cls : prog.classes) {
+            mod << "%class." << cls.name << " = type { ";
+            if (cls.fields.empty()) {
+                mod << "i8";
+            } else {
+                for (size_t i = 0; i < cls.fields.size(); ++i) {
+                    if (i > 0) mod << ", ";
+                    mod << llvm_type(cls.fields[i].type);
+                }
+            }
+            mod << " }\n";
+        }
+        mod << "\n";
+    }
+
+    // Runtime declarations
+    mod << "; NewPy Runtime declarations\n";
+    mod << "declare ptr @np_alloc(i64)\n";
+    mod << "declare void @np_assert_fail(ptr, i64)\n";
+    mod << "declare i64 @np_ipow(i64, i64)\n";
+    mod << "declare i64 @np_floordiv(i64, i64)\n";
+    mod << "declare i64 @np_floormod(i64, i64)\n";
+    mod << "declare i64 @np_str_len(ptr)\n";
+    mod << "declare ptr @np_str_concat(ptr, ptr)\n";
+    mod << "declare ptr @np_str_repeat(ptr, i64)\n";
+    mod << "declare ptr @np_str_index(ptr, i64)\n";
+    mod << "declare i64 @np_str_cmp(ptr, ptr)\n";
+    mod << "declare i1 @np_str_eq(ptr, ptr)\n";
+    mod << "declare i1 @np_str_contains(ptr, ptr)\n";
+    mod << "declare ptr @np_int_to_str(i64)\n";
+    mod << "declare ptr @np_float_to_str(double)\n";
+    mod << "declare ptr @np_bool_to_str(i1)\n";
+    mod << "declare i64 @np_str_to_int(ptr)\n";
+    mod << "declare double @np_str_to_float(ptr)\n";
+    mod << "declare void @np_print_int(i64)\n";
+    mod << "declare void @np_print_float(double)\n";
+    mod << "declare void @np_print_bool(i1)\n";
+    mod << "declare void @np_print_str(ptr)\n";
+    mod << "declare void @np_print_space()\n";
+    mod << "declare void @np_print_newline()\n";
+    mod << "declare ptr @np_list_new(i64)\n";
+    mod << "declare i64 @np_list_len(ptr)\n";
+    mod << "declare void @np_list_push(ptr, i64)\n";
+    mod << "declare i64 @np_list_pop(ptr)\n";
+    mod << "declare i64 @np_list_get(ptr, i64)\n";
+    mod << "declare void @np_list_set(ptr, i64, i64)\n";
+    mod << "declare ptr @np_dict_new(i64)\n";
+    mod << "declare i64 @np_dict_len(ptr)\n";
+    mod << "declare void @np_dict_set(ptr, i64, i64)\n";
+    mod << "declare i64 @np_dict_get(ptr, i64)\n";
+    mod << "declare i64 @np_dict_get_default(ptr, i64, i64)\n";
+    mod << "declare i1 @np_dict_contains(ptr, i64)\n";
+    mod << "declare i64 @np_dict_pop(ptr, i64)\n";
+    mod << "declare ptr @np_dict_keys(ptr)\n";
+    mod << "declare ptr @np_dict_values(ptr)\n";
+    mod << "declare ptr @np_dict_items(ptr)\n";
+    mod << "declare ptr @np_str_slice(ptr, i64, i64, i64, i64, i64)\n";
+    mod << "declare ptr @np_str_strip(ptr)\n";
+    mod << "declare ptr @np_str_upper(ptr)\n";
+    mod << "declare ptr @np_str_lower(ptr)\n";
+    mod << "declare i1 @np_str_startswith(ptr, ptr)\n";
+    mod << "declare i1 @np_str_endswith(ptr, ptr)\n";
+    mod << "declare i64 @np_str_find(ptr, ptr)\n";
+    mod << "declare ptr @np_str_replace(ptr, ptr, ptr)\n";
+    mod << "declare ptr @np_str_split(ptr, ptr)\n";
+    mod << "declare ptr @np_str_join(ptr, ptr)\n";
+    mod << "declare ptr @np_list_slice(ptr, i64, i64, i64, i64, i64)\n";
+    mod << "declare void @np_list_reverse(ptr)\n";
+    mod << "declare void @np_list_clear(ptr)\n";
+    mod << "declare ptr @np_list_copy(ptr)\n";
+    mod << "declare void @np_list_extend(ptr, ptr)\n";
+    mod << "declare ptr @np_list_concat(ptr, ptr)\n";
+    mod << "declare ptr @np_list_enumerate(ptr)\n";
+    mod << "declare ptr @np_list_zip(ptr, ptr)\n";
+    mod << "declare void @np_init_args(i32, ptr)\n";
+    mod << "declare ptr @np_args()\n";
+    mod << "declare ptr @np_input(ptr)\n";
+    mod << "declare ptr @np_read_file(ptr)\n";
+    mod << "declare void @np_write_file(ptr, ptr)\n";
+    mod << "declare i1 @np_file_exists(ptr)\n";
+    mod << "declare void @np_exit(i64)\n\n";
+
+    // LLVM math intrinsics
+    mod << "; LLVM intrinsics\n";
+    mod << "declare double @llvm.sqrt.f64(double)\n";
+    mod << "declare double @llvm.pow.f64(double, double)\n";
+    mod << "declare double @llvm.fabs.f64(double)\n";
+    mod << "declare double @llvm.floor.f64(double)\n\n";
+
+    // User extern declarations
+    if (!prog.externs.empty()) {
+        mod << "; Extern C declarations\n";
+        for (const auto& ext : prog.externs) {
+            mod << "declare " << llvm_type(ext.return_type) << " @" << ext.name << "(";
+            for (size_t i = 0; i < ext.param_types.size(); ++i) {
+                if (i > 0) mod << ", ";
+                mod << llvm_type(ext.param_types[i]);
+            }
+            mod << ")\n";
+        }
+        mod << "\n";
+    }
+
+    // String constants
+    if (!string_literals_.empty()) {
+        mod << "; String literals\n";
+        for (const auto& [gname, raw] : string_literals_) {
+            size_t len = raw.size() + 1;
+            mod << gname << " = private unnamed_addr constant [" << len << " x i8] c\""
+                << escape_llvm_string(raw) << "\", align 1\n";
+        }
+        mod << "\n";
+    }
+
+    // Global variables
+    if (!prog.globals.empty()) {
+        mod << "; Global variables\n";
+        for (const auto& g : prog.globals) {
+            mod << "@" << g.llvm_name << " = internal global "
+                << llvm_type(g.type) << " " << llvm_zero(g.type) << "\n";
+        }
+        mod << "\n";
+    }
+
+    mod << body_out_.str();
+    return mod.str();
+}
+
+void CodeGen::emit_function(const TypedFunc& fn) {
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    current_ret_type_ = fn.return_type;
+    block_terminated_ = false;
+
+    body_out_ << "; Function: " << fn.display_name << "\n";
+    body_out_ << "define " << llvm_type(fn.return_type) << " @" << fn.symbol << "(";
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+        if (i > 0) body_out_ << ", ";
+        body_out_ << llvm_type(fn.params[i].type) << " %arg." << fn.params[i].name;
+    }
+    body_out_ << ") {\n";
+
+    emit_label("entry");
+
+    // Allocate slots for parameters so they are mutable like Python locals
+    for (const auto& p : fn.params) {
+        std::string slot = "%p." + p.name;
+        std::string ty = llvm_type(p.type);
+        emit(slot + " = alloca " + ty);
+        emit("store " + ty + " %arg." + p.name + ", ptr " + slot);
+        local_ptrs_[p.name] = slot;
+        local_types_[p.name] = p.type;
+    }
+
+    // Allocate & zero-initialize all function locals in entry block (guarantees SSA dominance)
+    for (const auto& l : fn.locals) {
+        std::string slot = "%v." + l.name;
+        std::string ty = llvm_type(l.type);
+        emit(slot + " = alloca " + ty);
+        emit("store " + ty + " " + llvm_zero(l.type) + ", ptr " + slot);
+        local_ptrs_[l.name] = slot;
+        local_types_[l.name] = l.type;
+    }
+
+    emit_stmts(fn.body);
+
+    if (!block_terminated_) {
+        if (fn.return_type->kind == TypeKind::Void) {
+            emit("ret void");
+        } else {
+            emit("ret " + llvm_type(fn.return_type) + " " + llvm_zero(fn.return_type));
+        }
+    }
+
+    body_out_ << "}\n\n";
+}
+
+void CodeGen::emit_main(const TypedProgram& prog) {
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Int);
+    block_terminated_ = false;
+
+    body_out_ << "; Program entry point\n";
+    body_out_ << "define i32 @main(i32 %argc, ptr %argv) {\n";
+    emit_label("entry");
+    emit("call void @np_init_args(i32 %argc, ptr %argv)");
+
+    if (!prog.top_level_stmts.empty()) {
+        emit_stmts(prog.top_level_stmts);
+        if (!block_terminated_) {
+            emit("ret i32 0");
+        }
+    } else if (!prog.entry_main_symbol.empty()) {
+        if (prog.entry_main_return_type && prog.entry_main_return_type->kind == TypeKind::Int) {
+            std::string r = next_reg("ret");
+            std::string r32 = next_reg("ret32");
+            emit(r + " = call i64 @" + prog.entry_main_symbol + "()");
+            emit(r32 + " = trunc i64 " + r + " to i32");
+            emit("ret i32 " + r32);
+        } else {
+            std::string rty = llvm_type(prog.entry_main_return_type);
+            if (rty == "void") {
+                emit("call void @" + prog.entry_main_symbol + "()");
+            } else {
+                std::string r = next_reg("ignored");
+                emit(r + " = call " + rty + " @" + prog.entry_main_symbol + "()");
+            }
+            emit("ret i32 0");
+        }
+    } else {
+        emit("ret i32 0");
+    }
+
+    body_out_ << "}\n";
+}
+
+void CodeGen::emit_stmts(const std::vector<StmtPtr>& stmts) {
+    for (const auto& s : stmts) {
+        if (block_terminated_) break;
+        emit_stmt(*s);
+    }
+}
+
+std::string CodeGen::emit_aug_op(
+    BinOp op,
+    const std::string& lhs_val,
+    const TypePtr& lhs_ty,
+    const std::string& rhs_val,
+    const TypePtr& rhs_ty
+) {
+    if (op == BinOp::Add && lhs_ty->kind == TypeKind::Str) {
+        std::string r = next_reg("scat");
+        emit(r + " = call ptr @np_str_concat(ptr " + lhs_val + ", ptr " + rhs_val + ")");
+        return r;
+    }
+
+    if (lhs_ty->kind == TypeKind::Float) {
+        std::string rval = to_double(rhs_val, rhs_ty);
+        std::string r = next_reg("faug");
+        switch (op) {
+            case BinOp::Add: emit(r + " = fadd double " + lhs_val + ", " + rval); break;
+            case BinOp::Sub: emit(r + " = fsub double " + lhs_val + ", " + rval); break;
+            case BinOp::Mul: emit(r + " = fmul double " + lhs_val + ", " + rval); break;
+            case BinOp::Div: emit(r + " = fdiv double " + lhs_val + ", " + rval); break;
+            case BinOp::Mod: emit(r + " = frem double " + lhs_val + ", " + rval); break;
+            default: break;
+        }
+        return r;
+    }
+
+    // Integer
+    std::string r = next_reg("iaug");
+    switch (op) {
+        case BinOp::Add: emit(r + " = add i64 " + lhs_val + ", " + rhs_val); break;
+        case BinOp::Sub: emit(r + " = sub i64 " + lhs_val + ", " + rhs_val); break;
+        case BinOp::Mul: emit(r + " = mul i64 " + lhs_val + ", " + rhs_val); break;
+        case BinOp::Mod: emit(r + " = call i64 @np_floormod(i64 " + lhs_val + ", i64 " + rhs_val + ")"); break;
+        default: break;
+    }
+    return r;
+}
+
+void CodeGen::emit_stmt(const Stmt& stmt) {
+    if (block_terminated_) return;
+
+    std::visit([&](const auto& n) {
+        using T = std::decay_t<decltype(n)>;
+
+        if constexpr (std::is_same_v<T, ExprStmt>) {
+            emit_expr(*n.expr);
+        } else if constexpr (std::is_same_v<T, PassStmt>) {
+            // no-op
+        } else if constexpr (std::is_same_v<T, AssignStmt>) {
+            if (auto* var = std::get_if<VarExpr>(&n.target->node)) {
+                std::string ptr = !var->resolved_global_symbol.empty() ? var->resolved_global_symbol : var_ptr(var->name);
+                TypePtr vty = n.var_type;
+                std::string ltype = llvm_type(vty);
+                std::string rhs = emit_expr(*n.value);
+
+                if (n.aug_op.has_value()) {
+                    std::string cur = next_reg("cur");
+                    emit(cur + " = load " + ltype + ", ptr " + ptr);
+                    std::string res = emit_aug_op(*n.aug_op, cur, vty, rhs, n.value->inferred_type);
+                    emit("store " + ltype + " " + res + ", ptr " + ptr);
+                } else {
+                    emit("store " + ltype + " " + rhs + ", ptr " + ptr);
+                }
+            } else if (auto* idx = std::get_if<IndexExpr>(&n.target->node)) {
+                std::string obj_ptr = emit_expr(*idx->object);
+                std::string idx_val = emit_expr(*idx->index);
+                std::string rhs = emit_expr(*n.value);
+
+                if (idx->object->inferred_type->kind == TypeKind::Dict) {
+                    TypePtr val_ty = idx->object->inferred_type->val_type;
+                    std::string pkey = pack_to_i64(idx_val, idx->index->inferred_type);
+                    if (n.aug_op.has_value()) {
+                        std::string raw_cur = next_reg("dcur");
+                        emit(raw_cur + " = call i64 @np_dict_get(ptr " + obj_ptr + ", i64 " + pkey + ")");
+                        std::string cur = unpack_from_i64(raw_cur, val_ty);
+                        std::string res = emit_aug_op(*n.aug_op, cur, val_ty, rhs, n.value->inferred_type);
+                        std::string pval = pack_to_i64(res, val_ty);
+                        emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pkey + ", i64 " + pval + ")");
+                    } else {
+                        std::string pval = pack_to_i64(rhs, val_ty);
+                        emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pkey + ", i64 " + pval + ")");
+                    }
+                } else {
+                    TypePtr elem_ty = idx->object->inferred_type->elem;
+                    if (n.aug_op.has_value()) {
+                        std::string raw_cur = next_reg("lcur");
+                        emit(raw_cur + " = call i64 @np_list_get(ptr " + obj_ptr + ", i64 " + idx_val + ")");
+                        std::string cur = unpack_from_i64(raw_cur, elem_ty);
+                        std::string res = emit_aug_op(*n.aug_op, cur, elem_ty, rhs, n.value->inferred_type);
+                        std::string packed = pack_to_i64(res, elem_ty);
+                        emit("call void @np_list_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + packed + ")");
+                    } else {
+                        std::string packed = pack_to_i64(rhs, elem_ty);
+                        emit("call void @np_list_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + packed + ")");
+                    }
+                }
+            } else if (auto* mem = std::get_if<MemberExpr>(&n.target->node)) {
+                std::string obj_ptr = emit_expr(*mem->object);
+                const std::string& cname = mem->object->inferred_type->class_name;
+                const TypedClass* tcls = class_map_.at(cname);
+                TypePtr fty = tcls->fields[mem->field_index].type;
+                std::string flty = llvm_type(fty);
+                std::string fptr = next_reg("fptr");
+                emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj_ptr +
+                     ", i32 0, i32 " + std::to_string(mem->field_index));
+                std::string rhs = emit_expr(*n.value);
+
+                if (n.aug_op.has_value()) {
+                    std::string cur = next_reg("fcur");
+                    emit(cur + " = load " + flty + ", ptr " + fptr);
+                    std::string res = emit_aug_op(*n.aug_op, cur, fty, rhs, n.value->inferred_type);
+                    emit("store " + flty + " " + res + ", ptr " + fptr);
+                } else {
+                    emit("store " + flty + " " + rhs + ", ptr " + fptr);
+                }
+            }
+        } else if constexpr (std::is_same_v<T, UnpackAssignStmt>) {
+            std::string tup_ptr = emit_expr(*n.value);
+            TypePtr tup_ty = n.value->inferred_type;
+            std::vector<std::string> vals;
+            vals.reserve(n.targets.size());
+            for (size_t i = 0; i < n.targets.size(); ++i) {
+                std::string ep = next_reg("unp_p");
+                std::string raw = next_reg("unp_r");
+                emit(ep + " = getelementptr inbounds i64, ptr " + tup_ptr + ", i64 " + std::to_string(i));
+                emit(raw + " = load i64, ptr " + ep);
+                vals.push_back(unpack_from_i64(raw, tup_ty->tuple_elems[i]));
+            }
+            for (size_t i = 0; i < n.targets.size(); ++i) {
+                emit_store_target(*n.targets[i], vals[i], tup_ty->tuple_elems[i]);
+            }
+        } else if constexpr (std::is_same_v<T, ReturnStmt>) {
+            if (n.value) {
+                std::string v = emit_expr(*n.value);
+                emit("ret " + llvm_type(current_ret_type_) + " " + v);
+            } else {
+                emit("ret void");
+            }
+            block_terminated_ = true;
+        } else if constexpr (std::is_same_v<T, BreakStmt>) {
+            emit("br label %" + loop_stack_.back().break_label);
+            block_terminated_ = true;
+        } else if constexpr (std::is_same_v<T, ContinueStmt>) {
+            emit("br label %" + loop_stack_.back().continue_label);
+            block_terminated_ = true;
+        } else if constexpr (std::is_same_v<T, IfStmt>) {
+            std::string end_lbl = next_label("if.end");
+            std::string then_lbl = next_label("if.then");
+            std::string next_lbl = (!n.elif_branches.empty() || !n.else_body.empty())
+                ? next_label("if.next")
+                : end_lbl;
+
+            std::string cond = emit_expr(*n.cond);
+            emit("br i1 " + cond + ", label %" + then_lbl + ", label %" + next_lbl);
+
+            emit_label(then_lbl);
+            emit_stmts(n.then_body);
+            if (!block_terminated_) emit("br label %" + end_lbl);
+
+            for (size_t i = 0; i < n.elif_branches.size(); ++i) {
+                emit_label(next_lbl);
+                std::string ethen_lbl = next_label("elif.then");
+                bool has_more = (i + 1 < n.elif_branches.size()) || !n.else_body.empty();
+                next_lbl = has_more ? next_label("elif.next") : end_lbl;
+
+                std::string econd = emit_expr(*n.elif_branches[i].cond);
+                emit("br i1 " + econd + ", label %" + ethen_lbl + ", label %" + next_lbl);
+
+                emit_label(ethen_lbl);
+                emit_stmts(n.elif_branches[i].body);
+                if (!block_terminated_) emit("br label %" + end_lbl);
+            }
+
+            if (!n.else_body.empty()) {
+                emit_label(next_lbl);
+                emit_stmts(n.else_body);
+                if (!block_terminated_) emit("br label %" + end_lbl);
+            }
+
+            emit_label(end_lbl);
+        } else if constexpr (std::is_same_v<T, WhileStmt>) {
+            std::string cond_lbl = next_label("while.cond");
+            std::string body_lbl = next_label("while.body");
+            std::string end_lbl = next_label("while.end");
+
+            emit("br label %" + cond_lbl);
+            emit_label(cond_lbl);
+            std::string cond = emit_expr(*n.cond);
+            emit("br i1 " + cond + ", label %" + body_lbl + ", label %" + end_lbl);
+
+            emit_label(body_lbl);
+            loop_stack_.push_back({cond_lbl, end_lbl});
+            emit_stmts(n.body);
+            loop_stack_.pop_back();
+            if (!block_terminated_) emit("br label %" + cond_lbl);
+
+            emit_label(end_lbl);
+        } else if constexpr (std::is_same_v<T, ForStmt>) {
+            auto loop_var_ptr = [&](size_t idx) -> std::string {
+                if (idx < n.resolved_var_globals.size() && !n.resolved_var_globals[idx].empty()) {
+                    return n.resolved_var_globals[idx];
+                }
+                return var_ptr(n.var_names[idx]);
+            };
+
+            if (n.is_range_loop) {
+                std::string vptr = loop_var_ptr(0);
+                const auto& call = std::get<CallExpr>(n.iterable->node);
+                std::string start_v = "0";
+                std::string stop_v;
+                std::string step_v = "1";
+                if (call.args.size() == 1) {
+                    stop_v = emit_expr(*call.args[0]);
+                } else if (call.args.size() == 2) {
+                    start_v = emit_expr(*call.args[0]);
+                    stop_v = emit_expr(*call.args[1]);
+                } else {
+                    start_v = emit_expr(*call.args[0]);
+                    stop_v = emit_expr(*call.args[1]);
+                    step_v = emit_expr(*call.args[2]);
+                }
+
+                // Store loop index
+                emit("store i64 " + start_v + ", ptr " + vptr);
+
+                std::string cond_lbl = next_label("for.cond");
+                std::string body_lbl = next_label("for.body");
+                std::string step_lbl = next_label("for.step");
+                std::string end_lbl = next_label("for.end");
+
+                emit("br label %" + cond_lbl);
+                emit_label(cond_lbl);
+                std::string cur = next_reg("i");
+                emit(cur + " = load i64, ptr " + vptr);
+                // Handle both positive and negative steps:
+                // (step > 0 && cur < stop) || (step < 0 && cur > stop)
+                std::string pos_step = next_reg("spos");
+                std::string neg_step = next_reg("sneg");
+                std::string cmp_lt = next_reg("clt");
+                std::string cmp_gt = next_reg("cgt");
+                std::string ok_pos = next_reg("okp");
+                std::string ok_neg = next_reg("okn");
+                std::string keep_going = next_reg("keep");
+                emit(pos_step + " = icmp sgt i64 " + step_v + ", 0");
+                emit(neg_step + " = icmp slt i64 " + step_v + ", 0");
+                emit(cmp_lt + " = icmp slt i64 " + cur + ", " + stop_v);
+                emit(cmp_gt + " = icmp sgt i64 " + cur + ", " + stop_v);
+                emit(ok_pos + " = and i1 " + pos_step + ", " + cmp_lt);
+                emit(ok_neg + " = and i1 " + neg_step + ", " + cmp_gt);
+                emit(keep_going + " = or i1 " + ok_pos + ", " + ok_neg);
+                emit("br i1 " + keep_going + ", label %" + body_lbl + ", label %" + end_lbl);
+
+                emit_label(body_lbl);
+                loop_stack_.push_back({step_lbl, end_lbl});
+                emit_stmts(n.body);
+                loop_stack_.pop_back();
+                if (!block_terminated_) emit("br label %" + step_lbl);
+
+                emit_label(step_lbl);
+                std::string cur2 = next_reg("i2");
+                std::string nxt = next_reg("inxt");
+                emit(cur2 + " = load i64, ptr " + vptr);
+                emit(nxt + " = add i64 " + cur2 + ", " + step_v);
+                emit("store i64 " + nxt + ", ptr " + vptr);
+                emit("br label %" + cond_lbl);
+
+                emit_label(end_lbl);
+            } else {
+                // Iterate over list[T], dict[K, V] (keys), or str
+                std::string seq_ptr = emit_expr(*n.iterable);
+                TypePtr iter_ty = n.iterable->inferred_type;
+                bool is_str = (iter_ty->kind == TypeKind::Str);
+                if (iter_ty->kind == TypeKind::Dict) {
+                    std::string klist = next_reg("dkeys");
+                    emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
+                    seq_ptr = klist;
+                }
+
+                std::string idx_slot = next_reg("fidx");
+                emit(idx_slot + " = alloca i64");
+                emit("store i64 0, ptr " + idx_slot);
+
+                std::string len_val = next_reg("flen");
+                if (is_str) {
+                    emit(len_val + " = call i64 @np_str_len(ptr " + seq_ptr + ")");
+                } else {
+                    emit(len_val + " = call i64 @np_list_len(ptr " + seq_ptr + ")");
+                }
+
+                std::string cond_lbl = next_label("for.cond");
+                std::string body_lbl = next_label("for.body");
+                std::string step_lbl = next_label("for.step");
+                std::string end_lbl = next_label("for.end");
+
+                emit("br label %" + cond_lbl);
+                emit_label(cond_lbl);
+                std::string cur_idx = next_reg("idx");
+                std::string cmp = next_reg("fcmp");
+                emit(cur_idx + " = load i64, ptr " + idx_slot);
+                emit(cmp + " = icmp slt i64 " + cur_idx + ", " + len_val);
+                emit("br i1 " + cmp + ", label %" + body_lbl + ", label %" + end_lbl);
+
+                emit_label(body_lbl);
+                if (is_str) {
+                    std::string ch = next_reg("ch");
+                    emit(ch + " = call ptr @np_str_index(ptr " + seq_ptr + ", i64 " + cur_idx + ")");
+                    emit("store ptr " + ch + ", ptr " + loop_var_ptr(0));
+                } else {
+                    std::string raw = next_reg("elemraw");
+                    emit(raw + " = call i64 @np_list_get(ptr " + seq_ptr + ", i64 " + cur_idx + ")");
+                    std::string val = unpack_from_i64(raw, n.var_type);
+                    if (n.var_names.size() == 1) {
+                        emit("store " + llvm_type(n.var_type) + " " + val + ", ptr " + loop_var_ptr(0));
+                    } else {
+                        for (size_t j = 0; j < n.var_names.size(); ++j) {
+                            std::string ep = next_reg("ftup_p");
+                            std::string er = next_reg("ftup_r");
+                            emit(ep + " = getelementptr inbounds i64, ptr " + val + ", i64 " + std::to_string(j));
+                            emit(er + " = load i64, ptr " + ep);
+                            std::string ev = unpack_from_i64(er, n.var_types[j]);
+                            emit("store " + llvm_type(n.var_types[j]) + " " + ev + ", ptr " + loop_var_ptr(j));
+                        }
+                    }
+                }
+
+                loop_stack_.push_back({step_lbl, end_lbl});
+                emit_stmts(n.body);
+                loop_stack_.pop_back();
+                if (!block_terminated_) emit("br label %" + step_lbl);
+
+                emit_label(step_lbl);
+                std::string idx2 = next_reg("idx2");
+                std::string nxt = next_reg("idxn");
+                emit(idx2 + " = load i64, ptr " + idx_slot);
+                emit(nxt + " = add i64 " + idx2 + ", 1");
+                emit("store i64 " + nxt + ", ptr " + idx_slot);
+                emit("br label %" + cond_lbl);
+
+                emit_label(end_lbl);
+            }
+        }
+    }, stmt.node);
+}
+
+std::string CodeGen::emit_expr(const Expr& expr) {
+    return std::visit([&](const auto& n) -> std::string {
+        using T = std::decay_t<decltype(n)>;
+
+        if constexpr (std::is_same_v<T, IntLitExpr>) {
+            return std::to_string(n.value);
+        } else if constexpr (std::is_same_v<T, FloatLitExpr>) {
+            return format_double(n.value);
+        } else if constexpr (std::is_same_v<T, BoolLitExpr>) {
+            return n.value ? "true" : "false";
+        } else if constexpr (std::is_same_v<T, StringLitExpr>) {
+            return intern_string(n.value);
+        } else if constexpr (std::is_same_v<T, NoneLitExpr>) {
+            return "0";
+        } else if constexpr (std::is_same_v<T, VarExpr>) {
+            std::string ptr = !n.resolved_global_symbol.empty() ? n.resolved_global_symbol : var_ptr(n.name);
+            std::string r = next_reg("v");
+            emit(r + " = load " + llvm_type(expr.inferred_type) + ", ptr " + ptr);
+            return r;
+        } else if constexpr (std::is_same_v<T, ListLitExpr>) {
+            size_t cap = n.elements.size() < 4 ? 4 : n.elements.size();
+            std::string lptr = next_reg("list");
+            emit(lptr + " = call ptr @np_list_new(i64 " + std::to_string(cap) + ")");
+            for (const auto& el : n.elements) {
+                std::string ev = emit_expr(*el);
+                std::string packed = pack_to_i64(ev, el->inferred_type);
+                emit("call void @np_list_push(ptr " + lptr + ", i64 " + packed + ")");
+            }
+            return lptr;
+        } else if constexpr (std::is_same_v<T, TupleLitExpr>) {
+            int64_t bytes = static_cast<int64_t>(n.elements.size()) * 8;
+            std::string tptr = next_reg("tup");
+            emit(tptr + " = call ptr @np_alloc(i64 " + std::to_string(bytes) + ")");
+            for (size_t i = 0; i < n.elements.size(); ++i) {
+                std::string ev = emit_expr(*n.elements[i]);
+                std::string pk = pack_to_i64(ev, n.elements[i]->inferred_type);
+                std::string ep = next_reg("tup_p");
+                emit(ep + " = getelementptr inbounds i64, ptr " + tptr + ", i64 " + std::to_string(i));
+                emit("store i64 " + pk + ", ptr " + ep);
+            }
+            return tptr;
+        } else if constexpr (std::is_same_v<T, DictLitExpr>) {
+            int kk = dict_key_kind(expr.inferred_type->key_type);
+            std::string dptr = next_reg("dict");
+            emit(dptr + " = call ptr @np_dict_new(i64 " + std::to_string(kk) + ")");
+            for (const auto& [k, v] : n.entries) {
+                std::string kv = emit_expr(*k);
+                std::string vv = emit_expr(*v);
+                std::string pk = pack_to_i64(kv, k->inferred_type);
+                std::string pv = pack_to_i64(vv, v->inferred_type);
+                emit("call void @np_dict_set(ptr " + dptr + ", i64 " + pk + ", i64 " + pv + ")");
+            }
+            return dptr;
+        } else if constexpr (std::is_same_v<T, FStringExpr>) {
+            std::string acc = intern_string("");
+            bool first = true;
+            for (const auto& part : n.parts) {
+                std::string pv = emit_expr(*part);
+                std::string ps = emit_to_string(pv, part->inferred_type);
+                if (first) {
+                    acc = ps;
+                    first = false;
+                } else {
+                    std::string joined = next_reg("fcat");
+                    emit(joined + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + ps + ")");
+                    acc = joined;
+                }
+            }
+            return acc;
+        } else if constexpr (std::is_same_v<T, UnaryExpr>) {
+            std::string opv = emit_expr(*n.operand);
+            if (n.op == UnaryOp::Pos) return opv;
+            if (n.op == UnaryOp::Not) {
+                std::string r = next_reg("not");
+                emit(r + " = xor i1 " + opv + ", true");
+                return r;
+            }
+            // Neg
+            std::string r = next_reg("neg");
+            if (expr.inferred_type->kind == TypeKind::Float) {
+                emit(r + " = fneg double " + opv);
+            } else {
+                emit(r + " = sub i64 0, " + opv);
+            }
+            return r;
+        } else if constexpr (std::is_same_v<T, BinaryExpr>) {
+            return emit_binary(n, expr.inferred_type);
+        } else if constexpr (std::is_same_v<T, IndexExpr>) {
+            std::string obj = emit_expr(*n.object);
+            if (n.object->inferred_type->kind == TypeKind::Tuple) {
+                std::string ep = next_reg("tidx_p");
+                std::string raw = next_reg("tidx_r");
+                emit(ep + " = getelementptr inbounds i64, ptr " + obj + ", i64 " + std::to_string(n.resolved_tuple_index));
+                emit(raw + " = load i64, ptr " + ep);
+                return unpack_from_i64(raw, expr.inferred_type);
+            }
+            std::string idx = emit_expr(*n.index);
+            if (n.object->inferred_type->kind == TypeKind::Str) {
+                std::string r = next_reg("sch");
+                emit(r + " = call ptr @np_str_index(ptr " + obj + ", i64 " + idx + ")");
+                return r;
+            }
+            if (n.object->inferred_type->kind == TypeKind::Dict) {
+                std::string pkey = pack_to_i64(idx, n.index->inferred_type);
+                std::string raw = next_reg("dget");
+                emit(raw + " = call i64 @np_dict_get(ptr " + obj + ", i64 " + pkey + ")");
+                return unpack_from_i64(raw, expr.inferred_type);
+            }
+            std::string raw = next_reg("lget");
+            emit(raw + " = call i64 @np_list_get(ptr " + obj + ", i64 " + idx + ")");
+            return unpack_from_i64(raw, expr.inferred_type);
+        } else if constexpr (std::is_same_v<T, SliceExpr>) {
+            std::string obj = emit_expr(*n.object);
+            std::string has_start = n.start ? "1" : "0";
+            std::string start_v = n.start ? emit_expr(*n.start) : "0";
+            std::string has_stop = n.stop ? "1" : "0";
+            std::string stop_v = n.stop ? emit_expr(*n.stop) : "0";
+            std::string step_v = n.step ? emit_expr(*n.step) : "1";
+            std::string r = next_reg("slice");
+            if (n.object->inferred_type->kind == TypeKind::Str) {
+                emit(r + " = call ptr @np_str_slice(ptr " + obj +
+                     ", i64 " + has_start + ", i64 " + start_v +
+                     ", i64 " + has_stop + ", i64 " + stop_v +
+                     ", i64 " + step_v + ")");
+            } else {
+                emit(r + " = call ptr @np_list_slice(ptr " + obj +
+                     ", i64 " + has_start + ", i64 " + start_v +
+                     ", i64 " + has_stop + ", i64 " + stop_v +
+                     ", i64 " + step_v + ")");
+            }
+            return r;
+        } else if constexpr (std::is_same_v<T, MemberExpr>) {
+            if (!n.resolved_global_symbol.empty()) {
+                std::string val = next_reg("mglob");
+                emit(val + " = load " + llvm_type(expr.inferred_type) + ", ptr " + n.resolved_global_symbol);
+                return val;
+            }
+            std::string obj = emit_expr(*n.object);
+            const std::string& cname = n.object->inferred_type->class_name;
+            std::string fptr = next_reg("fptr");
+            emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj +
+                 ", i32 0, i32 " + std::to_string(n.field_index));
+            std::string val = next_reg("fval");
+            emit(val + " = load " + llvm_type(expr.inferred_type) + ", ptr " + fptr);
+            return val;
+        } else if constexpr (std::is_same_v<T, CallExpr>) {
+            return emit_call(n, expr.inferred_type, expr.loc);
+        }
+        return "0";
+    }, expr.node);
+}
+
+std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
+    // Short-circuiting logical AND / OR
+    if (bin.op == BinOp::And || bin.op == BinOp::Or) {
+        std::string lhs = emit_expr(*bin.lhs);
+        std::string lhs_block = current_block_;
+        std::string rhs_lbl = next_label(bin.op == BinOp::And ? "and.rhs" : "or.rhs");
+        std::string end_lbl = next_label(bin.op == BinOp::And ? "and.end" : "or.end");
+
+        if (bin.op == BinOp::And) {
+            emit("br i1 " + lhs + ", label %" + rhs_lbl + ", label %" + end_lbl);
+        } else {
+            emit("br i1 " + lhs + ", label %" + end_lbl + ", label %" + rhs_lbl);
+        }
+
+        emit_label(rhs_lbl);
+        std::string rhs = emit_expr(*bin.rhs);
+        std::string rhs_end_block = current_block_;
+        emit("br label %" + end_lbl);
+
+        emit_label(end_lbl);
+        std::string res = next_reg("logic");
+        std::string short_val = (bin.op == BinOp::And) ? "false" : "true";
+        emit(res + " = phi i1 [ " + short_val + ", %" + lhs_block + " ], [ " + rhs + ", %" + rhs_end_block + " ]");
+        return res;
+    }
+
+    std::string lhs = emit_expr(*bin.lhs);
+    std::string rhs = emit_expr(*bin.rhs);
+    TypePtr lt = bin.lhs->inferred_type;
+    TypePtr rt = bin.rhs->inferred_type;
+
+    // Membership operators: `in` / `not in`
+    if (bin.op == BinOp::In || bin.op == BinOp::NotIn) {
+        std::string found;
+        if (rt->kind == TypeKind::Dict) {
+            std::string pkey = pack_to_i64(lhs, lt);
+            found = next_reg("din");
+            emit(found + " = call i1 @np_dict_contains(ptr " + rhs + ", i64 " + pkey + ")");
+        } else if (rt->kind == TypeKind::Str) {
+            found = next_reg("sin");
+            emit(found + " = call i1 @np_str_contains(ptr " + rhs + ", ptr " + lhs + ")");
+        } else {
+            // List membership loop
+            std::string res_slot = next_reg("lin_res");
+            emit(res_slot + " = alloca i1");
+            emit("store i1 false, ptr " + res_slot);
+
+            std::string len = next_reg("lin_len");
+            emit(len + " = call i64 @np_list_len(ptr " + rhs + ")");
+            std::string islot = next_reg("lin_i");
+            emit(islot + " = alloca i64");
+            emit("store i64 0, ptr " + islot);
+
+            std::string cond_lbl = next_label("lin.cond");
+            std::string body_lbl = next_label("lin.body");
+            std::string hit_lbl = next_label("lin.hit");
+            std::string step_lbl = next_label("lin.step");
+            std::string end_lbl = next_label("lin.end");
+
+            emit("br label %" + cond_lbl);
+            emit_label(cond_lbl);
+            std::string ci = next_reg("lin_ci");
+            std::string cmp_len = next_reg("lin_clen");
+            emit(ci + " = load i64, ptr " + islot);
+            emit(cmp_len + " = icmp slt i64 " + ci + ", " + len);
+            emit("br i1 " + cmp_len + ", label %" + body_lbl + ", label %" + end_lbl);
+
+            emit_label(body_lbl);
+            std::string raw = next_reg("lin_raw");
+            emit(raw + " = call i64 @np_list_get(ptr " + rhs + ", i64 " + ci + ")");
+            std::string elem = unpack_from_i64(raw, rt->elem);
+            std::string eq = emit_value_eq(lhs, elem, lt);
+            emit("br i1 " + eq + ", label %" + hit_lbl + ", label %" + step_lbl);
+
+            emit_label(hit_lbl);
+            emit("store i1 true, ptr " + res_slot);
+            emit("br label %" + end_lbl);
+
+            emit_label(step_lbl);
+            std::string nxt = next_reg("lin_nxt");
+            emit(nxt + " = add i64 " + ci + ", 1");
+            emit("store i64 " + nxt + ", ptr " + islot);
+            emit("br label %" + cond_lbl);
+
+            emit_label(end_lbl);
+            found = next_reg("lin");
+            emit(found + " = load i1, ptr " + res_slot);
+        }
+
+        if (bin.op == BinOp::NotIn) {
+            std::string neg = next_reg("notin");
+            emit(neg + " = xor i1 " + found + ", true");
+            return neg;
+        }
+        return found;
+    }
+
+    if (bin.op == BinOp::Add && !bin.dunder_symbol.empty()) {
+        std::string r = next_reg("dadd");
+        emit(r + " = call " + llvm_type(res_ty) + " @" + bin.dunder_symbol + "(" +
+             llvm_type(lt) + " " + lhs + ", " + llvm_type(rt) + " " + rhs + ")");
+        return r;
+    }
+    if (bin.op == BinOp::Add && lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) {
+        std::string r = next_reg("scat");
+        emit(r + " = call ptr @np_str_concat(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (bin.op == BinOp::Add && lt->kind == TypeKind::List && rt->kind == TypeKind::List) {
+        std::string r = next_reg("lcat");
+        emit(r + " = call ptr @np_list_concat(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (bin.op == BinOp::Mul && lt->kind == TypeKind::Str && rt->kind == TypeKind::Int) {
+        std::string r = next_reg("srep");
+        emit(r + " = call ptr @np_str_repeat(ptr " + lhs + ", i64 " + rhs + ")");
+        return r;
+    }
+    if (bin.op == BinOp::Mul && lt->kind == TypeKind::Int && rt->kind == TypeKind::Str) {
+        std::string r = next_reg("srep");
+        emit(r + " = call ptr @np_str_repeat(ptr " + rhs + ", i64 " + lhs + ")");
+        return r;
+    }
+
+    // String comparisons
+    if (lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) {
+        std::string cmp = next_reg("scmp");
+        emit(cmp + " = call i64 @np_str_cmp(ptr " + lhs + ", ptr " + rhs + ")");
+        std::string r = next_reg("scmpres");
+        const char* pred = "eq";
+        switch (bin.op) {
+            case BinOp::Eq: pred = "eq"; break;
+            case BinOp::Neq: pred = "ne"; break;
+            case BinOp::Lt: pred = "slt"; break;
+            case BinOp::Le: pred = "sle"; break;
+            case BinOp::Gt: pred = "sgt"; break;
+            case BinOp::Ge: pred = "sge"; break;
+            default: break;
+        }
+        emit(r + " = icmp " + std::string(pred) + " i64 " + cmp + ", 0");
+        return r;
+    }
+
+    // Bool / tuple / class / pointer equality
+    if ((bin.op == BinOp::Eq || bin.op == BinOp::Neq) &&
+        !TypeEngine::is_numeric(lt)) {
+        if (lt->kind == TypeKind::Tuple ||
+            (lt->kind == TypeKind::Class && !class_map_.at(lt->class_name)->eq_symbol.empty())) {
+            std::string eq = emit_value_eq(lhs, rhs, lt);
+            if (bin.op == BinOp::Eq) return eq;
+            std::string neq = next_reg("tneq");
+            emit(neq + " = xor i1 " + eq + ", true");
+            return neq;
+        }
+        std::string r = next_reg("cmp");
+        std::string pred = (bin.op == BinOp::Eq) ? "eq" : "ne";
+        emit(r + " = icmp " + pred + " " + llvm_type(lt) + " " + lhs + ", " + rhs);
+        return r;
+    }
+
+    // Numeric operations
+    bool use_float = (lt->kind == TypeKind::Float || rt->kind == TypeKind::Float || bin.op == BinOp::Div);
+    if (use_float) {
+        std::string fl = to_double(lhs, lt);
+        std::string fr = to_double(rhs, rt);
+        std::string r = next_reg("fop");
+        switch (bin.op) {
+            case BinOp::Add: emit(r + " = fadd double " + fl + ", " + fr); break;
+            case BinOp::Sub: emit(r + " = fsub double " + fl + ", " + fr); break;
+            case BinOp::Mul: emit(r + " = fmul double " + fl + ", " + fr); break;
+            case BinOp::Div: emit(r + " = fdiv double " + fl + ", " + fr); break;
+            case BinOp::FloorDiv: {
+                std::string q = next_reg("fq");
+                emit(q + " = fdiv double " + fl + ", " + fr);
+                emit(r + " = call double @llvm.floor.f64(double " + q + ")");
+                break;
+            }
+            case BinOp::Mod: emit(r + " = frem double " + fl + ", " + fr); break;
+            case BinOp::Pow: emit(r + " = call double @llvm.pow.f64(double " + fl + ", double " + fr + ")"); break;
+            case BinOp::Eq: emit(r + " = fcmp oeq double " + fl + ", " + fr); break;
+            case BinOp::Neq: emit(r + " = fcmp one double " + fl + ", " + fr); break;
+            case BinOp::Lt: emit(r + " = fcmp olt double " + fl + ", " + fr); break;
+            case BinOp::Le: emit(r + " = fcmp ole double " + fl + ", " + fr); break;
+            case BinOp::Gt: emit(r + " = fcmp ogt double " + fl + ", " + fr); break;
+            case BinOp::Ge: emit(r + " = fcmp oge double " + fl + ", " + fr); break;
+            default: break;
+        }
+        return r;
+    }
+
+    // Pure integer operations
+    std::string r = next_reg("iop");
+    switch (bin.op) {
+        case BinOp::Add: emit(r + " = add i64 " + lhs + ", " + rhs); break;
+        case BinOp::Sub: emit(r + " = sub i64 " + lhs + ", " + rhs); break;
+        case BinOp::Mul: emit(r + " = mul i64 " + lhs + ", " + rhs); break;
+        case BinOp::FloorDiv: emit(r + " = call i64 @np_floordiv(i64 " + lhs + ", i64 " + rhs + ")"); break;
+        case BinOp::Mod: emit(r + " = call i64 @np_floormod(i64 " + lhs + ", i64 " + rhs + ")"); break;
+        case BinOp::Pow: emit(r + " = call i64 @np_ipow(i64 " + lhs + ", i64 " + rhs + ")"); break;
+        case BinOp::Eq: emit(r + " = icmp eq i64 " + lhs + ", " + rhs); break;
+        case BinOp::Neq: emit(r + " = icmp ne i64 " + lhs + ", " + rhs); break;
+        case BinOp::Lt: emit(r + " = icmp slt i64 " + lhs + ", " + rhs); break;
+        case BinOp::Le: emit(r + " = icmp sle i64 " + lhs + ", " + rhs); break;
+        case BinOp::Gt: emit(r + " = icmp sgt i64 " + lhs + ", " + rhs); break;
+        case BinOp::Ge: emit(r + " = icmp sge i64 " + lhs + ", " + rhs); break;
+        default: break;
+    }
+    (void)res_ty;
+    return r;
+}
+
+void CodeGen::emit_print_value(const std::string& val, const TypePtr& ty) {
+    switch (ty->kind) {
+        case TypeKind::Int:
+            emit("call void @np_print_int(i64 " + val + ")");
+            break;
+        case TypeKind::Float:
+            emit("call void @np_print_float(double " + val + ")");
+            break;
+        case TypeKind::Bool:
+            emit("call void @np_print_bool(i1 " + val + ")");
+            break;
+        case TypeKind::Str:
+            emit("call void @np_print_str(ptr " + val + ")");
+            break;
+        case TypeKind::List: {
+            std::string lb = intern_string("[");
+            std::string rb = intern_string("]");
+            std::string comma = intern_string(", ");
+            emit("call void @np_print_str(ptr " + lb + ")");
+
+            std::string len = next_reg("plen");
+            emit(len + " = call i64 @np_list_len(ptr " + val + ")");
+            std::string islot = next_reg("pi");
+            emit(islot + " = alloca i64");
+            emit("store i64 0, ptr " + islot);
+
+            std::string cond_lbl = next_label("plist.cond");
+            std::string body_lbl = next_label("plist.body");
+            std::string comma_lbl = next_label("plist.comma");
+            std::string elem_lbl = next_label("plist.elem");
+            std::string end_lbl = next_label("plist.end");
+
+            emit("br label %" + cond_lbl);
+            emit_label(cond_lbl);
+            std::string ci = next_reg("pci");
+            std::string cmp = next_reg("pcmp");
+            emit(ci + " = load i64, ptr " + islot);
+            emit(cmp + " = icmp slt i64 " + ci + ", " + len);
+            emit("br i1 " + cmp + ", label %" + body_lbl + ", label %" + end_lbl);
+
+            emit_label(body_lbl);
+            std::string gt0 = next_reg("pgt0");
+            emit(gt0 + " = icmp sgt i64 " + ci + ", 0");
+            emit("br i1 " + gt0 + ", label %" + comma_lbl + ", label %" + elem_lbl);
+
+            emit_label(comma_lbl);
+            emit("call void @np_print_str(ptr " + comma + ")");
+            emit("br label %" + elem_lbl);
+
+            emit_label(elem_lbl);
+            std::string raw = next_reg("praw");
+            emit(raw + " = call i64 @np_list_get(ptr " + val + ", i64 " + ci + ")");
+            std::string ev = unpack_from_i64(raw, ty->elem);
+            emit_print_value(ev, ty->elem);
+            std::string nxt = next_reg("pnxt");
+            emit(nxt + " = add i64 " + ci + ", 1");
+            emit("store i64 " + nxt + ", ptr " + islot);
+            emit("br label %" + cond_lbl);
+
+            emit_label(end_lbl);
+            emit("call void @np_print_str(ptr " + rb + ")");
+            break;
+        }
+        case TypeKind::Dict: {
+            std::string ds = emit_to_string(val, ty);
+            emit("call void @np_print_str(ptr " + ds + ")");
+            break;
+        }
+        case TypeKind::Tuple: {
+            std::string ts = emit_to_string(val, ty);
+            emit("call void @np_print_str(ptr " + ts + ")");
+            break;
+        }
+        case TypeKind::Class: {
+            std::string cs = emit_to_string(val, ty);
+            emit("call void @np_print_str(ptr " + cs + ")");
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc) {
+    const std::string& b = call.builtin_name;
+
+    if (b == "print") {
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            if (i > 0) emit("call void @np_print_space()");
+            std::string v = emit_expr(*call.args[i]);
+            emit_print_value(v, call.args[i]->inferred_type);
+        }
+        emit("call void @np_print_newline()");
+        return "0";
+    }
+
+    if (b == "len") {
+        std::string v = emit_expr(*call.args[0]);
+        TypeKind k = call.args[0]->inferred_type->kind;
+        if (k == TypeKind::Tuple) {
+            return std::to_string(call.args[0]->inferred_type->tuple_elems.size());
+        }
+        std::string r = next_reg("len");
+        if (k == TypeKind::Str) {
+            emit(r + " = call i64 @np_str_len(ptr " + v + ")");
+        } else if (k == TypeKind::Dict) {
+            emit(r + " = call i64 @np_dict_len(ptr " + v + ")");
+        } else {
+            emit(r + " = call i64 @np_list_len(ptr " + v + ")");
+        }
+        return r;
+    }
+
+    if (b == "enumerate") {
+        std::string v = emit_expr(*call.args[0]);
+        std::string r = next_reg("enum");
+        emit(r + " = call ptr @np_list_enumerate(ptr " + v + ")");
+        return r;
+    }
+
+    if (b == "zip") {
+        std::string a = emit_expr(*call.args[0]);
+        std::string c = emit_expr(*call.args[1]);
+        std::string r = next_reg("zip");
+        emit(r + " = call ptr @np_list_zip(ptr " + a + ", ptr " + c + ")");
+        return r;
+    }
+
+    if (b == "str") {
+        std::string v = emit_expr(*call.args[0]);
+        return emit_to_string(v, call.args[0]->inferred_type);
+    }
+
+    if (b == "int") {
+        std::string v = emit_expr(*call.args[0]);
+        TypePtr at = call.args[0]->inferred_type;
+        if (at->kind == TypeKind::Int) return v;
+        std::string r = next_reg("toint");
+        if (at->kind == TypeKind::Float) emit(r + " = fptosi double " + v + " to i64");
+        else if (at->kind == TypeKind::Bool) emit(r + " = zext i1 " + v + " to i64");
+        else if (at->kind == TypeKind::Str) emit(r + " = call i64 @np_str_to_int(ptr " + v + ")");
+        return r;
+    }
+
+    if (b == "float") {
+        std::string v = emit_expr(*call.args[0]);
+        TypePtr at = call.args[0]->inferred_type;
+        if (at->kind == TypeKind::Float) return v;
+        std::string r = next_reg("toflt");
+        if (at->kind == TypeKind::Int) emit(r + " = sitofp i64 " + v + " to double");
+        else if (at->kind == TypeKind::Bool) emit(r + " = uitofp i1 " + v + " to double");
+        else if (at->kind == TypeKind::Str) emit(r + " = call double @np_str_to_float(ptr " + v + ")");
+        return r;
+    }
+
+    if (b == "bool") {
+        std::string v = emit_expr(*call.args[0]);
+        TypePtr at = call.args[0]->inferred_type;
+        if (at->kind == TypeKind::Bool) return v;
+        std::string r = next_reg("tobool");
+        if (at->kind == TypeKind::Int) {
+            emit(r + " = icmp ne i64 " + v + ", 0");
+        } else if (at->kind == TypeKind::Float) {
+            emit(r + " = fcmp one double " + v + ", 0.0");
+        } else if (at->kind == TypeKind::Str) {
+            std::string sl = next_reg("slen");
+            emit(sl + " = call i64 @np_str_len(ptr " + v + ")");
+            emit(r + " = icmp sgt i64 " + sl + ", 0");
+        }
+        return r;
+    }
+
+    if (b == "abs") {
+        std::string v = emit_expr(*call.args[0]);
+        if (res_ty->kind == TypeKind::Float) {
+            std::string r = next_reg("fabs");
+            emit(r + " = call double @llvm.fabs.f64(double " + v + ")");
+            return r;
+        }
+        std::string neg = next_reg("neg");
+        std::string isneg = next_reg("isneg");
+        std::string r = next_reg("iabs");
+        emit(neg + " = sub i64 0, " + v);
+        emit(isneg + " = icmp slt i64 " + v + ", 0");
+        emit(r + " = select i1 " + isneg + ", i64 " + neg + ", i64 " + v);
+        return r;
+    }
+
+    if (b == "min" || b == "max") {
+        std::string a = emit_expr(*call.args[0]);
+        std::string c = emit_expr(*call.args[1]);
+        bool is_min = (b == "min");
+        if (res_ty->kind == TypeKind::Float) {
+            a = to_double(a, call.args[0]->inferred_type);
+            c = to_double(c, call.args[1]->inferred_type);
+            std::string cmp = next_reg("mcmp");
+            std::string r = next_reg("mres");
+            emit(cmp + " = fcmp " + std::string(is_min ? "olt" : "ogt") + " double " + a + ", " + c);
+            emit(r + " = select i1 " + cmp + ", double " + a + ", double " + c);
+            return r;
+        }
+        std::string cmp = next_reg("mcmp");
+        std::string r = next_reg("mres");
+        emit(cmp + " = icmp " + std::string(is_min ? "slt" : "sgt") + " i64 " + a + ", " + c);
+        emit(r + " = select i1 " + cmp + ", i64 " + a + ", i64 " + c);
+        return r;
+    }
+
+    if (b == "sqrt") {
+        std::string v = to_double(emit_expr(*call.args[0]), call.args[0]->inferred_type);
+        std::string r = next_reg("sqrt");
+        emit(r + " = call double @llvm.sqrt.f64(double " + v + ")");
+        return r;
+    }
+
+    if (b == "assert") {
+        std::string cond = emit_expr(*call.args[0]);
+        std::string msg = (call.args.size() == 2) ? emit_expr(*call.args[1]) : intern_string("");
+        std::string ok_lbl = next_label("assert.ok");
+        std::string fail_lbl = next_label("assert.fail");
+        emit("br i1 " + cond + ", label %" + ok_lbl + ", label %" + fail_lbl);
+        emit_label(fail_lbl);
+        emit("call void @np_assert_fail(ptr " + msg + ", i64 " + std::to_string(loc.line) + ")");
+        emit("unreachable");
+        block_terminated_ = true;
+        emit_label(ok_lbl);
+        return "0";
+    }
+
+    if (b == "list_append") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string val = emit_expr(*call.args[0]);
+        std::string packed = pack_to_i64(val, call.args[0]->inferred_type);
+        emit("call void @np_list_push(ptr " + lptr + ", i64 " + packed + ")");
+        return "0";
+    }
+
+    if (b == "list_pop") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string raw = next_reg("pop");
+        emit(raw + " = call i64 @np_list_pop(ptr " + lptr + ")");
+        return unpack_from_i64(raw, res_ty);
+    }
+
+    if (b == "list_len") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string r = next_reg("llen");
+        emit(r + " = call i64 @np_list_len(ptr " + lptr + ")");
+        return r;
+    }
+
+    if (b == "dict_keys") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string r = next_reg("dkeys");
+        emit(r + " = call ptr @np_dict_keys(ptr " + dptr + ")");
+        return r;
+    }
+
+    if (b == "dict_values") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string r = next_reg("dvals");
+        emit(r + " = call ptr @np_dict_values(ptr " + dptr + ")");
+        return r;
+    }
+
+    if (b == "dict_pop") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string kv = emit_expr(*call.args[0]);
+        std::string pk = pack_to_i64(kv, call.args[0]->inferred_type);
+        std::string raw = next_reg("dpop");
+        emit(raw + " = call i64 @np_dict_pop(ptr " + dptr + ", i64 " + pk + ")");
+        return unpack_from_i64(raw, res_ty);
+    }
+
+    if (b == "dict_get") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string kv = emit_expr(*call.args[0]);
+        std::string dv = emit_expr(*call.args[1]);
+        std::string pk = pack_to_i64(kv, call.args[0]->inferred_type);
+        std::string pdef = pack_to_i64(dv, call.args[1]->inferred_type);
+        std::string raw = next_reg("dgetdef");
+        emit(raw + " = call i64 @np_dict_get_default(ptr " + dptr + ", i64 " + pk + ", i64 " + pdef + ")");
+        return unpack_from_i64(raw, res_ty);
+    }
+
+    if (b == "dict_len") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string r = next_reg("dlen");
+        emit(r + " = call i64 @np_dict_len(ptr " + dptr + ")");
+        return r;
+    }
+
+    if (b == "dict_items") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string r = next_reg("ditems");
+        emit(r + " = call ptr @np_dict_items(ptr " + dptr + ")");
+        return r;
+    }
+
+    if (b == "list_reverse") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        emit("call void @np_list_reverse(ptr " + lptr + ")");
+        return "0";
+    }
+
+    if (b == "list_clear") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        emit("call void @np_list_clear(ptr " + lptr + ")");
+        return "0";
+    }
+
+    if (b == "list_copy") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string r = next_reg("lcopy");
+        emit(r + " = call ptr @np_list_copy(ptr " + lptr + ")");
+        return r;
+    }
+
+    if (b == "list_extend") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string other = emit_expr(*call.args[0]);
+        emit("call void @np_list_extend(ptr " + lptr + ", ptr " + other + ")");
+        return "0";
+    }
+
+    if (b == "str_strip") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("sstrip");
+        emit(r + " = call ptr @np_str_strip(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_upper") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("supper");
+        emit(r + " = call ptr @np_str_upper(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_lower") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("slower");
+        emit(r + " = call ptr @np_str_lower(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_startswith") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string p = emit_expr(*call.args[0]);
+        std::string r = next_reg("ssw");
+        emit(r + " = call i1 @np_str_startswith(ptr " + s + ", ptr " + p + ")");
+        return r;
+    }
+
+    if (b == "str_endswith") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string p = emit_expr(*call.args[0]);
+        std::string r = next_reg("sew");
+        emit(r + " = call i1 @np_str_endswith(ptr " + s + ", ptr " + p + ")");
+        return r;
+    }
+
+    if (b == "str_find") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string sub = emit_expr(*call.args[0]);
+        std::string r = next_reg("sfind");
+        emit(r + " = call i64 @np_str_find(ptr " + s + ", ptr " + sub + ")");
+        return r;
+    }
+
+    if (b == "str_replace") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string old_s = emit_expr(*call.args[0]);
+        std::string new_s = emit_expr(*call.args[1]);
+        std::string r = next_reg("srep");
+        emit(r + " = call ptr @np_str_replace(ptr " + s + ", ptr " + old_s + ", ptr " + new_s + ")");
+        return r;
+    }
+
+    if (b == "str_split") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string sep = call.args.empty() ? "null" : emit_expr(*call.args[0]);
+        std::string r = next_reg("ssplit");
+        emit(r + " = call ptr @np_str_split(ptr " + s + ", ptr " + sep + ")");
+        return r;
+    }
+
+    if (b == "str_join") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sep = emit_expr(*mem.object);
+        std::string parts = emit_expr(*call.args[0]);
+        std::string r = next_reg("sjoin");
+        emit(r + " = call ptr @np_str_join(ptr " + sep + ", ptr " + parts + ")");
+        return r;
+    }
+
+    if (b == "args") {
+        std::string r = next_reg("args");
+        emit(r + " = call ptr @np_args()");
+        return r;
+    }
+
+    if (b == "input") {
+        std::string prompt = call.args.empty() ? intern_string("") : emit_expr(*call.args[0]);
+        std::string r = next_reg("inp");
+        emit(r + " = call ptr @np_input(ptr " + prompt + ")");
+        return r;
+    }
+
+    if (b == "read_file") {
+        std::string path = emit_expr(*call.args[0]);
+        std::string r = next_reg("rf");
+        emit(r + " = call ptr @np_read_file(ptr " + path + ")");
+        return r;
+    }
+
+    if (b == "write_file") {
+        std::string path = emit_expr(*call.args[0]);
+        std::string content = emit_expr(*call.args[1]);
+        emit("call void @np_write_file(ptr " + path + ", ptr " + content + ")");
+        return "0";
+    }
+
+    if (b == "file_exists") {
+        std::string path = emit_expr(*call.args[0]);
+        std::string r = next_reg("fex");
+        emit(r + " = call i1 @np_file_exists(ptr " + path + ")");
+        return r;
+    }
+
+    if (b == "exit") {
+        std::string code = call.args.empty() ? "0" : emit_expr(*call.args[0]);
+        emit("call void @np_exit(i64 " + code + ")");
+        emit("unreachable");
+        block_terminated_ = true;
+        return "0";
+    }
+
+    return "0";
+}
+
+std::string CodeGen::emit_constructor(const CallExpr& call) {
+    const TypedClass* tcls = class_map_.at(call.class_name);
+    std::string stype = "%class." + tcls->name;
+
+    // Portable LLVM sizeof(%class.T)
+    std::string sz_ptr = next_reg("szp");
+    std::string sz = next_reg("sz");
+    std::string obj = next_reg("obj");
+    emit(sz_ptr + " = getelementptr " + stype + ", ptr null, i32 1");
+    emit(sz + " = ptrtoint ptr " + sz_ptr + " to i64");
+    emit(obj + " = call ptr @np_alloc(i64 " + sz + ")");
+
+    for (size_t i = 0; i < tcls->fields.size(); ++i) {
+        std::string val;
+        if (call.init_symbol.empty() && i < call.args.size()) {
+            val = emit_expr(*call.args[i]);
+        } else if (tcls->fields[i].default_value) {
+            val = emit_expr(*tcls->fields[i].default_value);
+        } else {
+            val = llvm_zero(tcls->fields[i].type);
+        }
+        std::string fptr = next_reg("cfptr");
+        emit(fptr + " = getelementptr inbounds " + stype + ", ptr " + obj +
+             ", i32 0, i32 " + std::to_string(i));
+        emit("store " + llvm_type(tcls->fields[i].type) + " " + val + ", ptr " + fptr);
+    }
+
+    if (!call.init_symbol.empty()) {
+        std::ostringstream args_str;
+        args_str << "ptr " << obj;
+        for (const auto& a : call.args) {
+            std::string av = emit_expr(*a);
+            args_str << ", " << llvm_type(a->inferred_type) << " " << av;
+        }
+        emit("call void @" + call.init_symbol + "(" + args_str.str() + ")");
+    }
+    return obj;
+}
+
+std::string CodeGen::emit_call(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc) {
+    if (call.is_builtin) {
+        return emit_builtin(call, res_ty, loc);
+    }
+    if (call.is_constructor) {
+        return emit_constructor(call);
+    }
+
+    std::vector<std::pair<std::string, std::string>> lowered_args;
+    if (call.is_method_call) {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string recv = emit_expr(*mem.object);
+        lowered_args.push_back({"ptr", recv});
+    }
+    for (const auto& a : call.args) {
+        std::string av = emit_expr(*a);
+        lowered_args.push_back({llvm_type(a->inferred_type), av});
+    }
+
+    std::ostringstream args_str;
+    for (size_t i = 0; i < lowered_args.size(); ++i) {
+        if (i > 0) args_str << ", ";
+        args_str << lowered_args[i].first << " " << lowered_args[i].second;
+    }
+
+    std::string rty = llvm_type(res_ty);
+    if (rty == "void") {
+        emit("call void @" + call.resolved_callee_symbol + "(" + args_str.str() + ")");
+        return "0";
+    }
+    std::string r = next_reg("call");
+    emit(r + " = call " + rty + " @" + call.resolved_callee_symbol + "(" + args_str.str() + ")");
+    return r;
+}
+
+} // namespace newpy
