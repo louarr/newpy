@@ -1,0 +1,73 @@
+# Milestone 18: Native Desktop GUI Demo (std/webview — Edge WebView2)
+# Run with: .\build\newpyc.exe examples\webview_demo.np --run
+
+import webview
+import datetime
+
+click_count = 0
+
+def on_greet(name: str) -> str
+    click_count += 1
+    now = datetime.now().format("%H:%M:%S")
+    who = name.strip()
+    if who == ""
+        who = "World"
+    end
+    return f"Hello, {who}! (call #{click_count} at {now} from native NewPy)"
+end
+
+app = webview.Window("NewPy Desktop App", width=720, height=480, debug=True)
+app.bind("greet", fn_ptr(on_greet))
+
+html = """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body {
+    margin: 0; font-family: 'Segoe UI', system-ui, sans-serif;
+    background: #0f172a; color: #f8fafc;
+    display: flex; align-items: center; justify-content: center; height: 100vh;
+  }
+  .card {
+    background: #1e293b; padding: 32px; border-radius: 16px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.4); width: 420px; text-align: center;
+  }
+  h1 { margin: 0 0 8px; font-size: 24px; color: #38bdf8; }
+  p { color: #94a3b8; margin: 0 0 20px; font-size: 14px; }
+  input {
+    width: 100%; box-sizing: border-box; padding: 10px 14px; border-radius: 8px;
+    border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 15px;
+    margin-bottom: 12px;
+  }
+  button {
+    width: 100%; padding: 11px; border: none; border-radius: 8px;
+    background: #38bdf8; color: #0f172a; font-weight: 700; font-size: 15px; cursor: pointer;
+  }
+  button:hover { background: #7dd3fc; }
+  #out {
+    margin-top: 18px; padding: 12px; border-radius: 8px; background: #0f172a;
+    min-height: 22px; color: #a7f3d0; font-family: Consolas, monospace; font-size: 13px;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>NewPy + WebView2</h1>
+    <p>Native compiled binary with two-way JS &harr; NewPy bridge</p>
+    <input id="name" placeholder="Enter your name..." value="NewPy" />
+    <button onclick="callNative()">Call Native NewPy</button>
+    <div id="out">Click the button to invoke NewPy!</div>
+  </div>
+  <script>
+    async function callNative() {
+      const name = document.getElementById('name').value;
+      const reply = await window.greet(name);
+      document.getElementById('out').textContent = reply;
+    }
+  </script>
+</body>
+</html>"""
+
+app.set_html(html)
+app.run()

@@ -119,34 +119,65 @@ Token Lexer::lex_raw_string(char quote) {
     SourceLoc loc = current_loc();
     advance(); // consume 'r' / 'R'
     advance(); // consume opening quote
+    bool triple = (peek() == quote && peek(1) == quote);
+    if (triple) { advance(); advance(); }
     std::string out;
-    while (!at_end() && peek() != quote) {
-        char c = advance();
-        if (c == '\n') {
-            throw CompileError(loc, "unterminated raw string literal");
-        }
-        if (c == '\\' && !at_end() && peek() == quote) {
+    while (!at_end()) {
+        if (triple) {
+            if (peek() == quote && peek(1) == quote && peek(2) == quote) {
+                advance(); advance(); advance();
+                return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+            }
+            char c = advance();
+            if (c == '\r' && peek() == '\n') continue;
+            if (c == '\\' && !at_end() && peek() == quote) {
+                out.push_back(c);
+                out.push_back(advance());
+                continue;
+            }
             out.push_back(c);
-            out.push_back(advance());
-            continue;
+        } else {
+            if (peek() == quote) {
+                advance();
+                return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+            }
+            char c = advance();
+            if (c == '\n') {
+                throw CompileError(loc, "unterminated raw string literal");
+            }
+            if (c == '\\' && !at_end() && peek() == quote) {
+                out.push_back(c);
+                out.push_back(advance());
+                continue;
+            }
+            out.push_back(c);
         }
-        out.push_back(c);
     }
-    if (at_end() || peek() != quote) {
-        throw CompileError(loc, "unterminated raw string literal");
-    }
-    advance(); // consume closing quote
-    return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+    throw CompileError(loc, "unterminated raw string literal");
 }
 
 Token Lexer::lex_string(char quote) {
     SourceLoc loc = current_loc();
     advance(); // consume opening quote
+    bool triple = (peek() == quote && peek(1) == quote);
+    if (triple) { advance(); advance(); }
     std::string out;
 
-    while (!at_end() && peek() != quote) {
+    while (!at_end()) {
+        if (triple) {
+            if (peek() == quote && peek(1) == quote && peek(2) == quote) {
+                advance(); advance(); advance();
+                return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+            }
+        } else {
+            if (peek() == quote) {
+                advance();
+                return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+            }
+        }
         char c = advance();
-        if (c == '\n') {
+        if (c == '\r' && triple && peek() == '\n') continue;
+        if (c == '\n' && !triple) {
             throw CompileError(loc, "unterminated string literal");
         }
         if (c == '\\') {
@@ -170,16 +201,7 @@ Token Lexer::lex_string(char quote) {
         }
     }
 
-    if (at_end()) {
-        throw CompileError(loc, "unterminated string literal");
-    }
-    advance(); // consume closing quote
-
-    Token tok;
-    tok.kind = TokenKind::StringLit;
-    tok.text = std::move(out);
-    tok.loc = loc;
-    return tok;
+    throw CompileError(loc, "unterminated string literal");
 }
 
 Token Lexer::lex_bytes(char quote) {
@@ -257,6 +279,8 @@ Token Lexer::lex_fstring(char quote) {
     SourceLoc loc = current_loc();
     advance(); // consume 'f' or 'F'
     advance(); // consume opening quote
+    bool triple = (peek() == quote && peek(1) == quote);
+    if (triple) { advance(); advance(); }
 
     std::string raw;
     int brace_depth = 0;
@@ -266,16 +290,23 @@ Token Lexer::lex_fstring(char quote) {
         char c = peek();
 
         if (brace_depth == 0) {
-            if (c == quote) {
-                advance(); // consume closing quote
-                Token tok;
-                tok.kind = TokenKind::FStringLit;
-                tok.text = std::move(raw);
-                tok.loc = loc;
-                return tok;
-            }
-            if (c == '\n') {
-                throw CompileError(loc, "unterminated f-string literal");
+            if (triple) {
+                if (c == quote && peek(1) == quote && peek(2) == quote) {
+                    advance(); advance(); advance();
+                    return Token{TokenKind::FStringLit, std::move(raw), 0, 0.0, loc};
+                }
+                if (c == '\r' && peek(1) == '\n') {
+                    advance();
+                    continue;
+                }
+            } else {
+                if (c == quote) {
+                    advance(); // consume closing quote
+                    return Token{TokenKind::FStringLit, std::move(raw), 0, 0.0, loc};
+                }
+                if (c == '\n') {
+                    throw CompileError(loc, "unterminated f-string literal");
+                }
             }
             if (c == '\\') {
                 raw.push_back(advance());

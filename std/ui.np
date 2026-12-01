@@ -1,0 +1,452 @@
+# NewPy Standard Library: ui (Pure-NewPy Desktop Controls, TreeView & Table on std/webview)
+
+import webview
+
+def _esc_html(s: str) -> str
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+end
+
+def _esc_js(s: str) -> str
+    return s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "")
+end
+
+_ui_values: dict[str, str] = {}
+
+def _on_ui_sync(payload: str) -> str
+    sep = payload.find("|")
+    if sep >= 0
+        cid = payload[:sep]
+        val = payload[sep + 1:]
+        _ui_values[cid] = val
+    end
+    return ""
+end
+
+class Label
+    win: webview.Window
+    id: str
+
+    def set_text(self, text: str) -> void
+        self.win.eval_js(f"document.getElementById('{self.id}').textContent = '{_esc_js(text)}';")
+    end
+end
+
+class Input
+    win: webview.Window
+    id: str
+
+    def value(self) -> str
+        if self.id in _ui_values
+            return _ui_values[self.id]
+        end
+        return ""
+    end
+
+    def set_value(self, val: str) -> void
+        _ui_values[self.id] = val
+        self.win.eval_js(f"document.getElementById('{self.id}').value = '{_esc_js(val)}';")
+    end
+end
+
+class Checkbox
+    win: webview.Window
+    id: str
+
+    def is_checked(self) -> bool
+        if self.id in _ui_values
+            return _ui_values[self.id] == "1"
+        end
+        return False
+    end
+
+    def set_checked(self, checked: bool) -> void
+        v = "1"
+        js_b = "true"
+        if not checked
+            v = "0"
+            js_b = "false"
+        end
+        _ui_values[self.id] = v
+        self.win.eval_js(f"document.getElementById('{self.id}').checked = {js_b};")
+    end
+end
+
+class Select
+    win: webview.Window
+    id: str
+
+    def value(self) -> str
+        if self.id in _ui_values
+            return _ui_values[self.id]
+        end
+        return ""
+    end
+
+    def set_value(self, val: str) -> void
+        _ui_values[self.id] = val
+        self.win.eval_js(f"document.getElementById('{self.id}').value = '{_esc_js(val)}';")
+    end
+end
+
+class Progress
+    win: webview.Window
+    id: str
+
+    def set_value(self, pct: int) -> void
+        p = pct
+        if p < 0
+            p = 0
+        end
+        if p > 100
+            p = 100
+        end
+        self.win.eval_js(f"document.getElementById('{self.id}').style.width = '{p}%';")
+    end
+end
+
+class Table
+    win: webview.Window
+    id: str
+    columns: list[str]
+    rows: list[list[str]]
+    cb_name: str
+
+    def _render_tbody(self) -> str
+        parts: list[str] = []
+        for i in range(len(self.rows))
+            row = self.rows[i]
+            cells: list[str] = []
+            for cell in row
+                cells.append(f"<td>{_esc_html(cell)}</td>")
+            end
+            onclick = f"__np_tbl_sel('{self.id}', {i}, '{self.cb_name}')"
+            parts.append(f"<tr data-idx=\"{i}\" onclick=\"{onclick}\">" + "".join(cells) + "</tr>")
+        end
+        return "".join(parts)
+    end
+
+    def set_rows(self, rows: list[list[str]]) -> void
+        self.rows = rows
+        tb = self._render_tbody()
+        self.win.eval_js(f"document.querySelector('#{self.id} tbody').innerHTML = '{_esc_js(tb)}';")
+    end
+
+    def add_row(self, row: list[str]) -> void
+        self.rows.append(row)
+        self.set_rows(self.rows)
+    end
+
+    def clear(self) -> void
+        self.rows = []
+        self.set_rows(self.rows)
+    end
+end
+
+class TreeNode
+    id: str
+    label: str
+    children: list[TreeNode]
+    expanded: bool
+
+    def __init__(self, id: str, label: str, children: list[TreeNode] = [], expanded: bool = True)
+        self.id = id
+        self.label = label
+        self.children = children
+        self.expanded = expanded
+    end
+end
+
+def _render_tree_nodes(tree_id: str, nodes: list[TreeNode], cb_name: str) -> str
+    parts: list[str] = ["<ul class=\"np-tree-ul\">"]
+    for n in nodes
+        has_kids = len(n.children) > 0
+        if has_kids
+            caret = "&#9662;"
+            cls = "np-tree-children"
+            if not n.expanded
+                caret = "&#9656;"
+                cls = "np-tree-children collapsed"
+            end
+            kids_html = _render_tree_nodes(tree_id, n.children, cb_name)
+            parts.append(
+                f"<li><div class=\"np-tree-item\" data-id=\"{_esc_html(n.id)}\" " +
+                f"onclick=\"__np_tree_sel('{tree_id}', '{_esc_js(n.id)}', '{cb_name}', this)\">" +
+                f"<span class=\"np-caret\" onclick=\"__np_tree_tog(event, this)\">{caret}</span>" +
+                f"<span class=\"np-tree-lbl\">{_esc_html(n.label)}</span></div>" +
+                f"<div class=\"{cls}\">{kids_html}</div></li>"
+            )
+        else
+            parts.append(
+                f"<li><div class=\"np-tree-item\" data-id=\"{_esc_html(n.id)}\" " +
+                f"onclick=\"__np_tree_sel('{tree_id}', '{_esc_js(n.id)}', '{cb_name}', this)\">" +
+                f"<span class=\"np-caret-leaf\">&bull;</span>" +
+                f"<span class=\"np-tree-lbl\">{_esc_html(n.label)}</span></div></li>"
+            )
+        end
+    end
+    parts.append("</ul>")
+    return "".join(parts)
+end
+
+class TreeView
+    win: webview.Window
+    id: str
+    cb_name: str
+
+    def set_nodes(self, nodes: list[TreeNode]) -> void
+        html = _render_tree_nodes(self.id, nodes, self.cb_name)
+        self.win.eval_js(f"document.getElementById('{self.id}').innerHTML = '{_esc_js(html)}';")
+    end
+end
+
+class App
+    win: webview.Window
+    seq: int
+    parts: list[str]
+
+    def __init__(self, title: str, width: int = 960, height: int = 620, debug: bool = False)
+        self.win = webview.Window(title, width=width, height=height, debug=debug)
+        self.win.bind("__ui_sync", fn_ptr(_on_ui_sync))
+        self.seq = 0
+        self.parts = []
+    end
+
+    def _next_id(self, prefix: str) -> str
+        self.seq += 1
+        return f"{prefix}_{self.seq}"
+    end
+
+    def begin_row(self) -> void
+        self.parts.append("<div class=\"np-row\">")
+    end
+
+    def end_row(self) -> void
+        self.parts.append("</div>")
+    end
+
+    def begin_col(self, width_px: int = 0) -> void
+        if width_px > 0
+            self.parts.append(f"<div class=\"np-col\" style=\"flex: 0 0 {width_px}px;\">")
+        else
+            self.parts.append("<div class=\"np-col\" style=\"flex: 1 1 auto; min-width: 0;\">")
+        end
+    end
+
+    def end_col(self) -> void
+        self.parts.append("</div>")
+    end
+
+    def heading(self, text: str) -> Label
+        cid = self._next_id("h")
+        self.parts.append(f"<h2 id=\"{cid}\" class=\"np-h\">{_esc_html(text)}</h2>")
+        return Label(self.win, cid)
+    end
+
+    def label(self, text: str) -> Label
+        cid = self._next_id("lbl")
+        self.parts.append(f"<div id=\"{cid}\" class=\"np-lbl\">{_esc_html(text)}</div>")
+        return Label(self.win, cid)
+    end
+
+    def button(self, text: str, on_click: ptr) -> void
+        cb = self._next_id("btn")
+        self.win.bind(cb, on_click)
+        self.parts.append(f"<button class=\"np-btn\" onclick=\"window.{cb}('')\">{_esc_html(text)}</button>")
+    end
+
+    def input(self, placeholder: str = "", value: str = "") -> Input
+        cid = self._next_id("inp")
+        _ui_values[cid] = value
+        self.parts.append(
+            f"<input id=\"{cid}\" class=\"np-inp\" placeholder=\"{_esc_html(placeholder)}\" " +
+            f"value=\"{_esc_html(value)}\" oninput=\"window.__ui_sync('{cid}|' + this.value)\" />"
+        )
+        return Input(self.win, cid)
+    end
+
+    def checkbox(self, text: str, checked: bool = False) -> Checkbox
+        cid = self._next_id("chk")
+        chk_attr = ""
+        if checked
+            _ui_values[cid] = "1"
+            chk_attr = " checked"
+        else
+            _ui_values[cid] = "0"
+        end
+        self.parts.append(
+            f"<label class=\"np-chk\"><input id=\"{cid}\" type=\"checkbox\"{chk_attr} " +
+            f"onchange=\"window.__ui_sync('{cid}|' + (this.checked ? '1' : '0'))\" /> {_esc_html(text)}</label>"
+        )
+        return Checkbox(self.win, cid)
+    end
+
+    def select(self, options: list[str], selected: str = "") -> Select
+        cid = self._next_id("sel")
+        init_val = selected
+        if init_val == "" and len(options) > 0
+            init_val = options[0]
+        end
+        _ui_values[cid] = init_val
+        opts_html: list[str] = []
+        for o in options
+            sel_attr = ""
+            if o == init_val
+                sel_attr = " selected"
+            end
+            opts_html.append(f"<option value=\"{_esc_html(o)}\"{sel_attr}>{_esc_html(o)}</option>")
+        end
+        self.parts.append(
+            f"<select id=\"{cid}\" class=\"np-sel\" onchange=\"window.__ui_sync('{cid}|' + this.value)\">" +
+            "".join(opts_html) + "</select>"
+        )
+        return Select(self.win, cid)
+    end
+
+    def progress(self, pct: int = 0) -> Progress
+        cid = self._next_id("prog")
+        self.parts.append(f"<div class=\"np-prog\"><div id=\"{cid}\" class=\"np-prog-bar\" style=\"width:{pct}%\"></div></div>")
+        return Progress(self.win, cid)
+    end
+
+    def table(self, columns: list[str], rows: list[list[str]], on_select: ptr? = None) -> Table
+        cid = self._next_id("tbl")
+        cb = ""
+        if on_select != None
+            cb = self._next_id("tbl_cb")
+            self.win.bind(cb, on_select)
+        end
+        t = Table(self.win, cid, columns, rows, cb)
+        ths: list[str] = []
+        for i in range(len(columns))
+            ths.append(f"<th onclick=\"__np_tbl_sort('{cid}', {i})\">{_esc_html(columns[i])}</th>")
+        end
+        tb = t._render_tbody()
+        self.parts.append(
+            f"<div class=\"np-tbl-wrap\"><table id=\"{cid}\" class=\"np-tbl\">" +
+            "<thead><tr>" + "".join(ths) + "</tr></thead>" +
+            f"<tbody>{tb}</tbody></table></div>"
+        )
+        return t
+    end
+
+    def treeview(self, nodes: list[TreeNode], on_select: ptr? = None) -> TreeView
+        cid = self._next_id("tree")
+        cb = ""
+        if on_select != None
+            cb = self._next_id("tree_cb")
+            self.win.bind(cb, on_select)
+        end
+        inner = _render_tree_nodes(cid, nodes, cb)
+        self.parts.append(f"<div id=\"{cid}\" class=\"np-tree\">{inner}</div>")
+        return TreeView(self.win, cid, cb)
+    end
+
+    def run(self) -> void
+        body = "\n".join(self.parts)
+        html = f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; padding: 18px; font-family: 'Segoe UI', system-ui, sans-serif;
+    background: #0f172a; color: #e2e8f0; font-size: 14px;
+  }}
+  .np-h {{ margin: 0 0 12px; font-size: 20px; color: #38bdf8; }}
+  .np-lbl {{ margin: 6px 0; color: #cbd5e1; }}
+  .np-row {{ display: flex; gap: 14px; align-items: stretch; margin-bottom: 12px; }}
+  .np-col {{ display: flex; flex-direction: column; gap: 8px; }}
+  .np-btn {{
+    padding: 8px 14px; border: none; border-radius: 8px; cursor: pointer;
+    background: #38bdf8; color: #0f172a; font-weight: 600; font-size: 13px;
+  }}
+  .np-btn:hover {{ background: #7dd3fc; }}
+  .np-inp, .np-sel {{
+    padding: 8px 10px; border-radius: 8px; border: 1px solid #334155;
+    background: #1e293b; color: #f8fafc; font-size: 13px;
+  }}
+  .np-chk {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #cbd5e1; }}
+  .np-prog {{ height: 10px; background: #1e293b; border-radius: 99px; overflow: hidden; border: 1px solid #334155; }}
+  .np-prog-bar {{ height: 100%; background: #38bdf8; transition: width 0.2s; }}
+
+  /* TreeView */
+  .np-tree {{
+    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    padding: 10px; overflow: auto; flex: 1;
+  }}
+  .np-tree-ul {{ list-style: none; margin: 0; padding-left: 16px; }}
+  .np-tree > .np-tree-ul {{ padding-left: 0; }}
+  .np-tree-item {{
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    border-radius: 6px; cursor: pointer; user-select: none;
+  }}
+  .np-tree-item:hover {{ background: #334155; }}
+  .np-tree-item.selected {{ background: #0284c7; color: #ffffff; }}
+  .np-caret {{ width: 14px; text-align: center; color: #94a3b8; font-size: 12px; }}
+  .np-caret-leaf {{ width: 14px; text-align: center; color: #475569; font-size: 12px; }}
+  .np-tree-children.collapsed {{ display: none; }}
+
+  /* Table */
+  .np-tbl-wrap {{
+    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    overflow: auto; flex: 1;
+  }}
+  .np-tbl {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  .np-tbl th {{
+    text-align: left; padding: 10px 12px; background: #0f172a; color: #38bdf8;
+    border-bottom: 1px solid #334155; cursor: pointer; user-select: none;
+  }}
+  .np-tbl th:hover {{ background: #1e293b; }}
+  .np-tbl td {{ padding: 8px 12px; border-bottom: 1px solid #263348; }}
+  .np-tbl tbody tr {{ cursor: pointer; }}
+  .np-tbl tbody tr:hover {{ background: #263348; }}
+  .np-tbl tbody tr.selected {{ background: #0284c7; color: #ffffff; }}
+</style>
+</head>
+<body>
+{body}
+<script>
+  function __np_tree_tog(ev, el) {{
+    ev.stopPropagation();
+    const li = el.closest('li');
+    const kids = li.querySelector(':scope > .np-tree-children');
+    if (!kids) return;
+    const collapsed = kids.classList.toggle('collapsed');
+    el.innerHTML = collapsed ? '&#9656;' : '&#9662;';
+  }}
+  function __np_tree_sel(treeId, nodeId, cbName, el) {{
+    document.querySelectorAll('#' + treeId + ' .np-tree-item.selected').forEach(x => x.classList.remove('selected'));
+    el.classList.add('selected');
+    if (cbName && window[cbName]) window[cbName](nodeId);
+  }}
+  function __np_tbl_sel(tblId, idx, cbName) {{
+    const rows = document.querySelectorAll('#' + tblId + ' tbody tr');
+    rows.forEach(r => r.classList.remove('selected'));
+    const hit = document.querySelector('#' + tblId + ' tbody tr[data-idx="' + idx + '"]');
+    if (hit) hit.classList.add('selected');
+    if (cbName && window[cbName]) window[cbName](String(idx));
+  }}
+  const __np_sort_dir = {{}};
+  function __np_tbl_sort(tblId, colIdx) {{
+    const tbody = document.querySelector('#' + tblId + ' tbody');
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    const key = tblId + ':' + colIdx;
+    const asc = !__np_sort_dir[key];
+    __np_sort_dir[key] = asc;
+    rows.sort((a, b) => {{
+      const av = a.children[colIdx].textContent;
+      const bv = b.children[colIdx].textContent;
+      const an = Number(av), bn = Number(bv);
+      if (!isNaN(an) && !isNaN(bn) && av !== '' && bv !== '') return asc ? an - bn : bn - an;
+      return asc ? av.localeCompare(bv) : bv.localeCompare(av);
+    }});
+    rows.forEach(r => tbody.appendChild(r));
+  }}
+</script>
+</body>
+</html>"""
+        self.win.set_html(html)
+        self.win.run()
+    end
+end

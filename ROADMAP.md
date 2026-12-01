@@ -101,6 +101,10 @@
 - **Thread-safe GC & runtime**: Mutex-protected GC heap allocation (`CRITICAL_SECTION` / `pthread_mutex_t`) with deferred auto-collection while worker threads are active.
 - **`std/thread`**: OS threads (`spawn(fn_ptr(worker), arg)`, `Thread.join()`, `current_id()`, `cpu_count()`, `sleep_ms()`), `Mutex`, and unbounded thread-safe `IntChannel` / `StrChannel` (`send`, `recv`, `len`, `close`, `is_closed`, `free`, `ChannelError`).
 
+### Milestone 18: Native Desktop GUI (`std/webview`)
+- **Zero-dependency Edge WebView2 runtime** (`runtime/newpy_webview.c`): Minimal COM ABI bindings that dynamically load `WebView2Loader.dll` or Windows' pre-installed `EmbeddedBrowserWebView.dll` with zero external SDK or DLL bundling.
+- **`std/webview`**: `Window` (`set_title`, `set_size`, `set_html`, `navigate`, `eval_js`, `bind(name, fn_ptr(handler))`, `close`, `run`), `is_available()`, and native OS dialogs (`alert`, `confirm`, `open_file_dialog`, `save_file_dialog`).
+
 ---
 
 ## Future Ideas
@@ -118,4 +122,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **132 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **133 passed, 0 failed** (`tests/run_tests.ps1`).

@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Compiler = Join-Path $Root "build\newpyc.exe"
@@ -2721,6 +2721,60 @@ ch.free()
 print("m17_ok")
 "@ @(
     "m17_ok"
+)
+
+# Milestone 18: Native Desktop GUI (std/webview — Edge WebView2)
+Run-Inline "milestone18_webview_bridge" @"
+import webview
+
+assert(webview.is_available())
+
+got_args: list[str] = []
+win_ref: webview.Window? = None
+
+def on_ping(arg: str) -> str
+    got_args.append(arg)
+    if win_ref != None
+        win_ref.close()
+    end
+    return "pong:" + arg
+end
+
+w = webview.Window("NewPy WebView2 Test", width=320, height=200)
+win_ref = w
+w.bind("ping", fn_ptr(on_ping))
+w.set_html("<!doctype html><html><body><script>window.addEventListener('DOMContentLoaded', async () => { await window.ping('hello-from-js'); });</script></body></html>")
+w.run()
+
+assert(got_args == ["hello-from-js"])
+print("m18_webview_ok")
+"@ @(
+    "m18_webview_ok"
+)
+
+Run-Inline "multiline_strings" @"
+s1 = """line1
+"quoted"
+line3"""
+assert(s1 == "line1\n\"quoted\"\nline3")
+
+s2 = '''a
+'b'
+c'''
+assert(s2 == "a\n'b'\nc")
+
+r1 = r"""C:\Users\newpy
+\d+\s+"""
+assert(r1 == "C:\\Users\\newpy\n\\d+\\s+")
+
+who = "NewPy"
+f1 = f"""hello {who}
+sum={2 + 3}"""
+assert(f1 == "hello NewPy\nsum=5")
+
+print("multiline_ok")
+"@ @(
+    "multiline_ok"
 )
 
 # Circular import detection

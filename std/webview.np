@@ -1,0 +1,95 @@
+# NewPy Standard Library: webview (Native Edge WebView2 Desktop GUI + OS Dialogs)
+
+extern
+    def np_webview_is_available() -> int
+    def np_webview_new(title: str, width: int, height: int, resizable: int, debug: int) -> ptr
+    def np_webview_set_title(h: ptr, title: str) -> void
+    def np_webview_set_size(h: ptr, width: int, height: int) -> void
+    def np_webview_set_html(h: ptr, html: str) -> void
+    def np_webview_navigate(h: ptr, url: str) -> void
+    def np_webview_eval_js(h: ptr, js: str) -> void
+    def np_webview_bind(h: ptr, name: str, handler: ptr) -> void
+    def np_webview_close(h: ptr) -> void
+    def np_webview_run(h: ptr) -> void
+
+    def np_dialog_alert(title: str, message: str) -> void
+    def np_dialog_confirm(title: str, message: str) -> int
+    def np_dialog_open_file(title: str, filter: str) -> str
+    def np_dialog_save_file(title: str, filter: str) -> str
+end
+
+def is_available() -> bool
+    return np_webview_is_available() != 0
+end
+
+def alert(title: str, message: str) -> void
+    np_dialog_alert(title, message)
+end
+
+def confirm(title: str, message: str) -> bool
+    return np_dialog_confirm(title, message) != 0
+end
+
+def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+    res = np_dialog_open_file(title, filter)
+    if res == ""
+        return None
+    end
+    return res
+end
+
+def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+    res = np_dialog_save_file(title, filter)
+    if res == ""
+        return None
+    end
+    return res
+end
+
+class Window
+    handle: ptr
+
+    def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
+        r = 1
+        if not resizable
+            r = 0
+        end
+        d = 0
+        if debug
+            d = 1
+        end
+        self.handle = np_webview_new(title, width, height, r, d)
+    end
+
+    def set_title(self, title: str) -> void
+        np_webview_set_title(self.handle, title)
+    end
+
+    def set_size(self, width: int, height: int) -> void
+        np_webview_set_size(self.handle, width, height)
+    end
+
+    def set_html(self, html: str) -> void
+        np_webview_set_html(self.handle, html)
+    end
+
+    def navigate(self, url: str) -> void
+        np_webview_navigate(self.handle, url)
+    end
+
+    def eval_js(self, js: str) -> void
+        np_webview_eval_js(self.handle, js)
+    end
+
+    def bind(self, name: str, handler: ptr) -> void
+        np_webview_bind(self.handle, name, handler)
+    end
+
+    def close(self) -> void
+        np_webview_close(self.handle)
+    end
+
+    def run(self) -> void
+        np_webview_run(self.handle)
+    end
+end

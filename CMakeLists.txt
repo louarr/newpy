@@ -11,6 +11,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Runtime static library linked into compiled NewPy executables
 add_library(newpy_rt STATIC
     runtime/newpy_rt.c
+    runtime/newpy_webview.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 

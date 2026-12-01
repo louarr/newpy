@@ -1,0 +1,102 @@
+# Milestone 18b: Pure-NewPy Desktop Controls, TreeView & Table Demo (std/ui)
+# Run with: .\build\newpyc.exe examples\ui_controls_demo.np --run
+
+import ui
+
+app = ui.App("NewPy Explorer (TreeView + Table)", width=920, height=560)
+app.heading("NewPy Project Explorer")
+
+# Sample folder -> files data
+folder_files: dict[str, list[list[str]]] = {
+    "src": [
+        ["lexer.cpp", "C++ Source", "18 KB"],
+        ["parser.cpp", "C++ Source", "62 KB"],
+        ["typechecker.cpp", "C++ Source", "168 KB"],
+        ["codegen.cpp", "C++ Source", "174 KB"],
+    ],
+    "std": [
+        ["webview.np", "NewPy Module", "3 KB"],
+        ["ui.np", "NewPy Module", "10 KB"],
+        ["thread.np", "NewPy Module", "3 KB"],
+        ["db.np", "NewPy Module", "6 KB"],
+    ],
+    "examples": [
+        ["webview_demo.np", "Example", "2 KB"],
+        ["ui_controls_demo.np", "Example", "2 KB"],
+        ["concurrency_demo.np", "Example", "1 KB"],
+    ],
+}
+
+tbl_ref: ui.Table? = None
+status_ref: ui.Label? = None
+filter_ref: ui.Input? = None
+current_folder = "src"
+
+def on_tree_select(node_id: str) -> str
+    if node_id in folder_files
+        current_folder = node_id
+        if tbl_ref != None
+            tbl_ref.set_rows(folder_files[node_id])
+        end
+        if status_ref != None
+            status_ref.set_text(f"Folder: {node_id} ({len(folder_files[node_id])} items)")
+        end
+    else
+        if status_ref != None
+            status_ref.set_text(f"Selected node: {node_id}")
+        end
+    end
+    return ""
+end
+
+def on_row_select(row_idx: str) -> str
+    if status_ref != None
+        status_ref.set_text(f"Selected row #{row_idx} in {current_folder}/")
+    end
+    return ""
+end
+
+def on_filter(_: str) -> str
+    q = ""
+    if filter_ref != None
+        q = filter_ref.value().lower().strip()
+    end
+    rows = folder_files[current_folder]
+    filtered = [r for r in rows if q == "" or q in r[0].lower()]
+    if tbl_ref != None
+        tbl_ref.set_rows(filtered)
+    end
+    if status_ref != None
+        status_ref.set_text(f"Showing {len(filtered)} / {len(rows)} items")
+    end
+    return ""
+end
+
+# Top toolbar
+app.begin_row()
+filter_ref = app.input(placeholder="Filter files by name...")
+app.button("Filter", on_click=fn_ptr(on_filter))
+app.end_row()
+
+# Split layout: TreeView (left) + Sortable Table (right)
+app.begin_row()
+
+app.begin_col(width_px=240)
+tree_nodes = [
+    ui.TreeNode("root", "newpy/", [
+        ui.TreeNode("src", "src/ (compiler)"),
+        ui.TreeNode("std", "std/ (stdlib)"),
+        ui.TreeNode("examples", "examples/"),
+    ])
+]
+app.treeview(tree_nodes, on_select=fn_ptr(on_tree_select))
+app.end_col()
+
+app.begin_col()
+tbl_ref = app.table(["Name", "Type", "Size"], folder_files["src"], on_select=fn_ptr(on_row_select))
+app.end_col()
+
+app.end_row()
+
+status_ref = app.label("Folder: src (4 items) — click column headers to sort, or click folders in the tree")
+app.run()
