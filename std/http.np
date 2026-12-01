@@ -1,0 +1,187 @@
+# NewPy Standard Library: http (HTTP/HTTPS client and URL helpers)
+
+import json
+
+extern
+    def np_http_request(method: str, url: str, headers_crlf: str, body: ptr, body_len: int, timeout_ms: int) -> ptr
+    def np_http_resp_status(h: ptr) -> int
+    def np_http_resp_headers(h: ptr) -> str
+    def np_http_resp_body_len(h: ptr) -> int
+    def np_http_resp_copy_body(h: ptr, dst: ptr, nbytes: int) -> void
+    def np_http_resp_close(h: ptr) -> void
+end
+
+class Response
+    status: int
+    headers: dict[str, str]
+    content: bytes
+    body: str
+    ok: bool
+
+    def text(self) -> str
+        return self.body
+    end
+
+    def header(self, name: str, default: str = "") -> str
+        key = name.lower()
+        if key in self.headers
+            return self.headers[key]
+        end
+        return default
+    end
+
+    def json(self) -> json.Json
+        return json.parse(self.body)
+    end
+end
+
+def _parse_headers(raw: str) -> dict[str, str]
+    hdrs: dict[str, str] = {}
+    clean = raw.replace("\r\n", "\n")
+    for line in clean.split("\n")
+        if line == "" or line.startswith("HTTP/")
+            continue
+        end
+        colon = line.find(":")
+        if colon < 0
+            continue
+        end
+        k = line[:colon].strip().lower()
+        v = line[colon + 1:].strip()
+        if k == ""
+            continue
+        end
+        if k in hdrs
+            hdrs[k] = hdrs[k] + ", " + v
+        else
+            hdrs[k] = v
+        end
+    end
+    return hdrs
+end
+
+def url_encode(text: str) -> str
+    hex_chars = "0123456789ABCDEF"
+    raw = bytes(text)
+    out = ""
+    for i in range(len(raw))
+        b = raw[i]
+        is_alpha_up = b >= 65 and b <= 90
+        is_alpha_lo = b >= 97 and b <= 122
+        is_digit = b >= 48 and b <= 57
+        is_mark = b == 45 or b == 46 or b == 95 or b == 126
+        if is_alpha_up or is_alpha_lo or is_digit or is_mark
+            out += chr(b)
+        else
+            hi = (b // 16) % 16
+            lo = b % 16
+            out += "%" + hex_chars[hi] + hex_chars[lo]
+        end
+    end
+    return out
+end
+
+def build_query(params: dict[str, str]) -> str
+    parts: list[str] = []
+    for k in params
+        parts.append(url_encode(k) + "=" + url_encode(params[k]))
+    end
+    return "&".join(parts)
+end
+
+def request_bytes(
+    method: str,
+    url: str,
+    body: bytes = b"",
+    headers: dict[str, str]? = None,
+    timeout_ms: int = 30000
+) -> Response
+    hdr_text = ""
+    if headers != None
+        lines: list[str] = []
+        for k in headers
+            lines.append(f"{k}: {headers[k]}")
+        end
+        hdr_text = "\r\n".join(lines)
+    end
+
+    h = np_http_request(method, url, hdr_text, body.ptr(), len(body), timeout_ms)
+    status = np_http_resp_status(h)
+    raw_hdrs = np_http_resp_headers(h)
+    blen = np_http_resp_body_len(h)
+    buf = bytes(blen)
+    if blen > 0
+        np_http_resp_copy_body(h, buf.ptr(), blen)
+    end
+    np_http_resp_close(h)
+
+    hdr_dict = _parse_headers(raw_hdrs)
+    body_str = buf.to_str()
+    ok = status >= 200 and status < 300
+    return Response(status, hdr_dict, buf, body_str, ok)
+end
+
+def request(
+    method: str,
+    url: str,
+    body: str = "",
+    headers: dict[str, str]? = None,
+    timeout_ms: int = 30000
+) -> Response
+    return request_bytes(method, url, bytes(body), headers, timeout_ms)
+end
+
+def get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("GET", url, b"", headers, timeout_ms)
+end
+
+def delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("DELETE", url, b"", headers, timeout_ms)
+end
+
+def head(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("HEAD", url, b"", headers, timeout_ms)
+end
+
+def post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("POST", url, bytes(body), headers, timeout_ms)
+end
+
+def put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("PUT", url, bytes(body), headers, timeout_ms)
+end
+
+def patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("PATCH", url, bytes(body), headers, timeout_ms)
+end
+
+def post_bytes(url: str, body: bytes, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+    return request_bytes("POST", url, body, headers, timeout_ms)
+end
+
+def post_json(
+    url: str,
+    data: json.Json,
+    headers: dict[str, str]? = None,
+    timeout_ms: int = 30000
+) -> Response
+    hdrs: dict[str, str] = {}
+    has_ct = False
+    if headers != None
+        for k in headers
+            hdrs[k] = headers[k]
+            if k.lower() == "content-type"
+                has_ct = True
+            end
+        end
+    end
+    if not has_ct
+        hdrs["Content-Type"] = "application/json"
+    end
+    return request("POST", url, json.stringify(data), hdrs, timeout_ms)
+end
+
+def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> json.Json
+    resp = get(url, headers, timeout_ms)
+    return resp.json()
+end

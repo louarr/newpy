@@ -1,0 +1,256 @@
+# NewPy Standard Library: net (TCP, UDP, DNS)
+
+extern
+    def np_net_resolve_open(host: str) -> ptr
+    def np_net_resolve_len(h: ptr) -> int
+    def np_net_resolve_get(h: ptr, idx: int) -> str
+    def np_net_resolve_close(h: ptr) -> void
+    def np_net_tcp_connect(host: str, port: int, timeout_ms: int) -> int
+    def np_net_tcp_listen(host: str, port: int, backlog: int) -> int
+    def np_net_tcp_accept(listen_fd: int) -> int
+    def np_net_tcp_send(fd: int, src: ptr, nbytes: int) -> int
+    def np_net_tcp_send_all(fd: int, src: ptr, nbytes: int) -> void
+    def np_net_tcp_recv(fd: int, dst: ptr, max_bytes: int) -> int
+    def np_net_set_timeout(fd: int, timeout_ms: int) -> void
+    def np_net_set_nodelay(fd: int, enabled: bool) -> void
+    def np_net_shutdown(fd: int, how: int) -> void
+    def np_net_local_addr(fd: int) -> str
+    def np_net_local_port(fd: int) -> int
+    def np_net_peer_addr(fd: int) -> str
+    def np_net_peer_port(fd: int) -> int
+    def np_net_close(fd: int) -> void
+    def np_net_udp_bind(host: str, port: int) -> int
+    def np_net_udp_open() -> int
+    def np_net_udp_send_to(fd: int, src: ptr, nbytes: int, host: str, port: int) -> int
+    def np_net_udp_recv_from(fd: int, dst: ptr, max_bytes: int) -> ptr
+    def np_net_udp_info_len(h: ptr) -> int
+    def np_net_udp_info_host(h: ptr) -> str
+    def np_net_udp_info_port(h: ptr) -> int
+    def np_net_udp_info_close(h: ptr) -> void
+end
+
+class TcpStream
+    _fd: int
+
+    def send(self, data: bytes) -> int
+        return np_net_tcp_send(self._fd, data.ptr(), len(data))
+    end
+
+    def send_all(self, data: bytes) -> void
+        np_net_tcp_send_all(self._fd, data.ptr(), len(data))
+    end
+
+    def send_str(self, text: str) -> void
+        raw = bytes(text)
+        np_net_tcp_send_all(self._fd, raw.ptr(), len(raw))
+    end
+
+    def recv(self, max_bytes: int = 4096) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_net_tcp_recv(self._fd, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def recv_str(self, max_bytes: int = 4096) -> str
+        return self.recv(max_bytes).to_str()
+    end
+
+    def recv_all(self, max_bytes: int = 16777216) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        out = bytes(0)
+        while len(out) < max_bytes
+            remaining = max_bytes - len(out)
+            chunk_sz = 4096
+            if remaining < chunk_sz
+                chunk_sz = remaining
+            end
+            part = self.recv(chunk_sz)
+            if len(part) == 0
+                break
+            end
+            out.extend(part)
+        end
+        return out
+    end
+
+    def recv_line(self, max_bytes: int = 65536) -> str
+        if max_bytes <= 0
+            return ""
+        end
+        one = bytes(1)
+        line = bytes(0)
+        while len(line) < max_bytes
+            n = np_net_tcp_recv(self._fd, one.ptr(), 1)
+            if n == 0
+                break
+            end
+            b = one[0]
+            line.append(b)
+            if b == 10
+                break
+            end
+        end
+        return line.to_str()
+    end
+
+    def set_timeout(self, timeout_ms: int) -> void
+        np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def set_nodelay(self, enabled: bool = True) -> void
+        np_net_set_nodelay(self._fd, enabled)
+    end
+
+    def shutdown_write(self) -> void
+        np_net_shutdown(self._fd, 1)
+    end
+
+    def shutdown_read(self) -> void
+        np_net_shutdown(self._fd, 0)
+    end
+
+    def local_addr(self) -> str
+        return np_net_local_addr(self._fd)
+    end
+
+    def local_port(self) -> int
+        return np_net_local_port(self._fd)
+    end
+
+    def peer_addr(self) -> str
+        return np_net_peer_addr(self._fd)
+    end
+
+    def peer_port(self) -> int
+        return np_net_peer_port(self._fd)
+    end
+
+    def is_open(self) -> bool
+        return self._fd >= 0
+    end
+
+    def close(self) -> void
+        if self._fd >= 0
+            np_net_close(self._fd)
+            self._fd = -1
+        end
+    end
+end
+
+class TcpListener
+    _fd: int
+
+    def accept(self) -> TcpStream
+        client_fd = np_net_tcp_accept(self._fd)
+        return TcpStream(client_fd)
+    end
+
+    def set_timeout(self, timeout_ms: int) -> void
+        np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def local_addr(self) -> str
+        return np_net_local_addr(self._fd)
+    end
+
+    def local_port(self) -> int
+        return np_net_local_port(self._fd)
+    end
+
+    def is_open(self) -> bool
+        return self._fd >= 0
+    end
+
+    def close(self) -> void
+        if self._fd >= 0
+            np_net_close(self._fd)
+            self._fd = -1
+        end
+    end
+end
+
+class UdpSocket
+    _fd: int
+
+    def send_to(self, data: bytes, host: str, port: int) -> int
+        return np_net_udp_send_to(self._fd, data.ptr(), len(data), host, port)
+    end
+
+    def send_str_to(self, text: str, host: str, port: int) -> int
+        raw = bytes(text)
+        return np_net_udp_send_to(self._fd, raw.ptr(), len(raw), host, port)
+    end
+
+    def recv_from(self, max_bytes: int = 65535) -> tuple[bytes, str, int]
+        cap = max_bytes
+        if cap <= 0
+            cap = 1
+        end
+        buf = bytes(cap)
+        info = np_net_udp_recv_from(self._fd, buf.ptr(), cap)
+        n = np_net_udp_info_len(info)
+        host = np_net_udp_info_host(info)
+        port = np_net_udp_info_port(info)
+        np_net_udp_info_close(info)
+        return (buf[:n], host, port)
+    end
+
+    def set_timeout(self, timeout_ms: int) -> void
+        np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def local_addr(self) -> str
+        return np_net_local_addr(self._fd)
+    end
+
+    def local_port(self) -> int
+        return np_net_local_port(self._fd)
+    end
+
+    def is_open(self) -> bool
+        return self._fd >= 0
+    end
+
+    def close(self) -> void
+        if self._fd >= 0
+            np_net_close(self._fd)
+            self._fd = -1
+        end
+    end
+end
+
+def tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> TcpStream
+    fd = np_net_tcp_connect(host, port, timeout_ms)
+    return TcpStream(fd)
+end
+
+def tcp_listen(host: str, port: int, backlog: int = 128) -> TcpListener
+    fd = np_net_tcp_listen(host, port, backlog)
+    return TcpListener(fd)
+end
+
+def udp_bind(host: str, port: int) -> UdpSocket
+    fd = np_net_udp_bind(host, port)
+    return UdpSocket(fd)
+end
+
+def udp_open() -> UdpSocket
+    fd = np_net_udp_open()
+    return UdpSocket(fd)
+end
+
+def resolve(host: str) -> list[str]
+    h = np_net_resolve_open(host)
+    n = np_net_resolve_len(h)
+    out: list[str] = []
+    for i in range(n)
+        out.append(np_net_resolve_get(h, i))
+    end
+    np_net_resolve_close(h)
+    return out
+end

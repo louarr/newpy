@@ -8,18 +8,30 @@
 #include <string.h>
 #include <math.h>
 #include <stdbool.h>
+#include <limits.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <winhttp.h>
 #include <direct.h>
 #include <process.h>
 #include <sys/stat.h>
 #else
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <dirent.h>
 #include <errno.h>
-#include <limits.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -2563,4 +2575,1351 @@ void np_os_capture_close(void* h) {
     if (!res) return;
     free(res->output);
     free(res);
+}
+
+
+/* =========================================================================
+ * Milestone 11: Networking (TCP, UDP, DNS) & HTTP Client
+ * ========================================================================= */
+
+#ifdef _WIN32
+typedef SOCKET np_sock_t;
+typedef int np_socklen_t;
+#define NP_INVALID_SOCK INVALID_SOCKET
+#else
+typedef int np_sock_t;
+typedef socklen_t np_socklen_t;
+#define NP_INVALID_SOCK (-1)
+#endif
+
+static int g_np_net_initialized = 0;
+
+static void np_net_ensure_init(void) {
+    if (g_np_net_initialized) return;
+#ifdef _WIN32
+    WSADATA wsa;
+    int rc = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (rc != 0) {
+        np_throwf("NetError: WSAStartup failed with error %d", rc);
+    }
+#else
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    g_np_net_initialized = 1;
+}
+
+static int np_net_last_err(void) {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+static void np_close_raw_sock(np_sock_t s) {
+    if (s == NP_INVALID_SOCK) return;
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+}
+
+static int64_t np_sock_to_fd(np_sock_t s) {
+    if (s == NP_INVALID_SOCK) return -1;
+    return (int64_t)(uintptr_t)s;
+}
+
+static np_sock_t np_fd_to_sock(int64_t fd) {
+    if (fd < 0) return NP_INVALID_SOCK;
+    return (np_sock_t)(uintptr_t)fd;
+}
+
+static np_sock_t np_require_sock(int64_t fd, const char* op) {
+    np_net_ensure_init();
+    if (fd < 0) {
+        np_throwf("NetError: %s on closed socket", op ? op : "operation");
+    }
+    return np_fd_to_sock(fd);
+}
+
+static int np_set_sock_blocking(np_sock_t s, bool blocking) {
+#ifdef _WIN32
+    u_long mode = blocking ? 0UL : 1UL;
+    return ioctlsocket(s, FIONBIO, &mode) == 0 ? 0 : -1;
+#else
+    int flags = fcntl(s, F_GETFL, 0);
+    if (flags < 0) return -1;
+    if (blocking) {
+        flags &= ~O_NONBLOCK;
+    } else {
+        flags |= O_NONBLOCK;
+    }
+    return fcntl(s, F_SETFL, flags) == 0 ? 0 : -1;
+#endif
+}
+
+static bool np_err_is_wouldblock(int err) {
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS || err == WSAEALREADY;
+#else
+    return err == EINPROGRESS || err == EWOULDBLOCK || err == EAGAIN;
+#endif
+}
+
+static bool np_err_is_timeout(int err) {
+#ifdef _WIN32
+    return err == WSAETIMEDOUT;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT;
+#endif
+}
+
+static void np_sockaddr_to_host_port(
+    const struct sockaddr_storage* ss,
+    char* host_out,
+    size_t host_cap,
+    int64_t* port_out
+) {
+    if (host_out && host_cap > 0) host_out[0] = '\0';
+    if (port_out) *port_out = 0;
+    if (!ss) return;
+
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in* in4 = (const struct sockaddr_in*)ss;
+        if (host_out && host_cap > 0) {
+            inet_ntop(AF_INET, (void*)&in4->sin_addr, host_out, (np_socklen_t)host_cap);
+        }
+        if (port_out) *port_out = (int64_t)ntohs(in4->sin_port);
+    } else if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6* in6 = (const struct sockaddr_in6*)ss;
+        if (host_out && host_cap > 0) {
+            inet_ntop(AF_INET6, (void*)&in6->sin6_addr, host_out, (np_socklen_t)host_cap);
+        }
+        if (port_out) *port_out = (int64_t)ntohs(in6->sin6_port);
+    }
+}
+
+/* --- DNS Resolution --- */
+
+typedef struct NpResolveList {
+    char** addrs;
+    int64_t len;
+} NpResolveList;
+
+void* np_net_resolve_open(const char* host) {
+    np_net_ensure_init();
+    if (!host || host[0] == '\0') {
+        np_throw("NetError: cannot resolve empty host");
+    }
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+
+    struct addrinfo* res = NULL;
+    int rc = getaddrinfo(host, NULL, &hints, &res);
+    if (rc != 0 || !res) {
+        np_throwf("NetError: failed resolving host '%s'", host);
+    }
+
+    int64_t cap = 8;
+    int64_t len = 0;
+    char** addrs = (char**)malloc((size_t)cap * sizeof(char*));
+    if (!addrs) {
+        freeaddrinfo(res);
+        fprintf(stderr, "NewPy Runtime Error: out of memory allocating DNS list\n");
+        exit(1);
+    }
+
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        char buf[64];
+        buf[0] = '\0';
+        if (p->ai_family == AF_INET) {
+            struct sockaddr_in* in4 = (struct sockaddr_in*)p->ai_addr;
+            if (!inet_ntop(AF_INET, &in4->sin_addr, buf, sizeof(buf))) continue;
+        } else if (p->ai_family == AF_INET6) {
+            struct sockaddr_in6* in6 = (struct sockaddr_in6*)p->ai_addr;
+            if (!inet_ntop(AF_INET6, &in6->sin6_addr, buf, sizeof(buf))) continue;
+        } else {
+            continue;
+        }
+
+        bool dup = false;
+        for (int64_t i = 0; i < len; ++i) {
+            if (strcmp(addrs[i], buf) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        if (len >= cap) {
+            cap *= 2;
+            char** nb = (char**)realloc(addrs, (size_t)cap * sizeof(char*));
+            if (!nb) {
+                for (int64_t i = 0; i < len; ++i) free(addrs[i]);
+                free(addrs);
+                freeaddrinfo(res);
+                fprintf(stderr, "NewPy Runtime Error: out of memory growing DNS list\n");
+                exit(1);
+            }
+            addrs = nb;
+        }
+
+        size_t slen = strlen(buf);
+        char* copy = (char*)malloc(slen + 1);
+        if (!copy) {
+            for (int64_t i = 0; i < len; ++i) free(addrs[i]);
+            free(addrs);
+            freeaddrinfo(res);
+            fprintf(stderr, "NewPy Runtime Error: out of memory storing DNS entry\n");
+            exit(1);
+        }
+        memcpy(copy, buf, slen + 1);
+        addrs[len++] = copy;
+    }
+
+    freeaddrinfo(res);
+
+    NpResolveList* list = (NpResolveList*)malloc(sizeof(NpResolveList));
+    if (!list) {
+        for (int64_t i = 0; i < len; ++i) free(addrs[i]);
+        free(addrs);
+        fprintf(stderr, "NewPy Runtime Error: out of memory creating DNS result\n");
+        exit(1);
+    }
+    list->addrs = addrs;
+    list->len = len;
+    return list;
+}
+
+int64_t np_net_resolve_len(void* h) {
+    NpResolveList* list = (NpResolveList*)h;
+    return list ? list->len : 0;
+}
+
+char* np_net_resolve_get(void* h, int64_t idx) {
+    NpResolveList* list = (NpResolveList*)h;
+    if (!list || idx < 0 || idx >= list->len) return np_strdup_gc("");
+    return np_strdup_gc(list->addrs[idx]);
+}
+
+void np_net_resolve_close(void* h) {
+    NpResolveList* list = (NpResolveList*)h;
+    if (!list) return;
+    for (int64_t i = 0; i < list->len; ++i) {
+        free(list->addrs[i]);
+    }
+    free(list->addrs);
+    free(list);
+}
+
+/* --- TCP Sockets --- */
+
+static np_sock_t np_connect_single_addr(const struct addrinfo* ai, int64_t timeout_ms, int* out_err) {
+    np_sock_t s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    if (s == NP_INVALID_SOCK) {
+        if (out_err) *out_err = np_net_last_err();
+        return NP_INVALID_SOCK;
+    }
+
+    if (timeout_ms <= 0) {
+        if (connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen) == 0) {
+            return s;
+        }
+        if (out_err) *out_err = np_net_last_err();
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+
+    if (np_set_sock_blocking(s, false) != 0) {
+        if (out_err) *out_err = np_net_last_err();
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+
+    int crc = connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen);
+    if (crc == 0) {
+        np_set_sock_blocking(s, true);
+        return s;
+    }
+
+    int err = np_net_last_err();
+    if (!np_err_is_wouldblock(err)) {
+        if (out_err) *out_err = err;
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+
+#ifndef _WIN32
+    if ((int)s >= FD_SETSIZE) {
+        np_set_sock_blocking(s, true);
+        if (connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen) == 0) {
+            return s;
+        }
+        if (out_err) *out_err = np_net_last_err();
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+#endif
+
+    fd_set writefds;
+    fd_set exceptfds;
+    FD_ZERO(&writefds);
+    FD_ZERO(&exceptfds);
+    FD_SET(s, &writefds);
+    FD_SET(s, &exceptfds);
+
+    struct timeval tv;
+    tv.tv_sec = (long)(timeout_ms / 1000);
+    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+
+#ifdef _WIN32
+    int sel = select(0, NULL, &writefds, &exceptfds, &tv);
+#else
+    int sel = select((int)s + 1, NULL, &writefds, &exceptfds, &tv);
+#endif
+    if (sel <= 0) {
+        if (out_err) {
+#ifdef _WIN32
+            *out_err = (sel == 0) ? WSAETIMEDOUT : np_net_last_err();
+#else
+            *out_err = (sel == 0) ? ETIMEDOUT : np_net_last_err();
+#endif
+        }
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+
+    int so_err = 0;
+    np_socklen_t so_len = (np_socklen_t)sizeof(so_err);
+    if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&so_err, &so_len) != 0 || so_err != 0) {
+        if (out_err) *out_err = so_err != 0 ? so_err : np_net_last_err();
+        np_close_raw_sock(s);
+        return NP_INVALID_SOCK;
+    }
+
+    np_set_sock_blocking(s, true);
+    return s;
+}
+
+int64_t np_net_tcp_connect(const char* host, int64_t port, int64_t timeout_ms) {
+    np_net_ensure_init();
+    if (!host || host[0] == '\0') {
+        np_throw("NetError: cannot connect to empty host");
+    }
+    if (port <= 0 || port > 65535) {
+        np_throwf("NetError: invalid TCP port %lld", (long long)port);
+    }
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    struct addrinfo* res = NULL;
+    int rc = getaddrinfo(host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        np_throwf("NetError: failed resolving '%s:%lld'", host, (long long)port);
+    }
+
+    np_sock_t sock = NP_INVALID_SOCK;
+    int last_err = 0;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        sock = np_connect_single_addr(p, timeout_ms, &last_err);
+        if (sock != NP_INVALID_SOCK) break;
+    }
+    freeaddrinfo(res);
+
+    if (sock == NP_INVALID_SOCK) {
+        np_throwf("NetError: failed connecting to '%s:%lld' (err=%d)",
+                  host, (long long)port, last_err);
+    }
+    return np_sock_to_fd(sock);
+}
+
+int64_t np_net_tcp_listen(const char* host, int64_t port, int64_t backlog) {
+    np_net_ensure_init();
+    if (port < 0 || port > 65535) {
+        np_throwf("NetError: invalid listen port %lld", (long long)port);
+    }
+    if (backlog <= 0) backlog = 128;
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    if (!host || host[0] == '\0') {
+        hints.ai_flags = AI_PASSIVE;
+    }
+
+    const char* bind_host = (host && host[0] != '\0') ? host : NULL;
+    struct addrinfo* res = NULL;
+    int rc = getaddrinfo(bind_host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        np_throwf("NetError: failed resolving listen address '%s:%lld'",
+                  host ? host : "", (long long)port);
+    }
+
+    np_sock_t sock = NP_INVALID_SOCK;
+    int last_err = 0;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        np_sock_t s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s == NP_INVALID_SOCK) {
+            last_err = np_net_last_err();
+            continue;
+        }
+        int reuse = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
+        if (bind(s, p->ai_addr, (np_socklen_t)p->ai_addrlen) != 0) {
+            last_err = np_net_last_err();
+            np_close_raw_sock(s);
+            continue;
+        }
+        if (listen(s, (int)backlog) != 0) {
+            last_err = np_net_last_err();
+            np_close_raw_sock(s);
+            continue;
+        }
+        sock = s;
+        break;
+    }
+    freeaddrinfo(res);
+
+    if (sock == NP_INVALID_SOCK) {
+        np_throwf("NetError: failed listening on '%s:%lld' (err=%d)",
+                  host ? host : "", (long long)port, last_err);
+    }
+    return np_sock_to_fd(sock);
+}
+
+int64_t np_net_tcp_accept(int64_t listen_fd) {
+    np_sock_t ls = np_require_sock(listen_fd, "accept");
+    struct sockaddr_storage ss;
+    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
+    np_sock_t client;
+    while (1) {
+        sslen = (np_socklen_t)sizeof(ss);
+        client = accept(ls, (struct sockaddr*)&ss, &sslen);
+        if (client != NP_INVALID_SOCK) break;
+        int err = np_net_last_err();
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (np_err_is_timeout(err)) {
+            np_throw("NetError: accept timed out");
+        }
+        np_throwf("NetError: accept failed (err=%d)", err);
+    }
+    return np_sock_to_fd(client);
+}
+
+int64_t np_net_tcp_send(int64_t fd, const void* src, int64_t nbytes) {
+    np_sock_t s = np_require_sock(fd, "send");
+    if (nbytes <= 0 || !src) return 0;
+
+    int chunk = (nbytes > (int64_t)INT_MAX) ? INT_MAX : (int)nbytes;
+    int flags = 0;
+#if !defined(_WIN32) && defined(MSG_NOSIGNAL)
+    flags = MSG_NOSIGNAL;
+#endif
+
+    while (1) {
+        int sent = (int)send(s, (const char*)src, chunk, flags);
+        if (sent >= 0) return (int64_t)sent;
+        int err = np_net_last_err();
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (np_err_is_timeout(err)) {
+            np_throw("NetError: send timed out");
+        }
+        np_throwf("NetError: send failed (err=%d)", err);
+    }
+}
+
+void np_net_tcp_send_all(int64_t fd, const void* src, int64_t nbytes) {
+    np_require_sock(fd, "send_all");
+    if (nbytes <= 0 || !src) return;
+    const uint8_t* ptr = (const uint8_t*)src;
+    int64_t total = 0;
+    while (total < nbytes) {
+        int64_t n = np_net_tcp_send(fd, ptr + total, nbytes - total);
+        if (n <= 0) {
+            np_throw("NetError: connection closed during send_all");
+        }
+        total += n;
+    }
+}
+
+int64_t np_net_tcp_recv(int64_t fd, void* dst, int64_t max_bytes) {
+    np_sock_t s = np_require_sock(fd, "recv");
+    if (max_bytes <= 0 || !dst) return 0;
+
+    int chunk = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
+    while (1) {
+        int got = (int)recv(s, (char*)dst, chunk, 0);
+        if (got >= 0) return (int64_t)got;
+        int err = np_net_last_err();
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (np_err_is_timeout(err)) {
+            np_throw("NetError: recv timed out");
+        }
+        np_throwf("NetError: recv failed (err=%d)", err);
+    }
+}
+
+void np_net_set_timeout(int64_t fd, int64_t timeout_ms) {
+    np_sock_t s = np_require_sock(fd, "set_timeout");
+    if (timeout_ms < 0) timeout_ms = 0;
+#ifdef _WIN32
+    DWORD tv = (DWORD)timeout_ms;
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) != 0 ||
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) != 0) {
+        np_throwf("NetError: setsockopt(timeout) failed (err=%d)", np_net_last_err());
+    }
+#else
+    struct timeval tv;
+    tv.tv_sec = (long)(timeout_ms / 1000);
+    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) != 0 ||
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) != 0) {
+        np_throwf("NetError: setsockopt(timeout) failed (err=%d)", np_net_last_err());
+    }
+#endif
+}
+
+void np_net_set_nodelay(int64_t fd, bool enabled) {
+    np_sock_t s = np_require_sock(fd, "set_nodelay");
+    int val = enabled ? 1 : 0;
+    if (setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&val, sizeof(val)) != 0) {
+        np_throwf("NetError: setsockopt(TCP_NODELAY) failed (err=%d)", np_net_last_err());
+    }
+}
+
+void np_net_shutdown(int64_t fd, int64_t how) {
+    np_sock_t s = np_require_sock(fd, "shutdown");
+#ifdef _WIN32
+    int mode = SD_BOTH;
+    if (how == 0) mode = SD_RECEIVE;
+    else if (how == 1) mode = SD_SEND;
+#else
+    int mode = SHUT_RDWR;
+    if (how == 0) mode = SHUT_RD;
+    else if (how == 1) mode = SHUT_WR;
+#endif
+    if (shutdown(s, mode) != 0) {
+        np_throwf("NetError: shutdown failed (err=%d)", np_net_last_err());
+    }
+}
+
+char* np_net_local_addr(int64_t fd) {
+    np_sock_t s = np_require_sock(fd, "local_addr");
+    struct sockaddr_storage ss;
+    np_socklen_t len = (np_socklen_t)sizeof(ss);
+    if (getsockname(s, (struct sockaddr*)&ss, &len) != 0) {
+        np_throwf("NetError: getsockname failed (err=%d)", np_net_last_err());
+    }
+    char host[64];
+    np_sockaddr_to_host_port(&ss, host, sizeof(host), NULL);
+    return np_strdup_gc(host);
+}
+
+int64_t np_net_local_port(int64_t fd) {
+    np_sock_t s = np_require_sock(fd, "local_port");
+    struct sockaddr_storage ss;
+    np_socklen_t len = (np_socklen_t)sizeof(ss);
+    if (getsockname(s, (struct sockaddr*)&ss, &len) != 0) {
+        np_throwf("NetError: getsockname failed (err=%d)", np_net_last_err());
+    }
+    int64_t port = 0;
+    np_sockaddr_to_host_port(&ss, NULL, 0, &port);
+    return port;
+}
+
+char* np_net_peer_addr(int64_t fd) {
+    np_sock_t s = np_require_sock(fd, "peer_addr");
+    struct sockaddr_storage ss;
+    np_socklen_t len = (np_socklen_t)sizeof(ss);
+    if (getpeername(s, (struct sockaddr*)&ss, &len) != 0) {
+        np_throwf("NetError: getpeername failed (err=%d)", np_net_last_err());
+    }
+    char host[64];
+    np_sockaddr_to_host_port(&ss, host, sizeof(host), NULL);
+    return np_strdup_gc(host);
+}
+
+int64_t np_net_peer_port(int64_t fd) {
+    np_sock_t s = np_require_sock(fd, "peer_port");
+    struct sockaddr_storage ss;
+    np_socklen_t len = (np_socklen_t)sizeof(ss);
+    if (getpeername(s, (struct sockaddr*)&ss, &len) != 0) {
+        np_throwf("NetError: getpeername failed (err=%d)", np_net_last_err());
+    }
+    int64_t port = 0;
+    np_sockaddr_to_host_port(&ss, NULL, 0, &port);
+    return port;
+}
+
+void np_net_close(int64_t fd) {
+    if (fd < 0) return;
+    np_net_ensure_init();
+    np_close_raw_sock(np_fd_to_sock(fd));
+}
+
+/* --- UDP Sockets --- */
+
+int64_t np_net_udp_bind(const char* host, int64_t port) {
+    np_net_ensure_init();
+    if (port < 0 || port > 65535) {
+        np_throwf("NetError: invalid UDP bind port %lld", (long long)port);
+    }
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    if (!host || host[0] == '\0') {
+        hints.ai_flags = AI_PASSIVE;
+    }
+
+    const char* bind_host = (host && host[0] != '\0') ? host : NULL;
+    struct addrinfo* res = NULL;
+    int rc = getaddrinfo(bind_host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        np_throwf("NetError: failed resolving UDP bind address '%s:%lld'",
+                  host ? host : "", (long long)port);
+    }
+
+    np_sock_t sock = NP_INVALID_SOCK;
+    int last_err = 0;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        np_sock_t s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (s == NP_INVALID_SOCK) {
+            last_err = np_net_last_err();
+            continue;
+        }
+        int reuse = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
+        if (bind(s, p->ai_addr, (np_socklen_t)p->ai_addrlen) != 0) {
+            last_err = np_net_last_err();
+            np_close_raw_sock(s);
+            continue;
+        }
+        sock = s;
+        break;
+    }
+    freeaddrinfo(res);
+
+    if (sock == NP_INVALID_SOCK) {
+        np_throwf("NetError: failed binding UDP socket on '%s:%lld' (err=%d)",
+                  host ? host : "", (long long)port, last_err);
+    }
+    return np_sock_to_fd(sock);
+}
+
+int64_t np_net_udp_open(void) {
+    np_net_ensure_init();
+    np_sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == NP_INVALID_SOCK) {
+        np_throwf("NetError: failed opening UDP socket (err=%d)", np_net_last_err());
+    }
+    return np_sock_to_fd(s);
+}
+
+int64_t np_net_udp_send_to(
+    int64_t fd,
+    const void* src,
+    int64_t nbytes,
+    const char* host,
+    int64_t port
+) {
+    np_sock_t s = np_require_sock(fd, "send_to");
+    if (!host || host[0] == '\0') {
+        np_throw("NetError: cannot send UDP datagram to empty host");
+    }
+    if (port <= 0 || port > 65535) {
+        np_throwf("NetError: invalid UDP target port %lld", (long long)port);
+    }
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+
+    struct addrinfo* res = NULL;
+    int rc = getaddrinfo(host, port_str, &hints, &res);
+    if (rc != 0 || !res) {
+        np_throwf("NetError: failed resolving UDP target '%s:%lld'", host, (long long)port);
+    }
+
+    int len = (nbytes > (int64_t)INT_MAX) ? INT_MAX : (int)(nbytes > 0 ? nbytes : 0);
+    const char* payload = src ? (const char*)src : "";
+
+    int sent = -1;
+    int last_err = 0;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        sent = (int)sendto(s, payload, len, 0, p->ai_addr, (np_socklen_t)p->ai_addrlen);
+        if (sent >= 0) break;
+        last_err = np_net_last_err();
+    }
+    freeaddrinfo(res);
+
+    if (sent < 0) {
+        np_throwf("NetError: UDP send_to '%s:%lld' failed (err=%d)",
+                  host, (long long)port, last_err);
+    }
+    return (int64_t)sent;
+}
+
+typedef struct NpUdpRecvInfo {
+    int64_t nbytes;
+    char host[64];
+    int64_t port;
+} NpUdpRecvInfo;
+
+void* np_net_udp_recv_from(int64_t fd, void* dst, int64_t max_bytes) {
+    np_sock_t s = np_require_sock(fd, "recv_from");
+    if (max_bytes < 0) max_bytes = 0;
+    int cap = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
+
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
+    int got;
+    while (1) {
+        sslen = (np_socklen_t)sizeof(ss);
+        got = (int)recvfrom(s, (char*)(dst ? dst : ""), cap, 0, (struct sockaddr*)&ss, &sslen);
+        if (got >= 0) break;
+        int err = np_net_last_err();
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (np_err_is_timeout(err)) {
+            np_throw("NetError: UDP recv_from timed out");
+        }
+        np_throwf("NetError: UDP recv_from failed (err=%d)", err);
+    }
+
+    NpUdpRecvInfo* info = (NpUdpRecvInfo*)malloc(sizeof(NpUdpRecvInfo));
+    if (!info) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory storing UDP recv info\n");
+        exit(1);
+    }
+    info->nbytes = (int64_t)got;
+    np_sockaddr_to_host_port(&ss, info->host, sizeof(info->host), &info->port);
+    return info;
+}
+
+int64_t np_net_udp_info_len(void* h) {
+    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
+    return info ? info->nbytes : 0;
+}
+
+char* np_net_udp_info_host(void* h) {
+    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
+    return info ? np_strdup_gc(info->host) : np_strdup_gc("");
+}
+
+int64_t np_net_udp_info_port(void* h) {
+    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
+    return info ? info->port : 0;
+}
+
+void np_net_udp_info_close(void* h) {
+    free(h);
+}
+
+/* --- HTTP Client --- */
+
+typedef struct NpHttpResponse {
+    int64_t status;
+    char* raw_headers;
+    uint8_t* body;
+    int64_t body_len;
+} NpHttpResponse;
+
+#ifdef _WIN32
+static wchar_t* np_utf8_to_wide_alloc(const char* s) {
+    if (!s) s = "";
+    int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (needed <= 0) return NULL;
+    wchar_t* out = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
+    if (!out) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, out, needed) <= 0) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static char* np_wide_to_utf8_alloc(const wchar_t* w) {
+    if (!w) w = L"";
+    int needed = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (needed <= 0) {
+        char* empty = (char*)malloc(1);
+        if (empty) empty[0] = '\0';
+        return empty;
+    }
+    char* out = (char*)malloc((size_t)needed);
+    if (!out) return NULL;
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, needed, NULL, NULL) <= 0) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+void* np_http_request(
+    const char* method,
+    const char* url,
+    const char* headers_crlf,
+    const void* body,
+    int64_t body_len,
+    int64_t timeout_ms
+) {
+    if (!url || url[0] == '\0') {
+        np_throw("HttpError: empty URL");
+    }
+    if (!method || method[0] == '\0') method = "GET";
+    if (body_len < 0) body_len = 0;
+    if (body_len > 0x7FFFFFFFLL) {
+        np_throw("HttpError: request body exceeds 2GB limit");
+    }
+
+    char err_msg[512];
+    err_msg[0] = '\0';
+
+    wchar_t* w_url = np_utf8_to_wide_alloc(url);
+    wchar_t* w_method = np_utf8_to_wide_alloc(method);
+    wchar_t* w_headers = (headers_crlf && headers_crlf[0] != '\0') ? np_utf8_to_wide_alloc(headers_crlf) : NULL;
+    size_t url_wlen = w_url ? wcslen(w_url) : 0;
+    wchar_t* host_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
+    wchar_t* path_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
+    wchar_t* extra_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
+    wchar_t* full_path = (wchar_t*)malloc((url_wlen * 2 + 32) * sizeof(wchar_t));
+    wchar_t* raw_hdrs_w = NULL;
+    char* raw_hdrs_u8 = NULL;
+    uint8_t* resp_body = NULL;
+    int64_t resp_len = 0;
+    int64_t resp_cap = 0;
+
+    HINTERNET hSession = NULL;
+    HINTERNET hConnect = NULL;
+    HINTERNET hRequest = NULL;
+    NpHttpResponse* result = NULL;
+
+    if (!w_url || !w_method || !host_buf || !path_buf || !extra_buf || !full_path ||
+        (headers_crlf && headers_crlf[0] != '\0' && !w_headers)) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory preparing request");
+        goto done;
+    }
+    host_buf[0] = L'\0';
+    path_buf[0] = L'\0';
+    extra_buf[0] = L'\0';
+    full_path[0] = L'\0';
+
+    URL_COMPONENTSW uc;
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host_buf;
+    uc.dwHostNameLength = (DWORD)(url_wlen + 16);
+    uc.lpszUrlPath = path_buf;
+    uc.dwUrlPathLength = (DWORD)(url_wlen + 16);
+    uc.lpszExtraInfo = extra_buf;
+    uc.dwExtraInfoLength = (DWORD)(url_wlen + 16);
+
+    if (!WinHttpCrackUrl(w_url, 0, 0, &uc)) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: invalid URL '%s' (win32=%lu)",
+                 url, (unsigned long)GetLastError());
+        goto done;
+    }
+    if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: unsupported URL scheme in '%s'", url);
+        goto done;
+    }
+    if (host_buf[0] == L'\0') {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: missing host in URL '%s'", url);
+        goto done;
+    }
+
+    if (path_buf[0] == L'\0') {
+        wcscpy(full_path, L"/");
+    } else {
+        wcscpy(full_path, path_buf);
+    }
+    if (extra_buf[0] != L'\0') {
+        wcscat(full_path, extra_buf);
+    }
+
+#ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+    hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+#endif
+    if (!hSession) {
+        hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!hSession) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpen failed (win32=%lu)",
+                 (unsigned long)GetLastError());
+        goto done;
+    }
+
+    if (timeout_ms > 0) {
+        int tmo = (timeout_ms > 0x7FFFFFFFLL) ? 0x7FFFFFFF : (int)timeout_ms;
+        WinHttpSetTimeouts(hSession, tmo, tmo, tmo, tmo);
+    }
+
+    hConnect = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
+    if (!hConnect) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpConnect failed for '%s' (win32=%lu)",
+                 url, (unsigned long)GetLastError());
+        goto done;
+    }
+
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+    hRequest = WinHttpOpenRequest(hConnect, w_method, full_path, NULL,
+                                  WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!hRequest) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpenRequest failed (win32=%lu)",
+                 (unsigned long)GetLastError());
+        goto done;
+    }
+
+    if (w_headers && w_headers[0] != L'\0') {
+        size_t hlen = wcslen(w_headers);
+        while (hlen > 0 && (w_headers[hlen - 1] == L'\r' || w_headers[hlen - 1] == L'\n')) {
+            w_headers[--hlen] = L'\0';
+        }
+        if (hlen > 0) {
+            if (!WinHttpAddRequestHeaders(hRequest, w_headers, (DWORD)-1L,
+                                          WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+                snprintf(err_msg, sizeof(err_msg), "HttpError: failed setting request headers (win32=%lu)",
+                         (unsigned long)GetLastError());
+                goto done;
+            }
+        }
+    }
+
+    LPVOID opt_data = (body_len > 0 && body) ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA;
+    DWORD opt_len = (DWORD)body_len;
+    if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            opt_data, opt_len, opt_len, 0)) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: failed sending request to '%s' (win32=%lu)",
+                 url, (unsigned long)GetLastError());
+        goto done;
+    }
+
+    if (!WinHttpReceiveResponse(hRequest, NULL)) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: failed receiving response from '%s' (win32=%lu)",
+                 url, (unsigned long)GetLastError());
+        goto done;
+    }
+
+    DWORD status_code = 0;
+    DWORD status_sz = sizeof(status_code);
+    if (!WinHttpQueryHeaders(hRequest,
+                             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX,
+                             &status_code, &status_sz, WINHTTP_NO_HEADER_INDEX)) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: failed reading HTTP status (win32=%lu)",
+                 (unsigned long)GetLastError());
+        goto done;
+    }
+
+    DWORD hdr_bytes = 0;
+    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+                        WINHTTP_HEADER_NAME_BY_INDEX, NULL, &hdr_bytes, WINHTTP_NO_HEADER_INDEX);
+    if (hdr_bytes > 0) {
+        raw_hdrs_w = (wchar_t*)malloc(hdr_bytes + sizeof(wchar_t));
+        if (!raw_hdrs_w) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory reading response headers");
+            goto done;
+        }
+        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF,
+                                WINHTTP_HEADER_NAME_BY_INDEX, raw_hdrs_w, &hdr_bytes, WINHTTP_NO_HEADER_INDEX)) {
+            raw_hdrs_w[hdr_bytes / sizeof(wchar_t)] = L'\0';
+            raw_hdrs_u8 = np_wide_to_utf8_alloc(raw_hdrs_w);
+        }
+    }
+    if (!raw_hdrs_u8) {
+        raw_hdrs_u8 = (char*)malloc(1);
+        if (raw_hdrs_u8) raw_hdrs_u8[0] = '\0';
+    }
+
+    while (1) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpQueryDataAvailable failed (win32=%lu)",
+                     (unsigned long)GetLastError());
+            goto done;
+        }
+        if (avail == 0) break;
+
+        if (resp_len + (int64_t)avail > resp_cap) {
+            int64_t next_cap = resp_cap == 0 ? 4096 : resp_cap;
+            while (next_cap < resp_len + (int64_t)avail) next_cap *= 2;
+            uint8_t* nb = (uint8_t*)realloc(resp_body, (size_t)next_cap);
+            if (!nb) {
+                snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory buffering response body");
+                goto done;
+            }
+            resp_body = nb;
+            resp_cap = next_cap;
+        }
+
+        DWORD did_read = 0;
+        if (!WinHttpReadData(hRequest, resp_body + resp_len, avail, &did_read)) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpReadData failed (win32=%lu)",
+                     (unsigned long)GetLastError());
+            goto done;
+        }
+        if (did_read == 0) break;
+        resp_len += (int64_t)did_read;
+    }
+
+    result = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
+    if (!result) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory allocating response");
+        goto done;
+    }
+    result->status = (int64_t)status_code;
+    result->raw_headers = raw_hdrs_u8;
+    result->body = resp_body;
+    result->body_len = resp_len;
+    raw_hdrs_u8 = NULL;
+    resp_body = NULL;
+
+done:
+    if (hRequest) WinHttpCloseHandle(hRequest);
+    if (hConnect) WinHttpCloseHandle(hConnect);
+    if (hSession) WinHttpCloseHandle(hSession);
+    free(raw_hdrs_w);
+    free(raw_hdrs_u8);
+    free(resp_body);
+    free(full_path);
+    free(extra_buf);
+    free(path_buf);
+    free(host_buf);
+    free(w_headers);
+    free(w_method);
+    free(w_url);
+
+    if (!result) {
+        np_throwf("%s", err_msg[0] ? err_msg : "HttpError: HTTP request failed");
+    }
+    return result;
+}
+#else
+static bool np_strcasestr_header(const char* hdrs, const char* needle) {
+    if (!hdrs || !needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char* p = hdrs; *p; ++p) {
+        if (p == hdrs || p[-1] == '\n') {
+            size_t i = 0;
+            while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+                ++i;
+            }
+            if (i == nlen) return true;
+        }
+    }
+    return false;
+}
+
+static bool np_header_contains_ci(const char* val, const char* sub) {
+    if (!val || !sub) return false;
+    size_t slen = strlen(sub);
+    for (const char* p = val; *p; ++p) {
+        size_t i = 0;
+        while (i < slen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)sub[i])) {
+            ++i;
+        }
+        if (i == slen) return true;
+    }
+    return false;
+}
+
+void* np_http_request(
+    const char* method,
+    const char* url,
+    const char* headers_crlf,
+    const void* body,
+    int64_t body_len,
+    int64_t timeout_ms
+) {
+    np_net_ensure_init();
+    if (!url || url[0] == '\0') np_throw("HttpError: empty URL");
+    if (!method || method[0] == '\0') method = "GET";
+    if (body_len < 0) body_len = 0;
+
+    if (strncmp(url, "https://", 8) == 0) {
+        np_throw("HttpError: HTTPS requires WinHTTP on Windows or a TLS backend on POSIX");
+    }
+    if (strncmp(url, "http://", 7) != 0) {
+        np_throwf("HttpError: invalid or unsupported URL '%s'", url);
+    }
+
+    const char* rest = url + 7;
+    const char* slash = strchr(rest, '/');
+    const char* qmark = strchr(rest, '?');
+    const char* path_start = slash;
+    if (!path_start || (qmark && qmark < path_start)) path_start = qmark;
+
+    size_t hostport_len = path_start ? (size_t)(path_start - rest) : strlen(rest);
+    if (hostport_len == 0 || hostport_len >= 512) {
+        np_throwf("HttpError: invalid host in URL '%s'", url);
+    }
+
+    char host[512];
+    int64_t port = 80;
+    if (rest[0] == '[') {
+        const char* rbr = (const char*)memchr(rest, ']', hostport_len);
+        if (!rbr) np_throwf("HttpError: invalid IPv6 host in URL '%s'", url);
+        size_t hlen = (size_t)(rbr - (rest + 1));
+        memcpy(host, rest + 1, hlen);
+        host[hlen] = '\0';
+        if ((size_t)(rbr + 1 - rest) < hostport_len && rbr[1] == ':') {
+            port = strtoll(rbr + 2, NULL, 10);
+        }
+    } else {
+        const char* colon = (const char*)memchr(rest, ':', hostport_len);
+        if (colon) {
+            size_t hlen = (size_t)(colon - rest);
+            memcpy(host, rest, hlen);
+            host[hlen] = '\0';
+            port = strtoll(colon + 1, NULL, 10);
+        } else {
+            memcpy(host, rest, hostport_len);
+            host[hostport_len] = '\0';
+        }
+    }
+    if (port <= 0 || port > 65535) {
+        np_throwf("HttpError: invalid port in URL '%s'", url);
+    }
+
+    const char* path_str = "/";
+    char* alloc_path = NULL;
+    if (path_start && path_start[0] != '\0') {
+        if (path_start[0] == '?') {
+            size_t plen = strlen(path_start);
+            alloc_path = (char*)malloc(plen + 2);
+            alloc_path[0] = '/';
+            memcpy(alloc_path + 1, path_start, plen + 1);
+            path_str = alloc_path;
+        } else {
+            path_str = path_start;
+        }
+    }
+
+    size_t hdr_cap = strlen(method) + strlen(path_str) + strlen(host) +
+                     (headers_crlf ? strlen(headers_crlf) : 0) + 256;
+    char* req_hdr = (char*)malloc(hdr_cap);
+    if (!req_hdr) {
+        free(alloc_path);
+        np_throw("HttpError: out of memory building request");
+    }
+
+    int pos = snprintf(req_hdr, hdr_cap, "%s %s HTTP/1.1\r\n", method, path_str);
+    if (!headers_crlf || !np_strcasestr_header(headers_crlf, "host:")) {
+        if (port == 80) pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Host: %s\r\n", host);
+        else pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Host: %s:%lld\r\n", host, (long long)port);
+    }
+    if (!headers_crlf || !np_strcasestr_header(headers_crlf, "connection:")) {
+        pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Connection: close\r\n");
+    }
+    if (body_len > 0 && (!headers_crlf || !np_strcasestr_header(headers_crlf, "content-length:"))) {
+        pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Content-Length: %lld\r\n", (long long)body_len);
+    }
+    if (headers_crlf && headers_crlf[0] != '\0') {
+        size_t hlen = strlen(headers_crlf);
+        memcpy(req_hdr + pos, headers_crlf, hlen);
+        pos += (int)hlen;
+        if (!(hlen >= 2 && headers_crlf[hlen - 2] == '\r' && headers_crlf[hlen - 1] == '\n')) {
+            memcpy(req_hdr + pos, "\r\n", 2);
+            pos += 2;
+        }
+    }
+    memcpy(req_hdr + pos, "\r\n", 2);
+    pos += 2;
+
+    free(alloc_path);
+
+    int64_t fd = np_net_tcp_connect(host, port, timeout_ms);
+    if (timeout_ms > 0) np_net_set_timeout(fd, timeout_ms);
+    np_net_tcp_send_all(fd, req_hdr, (int64_t)pos);
+    free(req_hdr);
+    if (body_len > 0 && body) {
+        np_net_tcp_send_all(fd, body, body_len);
+    }
+
+    size_t raw_cap = 4096;
+    size_t raw_len = 0;
+    uint8_t* raw = (uint8_t*)malloc(raw_cap);
+    if (!raw) {
+        np_net_close(fd);
+        np_throw("HttpError: out of memory reading HTTP response");
+    }
+    while (1) {
+        if (raw_len + 4096 > raw_cap) {
+            raw_cap *= 2;
+            uint8_t* nb = (uint8_t*)realloc(raw, raw_cap);
+            if (!nb) {
+                free(raw);
+                np_net_close(fd);
+                np_throw("HttpError: out of memory growing HTTP response");
+            }
+            raw = nb;
+        }
+        int64_t n = np_net_tcp_recv(fd, raw + raw_len, 4096);
+        if (n <= 0) break;
+        raw_len += (size_t)n;
+    }
+    np_net_close(fd);
+
+    size_t hdr_end = 0;
+    size_t sep_len = 0;
+    for (size_t i = 0; i + 3 < raw_len; ++i) {
+        if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+            hdr_end = i;
+            sep_len = 4;
+            break;
+        }
+    }
+    if (sep_len == 0) {
+        free(raw);
+        np_throw("HttpError: malformed HTTP response (missing header terminator)");
+    }
+
+    char* raw_hdrs = (char*)malloc(hdr_end + 1);
+    if (!raw_hdrs) {
+        free(raw);
+        np_throw("HttpError: out of memory storing HTTP headers");
+    }
+    memcpy(raw_hdrs, raw, hdr_end);
+    raw_hdrs[hdr_end] = '\0';
+
+    int64_t status_code = 0;
+    const char* sp = strchr(raw_hdrs, ' ');
+    if (sp) status_code = strtoll(sp + 1, NULL, 10);
+
+    bool is_chunked = false;
+    int64_t content_len = -1;
+    for (const char* p = raw_hdrs; *p; ++p) {
+        if (p == raw_hdrs || p[-1] == '\n') {
+            const char* line_end = strchr(p, '\n');
+            size_t llen = line_end ? (size_t)(line_end - p) : strlen(p);
+            char* line = (char*)malloc(llen + 1);
+            memcpy(line, p, llen);
+            line[llen] = '\0';
+            char* colon = strchr(line, ':');
+            if (colon) {
+                *colon = '\0';
+                char* val = colon + 1;
+                while (*val == ' ' || *val == '\t') val++;
+                if (np_header_contains_ci(line, "transfer-encoding") && np_header_contains_ci(val, "chunked")) {
+                    is_chunked = true;
+                } else if (np_header_contains_ci(line, "content-length")) {
+                    content_len = strtoll(val, NULL, 10);
+                }
+            }
+            free(line);
+        }
+    }
+
+    size_t body_start = hdr_end + sep_len;
+    size_t avail_body = raw_len - body_start;
+    uint8_t* resp_body = NULL;
+    int64_t resp_len = 0;
+
+    if (is_chunked) {
+        resp_body = (uint8_t*)malloc(avail_body + 1);
+        size_t cur = body_start;
+        while (cur < raw_len) {
+            size_t line_end = cur;
+            while (line_end + 1 < raw_len && !(raw[line_end] == '\r' && raw[line_end + 1] == '\n')) {
+                line_end++;
+            }
+            char len_buf[32];
+            size_t lsz = (line_end - cur < 31) ? (line_end - cur) : 31;
+            memcpy(len_buf, raw + cur, lsz);
+            len_buf[lsz] = '\0';
+            unsigned long chunk_sz = strtoul(len_buf, NULL, 16);
+            cur = line_end + 2;
+            if (chunk_sz == 0) break;
+            if (cur + chunk_sz > raw_len) chunk_sz = (unsigned long)(raw_len - cur);
+            memcpy(resp_body + resp_len, raw + cur, chunk_sz);
+            resp_len += (int64_t)chunk_sz;
+            cur += chunk_sz + 2;
+        }
+    } else {
+        size_t take = avail_body;
+        if (content_len >= 0 && (size_t)content_len < take) take = (size_t)content_len;
+        if (take > 0) {
+            resp_body = (uint8_t*)malloc(take);
+            memcpy(resp_body, raw + body_start, take);
+            resp_len = (int64_t)take;
+        }
+    }
+    free(raw);
+
+    NpHttpResponse* res_obj = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
+    res_obj->status = status_code;
+    res_obj->raw_headers = raw_hdrs;
+    res_obj->body = resp_body;
+    res_obj->body_len = resp_len;
+    return res_obj;
+}
+#endif
+
+int64_t np_http_resp_status(void* h) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    return r ? r->status : 0;
+}
+
+char* np_http_resp_headers(void* h) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    return (r && r->raw_headers) ? np_strdup_gc(r->raw_headers) : np_strdup_gc("");
+}
+
+int64_t np_http_resp_body_len(void* h) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    return r ? r->body_len : 0;
+}
+
+void np_http_resp_copy_body(void* h, void* dst, int64_t nbytes) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    if (!r || !r->body || !dst || nbytes <= 0) return;
+    int64_t take = nbytes < r->body_len ? nbytes : r->body_len;
+    if (take > 0) {
+        memcpy(dst, r->body, (size_t)take);
+    }
+}
+
+void np_http_resp_close(void* h) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    if (!r) return;
+    free(r->raw_headers);
+    free(r->body);
+    free(r);
 }

@@ -1778,6 +1778,321 @@ print("csv_ok")
     "csv_ok"
 )
 
+# =========================================================================
+# Milestone 11: Networking (std/net & std/http)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\net_and_http.np") "example: net_and_http.np" @(
+    "net_and_http ok: hello-udp q=newpy%20lang&v=1%2B2"
+)
+
+Run-Inline "stdlib_net_tcp_udp_dns" @"
+import net
+
+# DNS resolution
+addrs = net.resolve("localhost")
+assert(len(addrs) >= 1)
+assert(net.resolve("127.0.0.1") == ["127.0.0.1"])
+
+caught_dns = False
+try
+    ignored = net.resolve("")
+catch err
+    assert("NetError" in err)
+    caught_dns = True
+end
+assert(caught_dns)
+
+# TCP loopback: lines, binary bytes with NUL, nodelay, peer/local info, shutdown_write
+srv = net.tcp_listen("127.0.0.1", 0)
+assert(srv.is_open() and srv.local_addr() == "127.0.0.1" and srv.local_port() > 0)
+
+cli = net.tcp_connect("127.0.0.1", srv.local_port(), 5000)
+cli.set_nodelay(True)
+srv_conn = srv.accept()
+
+assert(cli.peer_port() == srv.local_port())
+assert(srv_conn.peer_addr() == "127.0.0.1" and srv_conn.peer_port() == cli.local_port())
+
+cli.send_all(b"line1\nline2\n\x00\xff")
+cli.shutdown_write()
+
+assert(srv_conn.recv_line() == "line1\n")
+assert(srv_conn.recv_line() == "line2\n")
+assert(srv_conn.recv_all() == b"\x00\xff")
+assert(srv_conn.recv_line() == "")
+
+# Timeout exception check
+srv_conn.set_timeout(80)
+caught_tmo = False
+try
+    b_tmo = srv_conn.recv(16)
+    # Wait: cli did shutdown_write(), so reuse a second silent stream for timeout
+catch err
+    caught_tmo = True
+end
+srv_conn.close()
+cli.close()
+
+cli2 = net.tcp_connect("127.0.0.1", srv.local_port(), 5000)
+srv_conn2 = srv.accept()
+srv_conn2.set_timeout(80)
+caught_tmo = False
+try
+    ignored_b = srv_conn2.recv(16)
+catch err
+    assert("NetError" in err)
+    caught_tmo = True
+end
+assert(caught_tmo)
+
+srv_conn2.close()
+cli2.close()
+assert(not cli2.is_open())
+srv.close()
+
+# Closed-socket op raises NetError
+caught_closed = False
+try
+    srv.accept()
+catch err
+    assert("NetError" in err)
+    caught_closed = True
+end
+assert(caught_closed)
+
+# UDP loopback: binary payload + timeout
+u_rx = net.udp_bind("127.0.0.1", 0)
+u_tx = net.udp_open()
+sent_n = u_tx.send_to(b"udp\x00\xff", "127.0.0.1", u_rx.local_port())
+assert(sent_n == 5)
+payload, rhost, rport = u_rx.recv_from(1024)
+assert(payload == b"udp\x00\xff" and rhost == "127.0.0.1" and rport == u_tx.local_port())
+
+u_rx.set_timeout(80)
+caught_udp_tmo = False
+try
+    ignored_u = u_rx.recv_from(64)
+catch err
+    assert("NetError" in err)
+    caught_udp_tmo = True
+end
+assert(caught_udp_tmo)
+
+u_tx.close()
+u_rx.close()
+print("net_ok")
+"@ @(
+    "net_ok"
+)
+
+# HTTP loopback server + WinHTTP/POSIX client integration test
+$httpSrvSrc = Join-Path $TmpDir "http_test_srv.np"
+$httpSrvExe = Join-Path $TmpDir "http_test_srv.exe"
+$httpCliSrc = Join-Path $TmpDir "http_test_cli.np"
+$httpCliExe = Join-Path $TmpDir "http_test_cli.exe"
+$httpPortFile = Join-Path $TmpDir "http_test_port.txt"
+$httpPortTmp = Join-Path $TmpDir "http_test_port.tmp"
+
+Set-Content -Path $httpSrvSrc -Encoding UTF8 -Value @"
+import net
+import fs
+import json
+
+def send_http_bytes(conn: net.TcpStream, status_line: str, extra_hdrs: str, body: bytes) -> void
+    hdr = f"HTTP/1.1 {status_line}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n"
+    if extra_hdrs != ""
+        hdr += extra_hdrs
+    end
+    hdr += "\r\n"
+    conn.send_str(hdr)
+    if len(body) > 0
+        conn.send_all(body)
+    end
+end
+
+def main() -> int
+    a = args()
+    if len(a) < 3
+        return 2
+    end
+    tmp_path = a[1]
+    port_path = a[2]
+
+    srv = net.tcp_listen("127.0.0.1", 0)
+    fs.write_file(tmp_path, str(srv.local_port()))
+    fs.rename(tmp_path, port_path)
+
+    while True
+        conn = srv.accept()
+        conn.set_timeout(5000)
+        req_line = conn.recv_line()
+        if req_line == ""
+            conn.close()
+            continue
+        end
+        parts = req_line.strip().split(" ")
+        target = "/"
+        if len(parts) >= 2
+            target = parts[1]
+        end
+
+        hdrs: dict[str, str] = {}
+        while True
+            hline = conn.recv_line()
+            if hline == "" or hline == "\r\n" or hline == "\n"
+                break
+            end
+            ci = hline.find(":")
+            if ci > 0
+                k = hline[:ci].strip().lower()
+                v = hline[ci + 1:].strip()
+                hdrs[k] = v
+            end
+        end
+
+        body = bytes(0)
+        if "content-length" in hdrs
+            need = int(hdrs["content-length"])
+            while len(body) < need
+                chunk = conn.recv(need - len(body))
+                if len(chunk) == 0
+                    break
+                end
+                body.extend(chunk)
+            end
+        end
+
+        if target == "/hello?name=NewPy"
+            send_http_bytes(conn, "200 OK", "Content-Type: text/plain\r\n", bytes("Hello, NewPy!"))
+            conn.close()
+        elif target == "/data.json"
+            send_http_bytes(conn, "200 OK", "Content-Type: application/json\r\n", bytes("{\"items\":[1,2,3]}"))
+            conn.close()
+        elif target == "/echo-json"
+            parsed = json.parse(body.to_str())
+            custom = ""
+            if "x-custom" in hdrs
+                custom = hdrs["x-custom"]
+            end
+            resp_obj = json.Json.Object({
+                "ok": json.Json.Bool(True),
+                "header": json.Json.Str(custom),
+                "echo": parsed,
+            })
+            send_http_bytes(conn, "200 OK", f"Content-Type: application/json\r\nX-Echo: {custom}\r\n", bytes(json.stringify(resp_obj)))
+            conn.close()
+        elif target == "/binary"
+            send_http_bytes(conn, "200 OK", "Content-Type: application/octet-stream\r\n", b"\x00\x01\x02\xff\xfehello")
+            conn.close()
+        elif target == "/missing"
+            send_http_bytes(conn, "404 Not Found", "Content-Type: text/plain\r\n", bytes("not found"))
+            conn.close()
+        elif target == "/quit"
+            send_http_bytes(conn, "200 OK", "Content-Type: text/plain\r\n", bytes("bye"))
+            conn.close()
+            srv.close()
+            break
+        else
+            send_http_bytes(conn, "400 Bad Request", "Content-Type: text/plain\r\n", bytes("bad"))
+            conn.close()
+        end
+    end
+    return 0
+end
+"@
+
+Set-Content -Path $httpCliSrc -Encoding UTF8 -Value @"
+import http
+import json
+
+def main() -> int
+    a = args()
+    if len(a) < 2
+        return 2
+    end
+    port = int(a[1])
+
+    q = http.build_query({"name": "NewPy"})
+    r1 = http.get(f"http://127.0.0.1:{port}/hello?{q}")
+    assert(r1.status == 200 and r1.ok and r1.text() == "Hello, NewPy!")
+
+    jdata = http.get_json(f"http://127.0.0.1:{port}/data.json")
+    arr = json.get(jdata, "items")
+    assert(arr != None)
+
+    payload = json.Json.Object({"lang": json.Json.Str("NewPy"), "ver": json.Json.Int(11)})
+    r2 = http.post_json(f"http://127.0.0.1:{port}/echo-json", payload, {"X-Custom": "winhttp-ok"})
+    assert(r2.status == 200 and r2.ok)
+    assert(r2.header("X-Echo") == "winhttp-ok")
+    j2 = r2.json()
+    assert(json.get_bool(j2, "ok"))
+    assert(json.get_str(j2, "header") == "winhttp-ok")
+    assert(json.get(j2, "echo") == payload)
+
+    r3 = http.get(f"http://127.0.0.1:{port}/binary")
+    assert(r3.status == 200 and r3.content == b"\x00\x01\x02\xff\xfehello")
+
+    r4 = http.get(f"http://127.0.0.1:{port}/missing")
+    assert(r4.status == 404 and not r4.ok and r4.body == "not found")
+
+    assert(http.url_encode("a b+c/d") == "a%20b%2Bc%2Fd")
+
+    caught_bad = False
+    try
+        ignored = http.get("://bad")
+    catch err
+        assert("HttpError" in err)
+        caught_bad = True
+    end
+    assert(caught_bad)
+
+    rq = http.get(f"http://127.0.0.1:{port}/quit")
+    assert(rq.status == 200 and rq.body == "bye")
+    print("http_ok")
+    return 0
+end
+"@
+
+& $Compiler $httpSrvSrc -o $httpSrvExe
+$srvCompileExit = $LASTEXITCODE
+& $Compiler $httpCliSrc -o $httpCliExe
+$cliCompileExit = $LASTEXITCODE
+
+if ($srvCompileExit -ne 0 -or $cliCompileExit -ne 0) {
+    Write-Host "[FAIL] stdlib_http_client_and_json (compilation failed: srv=$srvCompileExit cli=$cliCompileExit)" -ForegroundColor Red
+    $Failed++
+} else {
+    if (Test-Path $httpPortFile) { Remove-Item -Force $httpPortFile }
+    if (Test-Path $httpPortTmp) { Remove-Item -Force $httpPortTmp }
+    $srvProc = $null
+    try {
+        $srvProc = Start-Process -FilePath $httpSrvExe -ArgumentList @($httpPortTmp, $httpPortFile) -PassThru -WindowStyle Hidden
+        $deadline = (Get-Date).AddSeconds(10)
+        while (-not (Test-Path $httpPortFile) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 30
+        }
+        if (-not (Test-Path $httpPortFile)) {
+            Write-Host "[FAIL] stdlib_http_client_and_json (server did not write port file)" -ForegroundColor Red
+            $Failed++
+        } else {
+            $boundPort = (Get-Content -Path $httpPortFile -Raw).Trim()
+            $cliOut = & $httpCliExe $boundPort
+            $cliEc = $LASTEXITCODE
+            if ($cliEc -ne 0) {
+                Write-Host "[FAIL] stdlib_http_client_and_json (client exited with $cliEc)" -ForegroundColor Red
+                $Failed++
+            } else {
+                Assert-Eq $cliOut @("http_ok") "stdlib_http_client_and_json"
+            }
+        }
+    } finally {
+        if ($srvProc -and -not $srvProc.HasExited) {
+            Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

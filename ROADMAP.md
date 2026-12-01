@@ -68,6 +68,11 @@
 - **`std/toml`**: TOML parser (`parse`, `load`) supporting tables `[a.b]`, array-of-tables `[[items]]`, dotted & quoted keys, basic/literal strings, base-prefixed/underscored ints, floats, multi-line arrays, inline tables, `stringify` / `dump`, and dotted `toml.get`.
 - **`std/csv`**: RFC 4180 parser (`parse`, `parse_dicts`, `load`) and serializer (`stringify`, `dump`) with configurable delimiters and quote escaping.
 
+### Milestone 11: Networking (`std/net`, `std/http`)
+- **`std/net`**: Cross-platform Winsock2 (`ws2_32.lib`) / POSIX BSD sockets providing `TcpStream`, `TcpListener`, `UdpSocket`, and `net.resolve()` DNS lookups, timeouts, `TCP_NODELAY`, `shutdown`, local/peer endpoints, and `NetError` exceptions.
+- **`std/http`**: Native HTTP/HTTPS client backed by WinHTTP (`winhttp.lib`) on Windows (zero external OpenSSL dependencies, full TLS) with POSIX HTTP/1.1 fallback: `Response` (`status`, `headers`, `content`, `body`, `ok`, `.text()`, `.header()`, `.json()`), `get`, `post`, `put`, `patch`, `delete`, `head`, `post_bytes`, `post_json`, `get_json`, `url_encode`, `build_query`, and `HttpError` exceptions.
+- **CMake `sync_std` target**: Automatically syncs `std/*.np` into `build/std/` on every build.
+
 ---
 
 ## Future Ideas
@@ -85,4 +90,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **110 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **113 passed, 0 failed** (`tests/run_tests.ps1`).

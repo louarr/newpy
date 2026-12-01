@@ -25,7 +25,7 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 - **Exception Handling (`try`/`catch`/`raise`)**: Colon-free `try ... catch [err] ... end` blocks and `raise msg` catching both user exceptions and recoverable runtime errors (`IOError`, `IndexError`, `KeyError`, `ZeroDivisionError`, `ValueError`, `AssertionError`).
 - **Binary `bytes` & File I/O**: Mutable GC-managed `bytes` (`b"...\x00\xff"`, `bytes(...)`, `bytes_from_hex()`, indexing/slicing, `+`, `in`, `.append`, `.extend`, `.to_str`, `.to_hex`, `.ptr()`, plus `fs.read_bytes` / `fs.write_bytes`).
 - **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
-- **Built-in Standard Library (`std`)**: Built-in modules `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `random`, `json`, `toml`, and `csv` shipped in `std/` (keeping core Python-like globals `print`, `len`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `assert`, `range`, `enumerate`, `zip`, `map`, `filter`, `sort`, `input`, `chr`, `ord`, `bytes`, `bytes_from_hex`, plus backwards-compatible `sqrt`, `args`, `exit`, `read_file`, `write_file`, `file_exists`, `gc_collect`, `gc_stats`).
+- **Built-in Standard Library (`std`)**: Built-in modules `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `random`, `json`, `toml`, `csv`, `net`, and `http` shipped in `std/` (keeping core Python-like globals `print`, `len`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `assert`, `range`, `enumerate`, `zip`, `map`, `filter`, `sort`, `input`, `chr`, `ord`, `bytes`, `bytes_from_hex`, plus backwards-compatible `sqrt`, `args`, `exit`, `read_file`, `write_file`, `file_exists`, `gc_collect`, `gc_stats`).
 - **Package Imports & Native Module Ecosystem**: Directory packages (`pkg/init.np` / `pkg/__init__.np`), `-I <dir>` and `NEWPY_PATH` module search paths, automatic `-L` and local DLL staging next to compiled executables, and `--emit-stub` auto-generated `.np` bindings when building `--shared` DLLs.
 - **C / DLL Interop & Calling Conventions**: Consume both static import libraries (`extern "kernel32.lib"`) and dynamically loaded DLLs/shared libraries (`extern "kernel32.dll"`) with grouped `extern ... end` blocks, `as` symbol aliases, calling conventions (`"C"`/`"cdecl"`, `"stdcall"`/`"winapi"`, `"fastcall"`, `"vectorcall"`, `"win64"`, `"sysv64"`), and C FFI boundary types (`i8`–`u64`, `f32`, `f64`, `bool`, `str`, `ptr`, `void`, `null_ptr()`).
 - **Building Shared Libraries (`export def` + `--shared`)**: Export functions from NewPy with `export ["cc"] def name(...) [as alias]` and build native `.dll` + `.lib` (or `.so`/`.dylib`) with `--shared`/`--dll`, `-L`, and `-l`.
@@ -102,6 +102,9 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 
 # Structured data formats: json, toml, csv
 .\build\newpyc.exe examples\data_formats.np -o build\data_formats.exe --run
+
+# Networking: loopback TCP, UDP, DNS, and HTTP/URL utilities
+.\build\newpyc.exe examples\net_and_http.np -o build\net_and_http.exe --run
 
 # Build a native Windows DLL (+ import .lib) from NewPy and call it from a host executable
 .\build\newpyc.exe examples\dll_plugin.np --shared -o examples\dll_plugin.dll

@@ -51,3 +51,11 @@ add_custom_command(TARGET newpyc POST_BUILD
         $<TARGET_FILE_DIR:newpyc>/std
     COMMENT "Copying newpy_rt library and std modules next to newpyc"
 )
+
+add_custom_target(sync_std ALL
+    DEPENDS newpyc
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/std
+        $<TARGET_FILE_DIR:newpyc>/std
+    COMMENT "Syncing std modules next to newpyc"
+)

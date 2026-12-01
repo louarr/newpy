@@ -1,0 +1,48 @@
+import net
+import http
+
+# 1. DNS resolution
+addrs = net.resolve("localhost")
+assert(len(addrs) >= 1)
+
+# 2. Loopback TCP listener + client stream
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+
+cli = net.tcp_connect("127.0.0.1", port)
+conn = srv.accept()
+
+cli.send_str("ping\n")
+assert(conn.recv_line() == "ping\n")
+
+conn.send_str("pong")
+conn.shutdown_write()
+assert(cli.recv_all().to_str() == "pong")
+
+cli.close()
+conn.close()
+srv.close()
+
+# 3. Loopback UDP datagrams
+u1 = net.udp_bind("127.0.0.1", 0)
+u2 = net.udp_open()
+u2.send_str_to("hello-udp", "127.0.0.1", u1.local_port())
+pkt, rhost, rport = u1.recv_from()
+assert(pkt.to_str() == "hello-udp" and rport > 0)
+u1.close()
+u2.close()
+
+# 4. HTTP query encoding & recoverable errors
+q = http.build_query({"q": "newpy lang", "v": "1+2"})
+assert("newpy%20lang" in q and "1%2B2" in q)
+
+caught_http = False
+try
+    ignored = http.get("not-a-valid-url")
+catch err
+    assert("HttpError" in err)
+    caught_http = True
+end
+assert(caught_http)
+
+print(f"net_and_http ok: {pkt.to_str()} {q}")

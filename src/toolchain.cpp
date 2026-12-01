@@ -441,6 +441,8 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         "vcruntime.lib",
         "ucrt.lib",
         "kernel32.lib",
+        "ws2_32.lib",
+        "winhttp.lib",
         "legacy_stdio_definitions.lib"
     };
     if (opts.shared_lib) {
