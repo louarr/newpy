@@ -58,6 +58,17 @@ extern
     def np_gui_statusbar_set_text(sb: ptr, text: str, part: int) -> void
     def np_gui_image(win: ptr, img: ptr, x: int, y: int, w: int, h: int, is_icon: int) -> ptr
 
+    def np_gui_groupbox(win: ptr, title: str, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_panel_new(win: ptr, x: int, y: int, w: int, h: int, border: int) -> ptr
+    def np_gui_panel_hwnd(p: ptr) -> ptr
+    def np_gui_splitter_new(win: ptr, x: int, y: int, w: int, h: int, vertical: int, split_pos: int) -> ptr
+    def np_gui_splitter_pane1(sp: ptr) -> ptr
+    def np_gui_splitter_pane2(sp: ptr) -> ptr
+    def np_gui_splitter_hwnd(sp: ptr) -> ptr
+    def np_gui_tabs_new(win: ptr, x: int, y: int, w: int, h: int, names_pipe: str) -> ptr
+    def np_gui_tabs_page(tb: ptr, idx: int) -> ptr
+    def np_gui_tabs_hwnd(tb: ptr) -> ptr
+
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
@@ -298,6 +309,109 @@ class HStack
     end
 end
 
+class Panel
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return np_gui_panel_hwnd(self.handle)
+    end
+
+    def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
+        return Label(np_gui_label(self.handle, text, x, y, w, h))
+    end
+
+    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> void
+        np_gui_button(self.handle, text, x, y, w, h, on_click)
+    end
+
+    def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
+        return Input(np_gui_input(self.handle, text, x, y, w, h))
+    end
+
+    def textarea(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 72) -> Input
+        return Input(np_gui_textarea(self.handle, text, x, y, w, h))
+    end
+
+    def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
+        return Input(np_gui_select(self.handle, x, y, w, h, "|".join(options)))
+    end
+
+    def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
+        c = 1 if checked else 0
+        return Checkbox(np_gui_checkbox(self.handle, text, x, y, w, h, c))
+    end
+
+    def progress(self, x: int, y: int, w: int = 220, h: int = 20, pct: int = 0) -> Progress
+        return Progress(np_gui_progress(self.handle, x, y, w, h, pct))
+    end
+
+    def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, on_change))
+    end
+
+    def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
+        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
+    end
+
+    def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
+        return TreeView(self.handle, np_gui_treeview(self.handle, x, y, w, h))
+    end
+
+    def groupbox(self, title: str, x: int, y: int, w: int, h: int) -> ptr
+        return np_gui_groupbox(self.handle, title, x, y, w, h)
+    end
+
+    def panel(self, x: int, y: int, w: int, h: int, border: bool = False) -> Panel
+        b = 1 if border else 0
+        return Panel(np_gui_panel_new(self.handle, x, y, w, h, b))
+    end
+
+    def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
+        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
+    end
+
+    def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
+        flags = (1 if left else 0) + (2 if top else 0) + (4 if right else 0) + (8 if bottom else 0)
+        np_gui_set_anchor(self.handle, ctrl_handle, flags)
+    end
+end
+
+class Splitter
+    handle: ptr
+
+    def left(self) -> Panel
+        return Panel(np_gui_splitter_pane1(self.handle))
+    end
+
+    def right(self) -> Panel
+        return Panel(np_gui_splitter_pane2(self.handle))
+    end
+
+    def top(self) -> Panel
+        return Panel(np_gui_splitter_pane1(self.handle))
+    end
+
+    def bottom(self) -> Panel
+        return Panel(np_gui_splitter_pane2(self.handle))
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_splitter_hwnd(self.handle)
+    end
+end
+
+class Tabs
+    handle: ptr
+
+    def page(self, idx: int) -> Panel
+        return Panel(np_gui_tabs_page(self.handle, idx))
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_tabs_hwnd(self.handle)
+    end
+end
+
 class Window
     handle: ptr
 
@@ -368,6 +482,24 @@ class Window
     def image(self, img: ptr, x: int, y: int, w: int, h: int, is_icon: bool = False) -> ptr
         ii = 1 if is_icon else 0
         return np_gui_image(self.handle, img, x, y, w, h, ii)
+    end
+
+    def groupbox(self, title: str, x: int, y: int, w: int, h: int) -> ptr
+        return np_gui_groupbox(self.handle, title, x, y, w, h)
+    end
+
+    def panel(self, x: int, y: int, w: int, h: int, border: bool = False) -> Panel
+        b = 1 if border else 0
+        return Panel(np_gui_panel_new(self.handle, x, y, w, h, b))
+    end
+
+    def splitter(self, x: int, y: int, w: int, h: int, vertical: bool = True, split_pos: int = 220) -> Splitter
+        v = 1 if vertical else 0
+        return Splitter(np_gui_splitter_new(self.handle, x, y, w, h, v, split_pos))
+    end
+
+    def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
+        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
     end
 
     def menu(self, title: str) -> Menu

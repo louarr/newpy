@@ -73,6 +73,7 @@ typedef struct NpGuiAnchorEntry {
 } NpGuiAnchorEntry;
 
 typedef struct NpGuiWindow {
+    struct NpGuiWindow* root;
     HWND hwnd;
     HFONT font;
     HMENU menubar;
@@ -161,6 +162,23 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                             }
                         }
                     }
+                } else if (hdr->code == TCN_SELCHANGE) {
+                    int sel = (int)SendMessageW(hdr->hwndFrom, TCM_GETCURSEL, 0, 0);
+                    for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                        if (e->kind == 5 && e->hwnd == hdr->hwndFrom && e->fn) {
+                            /* NpGuiTabs* stored in e->fn */
+                            struct { NpGuiWindow* root; HWND hwnd; int count; NpGuiWindow* pages[32]; }* tb = (void*)e->fn;
+                            for (int i = 0; i < tb->count; ++i) {
+                                if (tb->pages[i]) {
+                                    ShowWindow(tb->pages[i]->hwnd, (i == sel) ? SW_SHOW : SW_HIDE);
+                                    if (i == sel) {
+                                        RedrawWindow(tb->pages[i]->hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                                    }
+                                }
+                            }
+                            return 0;
+                        }
+                    }
                 } else if (hdr->code == TVN_SELCHANGEDW) {
                     NMTREEVIEWW* ntv = (NMTREEVIEWW*)lp;
                     for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
@@ -213,6 +231,7 @@ void* np_gui_window_new(const char* title, int64_t width, int64_t height) {
 
     NpGuiWindow* w = (NpGuiWindow*)calloc(1, sizeof(NpGuiWindow));
     if (!w) np_throw("MemoryError: out of memory allocating native window");
+    w->root = w;
     w->next_id = 1000;
     w->font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -275,14 +294,15 @@ void* np_gui_label(void* wh, const char* text, int64_t x, int64_t y, int64_t wid
 
 void* np_gui_button(void* wh, const char* text, int64_t x, int64_t y, int64_t width, int64_t height, void* fn_ptr) {
     NpGuiWindow* w = (NpGuiWindow*)wh;
-    int id = w->next_id++;
+    NpGuiWindow* r = w->root ? w->root : w;
+    int id = r->next_id++;
     if (fn_ptr) {
         NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
         e->id = id;
         e->kind = 1;
         e->fn = (NpGuiClickFn)fn_ptr;
-        e->next = w->cmds;
-        w->cmds = e;
+        e->next = r->cmds;
+        r->cmds = e;
     }
     wchar_t* wt = np_gui_u8_to_w(text ? text : "Button");
     HWND h = CreateWindowExW(0, L"BUTTON", wt, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -471,7 +491,7 @@ void np_gui_tree_expand(void* tvh, void* item) {
 
 void np_gui_tree_on_select(void* wh, void* tvh, void* fn_ptr) {
     if (!wh || !tvh || !fn_ptr) return;
-    NpGuiWindow* w = (NpGuiWindow*)wh;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
     NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
     e->kind = 3;
     e->hwnd = (HWND)tvh;
@@ -482,7 +502,7 @@ void np_gui_tree_on_select(void* wh, void* tvh, void* fn_ptr) {
 
 void np_gui_table_on_select(void* wh, void* th, void* fn_ptr) {
     if (!wh || !th || !fn_ptr) return;
-    NpGuiWindow* w = (NpGuiWindow*)wh;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
     NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
     e->kind = 2;
     e->hwnd = (HWND)th;
@@ -798,6 +818,307 @@ void* np_gui_image(void* wh, void* img, int64_t x, int64_t y, int64_t width, int
     return (void*)h;
 }
 
+/* ---- Container Controls: GroupBox, Panel, Splitter, TabControl ---- */
+
+void* np_gui_groupbox(void* wh, const char* title, int64_t x, int64_t y, int64_t width, int64_t height) {
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    wchar_t* wt = np_gui_u8_to_w(title ? title : "");
+    HWND h = CreateWindowExW(0, L"BUTTON", wt, WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
+                             (int)x, (int)y, (int)width, (int)height,
+                             w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    free(wt);
+    np_gui_apply_font(w, h);
+    return (void*)h;
+}
+
+static LRESULT CALLBACK np_gui_panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiWindow* p = (NpGuiWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+        case WM_NOTIFY:
+        case WM_HSCROLL:
+            if (p && p->root && p->root->hwnd) {
+                return SendMessageW(p->root->hwnd, msg, wp, lp);
+            }
+            return 0;
+        case WM_SIZE:
+            if (p && p->anchors) {
+                int cw = LOWORD(lp);
+                int ch = HIWORD(lp);
+                for (NpGuiAnchorEntry* a = p->anchors; a; a = a->next) {
+                    int dx = cw - a->init_cw;
+                    int dy = ch - a->init_ch;
+                    int nx = a->x, ny = a->y, nw = a->w, nh = a->h;
+                    if ((a->flags & 1) && (a->flags & 4)) nw = a->w + dx;
+                    else if (a->flags & 4) nx = a->x + dx;
+                    if ((a->flags & 2) && (a->flags & 8)) nh = a->h + dy;
+                    else if (a->flags & 8) ny = a->y + dy;
+                    if (nw < 10) nw = 10;
+                    if (nh < 10) nh = 10;
+                    MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
+                }
+            }
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void* np_gui_panel_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, int64_t border) {
+    NpGuiWindow* parent = (NpGuiWindow*)wh;
+    static int reg = 0;
+    const wchar_t* cls_name = L"NewPyGuiPanel";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_panel_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls_name;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    NpGuiWindow* p = (NpGuiWindow*)calloc(1, sizeof(NpGuiWindow));
+    p->root = parent->root ? parent->root : parent;
+    p->font = parent->font;
+    DWORD ex = border ? WS_EX_CLIENTEDGE : 0;
+    p->hwnd = CreateWindowExW(ex, cls_name, L"", WS_CHILD | WS_VISIBLE,
+                              (int)x, (int)y, (int)width, (int)height,
+                              parent->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(p->hwnd, GWLP_USERDATA, (LONG_PTR)p);
+    return p;
+}
+
+void* np_gui_panel_hwnd(void* ph) {
+    if (!ph) return NULL;
+    return (void*)((NpGuiWindow*)ph)->hwnd;
+}
+
+/* ---- Splitter ---- */
+typedef struct NpGuiSplitter {
+    NpGuiWindow* root;
+    HWND hwnd;
+    NpGuiWindow* pane1;
+    NpGuiWindow* pane2;
+    int vertical; /* 1=left/right, 0=top/bottom */
+    int split_pos;
+    int bar_size;
+    int dragging;
+} NpGuiSplitter;
+
+static void np_gui_splitter_layout(NpGuiSplitter* sp) {
+    if (!sp || !sp->hwnd) return;
+    RECT rc;
+    GetClientRect(sp->hwnd, &rc);
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    if (sp->vertical) {
+        if (sp->split_pos < 40) sp->split_pos = 40;
+        if (cw > 80 && sp->split_pos > cw - 40) sp->split_pos = cw - 40;
+        if (sp->pane1) MoveWindow(sp->pane1->hwnd, 0, 0, sp->split_pos, ch, TRUE);
+        int rx = sp->split_pos + sp->bar_size;
+        int rw = cw - rx;
+        if (rw < 10) rw = 10;
+        if (sp->pane2) MoveWindow(sp->pane2->hwnd, rx, 0, rw, ch, TRUE);
+    } else {
+        if (sp->split_pos < 40) sp->split_pos = 40;
+        if (ch > 80 && sp->split_pos > ch - 40) sp->split_pos = ch - 40;
+        if (sp->pane1) MoveWindow(sp->pane1->hwnd, 0, 0, cw, sp->split_pos, TRUE);
+        int by = sp->split_pos + sp->bar_size;
+        int bh = ch - by;
+        if (bh < 10) bh = 10;
+        if (sp->pane2) MoveWindow(sp->pane2->hwnd, 0, by, cw, bh, TRUE);
+    }
+}
+
+static LRESULT CALLBACK np_gui_splitter_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiSplitter* sp = (NpGuiSplitter*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+        case WM_NOTIFY:
+        case WM_HSCROLL:
+            if (sp && sp->root && sp->root->hwnd) {
+                return SendMessageW(sp->root->hwnd, msg, wp, lp);
+            }
+            return 0;
+        case WM_SETCURSOR:
+            if (sp && (HWND)wp == hwnd) {
+                SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(sp->vertical ? 32644 /* IDC_SIZEWE */ : 32645 /* IDC_SIZENS */)));
+                return TRUE;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_LBUTTONDOWN:
+            if (sp) {
+                sp->dragging = 1;
+                SetCapture(hwnd);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (sp && sp->dragging) {
+                int x = (short)LOWORD(lp);
+                int y = (short)HIWORD(lp);
+                sp->split_pos = sp->vertical ? x : y;
+                np_gui_splitter_layout(sp);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (sp && sp->dragging) {
+                sp->dragging = 0;
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_SIZE:
+            np_gui_splitter_layout(sp);
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void* np_gui_splitter_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, int64_t vertical, int64_t split_pos) {
+    NpGuiWindow* parent = (NpGuiWindow*)wh;
+    static int reg = 0;
+    const wchar_t* cls_name = L"NewPyGuiSplitter";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_splitter_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls_name;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    NpGuiSplitter* sp = (NpGuiSplitter*)calloc(1, sizeof(NpGuiSplitter));
+    sp->root = parent->root ? parent->root : parent;
+    sp->vertical = vertical ? 1 : 0;
+    sp->split_pos = (int)(split_pos > 0 ? split_pos : 220);
+    sp->bar_size = 6;
+    sp->hwnd = CreateWindowExW(0, cls_name, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                               (int)x, (int)y, (int)width, (int)height,
+                               parent->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(sp->hwnd, GWLP_USERDATA, (LONG_PTR)sp);
+
+    /* Create a temporary wrapper pointing to sp->hwnd so np_gui_panel_new parents panes inside splitter */
+    NpGuiWindow tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.root = sp->root;
+    tmp.hwnd = sp->hwnd;
+    tmp.font = parent->font;
+    sp->pane1 = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 0, 100, 100, 0);
+    sp->pane2 = (NpGuiWindow*)np_gui_panel_new(&tmp, 106, 0, 100, 100, 0);
+    np_gui_splitter_layout(sp);
+    return sp;
+}
+
+void* np_gui_splitter_pane1(void* sph) { return sph ? ((NpGuiSplitter*)sph)->pane1 : NULL; }
+void* np_gui_splitter_pane2(void* sph) { return sph ? ((NpGuiSplitter*)sph)->pane2 : NULL; }
+void* np_gui_splitter_hwnd(void* sph)  { return sph ? (void*)((NpGuiSplitter*)sph)->hwnd : NULL; }
+
+/* ---- TabControl ---- */
+typedef struct NpGuiTabs {
+    NpGuiWindow* root;
+    HWND hwnd;
+    int count;
+    NpGuiWindow* pages[32];
+} NpGuiTabs;
+
+static void np_gui_tabs_layout(NpGuiTabs* tb) {
+    if (!tb || !tb->hwnd) return;
+    RECT rc;
+    GetClientRect(tb->hwnd, &rc);
+    SendMessageW(tb->hwnd, TCM_ADJUSTRECT, FALSE, (LPARAM)&rc);
+    int pw = rc.right - rc.left;
+    int ph = rc.bottom - rc.top;
+    if (pw < 10) pw = 10;
+    if (ph < 10) ph = 10;
+    for (int i = 0; i < tb->count; ++i) {
+        if (tb->pages[i]) {
+            MoveWindow(tb->pages[i]->hwnd, rc.left, rc.top, pw, ph, TRUE);
+        }
+    }
+}
+
+static LRESULT CALLBACK np_gui_tabs_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uid, DWORD_PTR ref) {
+    (void)uid;
+    NpGuiTabs* tb = (NpGuiTabs*)ref;
+    if (msg == WM_SIZE) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        np_gui_tabs_layout(tb);
+        return r;
+    }
+    if (msg == WM_COMMAND || msg == WM_HSCROLL) {
+        if (tb && tb->root && tb->root->hwnd) return SendMessageW(tb->root->hwnd, msg, wp, lp);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void np_gui_tabs_on_selchange(int64_t unused) { (void)unused; }
+
+void* np_gui_tabs_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, const char* names_pipe) {
+    NpGuiWindow* parent = (NpGuiWindow*)wh;
+    NpGuiTabs* tb = (NpGuiTabs*)calloc(1, sizeof(NpGuiTabs));
+    tb->root = parent->root ? parent->root : parent;
+    tb->hwnd = CreateWindowExW(0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                               (int)x, (int)y, (int)width, (int)height,
+                               parent->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    np_gui_apply_font(parent, tb->hwnd);
+    SetWindowSubclass(tb->hwnd, np_gui_tabs_subproc, 1, (DWORD_PTR)tb);
+
+    NpGuiWindow tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.root = tb->root;
+    tmp.hwnd = tb->hwnd;
+    tmp.font = parent->font;
+
+    if (names_pipe && names_pipe[0]) {
+        char* copy = _strdup(names_pipe);
+        char* tok = copy;
+        while (tok && tb->count < 32) {
+            char* bar = strchr(tok, '|');
+            if (bar) *bar = '\0';
+            wchar_t* wt = np_gui_u8_to_w(tok);
+            TCITEMW tci;
+            memset(&tci, 0, sizeof(tci));
+            tci.mask = TCIF_TEXT;
+            tci.pszText = wt;
+            SendMessageW(tb->hwnd, TCM_INSERTITEMW, (WPARAM)tb->count, (LPARAM)&tci);
+            free(wt);
+
+            NpGuiWindow* page = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 0, 100, 100, 0);
+            if (tb->count > 0) ShowWindow(page->hwnd, SW_HIDE);
+            tb->pages[tb->count++] = page;
+            tok = bar ? (bar + 1) : NULL;
+        }
+        free(copy);
+    }
+
+    /* Register tab-switch handler on root window (kind=5) */
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 5;
+    e->hwnd = tb->hwnd;
+    e->fn = (NpGuiClickFn)(void*)tb; /* store NpGuiTabs* pointer */
+    e->next = tb->root->cmds;
+    tb->root->cmds = e;
+    (void)np_gui_tabs_on_selchange;
+
+    np_gui_tabs_layout(tb);
+    return tb;
+}
+
+void* np_gui_tabs_page(void* tbh, int64_t idx) {
+    if (!tbh) return NULL;
+    NpGuiTabs* tb = (NpGuiTabs*)tbh;
+    if (idx < 0 || idx >= tb->count) return NULL;
+    return tb->pages[idx];
+}
+
+void* np_gui_tabs_hwnd(void* tbh) {
+    return tbh ? (void*)((NpGuiTabs*)tbh)->hwnd : NULL;
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -850,4 +1171,14 @@ void np_gui_toolbar_add_sep(void* tb) { (void)tb; }
 void* np_gui_statusbar_new(void* w) { (void)w; return NULL; }
 void np_gui_statusbar_set_text(void* sb, const char* t, int64_t p) { (void)sb;(void)t;(void)p; }
 void* np_gui_image(void* w, void* img, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t ii) { (void)w;(void)img;(void)x;(void)y;(void)wi;(void)hi;(void)ii; return NULL; }
+void* np_gui_groupbox(void* w, const char* t, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)t;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
+void* np_gui_panel_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t b) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)b; return NULL; }
+void* np_gui_panel_hwnd(void* p) { (void)p; return NULL; }
+void* np_gui_splitter_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t v, int64_t sp) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)v;(void)sp; return NULL; }
+void* np_gui_splitter_pane1(void* s) { (void)s; return NULL; }
+void* np_gui_splitter_pane2(void* s) { (void)s; return NULL; }
+void* np_gui_splitter_hwnd(void* s) { (void)s; return NULL; }
+void* np_gui_tabs_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, const char* n) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)n; return NULL; }
+void* np_gui_tabs_page(void* t, int64_t i) { (void)t;(void)i; return NULL; }
+void* np_gui_tabs_hwnd(void* t) { (void)t; return NULL; }
 #endif

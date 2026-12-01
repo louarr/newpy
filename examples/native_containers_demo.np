@@ -1,0 +1,72 @@
+# Native Win32 Container Controls Demo (Splitter + TabControl + Panels + GroupBox)
+# Run with: .\build\newpyc.exe examples\native_containers_demo.np --run
+
+import gui
+
+win = gui.Window("NewPy Native Containers (Splitter + Tabs + GroupBox)", width=900, height=540)
+win.set_icon(gui.stock_icon("app"))
+
+il = gui.ImageList(16)
+ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
+ICO_FILE   = il.add_icon(gui.stock_icon("file"))
+
+sb = win.statusbar()
+sb.set_text("Drag the vertical splitter bar, switch tabs, or click TreeView/Table items!")
+
+# Main draggable vertical Splitter filling the window above the StatusBar
+sp = win.splitter(x=8, y=8, w=884, h=504, vertical=True, split_pos=230)
+win.anchor(sp.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# ---- Left Pane: TreeView filling the entire left pane ----
+left = sp.left()
+tv = left.treeview(x=0, y=0, w=230, h=504)
+tv.set_image_list(il)
+root = tv.add_root("Project", ICO_FOLDER)
+s_dir = tv.add_child(root, "src/", ICO_FOLDER)
+tv.add_child(s_dir, "main.np", ICO_FILE)
+tv.add_child(s_dir, "utils.np", ICO_FILE)
+d_dir = tv.add_child(root, "docs/", ICO_FOLDER)
+tv.add_child(d_dir, "README.md", ICO_FILE)
+tv.expand(root)
+tv.expand(s_dir)
+tv.expand(d_dir)
+left.anchor(tv.handle, left=True, top=True, right=True, bottom=True)
+
+def on_tree(node: str) -> void
+    sb.set_text(f"Selected tree node: {node}")
+end
+tv.on_select(fn_ptr(on_tree))
+
+# ---- Right Pane: Native TabControl with 2 pages ----
+right = sp.right()
+tabs = right.tabs(["Data Table", "Settings & Form"], x=0, y=0, w=648, h=504)
+right.anchor(tabs.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# Tab 0: Data Table
+p0 = tabs.page(0)
+tbl = p0.table(["File", "Language", "Lines"], x=8, y=8, w=624, h=456)
+tbl.add_row(["main.np", "NewPy", "120"])
+tbl.add_row(["utils.np", "NewPy", "85"])
+tbl.add_row(["README.md", "Markdown", "40"])
+p0.anchor(tbl.handle, left=True, top=True, right=True, bottom=True)
+
+def on_row(idx: int) -> void
+    sb.set_text(f"Selected table row #{idx}")
+end
+tbl.on_select(fn_ptr(on_row))
+
+# Tab 1: GroupBox + Form Controls
+p1 = tabs.page(1)
+p1.groupbox("Compiler Settings", x=12, y=12, w=420, h=190)
+p1.label("Project Name:", x=28, y=42, w=100, h=22)
+proj_in = p1.input("my_app", x=136, y=38, w=270, h=26)
+p1.label("Opt Level:", x=28, y=78, w=100, h=22)
+opt_sel = p1.select(["-O0 (Debug)", "-O1", "-O2 (Release)", "-O3"], x=136, y=74, w=270, h=26)
+dbg_chk = p1.checkbox("Emit PDB debug symbols (-g)", x=136, y=112, w=240, h=24, checked=True)
+
+def on_apply(_: int) -> void
+    sb.set_text(f"Applied: {proj_in.value()} | {opt_sel.value()} | debug={dbg_chk.is_checked()}")
+end
+p1.button("Apply Settings", x=136, y=150, w=120, h=28, on_click=fn_ptr(on_apply))
+
+win.run()
