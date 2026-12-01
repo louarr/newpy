@@ -29,6 +29,8 @@ private:
     StmtPtr parse_func_decl(bool is_method = false, const std::string& owner_class = "");
     StmtPtr parse_extern_decl();
     StmtPtr parse_class_decl();
+    StmtPtr parse_enum_decl();
+    StmtPtr parse_match_stmt();
     StmtPtr parse_import_stmt();
     StmtPtr parse_from_import_stmt();
     StmtPtr parse_return_stmt();
@@ -49,6 +51,8 @@ private:
     ExprPtr parse_power();
     ExprPtr parse_postfix();
     ExprPtr parse_primary();
+    ExprPtr parse_fn_expr();
+    ExprPtr parse_lambda_expr();
     ExprPtr parse_fstring(const Token& tok);
 
     std::vector<Token> tokens_;

@@ -28,6 +28,31 @@ TypedProgram TypeChecker::check(const Program& prog) {
 }
 
 TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
+    auto wrap_opt = [&](TypePtr base) -> TypePtr {
+        if (!annot.is_optional) return base;
+        if (base->kind == TypeKind::Void) {
+            throw CompileError(annot.loc, "cannot create optional type from 'void'");
+        }
+        if (base->kind == TypeKind::Optional) {
+            throw CompileError(annot.loc, "nested optional type is not supported");
+        }
+        return te_.t_optional(std::move(base));
+    };
+
+    if (annot.is_func) {
+        std::vector<TypePtr> ptypes;
+        ptypes.reserve(annot.param_annots.size());
+        for (const auto& pa : annot.param_annots) {
+            TypePtr pt = resolve_annot(pa);
+            if (pt->kind == TypeKind::Void) {
+                throw CompileError(pa.loc, "function parameter type cannot be 'void'");
+            }
+            ptypes.push_back(std::move(pt));
+        }
+        TypePtr rt = annot.return_annot ? resolve_annot(*annot.return_annot) : te_.t_void();
+        return wrap_opt(te_.t_func(std::move(ptypes), std::move(rt)));
+    }
+
     if (!annot.module_qualifier.empty()) {
         const auto& mod = mod_states_[cur_mod_];
         auto mit = mod.module_aliases.find(annot.module_qualifier);
@@ -36,40 +61,47 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         }
         const auto& target = mod_states_[mit->second];
         auto cit = target.class_keys.find(annot.name);
-        if (cit == target.class_keys.end()) {
-            throw CompileError(annot.loc, "module '" + target.name + "' has no class '" + annot.name + "'");
+        if (cit != target.class_keys.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "class '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.t_class(cit->second));
         }
-        if (!annot.type_args.empty()) {
-            throw CompileError(annot.loc, "class '" + annot.name + "' does not take type arguments");
+        auto eit = target.enum_keys.find(annot.name);
+        if (eit != target.enum_keys.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "enum '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.t_enum(eit->second));
         }
-        return te_.t_class(cit->second);
+        throw CompileError(annot.loc, "module '" + target.name + "' has no class or enum '" + annot.name + "'");
     }
 
     if (annot.name == "int") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'int' does not take type arguments");
-        return te_.t_int();
+        return wrap_opt(te_.t_int());
     }
     if (annot.name == "float") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'float' does not take type arguments");
-        return te_.t_float();
+        return wrap_opt(te_.t_float());
     }
     if (annot.name == "bool") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'bool' does not take type arguments");
-        return te_.t_bool();
+        return wrap_opt(te_.t_bool());
     }
     if (annot.name == "str") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'str' does not take type arguments");
-        return te_.t_str();
+        return wrap_opt(te_.t_str());
     }
     if (annot.name == "void" || annot.name == "None") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'void' does not take type arguments");
-        return te_.t_void();
+        return wrap_opt(te_.t_void());
     }
     if (annot.name == "list") {
         if (annot.type_args.size() != 1) {
             throw CompileError(annot.loc, "'list' requires exactly 1 type argument, e.g. list[int]");
         }
-        return te_.t_list(resolve_annot(annot.type_args[0]));
+        return wrap_opt(te_.t_list(resolve_annot(annot.type_args[0])));
     }
     if (annot.name == "dict") {
         if (annot.type_args.size() != 2) {
@@ -78,7 +110,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         TypePtr kt = resolve_annot(annot.type_args[0]);
         validate_dict_key_type(kt, annot.type_args[0].loc);
         TypePtr vt = resolve_annot(annot.type_args[1]);
-        return te_.t_dict(std::move(kt), std::move(vt));
+        return wrap_opt(te_.t_dict(std::move(kt), std::move(vt)));
     }
     if (annot.name == "tuple") {
         if (annot.type_args.empty()) {
@@ -89,7 +121,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         for (const auto& ta : annot.type_args) {
             elems.push_back(resolve_annot(ta));
         }
-        return te_.t_tuple(std::move(elems));
+        return wrap_opt(te_.t_tuple(std::move(elems)));
     }
 
     const auto& cur = mod_states_[cur_mod_];
@@ -98,7 +130,15 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         if (!annot.type_args.empty()) {
             throw CompileError(annot.loc, "class '" + annot.name + "' does not take type arguments");
         }
-        return te_.t_class(cit->second);
+        return wrap_opt(te_.t_class(cit->second));
+    }
+
+    auto eit = cur.enum_keys.find(annot.name);
+    if (eit != cur.enum_keys.end()) {
+        if (!annot.type_args.empty()) {
+            throw CompileError(annot.loc, "enum '" + annot.name + "' does not take type arguments");
+        }
+        return wrap_opt(te_.t_enum(eit->second));
     }
 
     auto iit = cur.imported_symbols.find(annot.name);
@@ -109,7 +149,14 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             if (!annot.type_args.empty()) {
                 throw CompileError(annot.loc, "class '" + annot.name + "' does not take type arguments");
             }
-            return te_.t_class(tcit->second);
+            return wrap_opt(te_.t_class(tcit->second));
+        }
+        auto teit = target.enum_keys.find(iit->second.second);
+        if (teit != target.enum_keys.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "enum '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.t_enum(teit->second));
         }
     }
 
@@ -160,8 +207,63 @@ bool TypeChecker::definitely_returns(const std::vector<StmtPtr>& stmts) const {
                 return true;
             }
         }
+        if (auto* ms = std::get_if<MatchStmt>(&s->node)) {
+            if (ms->arms.empty()) continue;
+            bool all_arms = true;
+            for (const auto& arm : ms->arms) {
+                if (!definitely_returns(arm.body)) {
+                    all_arms = false;
+                    break;
+                }
+            }
+            if (all_arms) {
+                return true;
+            }
+        }
     }
     return false;
+}
+
+bool TypeChecker::unify_or_lift(TypePtr expected, Expr& rhs_expr, const std::string& context) {
+    TypePtr exp = te_.resolve(expected);
+    TypePtr actual = te_.resolve(rhs_expr.inferred_type);
+    if (exp->kind == TypeKind::Optional && actual->kind != TypeKind::Optional && actual->kind != TypeKind::TypeVar) {
+        te_.unify(exp->elem, actual, rhs_expr.loc, context);
+        rhs_expr.inner_type_before_wrap = te_.resolve(actual);
+        rhs_expr.wrap_as_optional = true;
+        rhs_expr.inferred_type = te_.resolve(exp);
+        return true;
+    }
+    te_.unify(exp, actual, rhs_expr.loc, context);
+    return false;
+}
+
+std::pair<std::string, bool> TypeChecker::extract_null_check(const Expr& cond) const {
+    if (auto* u = std::get_if<UnaryExpr>(&cond.node)) {
+        if (u->op == UnaryOp::Not) {
+            auto inner = extract_null_check(*u->operand);
+            if (!inner.first.empty()) {
+                return {inner.first, !inner.second};
+            }
+        }
+        return {"", false};
+    }
+    if (auto* b = std::get_if<BinaryExpr>(&cond.node)) {
+        if (b->op == BinOp::Eq || b->op == BinOp::Neq) {
+            bool is_not_none = (b->op == BinOp::Neq);
+            if (auto* v = std::get_if<VarExpr>(&b->lhs->node)) {
+                if (std::holds_alternative<NoneLitExpr>(b->rhs->node)) {
+                    return {v->name, is_not_none};
+                }
+            }
+            if (auto* v = std::get_if<VarExpr>(&b->rhs->node)) {
+                if (std::holds_alternative<NoneLitExpr>(b->lhs->node)) {
+                    return {v->name, is_not_none};
+                }
+            }
+        }
+    }
+    return {"", false};
 }
 
 std::pair<TypePtr, std::string> TypeChecker::lookup_var_with_global(
@@ -198,16 +300,166 @@ std::pair<TypePtr, std::string> TypeChecker::lookup_var_with_global(
     return {nullptr, ""};
 }
 
+TypeChecker::VarLookupResult TypeChecker::lookup_var_recursive(const std::string& name, Scope& scope) {
+    auto ait = scope.var_aliases.find(name);
+    if (ait != scope.var_aliases.end()) {
+        if (scope.is_global) {
+            return {te_.resolve(ait->second.second), "@np_glob_" + mod_states_[cur_mod_].sym_prefix + ait->second.first, "", false, false};
+        }
+        return {te_.resolve(ait->second.second), "", ait->second.first, false, false};
+    }
+
+    auto it = scope.vars.find(name);
+    if (it != scope.vars.end()) {
+        TypePtr ty = te_.resolve(it->second);
+        std::string gsym = scope.is_global ? ("@np_glob_" + mod_states_[cur_mod_].sym_prefix + name) : "";
+        std::string lname = scope.is_global ? "" : name;
+        auto nit = scope.narrowed_vars.find(name);
+        if (nit != scope.narrowed_vars.end() && ty->kind == TypeKind::Optional) {
+            return {te_.resolve(nit->second), gsym, lname, true, false};
+        }
+        return {ty, gsym, lname, false, false};
+    }
+
+    if (scope.parent != nullptr) {
+        VarLookupResult res = lookup_var_recursive(name, *scope.parent);
+        if (!res.type) return res;
+        if (!res.global_sym.empty()) {
+            // Module global accessed inside a closure
+            return res;
+        }
+        if (scope.is_lambda) {
+            CaptureInfo ci;
+            ci.name = name;
+            ci.type = te_.resolve(res.type);
+            ci.outer_local_name = res.local_name;
+            ci.unwrap_optional = res.unwrap_optional;
+            if (scope.captures_out && !scope.captures_out->count(name)) {
+                (*scope.captures_out)[name] = ci;
+                if (scope.capture_order_out) scope.capture_order_out->push_back(name);
+            }
+            scope.vars[name] = ci.type;
+            scope.captured_vars.insert(name);
+            return {ci.type, "", name, false, true};
+        }
+        return res;
+    }
+
+    if (!scope.is_global) {
+        const auto& mod = mod_states_[cur_mod_];
+        auto git = mod.global_scope.vars.find(name);
+        if (git != mod.global_scope.vars.end()) {
+            TypePtr ty = te_.resolve(git->second);
+            std::string gsym = "@np_glob_" + mod.sym_prefix + name;
+            auto nit = scope.narrowed_vars.find(name);
+            if (nit != scope.narrowed_vars.end() && ty->kind == TypeKind::Optional) {
+                return {te_.resolve(nit->second), gsym, "", true, false};
+            }
+            return {ty, gsym, "", false, false};
+        }
+    }
+
+    const auto& mod = mod_states_[cur_mod_];
+    auto iit = mod.imported_symbols.find(name);
+    if (iit != mod.imported_symbols.end()) {
+        const auto& target = mod_states_[iit->second.first];
+        const std::string& orig = iit->second.second;
+        auto git = target.global_scope.vars.find(orig);
+        if (git != target.global_scope.vars.end()) {
+            TypePtr ty = te_.resolve(git->second);
+            std::string gsym = "@np_glob_" + target.sym_prefix + orig;
+            auto nit = scope.narrowed_vars.find(name);
+            if (nit != scope.narrowed_vars.end() && ty->kind == TypeKind::Optional) {
+                return {te_.resolve(nit->second), gsym, "", true, false};
+            }
+            return {ty, gsym, "", false, false};
+        }
+    }
+
+    return {};
+}
+
+std::string TypeChecker::register_func_wrapper(
+    const std::string& target_sym,
+    const std::vector<TypePtr>& param_types,
+    TypePtr ret_type
+) {
+    std::string wsym = "np_wrap_" + target_sym;
+    if (!func_wrapper_map_.count(wsym)) {
+        TypedFuncWrapper w;
+        w.wrapper_symbol = wsym;
+        w.target_symbol = target_sym;
+        w.param_types = param_types;
+        w.return_type = te_.resolve(ret_type);
+        func_wrapper_map_[wsym] = std::move(w);
+        func_wrapper_order_.push_back(wsym);
+    }
+    return wsym;
+}
+
+TypePtr TypeChecker::resolve_named_func_value(
+    const FuncDecl& decl,
+    int owner_mod,
+    const SourceLoc& loc,
+    TypePtr expected,
+    std::string& out_wrapper_sym
+) {
+    TypePtr exp = expected ? te_.resolve(expected) : nullptr;
+    if (exp && exp->kind == TypeKind::Optional) exp = te_.resolve(exp->elem);
+
+    std::vector<TypePtr> param_types;
+    param_types.reserve(decl.params.size());
+    {
+        ModGuard guard(cur_mod_, owner_mod);
+        for (size_t i = 0; i < decl.params.size(); ++i) {
+            if (decl.params[i].type_annot.has_value()) {
+                param_types.push_back(resolve_annot(*decl.params[i].type_annot));
+            } else if (exp && exp->kind == TypeKind::Func && exp->param_types.size() == decl.params.size()) {
+                TypePtr pt = te_.resolve(exp->param_types[i]);
+                if (te_.contains_typevar(pt)) {
+                    throw CompileError(loc, "cannot infer concrete type for unannotated function '" +
+                        decl.name + "' used as a value; add parameter annotations or a contextual function type");
+                }
+                param_types.push_back(pt);
+            } else {
+                throw CompileError(loc, "cannot infer concrete type for unannotated function '" +
+                    decl.name + "' used as a value; add parameter annotations or a contextual function type");
+            }
+        }
+    }
+
+    FuncSig sig = instantiate_function(decl, owner_mod, param_types, loc);
+    TypePtr ret = te_.resolve(sig.return_type);
+    out_wrapper_sym = register_func_wrapper(sig.symbol, sig.param_types, ret);
+    return te_.t_func(sig.param_types, ret);
+}
+
+void TypeChecker::validate_comparable_sort_key(const TypePtr& ty, const SourceLoc& loc) const {
+    TypePtr t = te_.resolve(ty);
+    if (!t || (t->kind != TypeKind::Int && t->kind != TypeKind::Float &&
+               t->kind != TypeKind::Bool && t->kind != TypeKind::Str)) {
+        throw CompileError(loc, "cannot sort type '" + te_.to_string(t) +
+            "' without a key function (expected 'int', 'float', 'bool', or 'str')");
+    }
+}
+
 TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     mod_states_.clear();
     class_methods_.clear();
     class_owner_mod_.clear();
     typed_classes_.clear();
     class_order_.clear();
+    enum_owner_mod_.clear();
+    typed_enums_.clear();
+    enum_order_.clear();
+    match_bind_counter_ = 0;
     all_externs_.clear();
     all_extern_order_.clear();
     instantiated_sigs_.clear();
     typed_funcs_.clear();
+    lambda_counter_ = 0;
+    func_wrapper_map_.clear();
+    func_wrapper_order_.clear();
 
     const int num_mods = static_cast<int>(graph.modules.size());
     const int entry_id = graph.entry_module_id();
@@ -224,8 +476,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
 
         for (const auto& stmt : lm.ast.statements) {
             if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
-                if (ms.class_decls.count(cls->name)) {
-                    throw CompileError(cls->loc, "duplicate class definition '" + cls->name + "'");
+                if (ms.class_decls.count(cls->name) || ms.enum_decls.count(cls->name)) {
+                    throw CompileError(cls->loc, "duplicate type definition '" + cls->name + "'");
                 }
                 std::string ckey = ms.sym_prefix + cls->name;
                 ms.class_decls[cls->name] = cls;
@@ -238,6 +490,15 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     }
                     class_methods_[ckey][meth.name] = &meth;
                 }
+            } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
+                if (ms.enum_decls.count(en->name) || ms.class_decls.count(en->name)) {
+                    throw CompileError(en->loc, "duplicate type definition '" + en->name + "'");
+                }
+                std::string ekey = ms.sym_prefix + en->name;
+                ms.enum_decls[en->name] = en;
+                ms.enum_keys[en->name] = ekey;
+                enum_owner_mod_[ekey] = m;
+                enum_order_.push_back(ekey);
             } else if (auto* fn = std::get_if<FuncDecl>(&stmt->node)) {
                 if (ms.func_decls.count(fn->name)) {
                     throw CompileError(fn->loc, "duplicate function definition '" + fn->name + "'");
@@ -305,7 +566,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 tf.default_value = clone_expr(*f.default_value);
                 TypePtr def_ty = check_expr(*tf.default_value, mod_states_[owner_m].global_scope);
                 if (annot_ty) {
-                    te_.unify(annot_ty, def_ty, f.loc, "default value for field '" + f.name + "'");
+                    unify_or_lift(annot_ty, *tf.default_value, "default value for field '" + f.name + "'");
                     tf.type = te_.resolve(annot_ty);
                 } else {
                     tf.type = te_.resolve(def_ty);
@@ -319,6 +580,42 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
             tcls.fields.push_back(std::move(tf));
         }
         typed_classes_[ckey] = std::move(tcls);
+    }
+
+    // Pass 3b: Resolve enum variant payloads
+    for (const auto& ekey : enum_order_) {
+        int owner_m = enum_owner_mod_[ekey];
+        ModGuard guard(cur_mod_, owner_m);
+        const auto& ms = mod_states_[owner_m];
+        const EnumDecl* ed = nullptr;
+        for (const auto& [ename, k] : ms.enum_keys) {
+            if (k == ekey) {
+                ed = ms.enum_decls.at(ename);
+                break;
+            }
+        }
+        TypedEnum ten;
+        ten.name = ekey;
+        ten.display_name = ed->name;
+        for (size_t i = 0; i < ed->variants.size(); ++i) {
+            const auto& v = ed->variants[i];
+            if (ten.variant_tags.count(v.name)) {
+                throw CompileError(v.loc, "duplicate variant '" + v.name + "' in enum '" + ed->name + "'");
+            }
+            TypedEnumVariant tv;
+            tv.name = v.name;
+            tv.tag = static_cast<int>(i);
+            for (const auto& pa : v.payload_annots) {
+                TypePtr pt = resolve_annot(pa);
+                if (pt->kind == TypeKind::Void) {
+                    throw CompileError(pa.loc, "enum variant payload cannot be 'void'");
+                }
+                tv.payload_types.push_back(std::move(pt));
+            }
+            ten.variant_tags[v.name] = tv.tag;
+            ten.variants.push_back(std::move(tv));
+        }
+        typed_enums_[ekey] = std::move(ten);
     }
 
     // Pass 4: Typecheck top-level statements in topological order (dependencies first, entry module last)
@@ -335,6 +632,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 for (const auto& item : fimp->items) {
                     bool exists = target.func_decls.count(item.name) > 0 ||
                                   target.class_decls.count(item.name) > 0 ||
+                                  target.enum_decls.count(item.name) > 0 ||
                                   target.extern_funcs.count(item.name) > 0 ||
                                   target.global_scope.vars.count(item.name) > 0;
                     if (!exists) {
@@ -350,6 +648,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
             if (std::holds_alternative<FuncDecl>(stmt->node) ||
                 std::holds_alternative<ExternFuncDecl>(stmt->node) ||
                 std::holds_alternative<ClassDecl>(stmt->node) ||
+                std::holds_alternative<EnumDecl>(stmt->node) ||
                 std::holds_alternative<ImportStmt>(stmt->node) ||
                 std::holds_alternative<FromImportStmt>(stmt->node)) {
                 continue;
@@ -455,12 +754,22 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
             }
             if (l.type->kind == TypeKind::Dict) validate_dict_key_type(l.type->key_type, SourceLoc{"<module>", 1, 1});
         }
+        for (auto& c : fn.captures) {
+            c.type = te_.resolve(c.type);
+            if (te_.contains_typevar(c.type)) {
+                throw CompileError(SourceLoc{"<module>", 1, 1},
+                    "cannot infer type of captured variable '" + c.name + "' in closure");
+            }
+        }
         finalize_stmts(fn.body);
     }
 
     TypedProgram out;
     for (const auto& ckey : class_order_) {
         out.classes.push_back(std::move(typed_classes_[ckey]));
+    }
+    for (const auto& ekey : enum_order_) {
+        out.enums.push_back(std::move(typed_enums_[ekey]));
     }
     for (const auto& ename : all_extern_order_) {
         out.externs.push_back(all_externs_[ename]);
@@ -479,6 +788,9 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
             out.globals.push_back(TypedVar{gname, gt, "np_glob_" + ms.sym_prefix + gname});
         }
     }
+    for (const auto& wsym : func_wrapper_order_) {
+        out.func_wrappers.push_back(func_wrapper_map_[wsym]);
+    }
     out.functions = std::move(typed_funcs_);
     out.top_level_stmts = std::move(all_top_level);
     out.entry_main_symbol = entry_main_sym;
@@ -490,7 +802,9 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     const FuncDecl& decl,
     int owner_mod,
     const std::vector<TypePtr>& arg_types,
-    const SourceLoc& call_loc
+    const SourceLoc& call_loc,
+    std::vector<ExprPtr>* call_args,
+    bool has_self_prepended
 ) {
     ModGuard guard(cur_mod_, owner_mod);
     const auto& ms = mod_states_[owner_mod];
@@ -508,23 +822,37 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     concrete_params.reserve(decl.params.size());
     for (size_t i = 0; i < decl.params.size(); ++i) {
         TypePtr actual = te_.resolve(arg_types[i]);
-        if (te_.contains_typevar(actual)) {
-            throw CompileError(
-                call_loc,
-                "cannot infer concrete type for argument " + std::to_string(i + 1) +
-                " in call to '" + decl.name + "'"
-            );
-        }
         if (decl.params[i].type_annot.has_value()) {
             TypePtr expected = resolve_annot(*decl.params[i].type_annot);
-            te_.unify(expected, actual, call_loc,
-                "argument '" + decl.params[i].name + "' of '" + decl.name + "'");
-            concrete_params.push_back(te_.resolve(expected));
+            int arg_idx = static_cast<int>(i) - (has_self_prepended ? 1 : 0);
+            if (call_args && arg_idx >= 0 && static_cast<size_t>(arg_idx) < call_args->size()) {
+                unify_or_lift(expected, *(*call_args)[static_cast<size_t>(arg_idx)],
+                    "argument '" + decl.params[i].name + "' of '" + decl.name + "'");
+            } else {
+                te_.unify(expected, actual, call_loc,
+                    "argument '" + decl.params[i].name + "' of '" + decl.name + "'");
+            }
+            TypePtr resolved = te_.resolve(expected);
+            if (te_.contains_typevar(resolved)) {
+                throw CompileError(
+                    call_loc,
+                    "cannot infer concrete type for argument " + std::to_string(i + 1) +
+                    " in call to '" + decl.name + "'"
+                );
+            }
+            concrete_params.push_back(resolved);
         } else if (decl.is_method && i == 0 && decl.params[i].name == "self") {
             TypePtr expected = te_.t_class(ms.class_keys.at(decl.owner_class));
             te_.unify(expected, actual, call_loc, "method receiver 'self'");
             concrete_params.push_back(expected);
         } else {
+            if (te_.contains_typevar(actual)) {
+                throw CompileError(
+                    call_loc,
+                    "cannot infer concrete type for argument " + std::to_string(i + 1) +
+                    " in call to '" + decl.name + "'"
+                );
+            }
             concrete_params.push_back(actual);
         }
     }
@@ -591,6 +919,7 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     TypedFunc tf;
     tf.symbol = symbol;
     tf.display_name = decl.is_method ? (decl.owner_class + "." + decl.name) : decl.name;
+    tf.loc = decl.loc;
     tf.params = std::move(typed_params);
     tf.return_type = final_ret;
     tf.locals = std::move(locals);
@@ -627,11 +956,15 @@ void TypeChecker::check_stmt(
         } else if constexpr (std::is_same_v<T, AssignStmt>) {
             if (auto* var = std::get_if<VarExpr>(&n.target->node)) {
                 if (n.aug_op.has_value()) {
-                    auto [cur_ty, gsym] = lookup_var_with_global(var->name, scope);
-                    if (!cur_ty) {
+                    VarLookupResult cur_res = lookup_var_recursive(var->name, scope);
+                    if (!cur_res.type) {
                         throw CompileError(stmt.loc, "cannot use augmented assignment on undefined variable '" + var->name + "'");
                     }
-                    var->resolved_global_symbol = gsym;
+                    if (cur_res.is_captured) {
+                        throw CompileError(stmt.loc, "cannot mutate captured variable '" + var->name + "' inside closure");
+                    }
+                    TypePtr cur_ty = cur_res.type;
+                    var->resolved_global_symbol = cur_res.global_sym;
                     TypePtr rhs_ty = check_expr(*n.value, scope);
                     if (*n.aug_op == BinOp::Add && cur_ty->kind == TypeKind::Str && rhs_ty->kind == TypeKind::Str) {
                         // ok
@@ -653,17 +986,31 @@ void TypeChecker::check_stmt(
                     return;
                 }
 
-                TypePtr rhs_ty = check_expr(*n.value, scope);
+                if (scope.var_aliases.count(var->name)) {
+                    throw CompileError(stmt.loc, "cannot reassign pattern binding variable '" + var->name + "'");
+                }
+                if (scope.captured_vars.count(var->name)) {
+                    throw CompileError(stmt.loc, "cannot reassign captured variable '" + var->name + "' inside closure");
+                }
+
+                auto it = scope.vars.find(var->name);
+                TypePtr expected_rhs = nullptr;
+                if (n.type_annot.has_value()) {
+                    expected_rhs = resolve_annot(*n.type_annot);
+                } else if (it != scope.vars.end()) {
+                    expected_rhs = te_.resolve(it->second);
+                }
+
+                TypePtr rhs_ty = check_expr_with_expected(*n.value, scope, expected_rhs);
                 if (rhs_ty->kind == TypeKind::Void) {
                     throw CompileError(stmt.loc, "cannot assign 'void' expression to variable '" + var->name + "'");
                 }
 
-                auto it = scope.vars.find(var->name);
                 if (it == scope.vars.end()) {
                     TypePtr var_ty = rhs_ty;
                     if (n.type_annot.has_value()) {
-                        TypePtr annot_ty = resolve_annot(*n.type_annot);
-                        te_.unify(annot_ty, rhs_ty, stmt.loc, "initializing '" + var->name + "'");
+                        TypePtr annot_ty = expected_rhs;
+                        unify_or_lift(annot_ty, *n.value, "initializing '" + var->name + "'");
                         var_ty = te_.resolve(annot_ty);
                     }
                     scope.vars[var->name] = var_ty;
@@ -675,11 +1022,11 @@ void TypeChecker::check_stmt(
                     n.var_type = var_ty;
                     n.is_new_var = true;
                 } else {
+                    scope.narrowed_vars.erase(var->name);
                     if (n.type_annot.has_value()) {
-                        TypePtr annot_ty = resolve_annot(*n.type_annot);
-                        te_.unify(it->second, annot_ty, stmt.loc, "re-annotation of '" + var->name + "'");
+                        te_.unify(it->second, expected_rhs, stmt.loc, "re-annotation of '" + var->name + "'");
                     }
-                    te_.unify(it->second, rhs_ty, stmt.loc, "assignment to '" + var->name + "'");
+                    unify_or_lift(it->second, *n.value, "assignment to '" + var->name + "'");
                     TypePtr resolved = te_.resolve(it->second);
                     if (scope.is_global) {
                         var->resolved_global_symbol = "@np_glob_" + mod_states_[cur_mod_].sym_prefix + var->name;
@@ -721,7 +1068,7 @@ void TypeChecker::check_stmt(
                             throw CompileError(stmt.loc, "invalid augmented assignment on list element");
                         }
                     } else {
-                        te_.unify(elem_ty, rhs_ty, stmt.loc, "list element assignment");
+                        unify_or_lift(elem_ty, *n.value, "list element assignment");
                     }
                     n.target->inferred_type = te_.resolve(elem_ty);
                     n.var_type = n.target->inferred_type;
@@ -754,7 +1101,7 @@ void TypeChecker::check_stmt(
                             throw CompileError(stmt.loc, "invalid augmented assignment on dict value");
                         }
                     } else {
-                        te_.unify(val_ty, rhs_ty, stmt.loc, "dict value assignment");
+                        unify_or_lift(val_ty, *n.value, "dict value assignment");
                     }
                     n.target->inferred_type = te_.resolve(val_ty);
                     n.var_type = n.target->inferred_type;
@@ -782,7 +1129,7 @@ void TypeChecker::check_stmt(
                 }
                 mem->field_index = fidx;
                 TypePtr field_ty = tcls.fields[fidx].type;
-                TypePtr rhs_ty = te_.resolve(check_expr(*n.value, scope));
+                TypePtr rhs_ty = te_.resolve(check_expr_with_expected(*n.value, scope, n.aug_op.has_value() ? nullptr : field_ty));
                 if (n.aug_op.has_value()) {
                     if (!TypeEngine::is_numeric(field_ty) || !TypeEngine::is_numeric(rhs_ty)) {
                         throw CompileError(stmt.loc, "invalid augmented assignment on field '" + mem->member + "'");
@@ -791,7 +1138,7 @@ void TypeChecker::check_stmt(
                         throw CompileError(stmt.loc, "cannot assign 'float' to 'int' field '" + mem->member + "'");
                     }
                 } else {
-                    te_.unify(field_ty, rhs_ty, stmt.loc, "field assignment '" + mem->member + "'");
+                    unify_or_lift(field_ty, *n.value, "field assignment '" + mem->member + "'");
                 }
                 n.target->inferred_type = field_ty;
                 n.var_type = field_ty;
@@ -817,8 +1164,8 @@ void TypeChecker::check_stmt(
             }
             saw_return = true;
             if (n.value) {
-                TypePtr val_ty = check_expr(*n.value, scope);
-                te_.unify(expected_ret, val_ty, stmt.loc, "return value");
+                check_expr_with_expected(*n.value, scope, expected_ret);
+                unify_or_lift(expected_ret, *n.value, "return value");
             } else {
                 te_.unify(expected_ret, te_.t_void(), stmt.loc, "bare return");
             }
@@ -829,15 +1176,91 @@ void TypeChecker::check_stmt(
         } else if constexpr (std::is_same_v<T, PassStmt>) {
             // no-op
         } else if constexpr (std::is_same_v<T, IfStmt>) {
+            auto base_narrow = scope.narrowed_vars;
+            auto surviving = base_narrow;
+            std::unordered_map<std::string, TypePtr> negated_non_none;
+
+            auto lookup_opt_elem = [&](const std::string& vname) -> TypePtr {
+                auto [vty, _] = lookup_var_with_global(vname, scope);
+                if (vty) {
+                    vty = te_.resolve(vty);
+                    if (vty->kind == TypeKind::Optional) {
+                        return te_.resolve(vty->elem);
+                    }
+                }
+                return nullptr;
+            };
+            auto prune_surviving = [&](const std::vector<StmtPtr>& branch_body) {
+                if (definitely_returns(branch_body)) return;
+                for (auto it = surviving.begin(); it != surviving.end(); ) {
+                    if (!scope.narrowed_vars.count(it->first)) it = surviving.erase(it);
+                    else ++it;
+                }
+            };
+
             TypePtr cty = check_expr(*n.cond, scope);
             te_.unify(te_.t_bool(), cty, n.cond->loc, "'if' condition must be 'bool'");
+
+            auto first_chk = extract_null_check(*n.cond);
+            scope.narrowed_vars = base_narrow;
+            if (!first_chk.first.empty()) {
+                if (first_chk.second) {
+                    if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
+                        scope.narrowed_vars[first_chk.first] = inner;
+                    }
+                } else {
+                    if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
+                        negated_non_none[first_chk.first] = inner;
+                    }
+                }
+            }
             check_stmts(n.then_body, scope, expected_ret, in_loop, saw_return);
+            prune_surviving(n.then_body);
+
             for (auto& br : n.elif_branches) {
+                scope.narrowed_vars = base_narrow;
+                for (const auto& [vn, vt] : negated_non_none) {
+                    scope.narrowed_vars[vn] = vt;
+                }
                 TypePtr ecty = check_expr(*br.cond, scope);
                 te_.unify(te_.t_bool(), ecty, br.cond->loc, "'elif' condition must be 'bool'");
+                auto bchk = extract_null_check(*br.cond);
+                if (!bchk.first.empty()) {
+                    if (bchk.second) {
+                        if (TypePtr inner = lookup_opt_elem(bchk.first)) {
+                            scope.narrowed_vars[bchk.first] = inner;
+                        }
+                    } else {
+                        if (TypePtr inner = lookup_opt_elem(bchk.first)) {
+                            negated_non_none[bchk.first] = inner;
+                        }
+                    }
+                }
                 check_stmts(br.body, scope, expected_ret, in_loop, saw_return);
+                prune_surviving(br.body);
             }
-            check_stmts(n.else_body, scope, expected_ret, in_loop, saw_return);
+
+            if (!n.else_body.empty()) {
+                scope.narrowed_vars = base_narrow;
+                for (const auto& [vn, vt] : negated_non_none) {
+                    scope.narrowed_vars[vn] = vt;
+                }
+                check_stmts(n.else_body, scope, expected_ret, in_loop, saw_return);
+                prune_surviving(n.else_body);
+            }
+
+            scope.narrowed_vars = std::move(surviving);
+            if (n.elif_branches.empty() && n.else_body.empty() &&
+                !first_chk.first.empty() && !first_chk.second && definitely_returns(n.then_body)) {
+                if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
+                    scope.narrowed_vars[first_chk.first] = inner;
+                }
+            } else if (n.elif_branches.empty() && !n.else_body.empty() &&
+                       !first_chk.first.empty() && first_chk.second && definitely_returns(n.else_body)) {
+                if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
+                    scope.narrowed_vars[first_chk.first] = inner;
+                }
+            }
         } else if constexpr (std::is_same_v<T, WhileStmt>) {
             TypePtr cty = check_expr(*n.cond, scope);
             te_.unify(te_.t_bool(), cty, n.cond->loc, "'while' condition must be 'bool'");
@@ -912,13 +1335,359 @@ void TypeChecker::check_stmt(
             }
 
             check_stmts(n.body, scope, expected_ret, true, saw_return);
+        } else if constexpr (std::is_same_v<T, MatchStmt>) {
+            TypePtr subj_ty = te_.resolve(check_expr(*n.subject, scope));
+            if (te_.contains_typevar(subj_ty)) {
+                throw CompileError(n.subject->loc, "cannot infer concrete type of 'match' subject");
+            }
+            if (subj_ty->kind == TypeKind::Void) {
+                throw CompileError(n.subject->loc, "cannot match on 'void' expression");
+            }
+            if (subj_ty->kind != TypeKind::Enum && subj_ty->kind != TypeKind::Optional &&
+                subj_ty->kind != TypeKind::Int && subj_ty->kind != TypeKind::Bool &&
+                subj_ty->kind != TypeKind::Str) {
+                throw CompileError(n.subject->loc, "'match' does not support type '" + te_.to_string(subj_ty) + "'");
+            }
+
+            bool has_catchall = false;
+            bool covered_none = false;
+            bool covered_some = false;
+            bool covered_true = false;
+            bool covered_false = false;
+            std::vector<bool> covered_tags;
+            const TypedEnum* subj_enum = nullptr;
+            if (subj_ty->kind == TypeKind::Enum) {
+                subj_enum = &typed_enums_.at(subj_ty->enum_name);
+                covered_tags.assign(subj_enum->variants.size(), false);
+            } else if (subj_ty->kind == TypeKind::Optional && subj_ty->elem->kind == TypeKind::Enum) {
+                subj_enum = &typed_enums_.at(subj_ty->elem->enum_name);
+                covered_tags.assign(subj_enum->variants.size(), false);
+            }
+
+            for (auto& arm : n.arms) {
+                auto saved_aliases = scope.var_aliases;
+                auto saved_narrow = scope.narrowed_vars;
+                MatchPattern& pat = arm.pattern;
+
+                auto make_slot = [&](const std::string& bname, TypePtr bty) -> std::string {
+                    std::string slot = "__m" + std::to_string(match_bind_counter_++) + "_" + bname;
+                    scope.vars[slot] = bty;
+                    scope.var_order.push_back(slot);
+                    scope.var_aliases[bname] = {slot, bty};
+                    if (scope.is_global) {
+                        return "@np_glob_" + mod_states_[cur_mod_].sym_prefix + slot;
+                    }
+                    return slot;
+                };
+
+                switch (pat.kind) {
+                    case PatternKind::Wildcard:
+                        has_catchall = true;
+                        break;
+                    case PatternKind::NoneLit:
+                        if (subj_ty->kind != TypeKind::Optional) {
+                            throw CompileError(pat.loc, "'case None' can only match an optional type, got '" +
+                                te_.to_string(subj_ty) + "'");
+                        }
+                        covered_none = true;
+                        break;
+                    case PatternKind::IntLit: {
+                        TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                        if (base->kind != TypeKind::Int) {
+                            throw CompileError(pat.loc, "integer pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        break;
+                    }
+                    case PatternKind::BoolLit: {
+                        TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                        if (base->kind != TypeKind::Bool) {
+                            throw CompileError(pat.loc, "boolean pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        if (subj_ty->kind == TypeKind::Bool) {
+                            if (pat.bool_val) covered_true = true;
+                            else covered_false = true;
+                        }
+                        break;
+                    }
+                    case PatternKind::StrLit: {
+                        TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                        if (base->kind != TypeKind::Str) {
+                            throw CompileError(pat.loc, "string pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        break;
+                    }
+                    case PatternKind::BindVar: {
+                        const std::string& bname = pat.bindings[0];
+                        if (subj_ty->kind == TypeKind::Optional) {
+                            covered_some = true;
+                            pat.resolved_var_bind_name = make_slot(bname, te_.resolve(subj_ty->elem));
+                        } else {
+                            has_catchall = true;
+                            pat.resolved_var_bind_name = make_slot(bname, subj_ty);
+                        }
+                        break;
+                    }
+                    case PatternKind::EnumVariant: {
+                        const auto& cur = mod_states_[cur_mod_];
+                        std::string pat_ekey;
+                        if (!pat.module_qualifier.empty()) {
+                            auto mit = cur.module_aliases.find(pat.module_qualifier);
+                            if (mit == cur.module_aliases.end()) {
+                                throw CompileError(pat.loc, "unknown module '" + pat.module_qualifier + "' in pattern");
+                            }
+                            const auto& target = mod_states_[mit->second];
+                            auto eit = target.enum_keys.find(pat.enum_name);
+                            if (eit == target.enum_keys.end()) {
+                                throw CompileError(pat.loc, "module '" + target.name + "' has no enum '" + pat.enum_name + "'");
+                            }
+                            pat_ekey = eit->second;
+                        } else {
+                            auto eit = cur.enum_keys.find(pat.enum_name);
+                            if (eit != cur.enum_keys.end()) {
+                                pat_ekey = eit->second;
+                            } else {
+                                auto iit = cur.imported_symbols.find(pat.enum_name);
+                                if (iit != cur.imported_symbols.end()) {
+                                    const auto& target = mod_states_[iit->second.first];
+                                    auto teit = target.enum_keys.find(iit->second.second);
+                                    if (teit != target.enum_keys.end()) {
+                                        pat_ekey = teit->second;
+                                    }
+                                }
+                            }
+                            if (pat_ekey.empty()) {
+                                throw CompileError(pat.loc, "unknown enum '" + pat.enum_name + "' in pattern");
+                            }
+                        }
+
+                        TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                        if (base->kind != TypeKind::Enum || base->enum_name != pat_ekey) {
+                            throw CompileError(pat.loc, "pattern enum '" + typed_enums_.at(pat_ekey).display_name +
+                                "' does not match subject type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        const TypedEnum& ten = typed_enums_.at(pat_ekey);
+                        auto vit = ten.variant_tags.find(pat.variant_name);
+                        if (vit == ten.variant_tags.end()) {
+                            throw CompileError(pat.loc, "enum '" + ten.display_name + "' has no variant '" + pat.variant_name + "'");
+                        }
+                        int tag = vit->second;
+                        const TypedEnumVariant& tv = ten.variants[tag];
+                        if (pat.bindings.size() != tv.payload_types.size()) {
+                            throw CompileError(pat.loc, "variant '" + ten.display_name + "." + tv.name + "' has " +
+                                std::to_string(tv.payload_types.size()) + " payload field(s), got " +
+                                std::to_string(pat.bindings.size()) + " binding(s)");
+                        }
+                        pat.resolved_tag = tag;
+                        pat.resolved_enum_name = pat_ekey;
+                        pat.resolved_binding_names.clear();
+                        std::vector<std::string> seen_binds;
+                        for (size_t i = 0; i < pat.bindings.size(); ++i) {
+                            const std::string& bname = pat.bindings[i];
+                            if (bname == "_") {
+                                pat.resolved_binding_names.push_back("");
+                            } else {
+                                if (std::find(seen_binds.begin(), seen_binds.end(), bname) != seen_binds.end()) {
+                                    throw CompileError(pat.loc, "duplicate binding variable '" + bname + "' in pattern");
+                                }
+                                seen_binds.push_back(bname);
+                                pat.resolved_binding_names.push_back(make_slot(bname, te_.resolve(tv.payload_types[i])));
+                            }
+                        }
+                        covered_tags[static_cast<size_t>(tag)] = true;
+                        break;
+                    }
+                }
+
+                check_stmts(arm.body, scope, expected_ret, in_loop, saw_return);
+                scope.var_aliases = std::move(saved_aliases);
+                scope.narrowed_vars = std::move(saved_narrow);
+            }
+
+            if (!has_catchall) {
+                if (subj_ty->kind == TypeKind::Enum) {
+                    std::string missing;
+                    for (size_t i = 0; i < covered_tags.size(); ++i) {
+                        if (!covered_tags[i]) {
+                            if (!missing.empty()) missing += ", ";
+                            missing += subj_enum->display_name + "." + subj_enum->variants[i].name;
+                        }
+                    }
+                    if (!missing.empty()) {
+                        throw CompileError(stmt.loc, "non-exhaustive match on enum '" + subj_enum->display_name +
+                            "'; missing case(s): " + missing);
+                    }
+                } else if (subj_ty->kind == TypeKind::Optional) {
+                    bool all_enum_variants = false;
+                    if (subj_ty->elem->kind == TypeKind::Enum && !covered_tags.empty()) {
+                        all_enum_variants = true;
+                        for (bool c : covered_tags) {
+                            if (!c) { all_enum_variants = false; break; }
+                        }
+                    }
+                    if (!covered_none) {
+                        throw CompileError(stmt.loc, "non-exhaustive match on optional '" + te_.to_string(subj_ty) +
+                            "'; missing 'case None'");
+                    }
+                    if (!covered_some && !all_enum_variants) {
+                        throw CompileError(stmt.loc, "non-exhaustive match on optional '" + te_.to_string(subj_ty) +
+                            "'; missing value case or 'case _'");
+                    }
+                } else if (subj_ty->kind == TypeKind::Bool) {
+                    if (!covered_true || !covered_false) {
+                        throw CompileError(stmt.loc, "non-exhaustive match on 'bool'; add missing 'True'/'False' case or 'case _'");
+                    }
+                } else {
+                    throw CompileError(stmt.loc, "non-exhaustive match on '" + te_.to_string(subj_ty) + "'; add a wildcard 'case _'");
+                }
+            }
         } else {
-            throw CompileError(stmt.loc, "nested function/class/import declarations are not supported");
+            throw CompileError(stmt.loc, "nested function/class/enum/import declarations are not supported");
         }
     }, stmt.node);
 }
 
 TypePtr TypeChecker::check_expr(Expr& expr, Scope& scope) {
+    return check_expr_with_expected(expr, scope, nullptr);
+}
+
+TypePtr TypeChecker::check_lambda_expr(
+    LambdaExpr& lam,
+    const SourceLoc& loc,
+    Scope& scope,
+    TypePtr expected
+) {
+    TypePtr exp = expected ? te_.resolve(expected) : nullptr;
+    if (exp && exp->kind == TypeKind::Optional) exp = te_.resolve(exp->elem);
+
+    std::vector<TypePtr> param_types;
+    std::vector<TypedVar> typed_params;
+    std::unordered_set<std::string> seen_params;
+    param_types.reserve(lam.params.size());
+    typed_params.reserve(lam.params.size());
+
+    for (size_t i = 0; i < lam.params.size(); ++i) {
+        const Param& p = lam.params[i];
+        if (!seen_params.insert(p.name).second) {
+            throw CompileError(p.loc, "duplicate parameter '" + p.name + "' in lambda");
+        }
+        TypePtr pty;
+        if (p.type_annot.has_value()) {
+            pty = resolve_annot(*p.type_annot);
+        } else if (exp && exp->kind == TypeKind::Func && exp->param_types.size() == lam.params.size()) {
+            pty = te_.resolve(exp->param_types[i]);
+        } else {
+            throw CompileError(p.loc, "cannot infer type of lambda parameter '" + p.name +
+                "'; add a type annotation or provide an expected function type");
+        }
+        if (pty->kind == TypeKind::Void) {
+            throw CompileError(p.loc, "lambda parameter '" + p.name + "' cannot have type 'void'");
+        }
+        if (te_.contains_typevar(pty)) {
+            throw CompileError(p.loc, "cannot infer concrete type of lambda parameter '" + p.name + "'");
+        }
+        param_types.push_back(pty);
+        typed_params.push_back(TypedVar{p.name, pty, ""});
+    }
+
+    TypePtr ret_type;
+    bool has_expected_ret = false;
+    if (lam.return_annot.has_value()) {
+        ret_type = resolve_annot(*lam.return_annot);
+        has_expected_ret = true;
+    } else if (exp && exp->kind == TypeKind::Func && !te_.contains_typevar(exp->return_type)) {
+        ret_type = te_.resolve(exp->return_type);
+        has_expected_ret = true;
+    } else {
+        ret_type = te_.fresh_var();
+    }
+
+    std::unordered_map<std::string, CaptureInfo> cap_map;
+    std::vector<std::string> cap_order;
+
+    Scope lam_scope;
+    lam_scope.is_global = false;
+    lam_scope.parent = &scope;
+    lam_scope.is_lambda = true;
+    lam_scope.captures_out = &cap_map;
+    lam_scope.capture_order_out = &cap_order;
+    for (size_t i = 0; i < lam.params.size(); ++i) {
+        lam_scope.vars[lam.params[i].name] = param_types[i];
+    }
+
+    std::vector<StmtPtr> body;
+    if (lam.is_expr_body) {
+        ExprPtr expr_copy = clone_expr(*lam.expr_body);
+        TypePtr expr_exp = has_expected_ret ? ret_type : nullptr;
+        TypePtr bty = check_expr_with_expected(*expr_copy, lam_scope, expr_exp);
+        if (has_expected_ret) {
+            unify_or_lift(ret_type, *expr_copy, "lambda return expression");
+        } else {
+            te_.unify(ret_type, bty, lam.expr_body->loc, "lambda return expression");
+        }
+        TypePtr final_ret = te_.resolve(ret_type);
+        if (final_ret->kind == TypeKind::Void) {
+            body.push_back(std::make_unique<Stmt>(loc, ExprStmt{std::move(expr_copy)}));
+        } else {
+            body.push_back(std::make_unique<Stmt>(loc, ReturnStmt{std::move(expr_copy)}));
+        }
+    } else {
+        body = clone_stmts(lam.block_body);
+        bool saw_return = false;
+        check_stmts(body, lam_scope, ret_type, false, saw_return);
+        TypePtr final_ret = te_.resolve(ret_type);
+        if (!saw_return) {
+            if (lam.return_annot.has_value() && final_ret->kind != TypeKind::Void) {
+                throw CompileError(loc, "lambda is declared to return '" + te_.to_string(final_ret) +
+                    "' but has no 'return' statement");
+            }
+            if (final_ret->kind == TypeKind::TypeVar) {
+                te_.unify(final_ret, te_.t_void(), loc, "implicit void return in lambda");
+            }
+        } else if (final_ret->kind != TypeKind::Void && !definitely_returns(body)) {
+            throw CompileError(loc, "not all code paths in lambda return a value of type '" +
+                te_.to_string(final_ret) + "'");
+        }
+    }
+
+    TypePtr final_ret = te_.resolve(ret_type);
+    std::string symbol = "np_lam_" + std::to_string(lambda_counter_++);
+
+    std::vector<TypedVar> captures;
+    lam.captures.clear();
+    for (const auto& cname : cap_order) {
+        CaptureInfo ci = cap_map.at(cname);
+        ci.type = te_.resolve(ci.type);
+        lam.captures.push_back(ci);
+        captures.push_back(TypedVar{ci.name, ci.type, ""});
+    }
+
+    std::vector<TypedVar> locals;
+    for (const auto& vname : lam_scope.var_order) {
+        locals.push_back(TypedVar{vname, te_.resolve(lam_scope.vars[vname]), ""});
+    }
+
+    TypedFunc tf;
+    tf.symbol = symbol;
+    tf.display_name = symbol;
+    tf.loc = loc;
+    tf.params = std::move(typed_params);
+    tf.return_type = final_ret;
+    tf.locals = std::move(locals);
+    tf.body = std::move(body);
+    tf.is_closure = true;
+    tf.captures = std::move(captures);
+    typed_funcs_.push_back(std::move(tf));
+
+    lam.resolved_symbol = symbol;
+    return te_.t_func(std::move(param_types), final_ret);
+}
+
+TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr expected) {
+    TypePtr exp_inner = expected ? te_.resolve(expected) : nullptr;
+    if (exp_inner && exp_inner->kind == TypeKind::Optional) {
+        exp_inner = te_.resolve(exp_inner->elem);
+    }
+
     TypePtr result = std::visit([&](auto& n) -> TypePtr {
         using T = std::decay_t<decltype(n)>;
 
@@ -931,22 +1700,67 @@ TypePtr TypeChecker::check_expr(Expr& expr, Scope& scope) {
         } else if constexpr (std::is_same_v<T, StringLitExpr>) {
             return te_.t_str();
         } else if constexpr (std::is_same_v<T, NoneLitExpr>) {
-            return te_.t_void();
+            return te_.t_optional(te_.fresh_var());
+        } else if constexpr (std::is_same_v<T, LambdaExpr>) {
+            return check_lambda_expr(n, expr.loc, scope, exp_inner);
         } else if constexpr (std::is_same_v<T, VarExpr>) {
-            auto [ty, gsym] = lookup_var_with_global(n.name, scope);
-            if (!ty) {
-                throw CompileError(expr.loc, "undefined variable '" + n.name + "'");
+            VarLookupResult vres = lookup_var_recursive(n.name, scope);
+            if (vres.type) {
+                n.resolved_global_symbol = vres.global_sym;
+                n.resolved_local_name = vres.local_name;
+                n.unwrap_optional = vres.unwrap_optional;
+                return vres.type;
             }
-            n.resolved_global_symbol = gsym;
-            return ty;
+            const auto& cur = mod_states_[cur_mod_];
+            auto fit = cur.func_decls.find(n.name);
+            if (fit != cur.func_decls.end()) {
+                n.is_func_value = true;
+                return resolve_named_func_value(*fit->second, cur_mod_, expr.loc, exp_inner, n.resolved_func_symbol);
+            }
+            auto eit = cur.extern_funcs.find(n.name);
+            if (eit != cur.extern_funcs.end()) {
+                const TypedExternFunc& ext = eit->second;
+                n.is_func_value = true;
+                n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                return te_.t_func(ext.param_types, ext.return_type);
+            }
+            auto iit = cur.imported_symbols.find(n.name);
+            if (iit != cur.imported_symbols.end()) {
+                int target_id = iit->second.first;
+                const std::string& orig = iit->second.second;
+                const auto& target = mod_states_[target_id];
+                auto tfit = target.func_decls.find(orig);
+                if (tfit != target.func_decls.end()) {
+                    n.is_func_value = true;
+                    return resolve_named_func_value(*tfit->second, target_id, expr.loc, exp_inner, n.resolved_func_symbol);
+                }
+                auto teit = target.extern_funcs.find(orig);
+                if (teit != target.extern_funcs.end()) {
+                    const TypedExternFunc& ext = teit->second;
+                    n.is_func_value = true;
+                    n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                    return te_.t_func(ext.param_types, ext.return_type);
+                }
+            }
+            throw CompileError(expr.loc, "undefined variable '" + n.name + "'");
         } else if constexpr (std::is_same_v<T, ListLitExpr>) {
             if (n.elements.empty()) {
                 return te_.t_list(te_.fresh_var());
             }
-            TypePtr elem_ty = check_expr(*n.elements[0], scope);
-            for (size_t i = 1; i < n.elements.size(); ++i) {
-                TypePtr et = check_expr(*n.elements[i], scope);
-                te_.unify(elem_ty, et, n.elements[i]->loc, "list element " + std::to_string(i));
+            TypePtr exp_elem = (exp_inner && exp_inner->kind == TypeKind::List) ? te_.resolve(exp_inner->elem) : nullptr;
+            std::vector<TypePtr> etypes;
+            etypes.reserve(n.elements.size());
+            TypePtr opt_ty = nullptr;
+            for (auto& el : n.elements) {
+                TypePtr et = te_.resolve(check_expr_with_expected(*el, scope, exp_elem ? exp_elem : (etypes.empty() ? nullptr : etypes[0])));
+                etypes.push_back(et);
+                if (!opt_ty && et->kind == TypeKind::Optional) {
+                    opt_ty = et;
+                }
+            }
+            TypePtr elem_ty = opt_ty ? opt_ty : etypes[0];
+            for (size_t i = 0; i < n.elements.size(); ++i) {
+                unify_or_lift(elem_ty, *n.elements[i], "list element " + std::to_string(i));
             }
             return te_.t_list(te_.resolve(elem_ty));
         } else if constexpr (std::is_same_v<T, TupleLitExpr>) {
@@ -964,15 +1778,21 @@ TypePtr TypeChecker::check_expr(Expr& expr, Scope& scope) {
             if (n.entries.empty()) {
                 return te_.t_dict(te_.fresh_var(), te_.fresh_var());
             }
+            TypePtr opt_val_ty = nullptr;
             TypePtr key_ty = check_expr(*n.entries[0].first, scope);
             validate_dict_key_type(key_ty, n.entries[0].first->loc);
-            TypePtr val_ty = check_expr(*n.entries[0].second, scope);
+            TypePtr first_vt = te_.resolve(check_expr(*n.entries[0].second, scope));
+            if (first_vt->kind == TypeKind::Optional) opt_val_ty = first_vt;
             for (size_t i = 1; i < n.entries.size(); ++i) {
                 TypePtr kt = check_expr(*n.entries[i].first, scope);
                 te_.unify(key_ty, kt, n.entries[i].first->loc, "dict key " + std::to_string(i));
                 validate_dict_key_type(key_ty, n.entries[i].first->loc);
-                TypePtr vt = check_expr(*n.entries[i].second, scope);
-                te_.unify(val_ty, vt, n.entries[i].second->loc, "dict value " + std::to_string(i));
+                TypePtr vt = te_.resolve(check_expr(*n.entries[i].second, scope));
+                if (!opt_val_ty && vt->kind == TypeKind::Optional) opt_val_ty = vt;
+            }
+            TypePtr val_ty = opt_val_ty ? opt_val_ty : te_.resolve(n.entries[0].second->inferred_type);
+            for (size_t i = 0; i < n.entries.size(); ++i) {
+                unify_or_lift(val_ty, *n.entries[i].second, "dict value " + std::to_string(i));
             }
             return te_.t_dict(te_.resolve(key_ty), te_.resolve(val_ty));
         } else if constexpr (std::is_same_v<T, FStringExpr>) {
@@ -1005,23 +1825,32 @@ TypePtr TypeChecker::check_expr(Expr& expr, Scope& scope) {
                     return te_.t_bool();
 
                 case BinOp::Eq:
-                case BinOp::Neq:
+                case BinOp::Neq: {
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return te_.t_bool();
                     }
-                    te_.unify(lt, rt, expr.loc, "equality comparison");
-                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count("__eq__")) {
-                        if (typed_classes_[lt->class_name].eq_symbol.empty()) {
-                            const FuncDecl* eqd = class_methods_[lt->class_name].at("__eq__");
+                    if (lt->kind == TypeKind::Optional && rt->kind != TypeKind::Optional && rt->kind != TypeKind::TypeVar) {
+                        unify_or_lift(lt, *n.rhs, "equality comparison");
+                    } else if (rt->kind == TypeKind::Optional && lt->kind != TypeKind::Optional && lt->kind != TypeKind::TypeVar) {
+                        unify_or_lift(rt, *n.lhs, "equality comparison");
+                    } else {
+                        te_.unify(lt, rt, expr.loc, "equality comparison");
+                    }
+                    lt = te_.resolve(n.lhs->inferred_type);
+                    TypePtr cls_ty = (lt->kind == TypeKind::Optional) ? te_.resolve(lt->elem) : lt;
+                    if (cls_ty->kind == TypeKind::Class && class_methods_[cls_ty->class_name].count("__eq__")) {
+                        if (typed_classes_[cls_ty->class_name].eq_symbol.empty()) {
+                            const FuncDecl* eqd = class_methods_[cls_ty->class_name].at("__eq__");
                             if (eqd->params.size() != 2) {
                                 throw CompileError(eqd->loc, "'__eq__' must take 2 parameters (self, other)");
                             }
-                            FuncSig sig = instantiate_function(*eqd, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                            FuncSig sig = instantiate_function(*eqd, class_owner_mod_[cls_ty->class_name], {cls_ty, cls_ty}, expr.loc);
                             te_.unify(te_.t_bool(), sig.return_type, eqd->loc, "'__eq__' must return 'bool'");
-                            typed_classes_[lt->class_name].eq_symbol = sig.symbol;
+                            typed_classes_[cls_ty->class_name].eq_symbol = sig.symbol;
                         }
                     }
                     return te_.t_bool();
+                }
 
                 case BinOp::Lt:
                 case BinOp::Le:
@@ -1174,19 +2003,77 @@ TypePtr TypeChecker::check_expr(Expr& expr, Scope& scope) {
             }
             return obj_ty;
         } else if constexpr (std::is_same_v<T, MemberExpr>) {
-            // Check module attribute access: `mod.GLOBAL_VAR`
+            auto resolve_enum_key = [&](const Expr& obj) -> std::string {
+                const auto& cur = mod_states_[cur_mod_];
+                if (auto* v = std::get_if<VarExpr>(&obj.node)) {
+                    auto [var_ty, _] = lookup_var_with_global(v->name, scope);
+                    if (!var_ty && !scope.var_aliases.count(v->name)) {
+                        auto eit = cur.enum_keys.find(v->name);
+                        if (eit != cur.enum_keys.end()) return eit->second;
+                        auto iit = cur.imported_symbols.find(v->name);
+                        if (iit != cur.imported_symbols.end()) {
+                            const auto& target = mod_states_[iit->second.first];
+                            auto teit = target.enum_keys.find(iit->second.second);
+                            if (teit != target.enum_keys.end()) return teit->second;
+                        }
+                    }
+                } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
+                    if (auto* mod_var = std::get_if<VarExpr>(&inner_mem->object->node)) {
+                        auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
+                        auto ait = cur.module_aliases.find(mod_var->name);
+                        if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                            const auto& target = mod_states_[ait->second];
+                            auto teit = target.enum_keys.find(inner_mem->member);
+                            if (teit != target.enum_keys.end()) return teit->second;
+                        }
+                    }
+                }
+                return "";
+            };
+
+            std::string ekey = resolve_enum_key(*n.object);
+            if (!ekey.empty()) {
+                const TypedEnum& ten = typed_enums_.at(ekey);
+                auto vit = ten.variant_tags.find(n.member);
+                if (vit == ten.variant_tags.end()) {
+                    throw CompileError(expr.loc, "enum '" + ten.display_name + "' has no variant '" + n.member + "'");
+                }
+                const TypedEnumVariant& tv = ten.variants[vit->second];
+                if (!tv.payload_types.empty()) {
+                    throw CompileError(expr.loc, "enum variant '" + ten.display_name + "." + tv.name +
+                        "' requires " + std::to_string(tv.payload_types.size()) + " argument(s)");
+                }
+                n.is_enum_unit = true;
+                n.enum_name = ekey;
+                n.enum_tag = vit->second;
+                return te_.t_enum(ekey);
+            }
+
+            // Check module attribute access: `mod.GLOBAL_VAR` or `mod.func` as first-class value
             if (auto* v = std::get_if<VarExpr>(&n.object->node)) {
                 auto [var_ty, _] = lookup_var_with_global(v->name, scope);
                 const auto& cur = mod_states_[cur_mod_];
                 auto ait = cur.module_aliases.find(v->name);
-                if (!var_ty && ait != cur.module_aliases.end()) {
+                if (!var_ty && !lookup_var_recursive(v->name, scope).type && ait != cur.module_aliases.end()) {
                     const auto& target = mod_states_[ait->second];
                     auto git = target.global_scope.vars.find(n.member);
-                    if (git == target.global_scope.vars.end()) {
-                        throw CompileError(expr.loc, "module '" + target.name + "' has no global '" + n.member + "'");
+                    if (git != target.global_scope.vars.end()) {
+                        n.resolved_global_symbol = "@np_glob_" + target.sym_prefix + n.member;
+                        return te_.resolve(git->second);
                     }
-                    n.resolved_global_symbol = "@np_glob_" + target.sym_prefix + n.member;
-                    return te_.resolve(git->second);
+                    auto fit = target.func_decls.find(n.member);
+                    if (fit != target.func_decls.end()) {
+                        n.is_func_value = true;
+                        return resolve_named_func_value(*fit->second, ait->second, expr.loc, exp_inner, n.resolved_func_symbol);
+                    }
+                    auto eit = target.extern_funcs.find(n.member);
+                    if (eit != target.extern_funcs.end()) {
+                        const TypedExternFunc& ext = eit->second;
+                        n.is_func_value = true;
+                        n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                        return te_.t_func(ext.param_types, ext.return_type);
+                    }
+                    throw CompileError(expr.loc, "module '" + target.name + "' has no global or function '" + n.member + "'");
                 }
             }
 
@@ -1226,10 +2113,17 @@ TypePtr TypeChecker::check_class_constructor(
     if (init_it != methods.end()) {
         std::vector<TypePtr> arg_types;
         arg_types.push_back(te_.t_class(class_key)); // self
-        for (auto& a : call.args) {
-            arg_types.push_back(te_.resolve(check_expr(*a, scope)));
+        const FuncDecl& init_decl = *init_it->second;
+        int owner_m = class_owner_mod_[class_key];
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            TypePtr exp_ty = nullptr;
+            if (i + 1 < init_decl.params.size() && init_decl.params[i + 1].type_annot.has_value()) {
+                ModGuard guard(cur_mod_, owner_m);
+                exp_ty = resolve_annot(*init_decl.params[i + 1].type_annot);
+            }
+            arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
         }
-        FuncSig sig = instantiate_function(*init_it->second, class_owner_mod_[class_key], arg_types, loc);
+        FuncSig sig = instantiate_function(init_decl, owner_m, arg_types, loc, &call.args, true);
         if (te_.resolve(sig.return_type)->kind != TypeKind::Void) {
             throw CompileError(init_it->second->loc, "'__init__' must not return a value");
         }
@@ -1244,8 +2138,8 @@ TypePtr TypeChecker::check_class_constructor(
             std::to_string(tcls.fields.size()) + " argument(s), got " + std::to_string(call.args.size()));
     }
     for (size_t i = 0; i < call.args.size(); ++i) {
-        TypePtr aty = check_expr(*call.args[i], scope);
-        te_.unify(tcls.fields[i].type, aty, call.args[i]->loc,
+        check_expr_with_expected(*call.args[i], scope, tcls.fields[i].type);
+        unify_or_lift(tcls.fields[i].type, *call.args[i],
             "field '" + tcls.fields[i].name + "' of '" + display_name + "'");
     }
     for (size_t i = call.args.size(); i < tcls.fields.size(); ++i) {
@@ -1260,8 +2154,94 @@ TypePtr TypeChecker::check_class_constructor(
 }
 
 TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& scope) {
-    // Module-qualified call (`mod.func(...)`) or method call (`obj.method(...)`)
+    auto finish_indirect_call = [&](TypePtr callee_ty) -> TypePtr {
+        callee_ty = te_.resolve(callee_ty);
+        if (callee_ty->kind != TypeKind::Func) {
+            throw CompileError(loc, "cannot call value of non-function type '" + te_.to_string(callee_ty) + "'");
+        }
+        if (call.args.size() != callee_ty->param_types.size()) {
+            throw CompileError(loc, "function value expects " +
+                std::to_string(callee_ty->param_types.size()) + " argument(s), got " +
+                std::to_string(call.args.size()));
+        }
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            check_expr_with_expected(*call.args[i], scope, callee_ty->param_types[i]);
+            unify_or_lift(callee_ty->param_types[i], *call.args[i],
+                "argument " + std::to_string(i + 1) + " in function call");
+        }
+        call.is_indirect_call = true;
+        return te_.resolve(callee_ty->return_type);
+    };
+
+    auto check_decl_args = [&](const FuncDecl& decl, int owner_mod, bool has_self_prepended, TypePtr self_ty) {
+        std::vector<TypePtr> arg_types;
+        if (has_self_prepended) arg_types.push_back(self_ty);
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            size_t pidx = i + (has_self_prepended ? 1 : 0);
+            TypePtr exp_ty = nullptr;
+            if (pidx < decl.params.size() && decl.params[pidx].type_annot.has_value()) {
+                ModGuard guard(cur_mod_, owner_mod);
+                exp_ty = resolve_annot(*decl.params[pidx].type_annot);
+            }
+            arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
+        }
+        return arg_types;
+    };
+
+    // Module-qualified call (`mod.func(...)`), enum payload constructor (`Shape.Circle(...)` / `mod.Shape.Circle(...)`), or method/field call
     if (auto* mem = std::get_if<MemberExpr>(&call.callee->node)) {
+        // Check enum variant payload constructor first
+        auto resolve_enum_key_for_call = [&](const Expr& obj) -> std::string {
+            const auto& cur = mod_states_[cur_mod_];
+            if (auto* v = std::get_if<VarExpr>(&obj.node)) {
+                auto [var_ty, _] = lookup_var_with_global(v->name, scope);
+                if (!var_ty && !scope.var_aliases.count(v->name)) {
+                    auto eit = cur.enum_keys.find(v->name);
+                    if (eit != cur.enum_keys.end()) return eit->second;
+                    auto iit = cur.imported_symbols.find(v->name);
+                    if (iit != cur.imported_symbols.end()) {
+                        const auto& target = mod_states_[iit->second.first];
+                        auto teit = target.enum_keys.find(iit->second.second);
+                        if (teit != target.enum_keys.end()) return teit->second;
+                    }
+                }
+            } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
+                if (auto* mod_var = std::get_if<VarExpr>(&inner_mem->object->node)) {
+                    auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
+                    auto ait = cur.module_aliases.find(mod_var->name);
+                    if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                        const auto& target = mod_states_[ait->second];
+                        auto teit = target.enum_keys.find(inner_mem->member);
+                        if (teit != target.enum_keys.end()) return teit->second;
+                    }
+                }
+            }
+            return "";
+        };
+
+        std::string ekey = resolve_enum_key_for_call(*mem->object);
+        if (!ekey.empty()) {
+            const TypedEnum& ten = typed_enums_.at(ekey);
+            auto vit = ten.variant_tags.find(mem->member);
+            if (vit == ten.variant_tags.end()) {
+                throw CompileError(loc, "enum '" + ten.display_name + "' has no variant '" + mem->member + "'");
+            }
+            const TypedEnumVariant& tv = ten.variants[vit->second];
+            if (call.args.size() != tv.payload_types.size()) {
+                throw CompileError(loc, "enum variant '" + ten.display_name + "." + tv.name + "' expects " +
+                    std::to_string(tv.payload_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
+            }
+            for (size_t i = 0; i < call.args.size(); ++i) {
+                check_expr(*call.args[i], scope);
+                unify_or_lift(tv.payload_types[i], *call.args[i],
+                    "argument " + std::to_string(i + 1) + " of '" + ten.display_name + "." + tv.name + "'");
+            }
+            call.is_enum_constructor = true;
+            call.enum_name = ekey;
+            call.enum_tag = vit->second;
+            return te_.t_enum(ekey);
+        }
+
         if (auto* v = std::get_if<VarExpr>(&mem->object->node)) {
             auto [var_ty, _] = lookup_var_with_global(v->name, scope);
             const auto& cur = mod_states_[cur_mod_];
@@ -1281,19 +2261,16 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                             std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
                     }
                     for (size_t i = 0; i < call.args.size(); ++i) {
-                        TypePtr aty = check_expr(*call.args[i], scope);
-                        te_.unify(ext.param_types[i], aty, call.args[i]->loc, "extern call '" + sym_name + "'");
+                        check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
+                        unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + sym_name + "'");
                     }
                     call.resolved_callee_symbol = sym_name;
                     return ext.return_type;
                 }
                 auto fit = target.func_decls.find(sym_name);
                 if (fit != target.func_decls.end()) {
-                    std::vector<TypePtr> arg_types;
-                    for (auto& a : call.args) {
-                        arg_types.push_back(te_.resolve(check_expr(*a, scope)));
-                    }
-                    FuncSig sig = instantiate_function(*fit->second, target_id, arg_types, loc);
+                    std::vector<TypePtr> arg_types = check_decl_args(*fit->second, target_id, false, nullptr);
+                    FuncSig sig = instantiate_function(*fit->second, target_id, arg_types, loc, &call.args, false);
                     call.resolved_callee_symbol = sig.symbol;
                     return te_.resolve(sig.return_type);
                 }
@@ -1317,29 +2294,34 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
         if (obj_ty->kind == TypeKind::Class) {
             auto mit = class_methods_[obj_ty->class_name].find(mem->member);
-            if (mit == class_methods_[obj_ty->class_name].end()) {
-                throw CompileError(loc, "class '" + typed_classes_.at(obj_ty->class_name).display_name +
-                    "' has no method '" + mem->member + "'");
+            if (mit != class_methods_[obj_ty->class_name].end()) {
+                const FuncDecl* mdecl = mit->second;
+                int owner_m = class_owner_mod_[obj_ty->class_name];
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                call.is_method_call = true;
+                call.resolved_callee_symbol = sig.symbol;
+                return te_.resolve(sig.return_type);
             }
-            const FuncDecl* mdecl = mit->second;
-            std::vector<TypePtr> arg_types;
-            arg_types.push_back(obj_ty); // self
-            for (auto& a : call.args) {
-                arg_types.push_back(te_.resolve(check_expr(*a, scope)));
+            const TypedClass& tcls = typed_classes_.at(obj_ty->class_name);
+            for (size_t i = 0; i < tcls.fields.size(); ++i) {
+                if (tcls.fields[i].name == mem->member) {
+                    mem->field_index = static_cast<int>(i);
+                    call.callee->inferred_type = tcls.fields[i].type;
+                    return finish_indirect_call(tcls.fields[i].type);
+                }
             }
-            FuncSig sig = instantiate_function(*mdecl, class_owner_mod_[obj_ty->class_name], arg_types, loc);
-            call.is_method_call = true;
-            call.resolved_callee_symbol = sig.symbol;
-            return te_.resolve(sig.return_type);
+            throw CompileError(loc, "class '" + tcls.display_name + "' has no method or field '" + mem->member + "'");
         }
 
         throw CompileError(loc, "type '" + te_.to_string(obj_ty) + "' has no method '" + mem->member + "'");
     }
 
-    // Direct call: `name(args...)`
+    // Check indirect call on arbitrary non-VarExpr callee (e.g. (fn(x: int) => x + 1)(5), funcs[0](10), make_adder(5)(10))
     auto* var = std::get_if<VarExpr>(&call.callee->node);
     if (!var) {
-        throw CompileError(loc, "callee must be a function name, class name, or method");
+        TypePtr callee_ty = te_.resolve(check_expr(*call.callee, scope));
+        return finish_indirect_call(callee_ty);
     }
 
     const std::string& name = var->name;
@@ -1347,20 +2329,31 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     // 1. Built-in functions
     static const std::vector<std::string> builtins = {
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
-        "enumerate", "zip", "args", "input", "read_file", "write_file", "file_exists", "exit"
+        "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
+        "file_exists", "exit", "gc_collect", "gc_stats"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
     }
 
+    // 2. Local / captured / global variable holding a first-class function
+    VarLookupResult vres = lookup_var_recursive(name, scope);
+    if (vres.type) {
+        var->resolved_global_symbol = vres.global_sym;
+        var->resolved_local_name = vres.local_name;
+        var->unwrap_optional = vres.unwrap_optional;
+        call.callee->inferred_type = vres.type;
+        return finish_indirect_call(vres.type);
+    }
+
     const auto& cur = mod_states_[cur_mod_];
 
-    // 2. Local module class constructor
+    // 3. Local module class constructor
     if (cur.class_keys.count(name)) {
         return check_class_constructor(call, cur.class_keys.at(name), name, loc, scope);
     }
 
-    // 3. Local module extern C function
+    // 4. Local module extern C function
     if (cur.extern_funcs.count(name)) {
         const TypedExternFunc& ext = cur.extern_funcs.at(name);
         if (call.args.size() != ext.param_types.size()) {
@@ -1368,26 +2361,23 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
         }
         for (size_t i = 0; i < call.args.size(); ++i) {
-            TypePtr aty = check_expr(*call.args[i], scope);
-            te_.unify(ext.param_types[i], aty, call.args[i]->loc, "extern call '" + name + "'");
+            check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
+            unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + name + "'");
         }
         call.resolved_callee_symbol = name;
         return ext.return_type;
     }
 
-    // 4. Local module user-defined function
+    // 5. Local module user-defined function
     auto fit = cur.func_decls.find(name);
     if (fit != cur.func_decls.end()) {
-        std::vector<TypePtr> arg_types;
-        for (auto& a : call.args) {
-            arg_types.push_back(te_.resolve(check_expr(*a, scope)));
-        }
-        FuncSig sig = instantiate_function(*fit->second, cur_mod_, arg_types, loc);
+        std::vector<TypePtr> arg_types = check_decl_args(*fit->second, cur_mod_, false, nullptr);
+        FuncSig sig = instantiate_function(*fit->second, cur_mod_, arg_types, loc, &call.args, false);
         call.resolved_callee_symbol = sig.symbol;
         return te_.resolve(sig.return_type);
     }
 
-    // 5. Symbol imported via `from mod import name`
+    // 6. Symbol imported via `from mod import name`
     auto iit = cur.imported_symbols.find(name);
     if (iit != cur.imported_symbols.end()) {
         int target_id = iit->second.first;
@@ -1404,19 +2394,16 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
             }
             for (size_t i = 0; i < call.args.size(); ++i) {
-                TypePtr aty = check_expr(*call.args[i], scope);
-                te_.unify(ext.param_types[i], aty, call.args[i]->loc, "extern call '" + orig + "'");
+                check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
+                unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + orig + "'");
             }
             call.resolved_callee_symbol = orig;
             return ext.return_type;
         }
         auto tfit = target.func_decls.find(orig);
         if (tfit != target.func_decls.end()) {
-            std::vector<TypePtr> arg_types;
-            for (auto& a : call.args) {
-                arg_types.push_back(te_.resolve(check_expr(*a, scope)));
-            }
-            FuncSig sig = instantiate_function(*tfit->second, target_id, arg_types, loc);
+            std::vector<TypePtr> arg_types = check_decl_args(*tfit->second, target_id, false, nullptr);
+            FuncSig sig = instantiate_function(*tfit->second, target_id, arg_types, loc, &call.args, false);
             call.resolved_callee_symbol = sig.symbol;
             return te_.resolve(sig.return_type);
         }
@@ -1439,8 +2426,8 @@ TypePtr TypeChecker::check_list_method(
         if (call.args.size() != 1) {
             throw CompileError(loc, "'list.append' expects 1 argument");
         }
-        TypePtr val_ty = check_expr(*call.args[0], scope);
-        te_.unify(list_ty->elem, val_ty, call.args[0]->loc, "list.append");
+        check_expr(*call.args[0], scope);
+        unify_or_lift(list_ty->elem, *call.args[0], "list.append");
         call.builtin_name = "list_append";
         return te_.t_void();
     }
@@ -1491,6 +2478,29 @@ TypePtr TypeChecker::check_list_method(
         call.builtin_name = "list_extend";
         return te_.t_void();
     }
+    if (mem.member == "sort") {
+        if (call.args.size() > 1) {
+            throw CompileError(loc, "'list.sort' expects 0 or 1 argument (optional key function)");
+        }
+        TypePtr elem_ty = te_.resolve(list_ty->elem);
+        if (te_.contains_typevar(elem_ty)) {
+            throw CompileError(loc, "cannot sort list with unknown element type");
+        }
+        if (call.args.empty()) {
+            validate_comparable_sort_key(elem_ty, loc);
+        } else {
+            TypePtr exp_fn = te_.t_func({elem_ty}, te_.fresh_var());
+            TypePtr fn_ty = te_.resolve(check_expr_with_expected(*call.args[0], scope, exp_fn));
+            if (fn_ty->kind != TypeKind::Func || fn_ty->param_types.size() != 1) {
+                throw CompileError(call.args[0]->loc, "'list.sort' key must be a 1-argument function, got '" +
+                    te_.to_string(fn_ty) + "'");
+            }
+            te_.unify(elem_ty, fn_ty->param_types[0], call.args[0]->loc, "list.sort key parameter");
+            validate_comparable_sort_key(fn_ty->return_type, call.args[0]->loc);
+        }
+        call.builtin_name = "list_sort";
+        return te_.t_void();
+    }
     throw CompileError(loc, "list has no method '" + mem.member + "'");
 }
 
@@ -1535,8 +2545,8 @@ TypePtr TypeChecker::check_dict_method(
         TypePtr kty = check_expr(*call.args[0], scope);
         te_.unify(dict_ty->key_type, kty, call.args[0]->loc, "dict.get key");
         validate_dict_key_type(dict_ty->key_type, call.args[0]->loc);
-        TypePtr dty = check_expr(*call.args[1], scope);
-        te_.unify(dict_ty->val_type, dty, call.args[1]->loc, "dict.get default");
+        check_expr(*call.args[1], scope);
+        unify_or_lift(dict_ty->val_type, *call.args[1], "dict.get default");
         call.builtin_name = "dict_get";
         return te_.resolve(dict_ty->val_type);
     }
@@ -1626,6 +2636,7 @@ TypePtr TypeChecker::check_str_method(
 
 void TypeChecker::bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope) {
     if (auto* var = std::get_if<VarExpr>(&target.node)) {
+        scope.narrowed_vars.erase(var->name);
         auto it = scope.vars.find(var->name);
         if (it == scope.vars.end()) {
             scope.vars[var->name] = rhs_ty;
@@ -1691,6 +2702,88 @@ TypePtr TypeChecker::check_builtin_call(
     call.is_builtin = true;
     call.builtin_name = name;
 
+    if (name == "map") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'map()' expects 2 arguments: map(fn, list)");
+        }
+        TypePtr list_ty = te_.resolve(check_expr(*call.args[1], scope));
+        if (list_ty->kind != TypeKind::List) {
+            throw CompileError(call.args[1]->loc, "'map()' second argument must be a 'list', got '" +
+                te_.to_string(list_ty) + "'");
+        }
+        TypePtr elem_ty = te_.resolve(list_ty->elem);
+        if (te_.contains_typevar(elem_ty)) {
+            throw CompileError(call.args[1]->loc, "cannot infer element type of list passed to 'map()'");
+        }
+        TypePtr exp_fn = te_.t_func({elem_ty}, te_.fresh_var());
+        TypePtr fn_ty = te_.resolve(check_expr_with_expected(*call.args[0], scope, exp_fn));
+        if (fn_ty->kind != TypeKind::Func || fn_ty->param_types.size() != 1) {
+            throw CompileError(call.args[0]->loc, "'map()' first argument must be a 1-argument function, got '" +
+                te_.to_string(fn_ty) + "'");
+        }
+        te_.unify(elem_ty, fn_ty->param_types[0], call.args[0]->loc, "map() callback parameter");
+        TypePtr ret_ty = te_.resolve(fn_ty->return_type);
+        if (ret_ty->kind == TypeKind::Void) {
+            throw CompileError(call.args[0]->loc, "function passed to 'map()' cannot return 'void'");
+        }
+        if (te_.contains_typevar(ret_ty)) {
+            throw CompileError(call.args[0]->loc, "cannot infer return type of function passed to 'map()'");
+        }
+        return te_.t_list(ret_ty);
+    }
+
+    if (name == "filter") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'filter()' expects 2 arguments: filter(pred, list)");
+        }
+        TypePtr list_ty = te_.resolve(check_expr(*call.args[1], scope));
+        if (list_ty->kind != TypeKind::List) {
+            throw CompileError(call.args[1]->loc, "'filter()' second argument must be a 'list', got '" +
+                te_.to_string(list_ty) + "'");
+        }
+        TypePtr elem_ty = te_.resolve(list_ty->elem);
+        if (te_.contains_typevar(elem_ty)) {
+            throw CompileError(call.args[1]->loc, "cannot infer element type of list passed to 'filter()'");
+        }
+        TypePtr exp_fn = te_.t_func({elem_ty}, te_.t_bool());
+        TypePtr fn_ty = te_.resolve(check_expr_with_expected(*call.args[0], scope, exp_fn));
+        if (fn_ty->kind != TypeKind::Func || fn_ty->param_types.size() != 1) {
+            throw CompileError(call.args[0]->loc, "'filter()' first argument must be a 1-argument predicate function, got '" +
+                te_.to_string(fn_ty) + "'");
+        }
+        te_.unify(elem_ty, fn_ty->param_types[0], call.args[0]->loc, "filter() predicate parameter");
+        te_.unify(te_.t_bool(), fn_ty->return_type, call.args[0]->loc, "predicate passed to 'filter()' must return 'bool'");
+        return te_.t_list(elem_ty);
+    }
+
+    if (name == "sort") {
+        if (call.args.size() < 1 || call.args.size() > 2) {
+            throw CompileError(loc, "'sort()' expects 1 or 2 arguments: sort(list[, key_fn])");
+        }
+        TypePtr list_ty = te_.resolve(check_expr(*call.args[0], scope));
+        if (list_ty->kind != TypeKind::List) {
+            throw CompileError(call.args[0]->loc, "'sort()' first argument must be a 'list', got '" +
+                te_.to_string(list_ty) + "'");
+        }
+        TypePtr elem_ty = te_.resolve(list_ty->elem);
+        if (te_.contains_typevar(elem_ty)) {
+            throw CompileError(call.args[0]->loc, "cannot infer element type of list passed to 'sort()'");
+        }
+        if (call.args.size() == 1) {
+            validate_comparable_sort_key(elem_ty, loc);
+        } else {
+            TypePtr exp_fn = te_.t_func({elem_ty}, te_.fresh_var());
+            TypePtr fn_ty = te_.resolve(check_expr_with_expected(*call.args[1], scope, exp_fn));
+            if (fn_ty->kind != TypeKind::Func || fn_ty->param_types.size() != 1) {
+                throw CompileError(call.args[1]->loc, "'sort()' key must be a 1-argument function, got '" +
+                    te_.to_string(fn_ty) + "'");
+            }
+            te_.unify(elem_ty, fn_ty->param_types[0], call.args[1]->loc, "sort() key parameter");
+            validate_comparable_sort_key(fn_ty->return_type, call.args[1]->loc);
+        }
+        return te_.t_list(elem_ty);
+    }
+
     std::vector<TypePtr> arg_types;
     for (auto& a : call.args) {
         arg_types.push_back(te_.resolve(check_expr(*a, scope)));
@@ -1698,9 +2791,12 @@ TypePtr TypeChecker::check_builtin_call(
 
     if (name == "print") {
         for (size_t i = 0; i < arg_types.size(); ++i) {
-            TypePtr t = arg_types[i];
+            TypePtr t = te_.resolve(arg_types[i]);
             if (t->kind == TypeKind::Void) {
                 throw CompileError(call.args[i]->loc, "cannot print 'void' value");
+            }
+            if (t->kind == TypeKind::Optional && te_.resolve(t->elem)->kind == TypeKind::TypeVar) {
+                te_.unify(t->elem, te_.t_int(), call.args[i]->loc, "standalone None");
             }
         }
         return te_.t_void();
@@ -1735,8 +2831,12 @@ TypePtr TypeChecker::check_builtin_call(
 
     if (name == "str") {
         if (arg_types.size() != 1) throw CompileError(loc, "'str()' expects 1 argument");
-        if (arg_types[0]->kind == TypeKind::Void) {
+        TypePtr t = te_.resolve(arg_types[0]);
+        if (t->kind == TypeKind::Void) {
             throw CompileError(loc, "'str()' cannot convert type 'void'");
+        }
+        if (t->kind == TypeKind::Optional && te_.resolve(t->elem)->kind == TypeKind::TypeVar) {
+            te_.unify(t->elem, te_.t_int(), call.args[0]->loc, "standalone None");
         }
         return te_.t_str();
     }
@@ -1845,6 +2945,16 @@ TypePtr TypeChecker::check_builtin_call(
         return te_.t_void();
     }
 
+    if (name == "gc_collect") {
+        if (!arg_types.empty()) throw CompileError(loc, "'gc_collect()' takes 0 arguments");
+        return te_.t_int();
+    }
+
+    if (name == "gc_stats") {
+        if (!arg_types.empty()) throw CompileError(loc, "'gc_stats()' takes 0 arguments");
+        return te_.t_tuple({te_.t_int(), te_.t_int()});
+    }
+
     throw CompileError(loc, "unknown builtin '" + name + "'");
 }
 
@@ -1894,6 +3004,11 @@ void TypeChecker::finalize_stmts(std::vector<StmtPtr>& stmts) {
                     }
                 }
                 finalize_stmts(n.body);
+            } else if constexpr (std::is_same_v<T, MatchStmt>) {
+                finalize_expr(*n.subject);
+                for (auto& arm : n.arms) {
+                    finalize_stmts(arm.body);
+                }
             }
         }, s->node);
     }
@@ -1909,6 +3024,9 @@ void TypeChecker::finalize_expr(Expr& expr) {
         if (expr.inferred_type->kind == TypeKind::Dict) {
             validate_dict_key_type(expr.inferred_type->key_type, expr.loc);
         }
+    }
+    if (expr.inner_type_before_wrap) {
+        expr.inner_type_before_wrap = te_.resolve(expr.inner_type_before_wrap);
     }
     std::visit([&](auto& n) {
         using T = std::decay_t<decltype(n)>;
@@ -1929,8 +3047,10 @@ void TypeChecker::finalize_expr(Expr& expr) {
             finalize_expr(*n.lhs);
             finalize_expr(*n.rhs);
         } else if constexpr (std::is_same_v<T, CallExpr>) {
-            if (auto* mem = std::get_if<MemberExpr>(&n.callee->node)) {
-                if (mem->resolved_global_symbol.empty() && !n.is_constructor &&
+            if (n.is_indirect_call) {
+                finalize_expr(*n.callee);
+            } else if (auto* mem = std::get_if<MemberExpr>(&n.callee->node)) {
+                if (mem->resolved_global_symbol.empty() && !n.is_constructor && !n.is_enum_constructor &&
                     (!mem->object->inferred_type || mem->object->inferred_type->kind != TypeKind::Void)) {
                     // Only finalize receiver if it was typechecked (not a module alias)
                     if (mem->object->inferred_type) {
@@ -1948,7 +3068,7 @@ void TypeChecker::finalize_expr(Expr& expr) {
             if (n.stop) finalize_expr(*n.stop);
             if (n.step) finalize_expr(*n.step);
         } else if constexpr (std::is_same_v<T, MemberExpr>) {
-            if (n.resolved_global_symbol.empty() && n.object->inferred_type) {
+            if (n.resolved_global_symbol.empty() && !n.is_enum_unit && !n.is_func_value && n.object->inferred_type) {
                 finalize_expr(*n.object);
             }
         }

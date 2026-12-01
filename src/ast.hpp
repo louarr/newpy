@@ -22,6 +22,16 @@ struct TypeAnnot {
     std::string module_qualifier;            // optional module alias, e.g. "geom" in geom.Vec2
     std::string name;                        // "int", "float", "bool", "str", "void", "list", or class name
     std::vector<TypeAnnot> type_args;        // e.g. list[int] -> type_args = {int}
+    bool is_optional = false;                // e.g. int? -> is_optional = true
+    bool is_func = false;                    // e.g. (int, int) -> int
+    std::vector<TypeAnnot> param_annots;
+    std::shared_ptr<TypeAnnot> return_annot;
+};
+
+struct Param {
+    SourceLoc loc;
+    std::string name;
+    std::optional<TypeAnnot> type_annot;
 };
 
 // =========================================================================
@@ -40,6 +50,10 @@ struct NoneLitExpr {};
 struct VarExpr {
     std::string name;
     std::string resolved_global_symbol; // e.g. "@np_glob_x" or "@np_glob_m0_PI" when referencing a global
+    std::string resolved_local_name;    // non-empty for match-bound aliases in scoped slots
+    bool unwrap_optional = false;       // true when narrowed from T? to T inside an if/elif/else branch
+    bool is_func_value = false;         // true when referencing a named def / extern def as a first-class value
+    std::string resolved_func_symbol;   // wrapper symbol @np_wrap_... when is_func_value is true
 };
 
 struct ListLitExpr {
@@ -89,6 +103,10 @@ struct CallExpr {
     std::string builtin_name;
     std::string class_name;
     std::string init_symbol;              // set when constructor invokes __init__
+    bool is_enum_constructor = false;     // set when constructing a payload enum variant
+    std::string enum_name;
+    int enum_tag = -1;
+    bool is_indirect_call = false;        // set when calling a first-class closure value
 };
 
 struct IndexExpr {
@@ -110,6 +128,33 @@ struct MemberExpr {
     // Filled in by typechecker:
     int field_index = -1;
     std::string resolved_global_symbol; // set when mod.GLOBAL reads an imported module's global
+    bool is_enum_unit = false;          // set when Enum.Variant produces a unit enum value
+    std::string enum_name;
+    int enum_tag = -1;
+    bool is_func_value = false;         // set when mod.fn references a module function as a first-class value
+    std::string resolved_func_symbol;   // wrapper symbol
+};
+
+struct Stmt;
+using StmtPtr = std::unique_ptr<Stmt>;
+
+struct CaptureInfo {
+    std::string name;
+    TypePtr type;
+    std::string outer_local_name; // non-empty when capturing a match-bound alias or outer local
+    bool unwrap_optional = false; // true when capturing a narrowed T? variable as T
+};
+
+struct LambdaExpr {
+    std::vector<Param> params;
+    std::optional<TypeAnnot> return_annot;
+    ExprPtr expr_body;
+    std::vector<StmtPtr> block_body;
+    bool is_expr_body = true;
+
+    // Filled by typechecker:
+    std::string resolved_symbol;
+    std::vector<CaptureInfo> captures;
 };
 
 struct Expr {
@@ -130,11 +175,14 @@ struct Expr {
         CallExpr,
         IndexExpr,
         SliceExpr,
-        MemberExpr
+        MemberExpr,
+        LambdaExpr
     > node;
 
     // Inferred static type (filled by TypeChecker)
     TypePtr inferred_type;
+    bool wrap_as_optional = false;       // codegen lifts result from T to T?
+    TypePtr inner_type_before_wrap;      // original T when wrap_as_optional is true
 
     template <typename T>
     Expr(SourceLoc l, T&& n) : loc(std::move(l)), node(std::forward<T>(n)) {}
@@ -143,9 +191,6 @@ struct Expr {
 // =========================================================================
 // Statements
 // =========================================================================
-
-struct Stmt;
-using StmtPtr = std::unique_ptr<Stmt>;
 
 struct ExprStmt {
     ExprPtr expr;
@@ -223,12 +268,6 @@ struct FromImportStmt {
     int resolved_module_id = -1;
 };
 
-struct Param {
-    SourceLoc loc;
-    std::string name;
-    std::optional<TypeAnnot> type_annot;
-};
-
 struct FuncDecl {
     SourceLoc loc;
     std::string name;
@@ -260,6 +299,56 @@ struct ClassDecl {
     std::vector<FuncDecl> methods;
 };
 
+struct EnumVariantDecl {
+    SourceLoc loc;
+    std::string name;
+    std::vector<TypeAnnot> payload_annots; // empty for unit variants
+};
+
+struct EnumDecl {
+    SourceLoc loc;
+    std::string name;
+    std::vector<EnumVariantDecl> variants;
+};
+
+enum class PatternKind {
+    Wildcard,
+    NoneLit,
+    IntLit,
+    BoolLit,
+    StrLit,
+    EnumVariant,
+    BindVar
+};
+
+struct MatchPattern {
+    SourceLoc loc;
+    PatternKind kind = PatternKind::Wildcard;
+    int64_t int_val = 0;
+    bool bool_val = false;
+    std::string str_val;
+    std::string module_qualifier;
+    std::string enum_name;
+    std::string variant_name;
+    std::vector<std::string> bindings; // "_" for ignored slots, otherwise var name
+    // Filled by typechecker:
+    int resolved_tag = -1;
+    std::string resolved_enum_name;
+    std::vector<std::string> resolved_binding_names; // same length as bindings
+    std::string resolved_var_bind_name;              // for BindVar
+};
+
+struct MatchArm {
+    SourceLoc loc;
+    MatchPattern pattern;
+    std::vector<StmtPtr> body;
+};
+
+struct MatchStmt {
+    ExprPtr subject;
+    std::vector<MatchArm> arms;
+};
+
 struct Stmt {
     SourceLoc loc;
     std::variant<
@@ -276,6 +365,8 @@ struct Stmt {
         FuncDecl,
         ExternFuncDecl,
         ClassDecl,
+        EnumDecl,
+        MatchStmt,
         ImportStmt,
         FromImportStmt
     > node;

@@ -1,0 +1,29 @@
+# NewPy Milestone 6 Showcase:
+# Conservative Mark-and-Sweep GC, Debug Symbols (-g / .pdb), and Cross-Target IR
+
+class Node
+    label: str
+    value: int
+end
+
+def allocate_trash(count: int) -> int
+    acc = 0
+    for i in range(count)
+        s = f"item-{i}"
+        xs = [i, i + 1, i + 2]
+        n = Node(s, len(xs))
+        acc += n.value
+    end
+    return acc
+end
+
+kept = Node("persistent", 777)
+trash_sum = allocate_trash(2000)
+
+objs_before, bytes_before = gc_stats()
+freed = gc_collect()
+objs_after, bytes_after = gc_stats()
+
+print("trash_sum:", trash_sum)
+print("kept:", kept.label, kept.value)
+print("freed > 0?", freed > 0, "objs reduced?", objs_after < objs_before, "bytes reduced?", bytes_after < bytes_before)

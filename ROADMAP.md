@@ -30,21 +30,26 @@
 - **Class dunder methods**: custom `__init__`, `__str__` (used by `print`, `str`, f-strings), `__eq__` (used by `==`, `!=`, tuple equality, `in`), and `__add__` (`+`).
 - **Definite return-path analysis** (`definitely_returns` in `src/typechecker.cpp`): compile-time error when a non-void function can fall off the end without returning.
 
----
-
-## Upcoming Milestones
-
 ### Milestone 4: Null Safety (`T?`) & Sum Types (`enum` + `match`)
-- Optional types `T?` with `None` and compile-time flow-sensitive narrowing (`if x != None ... end`).
-- Tagged `enum` / algebraic data types and exhaustive `match ... end` pattern matching.
+- **Optional types (`T?`) & `None`** (`src/types.hpp`, `src/typechecker.cpp`, `src/codegen.cpp`): nullable type annotations `T?`, implicit `T -> T?` lifting across assignments/returns/fields/containers/calls, `is None` / `is not None`, value equality, and formatting.
+- **Flow-sensitive narrowing**: automatic unwrapping of `T?` to `T` inside `if x != None` / `if x is not None`, `if x == None ... else ...` / `elif` chains, and after early-return null guards (with invalidation on reassignment).
+- **Tagged `enum` (ADTs)**: unit (`Color.Red`) and payload (`Shape.Circle(r)`) variants, cross-module `import`/`from` support, value equality, and `str()` formatting.
+- **Exhaustive `match ... end` pattern matching**: `case Enum.Var(x, _)`, `case None`, literal (`int`, `bool`, `str`), variable-binding, and `_` wildcard arms, integrated with `definitely_returns`.
 
-### Milestone 5: First-Class Functions & Lambdas
-- Function types `(T0, T1) -> R`, anonymous `lambda` / `fn` expressions, closures, and higher-order utilities (`map`, `filter`, `sort`).
+### Milestone 5: First-Class Functions, Lambdas & Closures
+- **Function types & lambdas** (`src/types.hpp`, `src/parser.cpp`): `(T0, T1) -> R` type annotations, `fn(...) => expr`, multi-statement `fn(...) ... end`, and `lambda ... => expr` with contextual parameter/return inference.
+- **Lexical closures & uniform ABI** (`src/typechecker.cpp`, `src/codegen.cpp`): 16-byte closure pairs `{ fn_ptr, env_ptr }`, capture-by-value environments (including nested closures, narrowed `T?`, and `match` bindings), and trampoline wrappers for named `def`/`extern def` functions.
+- **Higher-order utilities**: `map(fn, xs)`, `filter(pred, xs)`, `sort(xs[, key_fn])`, and in-place `xs.sort([key_fn])` backed by stable merge sort (`np_list_sort_default`, `np_list_sort_by_keys` in `runtime/newpy_rt.c`).
 
 ### Milestone 6: Memory Management, Debug Info & Cross-Platform Backend
-- Automatic reference counting (or arena/GC) in `runtime/newpy_rt.c`.
-- LLVM `!dbg` metadata + MSVC `/DEBUG` for `.pdb` step-debugging in Visual Studio / VS Code.
-- Optional POSIX (`clang` + `lld`/system linker) toolchain target in `src/toolchain.cpp` and `src/codegen.cpp` for Linux/macOS.
+- **Conservative mark-and-sweep GC** (`runtime/newpy_rt.c`): tracks all `np_alloc` heap objects via header doubly-linked list + O(1) pointer hash set, scans registered global pointer roots + registers + C stack, automatically collects above threshold, and exposes `gc_collect()` and `gc_stats()`.
+- **LLVM `!dbg` & MSVC `/DEBUG` (`.pdb`)** (`src/codegen.cpp`, `src/toolchain.cpp`, `src/main.cpp`): `-g` / `--debug` emits `!DICompileUnit`, `!DIFile`, `!DISubprogram`, `!DILocation`, `CodeView` / `DWARF` module flags, and MSVC `.pdb` debug symbols.
+- **Cross-platform POSIX & Windows backend** (`src/toolchain.cpp`, `CMakeLists.txt`): `--target <triple>` IR & object emission plus Linux/macOS POSIX toolchain support (`clang` + `libnewpy_rt.a`).
+
+---
+
+## Future Ideas
+- Generics (`class Box[T]`, `def id[T](x: T) -> T`), traits/interfaces, and async/concurrency primitives.
 
 ---
 
@@ -58,4 +63,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **42 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **79 passed, 0 failed** (`tests/run_tests.ps1`).

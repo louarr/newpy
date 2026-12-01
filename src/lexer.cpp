@@ -229,6 +229,12 @@ Token Lexer::lex_ident_or_keyword() {
         {"import", TokenKind::KwImport},
         {"from", TokenKind::KwFrom},
         {"as", TokenKind::KwAs},
+        {"enum", TokenKind::KwEnum},
+        {"match", TokenKind::KwMatch},
+        {"case", TokenKind::KwCase},
+        {"is", TokenKind::KwIs},
+        {"fn", TokenKind::KwFn},
+        {"lambda", TokenKind::KwLambda},
     };
 
     SourceLoc loc = current_loc();
@@ -348,6 +354,7 @@ std::vector<Token> Lexer::tokenize() {
                 break;
             case '=':
                 if (next == '=') emit(TokenKind::EqEq, "==", 2);
+                else if (next == '>') emit(TokenKind::FatArrow, "=>", 2);
                 else emit(TokenKind::Equal, "=", 1);
                 break;
             case '!':
@@ -390,6 +397,7 @@ std::vector<Token> Lexer::tokenize() {
             case ':': emit(TokenKind::Colon, ":", 1); break;
             case '.': emit(TokenKind::Dot, ".", 1); break;
             case ';': emit(TokenKind::Semicolon, ";", 1); break;
+            case '?': emit(TokenKind::Question, "?", 1); break;
             default:
                 throw CompileError(loc, std::string("unexpected character '") + c + "'");
         }

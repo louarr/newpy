@@ -1,0 +1,90 @@
+# NewPy Milestone 4 Showcase:
+# Null Safety (T? / None), Flow-Sensitive Narrowing, Tagged Enums & Exhaustive Match
+
+enum Color
+    Red
+    Green
+    Blue
+end
+
+enum Shape
+    Circle(float)
+    Rect(float, float)
+    Point
+end
+
+def find_even(nums: list[int]) -> int?
+    for n in nums
+        if n % 2 == 0
+            return n
+        end
+    end
+    return None
+end
+
+def double_or_zero(x: int?) -> int
+    if x == None
+        return 0
+    end
+    return x * 2
+end
+
+def describe_color(c: Color) -> str
+    match c
+        case Color.Red
+            return "red"
+        case Color.Green
+            return "green"
+        case Color.Blue
+            return "blue"
+    end
+end
+
+def shape_area(s: Shape) -> float
+    match s
+        case Shape.Circle(r)
+            return 3.14 * r * r
+        case Shape.Rect(w, h)
+            return w * h
+        case Shape.Point
+            return 0.0
+    end
+end
+
+def format_opt(v: int?) -> str
+    match v
+        case None
+            return "<missing>"
+        case n
+            return f"value={n}"
+    end
+end
+
+found: int? = find_even([1, 3, 8, 9])
+missing: int? = find_even([1, 3, 5])
+print("found:", found, "is None?", found is None, "is not None?", found is not None)
+print("missing:", missing, "str:", str(missing), "double_or_zero:", double_or_zero(found), double_or_zero(missing))
+
+if found != None
+    print("narrowed found + 10 =", found + 10)
+end
+
+opt_nums = [10, None, 30]
+print("opt_nums:", opt_nums, "formatted:", format_opt(found), format_opt(missing))
+
+c = Color.Green
+print("color:", c, "->", describe_color(c), "eq:", c == Color.Green, c == Color.Red)
+
+s1 = Shape.Circle(2.0)
+s2 = Shape.Rect(3.0, 4.0)
+s3 = Shape.Point
+print("shapes:", s1, s2, s3)
+print("areas:", shape_area(s1), shape_area(s2), shape_area(s3))
+print("shape eq:", s2 == Shape.Rect(3.0, 4.0), s2 == s3)
+
+match s2
+    case Shape.Rect(w, _)
+        print("rect width =", w)
+    case _
+        print("other shape")
+end

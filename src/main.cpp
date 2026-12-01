@@ -18,14 +18,16 @@ static void print_usage() {
         << "Usage:\n"
         << "  newpyc <input.np> [options]\n\n"
         << "Options:\n"
-        << "  -o <path>       Output path (.exe, or .ll when --emit-ll is set)\n"
-        << "  --emit-ll, -S   Emit LLVM IR (.ll) only without linking an executable\n"
-        << "  --keep-ll       Keep the generated .ll file alongside the .exe\n"
-        << "  --keep-obj      Keep the intermediate .obj file\n"
-        << "  -O0/-O1/-O2/-O3 Set LLVM optimization level (default: -O2)\n"
-        << "  -r, --run       Run the compiled executable immediately after building\n"
-        << "  -v, --verbose   Show toolchain discovery and linker commands\n"
-        << "  -h, --help      Show this help message\n";
+        << "  -o <path>         Output path (.exe on Windows, or .ll when --emit-ll is set)\n"
+        << "  --emit-ll, -S     Emit LLVM IR (.ll) only without linking an executable\n"
+        << "  --keep-ll         Keep the generated .ll file alongside the executable\n"
+        << "  --keep-obj        Keep the intermediate object file\n"
+        << "  -g, --debug       Emit LLVM debug info (!dbg) and PDB/DWARF debug symbols\n"
+        << "  --target <triple> Override LLVM target triple (default: host target)\n"
+        << "  -O0/-O1/-O2/-O3   Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
+        << "  -r, --run         Run the compiled executable immediately after building\n"
+        << "  -v, --verbose     Show toolchain discovery and linker commands\n"
+        << "  -h, --help        Show this help message\n";
 }
 
 int main(int argc, char** argv) {
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
 
     BuildOptions opts;
     bool output_specified = false;
+    bool opt_specified = false;
     fs::path output_arg;
 
     for (int i = 1; i < argc; ++i) {
@@ -51,18 +54,30 @@ int main(int argc, char** argv) {
             opts.keep_ll = true;
         } else if (arg == "--keep-obj") {
             opts.keep_obj = true;
+        } else if (arg == "-g" || arg == "--debug") {
+            opts.debug_info = true;
+        } else if (arg == "--target") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: expected target triple after '--target'\n";
+                return 1;
+            }
+            opts.target_triple = argv[++i];
         } else if (arg == "-v" || arg == "--verbose") {
             opts.verbose = true;
         } else if (arg == "-r" || arg == "--run") {
             opts.run_after_build = true;
         } else if (arg == "-O0") {
             opts.opt_level = 0;
+            opt_specified = true;
         } else if (arg == "-O1") {
             opts.opt_level = 1;
+            opt_specified = true;
         } else if (arg == "-O2") {
             opts.opt_level = 2;
+            opt_specified = true;
         } else if (arg == "-O3") {
             opts.opt_level = 3;
+            opt_specified = true;
         } else if (arg == "-o") {
             if (i + 1 >= argc) {
                 std::cerr << "error: expected path after '-o'\n";
@@ -92,21 +107,31 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (opts.debug_info && !opt_specified) {
+        opts.opt_level = 0;
+    }
+
     // Determine output paths
     if (output_specified) {
         if (opts.emit_ll_only) {
             opts.output_ll_path = output_arg;
         } else {
             opts.output_exe_path = output_arg;
+#ifdef _WIN32
             if (opts.output_exe_path.extension().empty()) {
                 opts.output_exe_path.replace_extension(".exe");
             }
+#endif
             opts.output_ll_path = opts.output_exe_path;
             opts.output_ll_path.replace_extension(".ll");
         }
     } else {
         opts.output_exe_path = opts.input_path;
+#ifdef _WIN32
         opts.output_exe_path.replace_extension(".exe");
+#else
+        opts.output_exe_path.replace_extension("");
+#endif
         opts.output_ll_path = opts.input_path;
         opts.output_ll_path.replace_extension(".ll");
     }
@@ -121,8 +146,13 @@ int main(int argc, char** argv) {
         TypedProgram typed = checker.check(graph);
 
         // 5. Generate LLVM IR
+        CodeGenOptions cg_opts;
+        cg_opts.debug_info = opts.debug_info;
+        cg_opts.source_file = fs::absolute(opts.input_path).string();
+        cg_opts.target_triple = opts.target_triple;
+
         CodeGen codegen;
-        std::string ir = codegen.generate(typed);
+        std::string ir = codegen.generate(typed, cg_opts);
 
         // 6. Write .ll file
         if (opts.output_ll_path.has_parent_path()) {

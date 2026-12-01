@@ -8,9 +8,15 @@
 
 namespace newpy {
 
+struct CodeGenOptions {
+    bool debug_info = false;
+    std::string source_file;
+    std::string target_triple; // empty => host default
+};
+
 class CodeGen {
 public:
-    std::string generate(const TypedProgram& prog);
+    std::string generate(const TypedProgram& prog, const CodeGenOptions& opts = {});
 
 private:
     struct LoopTargets {
@@ -32,13 +38,22 @@ private:
     // String constant interning
     std::string intern_string(const std::string& s);
 
+    // LLVM !dbg metadata helpers
+    int get_or_create_di_file(const std::string& filepath);
+    int create_di_subprogram(const std::string& name, const std::string& linkage_name, const SourceLoc& loc);
+    int get_or_create_di_loc(int line, int col, int scope_id);
+
     // Variable pointer lookup (local alloca or global)
     std::string var_ptr(const std::string& name) const;
     TypePtr var_type(const std::string& name) const;
 
-    // Pack/unpack values for 8-byte list/dict slots
+    // Pack/unpack values for 8-byte list/dict slots & Optionals
     std::string pack_to_i64(const std::string& val, const TypePtr& ty);
     std::string unpack_from_i64(const std::string& raw, const TypePtr& ty);
+    std::string emit_box_optional(const std::string& val, const TypePtr& inner_ty);
+    std::string emit_unbox_optional(const std::string& opt_ptr, const TypePtr& inner_ty);
+    std::string emit_box_closure(const std::string& fn_sym, const std::string& env_ptr);
+    std::pair<std::string, std::string> emit_extract_closure(const std::string& closure_ptr);
     std::string to_double(const std::string& val, const TypePtr& ty);
     int dict_key_kind(const TypePtr& key_ty) const;
     std::string emit_to_string(const std::string& val, const TypePtr& ty);
@@ -56,6 +71,7 @@ private:
 
     // Expression generation -> returns SSA operand (e.g. "%t1", "42", "@.str.0")
     std::string emit_expr(const Expr& expr);
+    std::string emit_expr_inner(const Expr& expr, const TypePtr& val_ty);
     std::string emit_binary(const BinaryExpr& bin, const TypePtr& res_ty);
     std::string emit_call(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc);
     std::string emit_builtin(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc);
@@ -66,6 +82,7 @@ private:
     // Program metadata
     const TypedProgram* prog_ = nullptr;
     std::unordered_map<std::string, const TypedClass*> class_map_;
+    std::unordered_map<std::string, const TypedEnum*> enum_map_;
     std::unordered_map<std::string, TypePtr> global_types_;
 
     // Current function state
@@ -82,6 +99,18 @@ private:
     std::ostringstream body_out_;
     std::vector<std::pair<std::string, std::string>> string_literals_; // (global_name, raw_bytes)
     std::unordered_map<std::string, std::string> string_intern_;
+
+    // Debug metadata & target configuration
+    CodeGenOptions cg_opts_;
+    bool is_windows_target_ = true;
+    int next_md_id_ = 0;
+    int cu_md_id_ = -1;
+    int sub_type_md_id_ = -1;
+    int current_sp_md_id_ = -1;
+    int current_dbg_loc_id_ = -1;
+    std::vector<std::string> dbg_metadata_lines_;
+    std::unordered_map<std::string, int> di_file_cache_;
+    std::unordered_map<std::string, int> di_loc_cache_;
 };
 
 } // namespace newpy

@@ -5,6 +5,7 @@
 #include "types.hpp"
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,19 @@ struct TypedClass {
     std::string eq_symbol;    // mangled __eq__ symbol (empty if none)
 };
 
+struct TypedEnumVariant {
+    std::string name;
+    int tag = 0;
+    std::vector<TypePtr> payload_types;
+};
+
+struct TypedEnum {
+    std::string name;         // unique internal/LLVM key (e.g. "Color" or "m0_Color")
+    std::string display_name; // user-facing enum name (e.g. "Color")
+    std::vector<TypedEnumVariant> variants;
+    std::unordered_map<std::string, int> variant_tags;
+};
+
 struct TypedExternFunc {
     std::string name;
     std::vector<TypePtr> param_types;
@@ -36,19 +50,31 @@ struct TypedVar {
     std::string llvm_name;    // for globals: "np_glob_<sym_prefix><name>"
 };
 
+struct TypedFuncWrapper {
+    std::string wrapper_symbol;
+    std::string target_symbol;
+    std::vector<TypePtr> param_types;
+    TypePtr return_type;
+};
+
 struct TypedFunc {
     std::string symbol;
     std::string display_name;
+    SourceLoc loc;
     std::vector<TypedVar> params;
     TypePtr return_type;
     std::vector<TypedVar> locals; // all local variables (excluding params)
     std::vector<StmtPtr> body;
+    bool is_closure = false;
+    std::vector<TypedVar> captures; // closure captures in env slot order
 };
 
 struct TypedProgram {
     std::vector<TypedClass> classes;
+    std::vector<TypedEnum> enums;
     std::vector<TypedExternFunc> externs;
     std::vector<TypedVar> globals;
+    std::vector<TypedFuncWrapper> func_wrappers;
     std::vector<TypedFunc> functions;
     std::vector<StmtPtr> top_level_stmts;
 
@@ -67,6 +93,13 @@ private:
         std::unordered_map<std::string, TypePtr> vars;
         std::vector<std::string> var_order; // deterministic local declaration order
         bool is_global = false;
+        Scope* parent = nullptr;
+        bool is_lambda = false;
+        std::unordered_set<std::string> captured_vars;
+        std::unordered_map<std::string, CaptureInfo>* captures_out = nullptr;
+        std::vector<std::string>* capture_order_out = nullptr;
+        std::unordered_map<std::string, TypePtr> narrowed_vars; // var -> unwrapped inner T when proven non-None
+        std::unordered_map<std::string, std::pair<std::string, TypePtr>> var_aliases; // match bind name -> {unique local slot, T}
     };
 
     struct FuncSig {
@@ -83,6 +116,8 @@ private:
         std::unordered_map<std::string, const FuncDecl*> func_decls;
         std::unordered_map<std::string, const ClassDecl*> class_decls;
         std::unordered_map<std::string, std::string> class_keys; // local class name -> unique key
+        std::unordered_map<std::string, const EnumDecl*> enum_decls;
+        std::unordered_map<std::string, std::string> enum_keys; // local enum name -> unique key
         std::unordered_map<std::string, TypedExternFunc> extern_funcs;
         std::vector<std::string> extern_order;
         Scope global_scope;
@@ -102,7 +137,9 @@ private:
         const FuncDecl& decl,
         int owner_mod,
         const std::vector<TypePtr>& arg_types,
-        const SourceLoc& call_loc
+        const SourceLoc& call_loc,
+        std::vector<ExprPtr>* call_args = nullptr,
+        bool has_self_prepended = false
     );
 
     bool is_fully_annotated(const FuncDecl& decl) const;
@@ -112,6 +149,8 @@ private:
     void check_stmts(std::vector<StmtPtr>& stmts, Scope& scope, TypePtr expected_ret, bool in_loop, bool& saw_return);
     void check_stmt(Stmt& stmt, Scope& scope, TypePtr expected_ret, bool in_loop, bool& saw_return);
     TypePtr check_expr(Expr& expr, Scope& scope);
+    TypePtr check_expr_with_expected(Expr& expr, Scope& scope, TypePtr expected);
+    TypePtr check_lambda_expr(LambdaExpr& lam, const SourceLoc& loc, Scope& scope, TypePtr expected);
     TypePtr check_call(CallExpr& call, const SourceLoc& loc, Scope& scope);
     TypePtr check_class_constructor(CallExpr& call, const std::string& class_key, const std::string& display_name,
                                     const SourceLoc& loc, Scope& scope);
@@ -121,8 +160,26 @@ private:
     TypePtr check_str_method(CallExpr& call, MemberExpr& mem, const SourceLoc& loc, Scope& scope);
     void bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope);
 
+    // First-class function & closure helpers
+    struct VarLookupResult {
+        TypePtr type;
+        std::string global_sym;
+        std::string local_name;
+        bool unwrap_optional = false;
+        bool is_captured = false;
+    };
+    VarLookupResult lookup_var_recursive(const std::string& name, Scope& scope);
+    std::string register_func_wrapper(const std::string& target_sym, const std::vector<TypePtr>& param_types, TypePtr ret_type);
+    TypePtr resolve_named_func_value(const FuncDecl& decl, int owner_mod, const SourceLoc& loc,
+                                     TypePtr expected, std::string& out_wrapper_sym);
+    void validate_comparable_sort_key(const TypePtr& ty, const SourceLoc& loc) const;
+
     // Variable lookup: returns {resolved_type, "@np_glob_..." or "" if local}
     std::pair<TypePtr, std::string> lookup_var_with_global(const std::string& name, const Scope& scope) const;
+
+    // Optional implicit lifting (T -> T?) and flow-sensitive null-check recognition
+    bool unify_or_lift(TypePtr expected, Expr& rhs_expr, const std::string& context);
+    std::pair<std::string, bool> extract_null_check(const Expr& cond) const;
 
     // Finalization pass: ensure no unresolved TypeVars remain
     void finalize_stmts(std::vector<StmtPtr>& stmts);
@@ -138,6 +195,11 @@ private:
     std::unordered_map<std::string, TypedClass> typed_classes_;
     std::vector<std::string> class_order_;
 
+    std::unordered_map<std::string, int> enum_owner_mod_;
+    std::unordered_map<std::string, TypedEnum> typed_enums_;
+    std::vector<std::string> enum_order_;
+    int match_bind_counter_ = 0;
+
     // Deduplicated global extern declarations by C symbol name
     std::unordered_map<std::string, TypedExternFunc> all_externs_;
     std::vector<std::string> all_extern_order_;
@@ -145,6 +207,9 @@ private:
     // Cache of instantiated / checked functions by mangled symbol
     std::unordered_map<std::string, FuncSig> instantiated_sigs_;
     std::vector<TypedFunc> typed_funcs_;
+    int lambda_counter_ = 0;
+    std::unordered_map<std::string, TypedFuncWrapper> func_wrapper_map_;
+    std::vector<std::string> func_wrapper_order_;
 };
 
 } // namespace newpy

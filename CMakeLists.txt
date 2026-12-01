@@ -15,6 +15,8 @@ add_library(newpy_rt STATIC
 
 if(MSVC)
     target_compile_options(newpy_rt PRIVATE /W3 /O2 /MD)
+else()
+    target_compile_options(newpy_rt PRIVATE -Wall -Wextra -O2)
 endif()
 
 # NewPy compiler executable
@@ -37,11 +39,11 @@ else()
     target_compile_options(newpyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-# Ensure runtime library is built alongside compiler and copied next to newpyc.exe
+# Ensure runtime library is built alongside compiler and copied next to newpyc
 add_dependencies(newpyc newpy_rt)
 add_custom_command(TARGET newpyc POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:newpy_rt>
-        $<TARGET_FILE_DIR:newpyc>/newpy_rt.lib
-    COMMENT "Copying newpy_rt.lib next to newpyc.exe"
+        $<TARGET_FILE_DIR:newpyc>/$<TARGET_FILE_NAME:newpy_rt>
+    COMMENT "Copying newpy_rt library next to newpyc"
 )

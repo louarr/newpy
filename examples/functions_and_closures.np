@@ -1,0 +1,48 @@
+# NewPy Milestone 5 Showcase:
+# First-Class Functions, Lambdas (fn / lambda), Closures & Higher-Order Utilities
+
+def square(x: int) -> int
+    return x * x
+end
+
+def apply_twice(f: (int) -> int, x: int) -> int
+    return f(f(x))
+end
+
+def make_adder(base: int) -> (int) -> int
+    return fn(delta: int) -> int => base + delta
+end
+
+# Named function as first-class value
+f: (int) -> int = square
+print("square via value:", f(6), "apply_twice:", apply_twice(square, 3))
+
+# Multi-line fn block & lambda expression
+clamp_nonneg = fn(n: int) -> int
+    if n < 0
+        return 0
+    end
+    return n
+end
+inc = lambda x: int => x + 1
+print("clamp_nonneg:", clamp_nonneg(-5), clamp_nonneg(4), "inc:", inc(41))
+
+# Closures capturing outer values
+add10 = make_adder(10)
+add25 = make_adder(25)
+print("closures:", add10(5), add25(5))
+
+# map, filter, sort, and in-place list.sort
+nums = [5, -2, 8, 1, -4, 3]
+positives = filter(fn(x) => x > 0, nums)
+sq_pos = map(fn(x) => x * x, positives)
+sorted_pos = sort(positives)
+print("positives:", positives)
+print("sq_pos:", sq_pos)
+print("sorted_pos:", sorted_pos, "original unchanged:", positives)
+
+words = ["pear", "fig", "apple", "kiwi"]
+by_len = sort(words, lambda w => len(w))
+words.sort()
+print("by_len:", by_len)
+print("alpha_in_place:", words)

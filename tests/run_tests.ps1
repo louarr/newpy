@@ -153,6 +153,35 @@ Run-NewPyFile (Join-Path $Root "examples\slices_and_tuples.np") "example: slices
     "  bob -> 25"
 )
 
+Run-NewPyFile (Join-Path $Root "examples\optionals_and_enums.np") "example: optionals_and_enums.np" @(
+    "found: 8 is None? False is not None? True",
+    "missing: None str: None double_or_zero: 16 0",
+    "narrowed found + 10 = 18",
+    "opt_nums: [10, None, 30] formatted: value=8 <missing>",
+    "color: Color.Green -> green eq: True False",
+    "shapes: Shape.Circle(2.0) Shape.Rect(3.0, 4.0) Shape.Point",
+    "areas: 12.56 12.0 0.0",
+    "shape eq: True False",
+    "rect width = 3.0"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\functions_and_closures.np") "example: functions_and_closures.np" @(
+    "square via value: 36 apply_twice: 81",
+    "clamp_nonneg: 0 4 inc: 42",
+    "closures: 15 30",
+    "positives: [5, 8, 1, 3]",
+    "sq_pos: [25, 64, 1, 9]",
+    "sorted_pos: [1, 3, 5, 8] original unchanged: [5, 8, 1, 3]",
+    "by_len: [fig, pear, kiwi, apple]",
+    "alpha_in_place: [apple, fig, kiwi, pear]"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\memory_and_debug.np") "example: memory_and_debug.np" @(
+    "trash_sum: 6000",
+    "kept: persistent 777",
+    "freed > 0? True objs reduced? True bytes reduced? True"
+)
+
 # Multi-file example with CLI argument for temp output path
 $ModIoFile = Join-Path $Root "examples\modules_and_io.np"
 $ModIoExe = Join-Path $TmpDir "modules_and_io.exe"
@@ -408,6 +437,354 @@ end
 print(classify(-3), classify(0), classify(9))
 "@ @("neg zero pos")
 
+# Milestone 4 positive tests: Optionals, narrowing, enums, exhaustive match, cross-module enums
+Run-Inline "optionals_lifting_and_equality" @"
+class Slot
+    val: int? = None
+end
+
+def add_one(v: int?) -> int
+    if v is not None
+        return v + 1
+    else
+        return 0
+    end
+end
+
+a: int? = 41
+b: int? = None
+d = {"k": 10, "empty": None}
+s1 = Slot()
+s2 = Slot(99)
+print(None)
+print(add_one(41), add_one(None), add_one(a), add_one(b))
+print(a == 41, a == None, b == None, b is None, d["k"], d["empty"], s1.val, s2.val)
+"@ @(
+    "None",
+    "42 0 42 0",
+    "True False True True 10 None None 99"
+)
+
+Run-Inline "optional_elif_narrowing" @"
+def sum_two(x: int?, y: int?) -> int
+    if x == None
+        return -1
+    elif y == None
+        return x * 10
+    else
+        return x + y
+    end
+end
+print(sum_two(None, 5), sum_two(3, None), sum_two(3, 4))
+"@ @("-1 30 7")
+
+Run-Inline "match_literals_and_optionals" @"
+def check_int(n: int) -> str
+    match n
+        case -1
+            return "neg_one"
+        case 0
+            return "zero"
+        case v
+            return f"other:{v}"
+    end
+end
+
+def check_bool(b: bool) -> str
+    match b
+        case True
+            return "T"
+        case False
+            return "F"
+    end
+end
+
+def check_str(s: str) -> int
+    match s
+        case "hi"
+            return 1
+        case _
+            return 2
+    end
+end
+
+opt_s: str? = "ok"
+opt_none: str? = None
+match opt_s
+    case None
+        print("none")
+    case s
+        print(s.upper())
+end
+match opt_none
+    case "ok"
+        print("lit_ok")
+    case None
+        print("was_none")
+    case _
+        print("other")
+end
+print(check_int(-1), check_int(0), check_int(7), check_bool(True), check_bool(False), check_str("hi"), check_str("bye"))
+"@ @(
+    "OK",
+    "was_none",
+    "neg_one zero other:7 T F 1 2"
+)
+
+Set-Content -Path (Join-Path $TmpDir "enum_mod.np") -Value @"
+enum Status
+    Ok(int)
+    Err(str)
+    Pending
+end
+"@ -Encoding UTF8
+
+Run-Inline "cross_module_enums" @"
+import enum_mod as em
+from enum_mod import Status
+
+def eval_status(s: em.Status?) -> str
+    match s
+        case None
+            return "none"
+        case em.Status.Ok(code)
+            return f"ok:{code}"
+        case Status.Err(msg)
+            return f"err:{msg}"
+        case Status.Pending
+            return "pending"
+    end
+end
+
+print(eval_status(None), eval_status(em.Status.Ok(200)), eval_status(Status.Err("fail")), eval_status(Status.Pending))
+"@ @("none ok:200 err:fail pending")
+
+# Milestone 5 positive tests: First-class functions, lambdas, closures, map/filter/sort
+Set-Content -Path (Join-Path $TmpDir "fn_mod.np") -Value @"
+def triple(n: int) -> int
+    return n * 3
+end
+
+def mul(a, b)
+    return a * b
+end
+"@ -Encoding UTF8
+
+Run-Inline "first_class_named_and_module_funcs" @"
+import fn_mod as fm
+from fn_mod import triple
+
+def apply_poly(f, x)
+    return f(x)
+end
+
+def double(n: int) -> int
+    return n * 2
+end
+
+def triple_poly(x)
+    return x * 3
+end
+
+f1: (int) -> int = triple
+f2: (int) -> int = fm.triple
+f3: (int, int) -> int = fm.mul
+print(f1(4), f2(5), f3(6, 7), apply_poly(double, 21), apply_poly(fn(s: str) -> str => s + "!", "NewPy"))
+print(str(f1), (fn(x: int) => x + 10)(32), map(triple_poly, [1, 2, 3]))
+"@ @(
+    "12 15 42 42 NewPy!",
+    "<function> 42 [3, 6, 9]"
+)
+
+Run-Inline "nested_closures_narrowed_and_heap_capture" @"
+def make_add3(a: int) -> (int) -> (int) -> int
+    return fn(b: int) -> (int) -> int => fn(c: int) -> int => a + b + c
+end
+
+def capture_narrowed(opt: int?) -> () -> int
+    if opt != None
+        return fn() -> int => opt * 2
+    end
+    return fn() -> int => 0
+end
+
+# Shared mutable heap list capture
+log = [10]
+append_val = fn(x: int) -> void
+    log.append(x)
+end
+append_val(20)
+append_val(30)
+
+add_1_2 = make_add3(1)(2)
+g1 = capture_narrowed(7)
+g2 = capture_narrowed(None)
+print(add_1_2(3), make_add3(10)(20)(30), g1(), g2(), log)
+"@ @(
+    "6 60 14 0 [10, 20, 30]"
+)
+
+Run-Inline "class_field_and_optional_funcs" @"
+class Handler
+    cb: (int) -> int
+end
+
+h = Handler(fn(x) => x * x)
+maybe_fn: ((int) -> int)? = None
+print(h.cb(9), maybe_fn)
+maybe_fn = fn(x) => x + 100
+if maybe_fn != None
+    print(maybe_fn(23))
+end
+ops: list[(int) -> int] = [fn(x) => x + 1, fn(x) => x * 2]
+print(ops[0](10), ops[1](10))
+"@ @(
+    "81 None",
+    "123",
+    "11 20"
+)
+
+Run-Inline "hof_map_filter_sort_stability" @"
+class Item
+    name: str
+    score: int
+end
+
+items = [Item("a", 2), Item("b", 1), Item("c", 2), Item("d", 1)]
+sorted_items = sort(items, fn(it) => it.score)
+names = map(fn(it) => f"{it.name}:{it.score}", sorted_items)
+high_names = map(fn(it) => it.name, filter(fn(it) => it.score >= 2, items))
+floats = [2.5, -1.0, 0.5]
+floats.sort()
+bools = sort([True, False, True, False])
+print(names)
+print(high_names)
+print(floats, bools)
+"@ @(
+    "[b:1, d:1, a:2, c:2]",
+    "[a, c]",
+    "[-1.0, 0.5, 2.5] [False, False, True, True]"
+)
+
+# Milestone 6 positive tests: Conservative GC, debug info (.pdb / !dbg), cross-target IR
+Run-Inline "gc_stress_and_global_roots" @"
+class Box
+    tag: str
+    items: list[int]
+end
+
+global_box = Box("root", [10, 20, 30])
+global_fn = fn(x: int) -> int => x + 7
+
+def make_garbage(n: int) -> int
+    s = 0
+    for i in range(n)
+        tmp_str = f"temp-{i}"
+        tmp_dict = {tmp_str: i}
+        tmp_clos = fn(k: int) -> int => k + tmp_dict[tmp_str]
+        s += tmp_clos(1)
+    end
+    return s
+end
+
+total = make_garbage(1500)
+objs_b, bytes_b = gc_stats()
+freed = gc_collect()
+objs_a, bytes_a = gc_stats()
+print(total, freed > 0, objs_a < objs_b, bytes_a < bytes_b)
+print(global_box.tag, global_box.items, global_fn(35))
+"@ @(
+    "1125750 True True True",
+    "root [10, 20, 30] 42"
+)
+
+# Debug info (-g) + MSVC PDB generation & execution check
+$dbgNp = Join-Path $TmpDir "dbg_test.np"
+$dbgExe = Join-Path $TmpDir "dbg_test.exe"
+$dbgLl = Join-Path $TmpDir "dbg_test.ll"
+$dbgPdb = Join-Path $TmpDir "dbg_test.pdb"
+if (Test-Path $dbgPdb) { Remove-Item $dbgPdb -Force }
+Set-Content -Path $dbgNp -Value @"
+def add_vals(a: int, b: int) -> int
+    return a + b
+end
+print("dbg:", add_vals(19, 23))
+"@ -Encoding UTF8
+& $Compiler $dbgNp -g --keep-ll -o $dbgExe
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] debug_info_and_pdb (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $llTxt = Get-Content -Path $dbgLl -Raw
+    $dbgOut = & $dbgExe
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] debug_info_and_pdb (runtime failed)" -ForegroundColor Red
+        $Failed++
+    } elseif (-not (Test-Path $dbgPdb)) {
+        Write-Host "[FAIL] debug_info_and_pdb (.pdb not generated)" -ForegroundColor Red
+        $Failed++
+    } elseif ($llTxt -notmatch '!DICompileUnit' -or $llTxt -notmatch '!DISubprogram' -or $llTxt -notmatch '!DILocation' -or $llTxt -notmatch '"CodeView"') {
+        Write-Host "[FAIL] debug_info_and_pdb (missing expected !dbg metadata in .ll)" -ForegroundColor Red
+        $Failed++
+    } else {
+        Assert-Eq $dbgOut @("dbg: 42") "debug_info_and_pdb"
+    }
+}
+
+# Multi-file debug info (-g) check
+$dbgModExe = Join-Path $TmpDir "dbg_mod.exe"
+$dbgModLl = Join-Path $TmpDir "dbg_mod.ll"
+$dbgModPdb = Join-Path $TmpDir "dbg_mod.pdb"
+$dbgModOutTxt = Join-Path $TmpDir "dbg_mod_out.txt"
+if (Test-Path $dbgModPdb) { Remove-Item $dbgModPdb -Force }
+& $Compiler $ModIoFile -g --keep-ll -o $dbgModExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dbgModPdb)) {
+    Write-Host "[FAIL] multifile_debug_pdb (compile/pdb failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $mDbgOut = & $dbgModExe $dbgModOutTxt
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] multifile_debug_pdb (runtime failed)" -ForegroundColor Red
+        $Failed++
+    } else {
+        Write-Host "[PASS] multifile_debug_pdb" -ForegroundColor Green
+        $Passed++
+    }
+}
+
+# Cross-platform --target --emit-ll checks
+$linuxLl = Join-Path $TmpDir "cross_linux.ll"
+& $Compiler $dbgNp --emit-ll -g --target x86_64-unknown-linux-gnu -o $linuxLl
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $linuxLl)) {
+    Write-Host "[FAIL] cross_target_linux_ll" -ForegroundColor Red
+    $Failed++
+} else {
+    $linuxTxt = Get-Content -Path $linuxLl -Raw
+    if ($linuxTxt -match 'target triple = "x86_64-unknown-linux-gnu"' -and $linuxTxt -match '"Dwarf Version"' -and $linuxTxt -notmatch '"CodeView"') {
+        Write-Host "[PASS] cross_target_linux_ll" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] cross_target_linux_ll (unexpected triple/flags)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+$macLl = Join-Path $TmpDir "cross_darwin.ll"
+& $Compiler $dbgNp --emit-ll --target arm64-apple-darwin -o $macLl
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $macLl)) {
+    Write-Host "[FAIL] cross_target_darwin_ll" -ForegroundColor Red
+    $Failed++
+} else {
+    $macTxt = Get-Content -Path $macLl -Raw
+    if ($macTxt -match 'target triple = "arm64-apple-darwin"') {
+        Write-Host "[PASS] cross_target_darwin_ll" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] cross_target_darwin_ll (unexpected triple)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
 # 4. Negative static type-checking & syntax tests
 Expect-CompileError "var_type_mutation" @"
 x = 42
@@ -505,6 +882,154 @@ end
 Expect-CompileError "missing_imported_symbol" @"
 from mod_b import does_not_exist
 "@ "cannot import name 'does_not_exist'"
+
+Expect-CompileError "optional_arithmetic_without_narrowing" @"
+x: int? = 5
+y = x + 1
+"@ "cannot apply '+' to 'int?' and 'int'"
+
+Expect-CompileError "optional_narrowing_invalidated_on_assign" @"
+x: int? = 5
+if x != None
+    x = None
+    y = x + 1
+end
+"@ "cannot apply '+' to 'int?' and 'int'"
+
+Expect-CompileError "unannotated_none_rejected" @"
+x = None
+"@ "cannot infer concrete type"
+
+Expect-CompileError "non_exhaustive_enum_match" @"
+enum Color
+    Red
+    Green
+    Blue
+end
+c = Color.Red
+match c
+    case Color.Red
+        print(1)
+    case Color.Blue
+        print(2)
+end
+"@ "missing case(s): Color.Green"
+
+Expect-CompileError "non_exhaustive_optional_match" @"
+x: int? = 1
+match x
+    case v
+        print(v)
+end
+"@ "missing 'case None'"
+
+Expect-CompileError "non_exhaustive_int_match" @"
+match 10
+    case 10
+        print("ten")
+end
+"@ "add a wildcard 'case _'"
+
+Expect-CompileError "enum_constructor_arity_mismatch" @"
+enum Box
+    Pair(int, int)
+end
+p = Box.Pair(1)
+"@ "expects 2 argument(s), got 1"
+
+Expect-CompileError "enum_pattern_arity_mismatch" @"
+enum Box
+    Pair(int, int)
+end
+p = Box.Pair(1, 2)
+match p
+    case Box.Pair(a)
+        print(a)
+end
+"@ "has 2 payload field(s), got 1 binding(s)"
+
+Expect-CompileError "enum_colon_rejected" @"
+enum Color:
+    Red
+end
+"@ "do not use ':'"
+
+Expect-CompileError "match_colon_rejected" @"
+match 1:
+    case _
+        print(1)
+end
+"@ "do not use ':'"
+
+Expect-CompileError "unannotated_lambda_rejected" @"
+f = fn(x) => x + 1
+"@ "cannot infer type of lambda parameter"
+
+Expect-CompileError "lambda_colon_rejected" @"
+f = lambda x: x + 1
+"@ "expected '=>'"
+
+Expect-CompileError "capture_mutation_rejected" @"
+def outer() -> int
+    x = 10
+    f = fn() -> int
+        x += 1
+        return x
+    end
+    return f()
+end
+"@ "cannot mutate captured variable"
+
+Expect-CompileError "capture_reassign_after_read_rejected" @"
+def outer() -> int
+    x = 10
+    f = fn() -> int
+        y = x
+        x = 20
+        return y + x
+    end
+    return f()
+end
+"@ "cannot reassign captured variable"
+
+Expect-CompileError "indirect_call_arity_mismatch" @"
+f = fn(a: int, b: int) -> int => a + b
+print(f(1))
+"@ "expects 2 argument(s), got 1"
+
+Expect-CompileError "non_callable_rejected" @"
+x = 42
+print(x(1))
+"@ "non-function type 'int'"
+
+Expect-CompileError "filter_non_bool_rejected" @"
+res = filter(fn(x) => x + 1, [1, 2, 3])
+"@ "expected 'bool', got 'int'"
+
+Expect-CompileError "filter_named_non_bool_rejected" @"
+def add_one(x: int) -> int
+    return x + 1
+end
+res = filter(add_one, [1, 2, 3])
+"@ "predicate passed to 'filter()' must return 'bool'"
+
+Expect-CompileError "sort_class_without_key_rejected" @"
+class Box
+    v: int
+end
+xs = sort([Box(1), Box(2)])
+"@ "without a key function"
+
+Expect-CompileError "poly_func_value_without_context_rejected" @"
+def id(x)
+    return x
+end
+f = id
+"@ "cannot infer concrete type for unannotated function"
+
+Expect-CompileError "gc_stats_arity_rejected" @"
+s = gc_stats(1)
+"@ "takes 0 arguments"
 
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8

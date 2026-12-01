@@ -42,6 +42,12 @@ enum class TokenKind {
     KwImport,
     KwFrom,
     KwAs,
+    KwEnum,
+    KwMatch,
+    KwCase,
+    KwIs,
+    KwFn,
+    KwLambda,
 
     // Operators
     Plus,        // +
@@ -67,6 +73,7 @@ enum class TokenKind {
     GreaterEq,   // >=
 
     Arrow,       // ->
+    FatArrow,    // =>
 
     // Delimiters
     LParen,      // (
@@ -79,6 +86,7 @@ enum class TokenKind {
     Colon,       // :  (only for type annotations & dict literals, NOT blocks!)
     Dot,         // .
     Semicolon,   // ;
+    Question,    // ?
 };
 
 struct Token {
@@ -121,6 +129,12 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwImport: return "'import'";
         case TokenKind::KwFrom: return "'from'";
         case TokenKind::KwAs: return "'as'";
+        case TokenKind::KwEnum: return "'enum'";
+        case TokenKind::KwMatch: return "'match'";
+        case TokenKind::KwCase: return "'case'";
+        case TokenKind::KwIs: return "'is'";
+        case TokenKind::KwFn: return "'fn'";
+        case TokenKind::KwLambda: return "'lambda'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";
@@ -141,6 +155,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::Greater: return "'>'";
         case TokenKind::GreaterEq: return "'>='";
         case TokenKind::Arrow: return "'->'";
+        case TokenKind::FatArrow: return "'=>'";
         case TokenKind::LParen: return "'('";
         case TokenKind::RParen: return "')'";
         case TokenKind::LBracket: return "'['";
@@ -151,6 +166,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::Colon: return "':'";
         case TokenKind::Dot: return "'.'";
         case TokenKind::Semicolon: return "';'";
+        case TokenKind::Question: return "'?'";
     }
     return "unknown";
 }

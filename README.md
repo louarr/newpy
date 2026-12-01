@@ -4,7 +4,12 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 
 ## Language Highlights
 
-- **Python-like syntax, free-form formatting**: No `:` on block headers and no indentation sensitivity — blocks (`if`/`elif`/`else`, `while`, `for`, `def`, `class`) are closed with `end`.
+- **Python-like syntax, free-form formatting**: No `:` on block headers and no indentation sensitivity — blocks (`if`/`elif`/`else`, `while`, `for`, `def`, `class`, `enum`, `match`) are closed with `end`.
+- **Null Safety & Optional Types (`T?`)**: `None`, `T?` type annotations, implicit `T -> T?` lifting, `is None` / `is not None`, and flow-sensitive narrowing (`if x != None ... end`, `if x == None: return ... end`, `elif`/`else` chains).
+- **Tagged `enum` & Exhaustive `match`**: Unit and payload `enum` variants (with cross-module `import`/`from` support and value equality), plus compile-time exhaustive `match` / `case` pattern matching with payload destructuring, `_` wildcards, and definite return-path checking.
+- **First-Class Functions, Lambdas & Closures**: `(T0, T1) -> R` function types, `fn(...) => expr`, multi-statement `fn(...) ... end`, `lambda x => expr`, lexical closures (capture-by-value with mutable heap cell support), named functions as values, and higher-order `map`, `filter`, `sort`, and `list.sort`.
+- **Automatic Memory Management (Conservative GC)**: Mark-and-sweep collector in `runtime/newpy_rt.c` tracking all NewPy heap allocations (`str`, `list`, `dict`, `tuple`, `class`, `enum`, optionals, closures) with global/stack root scanning plus `gc_collect()` and `gc_stats()` built-ins.
+- **Debug Symbols (`-g`) & Cross-Platform Backend**: Emit LLVM `!dbg` metadata (`CodeView` + MSVC `/DEBUG` `.pdb` on Windows; `DWARF` on Linux/macOS) and override target triples with `--target <triple>`.
 - **f-strings & Membership Operators**: `f"Hello {name}, 2+2={2 + 2}"` (with `{{`/`}}` literal brace escaping) and `in` / `not in` on strings, lists, and dictionaries.
 - **Slicing, Tuples & Unpacking**: Pythonic `xs[start:stop:step]` / `s[::-1]`, statically typed tuples (`(a, b)`, `(x,)`, `tuple[int, str]`), multiple return values (`return q, r`), tuple unpacking (`a, b = b, a`), `enumerate()`, `zip()`, and `dict.items()`.
 - **String & List Methods**: `strip`, `split`, `join`, `replace`, `upper`, `lower`, `startswith`, `endswith`, `find`, plus `reverse`, `clear`, `copy`, `extend`, and list `+` concatenation.
@@ -70,6 +75,18 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 
 # Keep the generated .ll alongside the .exe and show the exact clang/MSVC link.exe commands
 .\build\newpyc.exe examples\classes.np -o build\classes.exe --keep-ll -v --run
+
+# Null safety (T?), tagged enums, and exhaustive match
+.\build\newpyc.exe examples\optionals_and_enums.np -o build\optionals_and_enums.exe --run
+
+# First-class functions, lambdas, closures, map, filter, and sort
+.\build\newpyc.exe examples\functions_and_closures.np -o build\functions_and_closures.exe --run
+
+# Garbage collection stats & building with MSVC .pdb debug symbols (-g)
+.\build\newpyc.exe examples\memory_and_debug.np -g -o build\memory_and_debug.exe --run
+
+# Cross-target LLVM IR generation (Linux ELF / macOS Mach-O)
+.\build\newpyc.exe examples\hello.np --emit-ll --target x86_64-unknown-linux-gnu -g -o build\hello_linux.ll
 ```
 
 ## Running Tests

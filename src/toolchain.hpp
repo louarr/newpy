@@ -15,6 +15,8 @@ struct BuildOptions {
     bool keep_obj = false;
     bool verbose = false;
     bool run_after_build = false;
+    bool debug_info = false;
+    std::string target_triple; // empty => host default
 };
 
 struct ToolchainPaths {
@@ -26,6 +28,7 @@ struct ToolchainPaths {
     std::filesystem::path runtime_lib;
 };
 
+std::string default_host_target_triple();
 ToolchainPaths discover_toolchain(bool verbose);
 int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc);
 int run_executable(const std::filesystem::path& exe_path);

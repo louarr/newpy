@@ -16,16 +16,22 @@ enum class TypeKind {
     Dict,
     Tuple,
     Class,
+    Optional,
+    Enum,
+    Func,
     TypeVar
 };
 
 struct Type {
     TypeKind kind;
-    std::shared_ptr<Type> elem;      // for List
+    std::shared_ptr<Type> elem;      // for List and Optional
     std::shared_ptr<Type> key_type;  // for Dict
     std::shared_ptr<Type> val_type;  // for Dict
     std::vector<std::shared_ptr<Type>> tuple_elems; // for Tuple
+    std::vector<std::shared_ptr<Type>> param_types; // for Func
+    std::shared_ptr<Type> return_type;              // for Func
     std::string class_name;          // for Class
+    std::string enum_name;           // for Enum
     int var_id = -1;                 // for TypeVar
     std::shared_ptr<Type> link;      // for Union-Find resolution of TypeVar
 
@@ -64,6 +70,28 @@ struct Type {
         return t;
     }
 
+    static std::shared_ptr<Type> make_optional(std::shared_ptr<Type> inner) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::Optional;
+        t->elem = std::move(inner);
+        return t;
+    }
+
+    static std::shared_ptr<Type> make_enum(std::string name) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::Enum;
+        t->enum_name = std::move(name);
+        return t;
+    }
+
+    static std::shared_ptr<Type> make_func(std::vector<std::shared_ptr<Type>> params, std::shared_ptr<Type> ret) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::Func;
+        t->param_types = std::move(params);
+        t->return_type = std::move(ret);
+        return t;
+    }
+
     static std::shared_ptr<Type> make_var(int id) {
         auto t = std::make_shared<Type>();
         t->kind = TypeKind::TypeVar;
@@ -92,6 +120,11 @@ public:
     TypePtr t_dict(TypePtr k, TypePtr v) const { return Type::make_dict(std::move(k), std::move(v)); }
     TypePtr t_tuple(std::vector<TypePtr> elems) const { return Type::make_tuple(std::move(elems)); }
     TypePtr t_class(const std::string& name) const { return Type::make_class(name); }
+    TypePtr t_optional(TypePtr inner) const { return Type::make_optional(std::move(inner)); }
+    TypePtr t_enum(const std::string& name) const { return Type::make_enum(name); }
+    TypePtr t_func(std::vector<TypePtr> params, TypePtr ret) const {
+        return Type::make_func(std::move(params), std::move(ret));
+    }
     TypePtr fresh_var() { return Type::make_var(next_var_id_++); }
 
     TypePtr resolve(TypePtr t) const {
@@ -99,7 +132,7 @@ public:
         while (t->kind == TypeKind::TypeVar && t->link) {
             t = t->link;
         }
-        if (t->kind == TypeKind::List && t->elem) {
+        if ((t->kind == TypeKind::List || t->kind == TypeKind::Optional) && t->elem) {
             TypePtr r = resolve(t->elem);
             if (r != t->elem) {
                 t->elem = r;
@@ -117,6 +150,13 @@ public:
             for (auto& el : t->tuple_elems) {
                 el = resolve(el);
             }
+        } else if (t->kind == TypeKind::Func) {
+            for (auto& pt : t->param_types) {
+                pt = resolve(pt);
+            }
+            if (t->return_type) {
+                t->return_type = resolve(t->return_type);
+            }
         }
         return t;
     }
@@ -125,12 +165,18 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return t->var_id == var_id;
-        if (t->kind == TypeKind::List) return occurs(var_id, t->elem);
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional) return occurs(var_id, t->elem);
         if (t->kind == TypeKind::Dict) return occurs(var_id, t->key_type) || occurs(var_id, t->val_type);
         if (t->kind == TypeKind::Tuple) {
             for (const auto& el : t->tuple_elems) {
                 if (occurs(var_id, el)) return true;
             }
+        }
+        if (t->kind == TypeKind::Func) {
+            for (const auto& pt : t->param_types) {
+                if (occurs(var_id, pt)) return true;
+            }
+            if (occurs(var_id, t->return_type)) return true;
         }
         return false;
     }
@@ -139,12 +185,18 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return true;
-        if (t->kind == TypeKind::List) return contains_typevar(t->elem);
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional) return contains_typevar(t->elem);
         if (t->kind == TypeKind::Dict) return contains_typevar(t->key_type) || contains_typevar(t->val_type);
         if (t->kind == TypeKind::Tuple) {
             for (const auto& el : t->tuple_elems) {
                 if (contains_typevar(el)) return true;
             }
+        }
+        if (t->kind == TypeKind::Func) {
+            for (const auto& pt : t->param_types) {
+                if (contains_typevar(pt)) return true;
+            }
+            if (contains_typevar(t->return_type)) return true;
         }
         return false;
     }
@@ -156,6 +208,7 @@ public:
         if (!a || !b || a->kind != b->kind) return false;
         switch (a->kind) {
             case TypeKind::List: return equals(a->elem, b->elem);
+            case TypeKind::Optional: return equals(a->elem, b->elem);
             case TypeKind::Dict: return equals(a->key_type, b->key_type) && equals(a->val_type, b->val_type);
             case TypeKind::Tuple:
                 if (a->tuple_elems.size() != b->tuple_elems.size()) return false;
@@ -163,7 +216,14 @@ public:
                     if (!equals(a->tuple_elems[i], b->tuple_elems[i])) return false;
                 }
                 return true;
+            case TypeKind::Func:
+                if (a->param_types.size() != b->param_types.size()) return false;
+                for (size_t i = 0; i < a->param_types.size(); ++i) {
+                    if (!equals(a->param_types[i], b->param_types[i])) return false;
+                }
+                return equals(a->return_type, b->return_type);
             case TypeKind::Class: return a->class_name == b->class_name;
+            case TypeKind::Enum: return a->enum_name == b->enum_name;
             case TypeKind::TypeVar: return a->var_id == b->var_id;
             default: return true;
         }
@@ -194,6 +254,11 @@ public:
             return;
         }
 
+        if (a->kind == TypeKind::Optional && b->kind == TypeKind::Optional) {
+            unify(a->elem, b->elem, loc, context);
+            return;
+        }
+
         if (a->kind == TypeKind::Dict && b->kind == TypeKind::Dict) {
             unify(a->key_type, b->key_type, loc, context);
             unify(a->val_type, b->val_type, loc, context);
@@ -213,11 +278,28 @@ public:
             return;
         }
 
+        if (a->kind == TypeKind::Enum && b->kind == TypeKind::Enum &&
+            a->enum_name == b->enum_name) {
+            return;
+        }
+
+        if (a->kind == TypeKind::Func && b->kind == TypeKind::Func &&
+            a->param_types.size() == b->param_types.size()) {
+            for (size_t i = 0; i < a->param_types.size(); ++i) {
+                unify(a->param_types[i], b->param_types[i], loc, context);
+            }
+            unify(a->return_type, b->return_type, loc, context);
+            return;
+        }
+
         if (a->kind == b->kind &&
             a->kind != TypeKind::List &&
+            a->kind != TypeKind::Optional &&
             a->kind != TypeKind::Dict &&
             a->kind != TypeKind::Tuple &&
-            a->kind != TypeKind::Class) {
+            a->kind != TypeKind::Class &&
+            a->kind != TypeKind::Enum &&
+            a->kind != TypeKind::Func) {
             return;
         }
 
@@ -247,6 +329,17 @@ public:
                 return s;
             }
             case TypeKind::Class: return t->class_name;
+            case TypeKind::Optional: return to_string(t->elem) + "?";
+            case TypeKind::Enum: return t->enum_name;
+            case TypeKind::Func: {
+                std::string s = "(";
+                for (size_t i = 0; i < t->param_types.size(); ++i) {
+                    if (i > 0) s += ", ";
+                    s += to_string(t->param_types[i]);
+                }
+                s += ") -> " + to_string(t->return_type);
+                return s;
+            }
             case TypeKind::TypeVar: return "?T" + std::to_string(t->var_id);
         }
         return "<unknown>";
@@ -261,6 +354,7 @@ public:
             case TypeKind::Str: return "str";
             case TypeKind::Void: return "void";
             case TypeKind::List: return "list_" + mangle(t->elem);
+            case TypeKind::Optional: return "opt_" + mangle(t->elem);
             case TypeKind::Dict: return "dict_" + mangle(t->key_type) + "_" + mangle(t->val_type);
             case TypeKind::Tuple: {
                 std::string s = "tup_" + std::to_string(t->tuple_elems.size());
@@ -270,6 +364,15 @@ public:
                 return s;
             }
             case TypeKind::Class: return "cls_" + t->class_name;
+            case TypeKind::Enum: return "enum_" + t->enum_name;
+            case TypeKind::Func: {
+                std::string s = "fn_" + std::to_string(t->param_types.size());
+                for (const auto& pt : t->param_types) {
+                    s += "_" + mangle(pt);
+                }
+                s += "_r_" + mangle(t->return_type);
+                return s;
+            }
             case TypeKind::TypeVar: return "tvar_" + std::to_string(t->var_id);
         }
         return "unk";

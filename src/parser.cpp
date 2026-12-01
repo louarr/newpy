@@ -99,6 +99,10 @@ StmtPtr Parser::parse_stmt() {
             return parse_extern_decl();
         case TokenKind::KwClass:
             return parse_class_decl();
+        case TokenKind::KwEnum:
+            return parse_enum_decl();
+        case TokenKind::KwMatch:
+            return parse_match_stmt();
         case TokenKind::KwImport:
             return parse_import_stmt();
         case TokenKind::KwFrom:
@@ -333,6 +337,142 @@ StmtPtr Parser::parse_class_decl() {
     return std::make_unique<Stmt>(loc, std::move(cls));
 }
 
+StmtPtr Parser::parse_enum_decl() {
+    SourceLoc loc = expect(TokenKind::KwEnum, "expected 'enum'").loc;
+    Token name_tok = expect(TokenKind::Ident, "expected enum name after 'enum'");
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy enum headers do not use ':' (close with 'end')");
+    }
+    skip_separators();
+
+    EnumDecl ed;
+    ed.loc = loc;
+    ed.name = name_tok.text;
+
+    while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
+        if (check(TokenKind::KwPass)) {
+            advance();
+            expect_stmt_end();
+        } else if (check(TokenKind::Ident)) {
+            Token vtok = advance();
+            EnumVariantDecl v;
+            v.loc = vtok.loc;
+            v.name = vtok.text;
+            if (match(TokenKind::LParen)) {
+                if (!check(TokenKind::RParen)) {
+                    while (true) {
+                        v.payload_annots.push_back(parse_type_annot());
+                        if (!match(TokenKind::Comma)) break;
+                    }
+                }
+                expect(TokenKind::RParen, "expected ')' after enum variant payload types");
+            }
+            expect_stmt_end();
+            ed.variants.push_back(std::move(v));
+        } else {
+            throw CompileError(peek().loc, "unexpected token inside enum '" + ed.name + "' body");
+        }
+        skip_separators();
+    }
+
+    if (ed.variants.empty()) {
+        throw CompileError(loc, "enum '" + ed.name + "' must declare at least one variant");
+    }
+
+    expect(TokenKind::KwEnd, "expected 'end' to close 'enum " + ed.name + "'");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(ed));
+}
+
+StmtPtr Parser::parse_match_stmt() {
+    SourceLoc loc = expect(TokenKind::KwMatch, "expected 'match'").loc;
+    MatchStmt ms;
+    ms.subject = parse_expr();
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy match statements do not use ':' (close with 'end')");
+    }
+    skip_separators();
+
+    while (check(TokenKind::KwCase)) {
+        SourceLoc cloc = advance().loc;
+        MatchArm arm;
+        arm.loc = cloc;
+        MatchPattern& pat = arm.pattern;
+        pat.loc = peek().loc;
+
+        if (match(TokenKind::KwNone)) {
+            pat.kind = PatternKind::NoneLit;
+        } else if (match(TokenKind::KwTrue)) {
+            pat.kind = PatternKind::BoolLit;
+            pat.bool_val = true;
+        } else if (match(TokenKind::KwFalse)) {
+            pat.kind = PatternKind::BoolLit;
+            pat.bool_val = false;
+        } else if (check(TokenKind::IntLit)) {
+            pat.kind = PatternKind::IntLit;
+            pat.int_val = advance().int_val;
+        } else if (match(TokenKind::Minus)) {
+            Token itok = expect(TokenKind::IntLit, "expected integer literal after '-' in pattern");
+            pat.kind = PatternKind::IntLit;
+            pat.int_val = -itok.int_val;
+        } else if (check(TokenKind::StringLit)) {
+            pat.kind = PatternKind::StrLit;
+            pat.str_val = advance().text;
+        } else if (check(TokenKind::Ident)) {
+            Token first = advance();
+            if (first.text == "_" && !check(TokenKind::Dot) && !check(TokenKind::LParen)) {
+                pat.kind = PatternKind::Wildcard;
+            } else if (match(TokenKind::Dot)) {
+                Token second = expect(TokenKind::Ident, "expected variant or enum name after '.'");
+                if (match(TokenKind::Dot)) {
+                    Token third = expect(TokenKind::Ident, "expected variant name after '.'");
+                    pat.module_qualifier = first.text;
+                    pat.enum_name = second.text;
+                    pat.variant_name = third.text;
+                } else {
+                    pat.enum_name = first.text;
+                    pat.variant_name = second.text;
+                }
+                pat.kind = PatternKind::EnumVariant;
+                if (match(TokenKind::LParen)) {
+                    if (!check(TokenKind::RParen)) {
+                        while (true) {
+                            Token btok = expect(TokenKind::Ident, "expected variable name or '_' in variant pattern");
+                            pat.bindings.push_back(btok.text);
+                            if (!match(TokenKind::Comma)) break;
+                        }
+                    }
+                    expect(TokenKind::RParen, "expected ')' after enum variant pattern bindings");
+                }
+            } else {
+                if (check(TokenKind::LParen)) {
+                    throw CompileError(first.loc, "enum pattern must be qualified as 'EnumName." + first.text + "(...)'");
+                }
+                pat.kind = PatternKind::BindVar;
+                pat.bindings.push_back(first.text);
+            }
+        } else {
+            throw CompileError(peek().loc, "expected pattern after 'case'");
+        }
+
+        if (check(TokenKind::Colon)) {
+            throw CompileError(peek().loc, "NewPy 'case' headers do not use ':'");
+        }
+        skip_separators();
+        arm.body = parse_block({TokenKind::KwCase, TokenKind::KwEnd});
+        ms.arms.push_back(std::move(arm));
+        skip_separators();
+    }
+
+    if (ms.arms.empty()) {
+        throw CompileError(loc, "'match' statement must have at least one 'case' arm");
+    }
+
+    expect(TokenKind::KwEnd, "expected 'end' to close 'match' block");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(ms));
+}
+
 StmtPtr Parser::parse_import_stmt() {
     SourceLoc loc = expect(TokenKind::KwImport, "expected 'import'").loc;
     ImportStmt node;
@@ -498,6 +638,34 @@ StmtPtr Parser::parse_simple_stmt() {
 
 TypeAnnot Parser::parse_type_annot() {
     SourceLoc loc = peek().loc;
+    if (match(TokenKind::LParen)) {
+        std::vector<TypeAnnot> items;
+        if (!check(TokenKind::RParen)) {
+            while (true) {
+                items.push_back(parse_type_annot());
+                if (!match(TokenKind::Comma)) break;
+                if (check(TokenKind::RParen)) break;
+            }
+        }
+        expect(TokenKind::RParen, "expected ')' after parameter types in function type annotation");
+        if (match(TokenKind::Arrow)) {
+            TypeAnnot fn_annot;
+            fn_annot.loc = loc;
+            fn_annot.is_func = true;
+            fn_annot.param_annots = std::move(items);
+            fn_annot.return_annot = std::make_shared<TypeAnnot>(parse_type_annot());
+            return fn_annot;
+        }
+        if (items.size() != 1) {
+            throw CompileError(loc, "expected '->' after parameter types in function type annotation");
+        }
+        TypeAnnot inner = std::move(items[0]);
+        if (match(TokenKind::Question)) {
+            inner.is_optional = true;
+        }
+        return inner;
+    }
+
     TypeAnnot annot;
     annot.loc = loc;
     if (match(TokenKind::KwNone)) {
@@ -520,6 +688,9 @@ TypeAnnot Parser::parse_type_annot() {
             }
         }
         expect(TokenKind::RBracket, "expected ']' after generic type arguments");
+    }
+    if (match(TokenKind::Question)) {
+        annot.is_optional = true;
     }
     return annot;
 }
@@ -576,6 +747,14 @@ ExprPtr Parser::parse_comparison() {
             advance();
             advance();
             op = BinOp::NotIn;
+        }
+        else if (check(TokenKind::KwIs)) {
+            advance();
+            if (match(TokenKind::KwNot)) {
+                op = BinOp::Neq;
+            } else {
+                op = BinOp::Eq;
+            }
         }
         else break;
 
@@ -733,6 +912,12 @@ ExprPtr Parser::parse_primary() {
     if (match(TokenKind::KwNone)) {
         return std::make_unique<Expr>(tok.loc, NoneLitExpr{});
     }
+    if (check(TokenKind::KwFn)) {
+        return parse_fn_expr();
+    }
+    if (check(TokenKind::KwLambda)) {
+        return parse_lambda_expr();
+    }
     if (match(TokenKind::Ident)) {
         return std::make_unique<Expr>(tok.loc, VarExpr{tok.text});
     }
@@ -786,6 +971,87 @@ ExprPtr Parser::parse_primary() {
     }
 
     throw CompileError(tok.loc, std::string("unexpected token in expression: ") + token_kind_name(tok.kind));
+}
+
+ExprPtr Parser::parse_fn_expr() {
+    SourceLoc loc = expect(TokenKind::KwFn, "expected 'fn'").loc;
+    expect(TokenKind::LParen, "expected '(' after 'fn'");
+    std::vector<Param> params;
+    if (!check(TokenKind::RParen)) {
+        while (true) {
+            Token ptok = expect(TokenKind::Ident, "expected parameter name in 'fn'");
+            std::optional<TypeAnnot> pannot;
+            if (match(TokenKind::Colon)) {
+                pannot = parse_type_annot();
+            }
+            params.push_back(Param{ptok.loc, ptok.text, std::move(pannot)});
+            if (!match(TokenKind::Comma)) break;
+            if (check(TokenKind::RParen)) break;
+        }
+    }
+    expect(TokenKind::RParen, "expected ')' after 'fn' parameters");
+    std::optional<TypeAnnot> ret_annot;
+    if (match(TokenKind::Arrow)) {
+        ret_annot = parse_type_annot();
+    }
+
+    LambdaExpr lam;
+    lam.params = std::move(params);
+    lam.return_annot = std::move(ret_annot);
+
+    if (match(TokenKind::FatArrow)) {
+        lam.is_expr_body = true;
+        lam.expr_body = parse_expr();
+        return std::make_unique<Expr>(loc, std::move(lam));
+    }
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy 'fn' blocks do not use ':' (use '=>' for single-expression lambdas or omit ':' and close with 'end')");
+    }
+    skip_separators();
+    lam.is_expr_body = false;
+    lam.block_body = parse_block({TokenKind::KwEnd});
+    expect(TokenKind::KwEnd, "expected 'end' to close 'fn' block");
+    return std::make_unique<Expr>(loc, std::move(lam));
+}
+
+ExprPtr Parser::parse_lambda_expr() {
+    SourceLoc loc = expect(TokenKind::KwLambda, "expected 'lambda'").loc;
+    std::vector<Param> params;
+
+    auto parse_lambda_param = [&]() {
+        Token ptok = expect(TokenKind::Ident, "expected parameter name in 'lambda'");
+        std::optional<TypeAnnot> pannot;
+        if (match(TokenKind::Colon)) {
+            if (!check(TokenKind::Ident) && !check(TokenKind::LParen) && !check(TokenKind::KwNone)) {
+                throw CompileError(peek().loc, "expected '=>' in lambda expression (NewPy uses '=>' instead of ':')");
+            }
+            pannot = parse_type_annot();
+        }
+        params.push_back(Param{ptok.loc, ptok.text, std::move(pannot)});
+    };
+
+    if (match(TokenKind::LParen)) {
+        if (!check(TokenKind::RParen)) {
+            while (true) {
+                parse_lambda_param();
+                if (!match(TokenKind::Comma)) break;
+                if (check(TokenKind::RParen)) break;
+            }
+        }
+        expect(TokenKind::RParen, "expected ')' after lambda parameters");
+    } else if (!check(TokenKind::FatArrow)) {
+        while (true) {
+            parse_lambda_param();
+            if (!match(TokenKind::Comma)) break;
+        }
+    }
+
+    expect(TokenKind::FatArrow, "expected '=>' in lambda expression (NewPy uses '=>' instead of ':')");
+    LambdaExpr lam;
+    lam.params = std::move(params);
+    lam.is_expr_body = true;
+    lam.expr_body = parse_expr();
+    return std::make_unique<Expr>(loc, std::move(lam));
 }
 
 ExprPtr Parser::parse_fstring(const Token& tok) {
@@ -962,6 +1228,14 @@ ExprPtr clone_expr(const Expr& e) {
             out.object = clone_expr(*n.object);
             out.member = n.member;
             return std::make_unique<Expr>(e.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, LambdaExpr>) {
+            LambdaExpr out;
+            out.params = n.params;
+            out.return_annot = n.return_annot;
+            out.expr_body = n.expr_body ? clone_expr(*n.expr_body) : nullptr;
+            out.block_body = clone_stmts(n.block_body);
+            out.is_expr_body = n.is_expr_body;
+            return std::make_unique<Expr>(e.loc, std::move(out));
         }
     }, e.node);
 }
@@ -1053,6 +1327,19 @@ StmtPtr clone_stmt(const Stmt& s) {
                 cm.is_method = m.is_method;
                 cm.owner_class = m.owner_class;
                 out.methods.push_back(std::move(cm));
+            }
+            return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, EnumDecl>) {
+            return std::make_unique<Stmt>(s.loc, n);
+        } else if constexpr (std::is_same_v<T, MatchStmt>) {
+            MatchStmt out;
+            out.subject = clone_expr(*n.subject);
+            for (const auto& arm : n.arms) {
+                MatchArm carm;
+                carm.loc = arm.loc;
+                carm.pattern = arm.pattern;
+                carm.body = clone_stmts(arm.body);
+                out.arms.push_back(std::move(carm));
             }
             return std::make_unique<Stmt>(s.loc, std::move(out));
         }

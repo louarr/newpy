@@ -9,11 +9,41 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <limits.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace newpy {
 
 namespace fs = std::filesystem;
+
+std::string default_host_target_triple() {
+#ifdef _WIN32
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return "aarch64-pc-windows-msvc";
+#else
+    return "x86_64-pc-windows-msvc";
+#endif
+#elif defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+    return "arm64-apple-darwin";
+#else
+    return "x86_64-apple-darwin";
+#endif
+#else
+#if defined(__aarch64__)
+    return "aarch64-unknown-linux-gnu";
+#else
+    return "x86_64-unknown-linux-gnu";
+#endif
+#endif
+}
 
 static std::string quote_arg(const std::string& s) {
     if (s.find(' ') == std::string::npos && s.find('\t') == std::string::npos) {
@@ -145,6 +175,83 @@ static fs::path find_in_path(const std::string& filename) {
     }
     return {};
 }
+#else
+static int run_process(const fs::path& exe, const std::vector<std::string>& args, bool verbose) {
+    if (verbose) {
+        std::cout << "[cmd] " << quote_arg(exe.string());
+        for (const auto& a : args) {
+            std::cout << " " << quote_arg(a);
+        }
+        std::cout << "\n";
+    }
+    std::cout.flush();
+    std::cerr.flush();
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        std::cerr << "error: fork() failed launching '" << exe.string() << "'\n";
+        return 1;
+    }
+    if (pid == 0) {
+        std::vector<char*> argv_exec;
+        std::string exe_str = exe.string();
+        argv_exec.push_back(const_cast<char*>(exe_str.c_str()));
+        for (const auto& a : args) {
+            argv_exec.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv_exec.push_back(nullptr);
+        execvp(exe_str.c_str(), argv_exec.data());
+        _exit(127);
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        return 1;
+    }
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return 1;
+}
+
+static fs::path get_self_dir() {
+#if defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(nullptr, &sz);
+    std::string buf(sz, '\0');
+    if (_NSGetExecutablePath(buf.data(), &sz) == 0) {
+        return fs::path(buf.c_str()).parent_path();
+    }
+#elif defined(__linux__)
+    char buf[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) {
+        buf[n] = '\0';
+        return fs::path(buf).parent_path();
+    }
+#endif
+    return fs::current_path();
+}
+
+static fs::path find_in_path(const std::string& filename) {
+    const char* path_env = std::getenv("PATH");
+    if (!path_env) return {};
+    std::string paths(path_env);
+    size_t start = 0;
+    while (start <= paths.size()) {
+        size_t sep = paths.find(':', start);
+        std::string dir = (sep == std::string::npos) ? paths.substr(start) : paths.substr(start, sep - start);
+        if (!dir.empty()) {
+            fs::path cand = fs::path(dir) / filename;
+            if (fs::exists(cand) && access(cand.c_str(), X_OK) == 0) {
+                return cand;
+            }
+        }
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return {};
+}
 #endif
 
 static std::string trim_str(std::string s) {
@@ -267,20 +374,47 @@ ToolchainPaths discover_toolchain(bool verbose) {
         std::cout << "[toolchain] UM lib  : " << tc.um_lib_dir.string() << "\n";
         std::cout << "[toolchain] runtime : " << tc.runtime_lib.string() << "\n";
     }
+#else
+    tc.clang_exe = find_in_path("clang");
+    if (tc.clang_exe.empty()) {
+        throw std::runtime_error("could not find 'clang' in PATH");
+    }
+    fs::path self_dir = get_self_dir();
+    std::vector<fs::path> rt_candidates = {
+        self_dir / "libnewpy_rt.a",
+        self_dir.parent_path() / "libnewpy_rt.a",
+        fs::current_path() / "build" / "libnewpy_rt.a",
+        fs::current_path() / "libnewpy_rt.a"
+    };
+    for (const auto& cand : rt_candidates) {
+        if (fs::exists(cand)) {
+            tc.runtime_lib = cand;
+            break;
+        }
+    }
+    if (tc.runtime_lib.empty()) {
+        throw std::runtime_error("could not find NewPy runtime library 'libnewpy_rt.a'");
+    }
+    if (verbose) {
+        std::cout << "[toolchain] clang   : " << tc.clang_exe.string() << "\n";
+        std::cout << "[toolchain] runtime : " << tc.runtime_lib.string() << "\n";
+    }
 #endif
 
     return tc;
 }
 
 int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
+    std::string target = opts.target_triple.empty() ? default_host_target_triple() : opts.target_triple;
     fs::path obj_path = opts.output_exe_path;
+#ifdef _WIN32
     obj_path.replace_extension(".obj");
 
-    // Step 1: Compile LLVM IR (.ll) -> COFF object file (.obj) targeting x86_64-pc-windows-msvc
+    // Step 1: Compile LLVM IR (.ll) -> COFF object file (.obj)
     std::vector<std::string> clang_args = {
         "-c",
         "-O" + std::to_string(opts.opt_level),
-        "--target=x86_64-pc-windows-msvc",
+        "--target=" + target,
         "-Wno-override-module",
         opts.output_ll_path.string(),
         "-o",
@@ -306,6 +440,12 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         "kernel32.lib",
         "legacy_stdio_definitions.lib"
     };
+    if (opts.debug_info) {
+        fs::path pdb_path = opts.output_exe_path;
+        pdb_path.replace_extension(".pdb");
+        link_args.push_back("/DEBUG");
+        link_args.push_back("/PDB:" + pdb_path.string());
+    }
     if (!tc.msvc_lib_dir.empty()) {
         link_args.push_back("/LIBPATH:" + tc.msvc_lib_dir.string());
     }
@@ -321,6 +461,42 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         std::cerr << "error: MSVC linker failed (link.exe exit code " << rc << ")\n";
         return rc;
     }
+#else
+    obj_path.replace_extension(".o");
+
+    // Step 1: Compile LLVM IR (.ll) -> ELF/Mach-O object file (.o)
+    std::vector<std::string> clang_args = {
+        "-c",
+        "-O" + std::to_string(opts.opt_level),
+        "--target=" + target,
+        "-Wno-override-module",
+        opts.output_ll_path.string(),
+        "-o",
+        obj_path.string()
+    };
+    int rc = run_process(tc.clang_exe, clang_args, opts.verbose);
+    if (rc != 0) {
+        std::cerr << "error: LLVM IR lowering failed (clang exit code " << rc << ")\n";
+        return rc;
+    }
+
+    // Step 2: Link .o + libnewpy_rt.a -> native executable via clang
+    std::vector<std::string> link_args;
+    if (opts.debug_info) {
+        link_args.push_back("-g");
+    }
+    link_args.push_back(obj_path.string());
+    link_args.push_back(tc.runtime_lib.string());
+    link_args.push_back("-lm");
+    link_args.push_back("-o");
+    link_args.push_back(opts.output_exe_path.string());
+
+    rc = run_process(tc.clang_exe, link_args, opts.verbose);
+    if (rc != 0) {
+        std::cerr << "error: linker failed (clang exit code " << rc << ")\n";
+        return rc;
+    }
+#endif
 
     // Cleanup intermediate files unless requested to keep
     std::error_code ec;

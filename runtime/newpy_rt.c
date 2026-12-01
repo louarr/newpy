@@ -1,5 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <ctype.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,17 +9,337 @@
 #include <stdbool.h>
 
 /* =========================================================================
- * Memory & Panic helpers
+ * Conservative Mark-and-Sweep Garbage Collector
  * ========================================================================= */
+
+#define NP_GC_MAGIC 0x4E504743u
+#define NP_GC_INIT_THRESHOLD (4u * 1024u * 1024u)
+
+typedef struct NpAllocHeader {
+    struct NpAllocHeader* next;
+    struct NpAllocHeader* prev;
+    size_t size;
+    uint32_t marked;
+    uint32_t magic;
+} NpAllocHeader;
+
+static NpAllocHeader* g_gc_head = NULL;
+static int64_t g_gc_live_objects = 0;
+static int64_t g_gc_live_bytes = 0;
+static size_t g_gc_threshold = NP_GC_INIT_THRESHOLD;
+static int g_gc_in_progress = 0;
+static void* g_gc_stack_base = NULL;
+static int g_gc_atexit_registered = 0;
+
+static uintptr_t* g_gc_set_slots = NULL;
+static size_t g_gc_set_cap = 0;
+static size_t g_gc_set_count = 0;
+static size_t g_gc_set_used = 0;
+
+static void*** g_gc_roots = NULL;
+static size_t g_gc_roots_len = 0;
+static size_t g_gc_roots_cap = 0;
+
+static size_t gc_hash_ptr(uintptr_t p) {
+    uint64_t x = (uint64_t)p;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccduLL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53uLL;
+    x ^= x >> 33;
+    return (size_t)x;
+}
+
+static void gc_set_rehash(size_t new_cap) {
+    uintptr_t* old_slots = g_gc_set_slots;
+    size_t old_cap = g_gc_set_cap;
+
+    uintptr_t* new_slots = (uintptr_t*)calloc(new_cap, sizeof(uintptr_t));
+    if (!new_slots) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory resizing GC table\n");
+        exit(1);
+    }
+
+    size_t mask = new_cap - 1;
+    size_t count = 0;
+    for (size_t i = 0; i < old_cap; ++i) {
+        uintptr_t v = old_slots[i];
+        if (v > 1) {
+            size_t idx = gc_hash_ptr(v) & mask;
+            while (new_slots[idx] != 0) {
+                idx = (idx + 1) & mask;
+            }
+            new_slots[idx] = v;
+            count++;
+        }
+    }
+    free(old_slots);
+    g_gc_set_slots = new_slots;
+    g_gc_set_cap = new_cap;
+    g_gc_set_count = count;
+    g_gc_set_used = count;
+}
+
+static void gc_set_insert(uintptr_t ptr) {
+    if (g_gc_set_cap == 0) {
+        gc_set_rehash(1024);
+    } else if ((g_gc_set_used + 1) * 10 >= g_gc_set_cap * 6) {
+        size_t next_cap = (g_gc_set_count * 2 >= g_gc_set_cap) ? (g_gc_set_cap * 2) : g_gc_set_cap;
+        if (next_cap < 1024) next_cap = 1024;
+        gc_set_rehash(next_cap);
+    }
+    size_t mask = g_gc_set_cap - 1;
+    size_t idx = gc_hash_ptr(ptr) & mask;
+    size_t first_tomb = (size_t)-1;
+    while (1) {
+        uintptr_t s = g_gc_set_slots[idx];
+        if (s == 0) {
+            size_t target = (first_tomb != (size_t)-1) ? first_tomb : idx;
+            if (g_gc_set_slots[target] == 0) g_gc_set_used++;
+            g_gc_set_slots[target] = ptr;
+            g_gc_set_count++;
+            return;
+        }
+        if (s == 1 && first_tomb == (size_t)-1) {
+            first_tomb = idx;
+        } else if (s == ptr) {
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static void gc_set_remove(uintptr_t ptr) {
+    if (g_gc_set_cap == 0) return;
+    size_t mask = g_gc_set_cap - 1;
+    size_t idx = gc_hash_ptr(ptr) & mask;
+    while (1) {
+        uintptr_t s = g_gc_set_slots[idx];
+        if (s == 0) return;
+        if (s == ptr) {
+            g_gc_set_slots[idx] = 1;
+            if (g_gc_set_count > 0) g_gc_set_count--;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static int gc_set_contains(uintptr_t ptr) {
+    if (g_gc_set_cap == 0 || ptr < 4096 || (ptr & (sizeof(uintptr_t) - 1)) != 0) {
+        return 0;
+    }
+    size_t mask = g_gc_set_cap - 1;
+    size_t idx = gc_hash_ptr(ptr) & mask;
+    while (1) {
+        uintptr_t s = g_gc_set_slots[idx];
+        if (s == 0) return 0;
+        if (s == ptr) return 1;
+        idx = (idx + 1) & mask;
+    }
+}
+
+static void np_free_tracked(void* ptr) {
+    if (!ptr) return;
+    NpAllocHeader* h = (NpAllocHeader*)((char*)ptr - sizeof(NpAllocHeader));
+    if (h->magic != NP_GC_MAGIC) return;
+
+    if (h->prev) h->prev->next = h->next;
+    else g_gc_head = h->next;
+    if (h->next) h->next->prev = h->prev;
+
+    gc_set_remove((uintptr_t)ptr);
+    if (g_gc_live_objects > 0) g_gc_live_objects--;
+    if (g_gc_live_bytes >= (int64_t)h->size) g_gc_live_bytes -= (int64_t)h->size;
+    else g_gc_live_bytes = 0;
+
+    h->magic = 0;
+    free(h);
+}
+
+static void np_gc_shutdown(void) {
+    NpAllocHeader* cur = g_gc_head;
+    while (cur) {
+        NpAllocHeader* next = cur->next;
+        cur->magic = 0;
+        free(cur);
+        cur = next;
+    }
+    g_gc_head = NULL;
+    g_gc_live_objects = 0;
+    g_gc_live_bytes = 0;
+    free(g_gc_set_slots);
+    g_gc_set_slots = NULL;
+    g_gc_set_cap = 0;
+    g_gc_set_count = 0;
+    g_gc_set_used = 0;
+    free((void*)g_gc_roots);
+    g_gc_roots = NULL;
+    g_gc_roots_len = 0;
+    g_gc_roots_cap = 0;
+}
+
+void np_gc_init(void* stack_base) {
+    if (!g_gc_stack_base) {
+        g_gc_stack_base = stack_base;
+    }
+    if (!g_gc_atexit_registered) {
+        atexit(np_gc_shutdown);
+        g_gc_atexit_registered = 1;
+    }
+}
+
+void np_gc_add_root(void** root_slot) {
+    if (!root_slot) return;
+    if (g_gc_roots_len >= g_gc_roots_cap) {
+        size_t new_cap = (g_gc_roots_cap == 0) ? 16 : (g_gc_roots_cap * 2);
+        void*** nb = (void***)realloc((void*)g_gc_roots, new_cap * sizeof(void**));
+        if (!nb) {
+            fprintf(stderr, "NewPy Runtime Error: out of memory registering GC root\n");
+            exit(1);
+        }
+        g_gc_roots = nb;
+        g_gc_roots_cap = new_cap;
+    }
+    g_gc_roots[g_gc_roots_len++] = root_slot;
+}
+
+typedef struct NpWorklist {
+    NpAllocHeader** items;
+    size_t len;
+    size_t cap;
+} NpWorklist;
+
+static void gc_try_mark(uintptr_t word, NpWorklist* wl) {
+    if (!gc_set_contains(word)) return;
+    NpAllocHeader* h = (NpAllocHeader*)((char*)(void*)word - sizeof(NpAllocHeader));
+    if (h->magic != NP_GC_MAGIC || h->marked) return;
+    h->marked = 1;
+    if (wl->len >= wl->cap) {
+        size_t new_cap = (wl->cap == 0) ? 256 : (wl->cap * 2);
+        NpAllocHeader** ni = (NpAllocHeader**)realloc(wl->items, new_cap * sizeof(NpAllocHeader*));
+        if (!ni) {
+            fprintf(stderr, "NewPy Runtime Error: out of memory during GC mark\n");
+            exit(1);
+        }
+        wl->items = ni;
+        wl->cap = new_cap;
+    }
+    wl->items[wl->len++] = h;
+}
+
+static void gc_scan_range(uintptr_t lo, uintptr_t hi, NpWorklist* wl) {
+    size_t align = sizeof(uintptr_t);
+    lo = (lo + align - 1) & ~(align - 1);
+    hi = hi & ~(align - 1);
+    for (uintptr_t p = lo; p < hi; p += align) {
+        uintptr_t w = 0;
+        memcpy(&w, (const void*)p, sizeof(w));
+        gc_try_mark(w, wl);
+    }
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+int64_t np_gc_collect(void) {
+    if (g_gc_in_progress || !g_gc_stack_base) return 0;
+    g_gc_in_progress = 1;
+
+    jmp_buf regs;
+    (void)setjmp(regs);
+
+    NpWorklist wl = {NULL, 0, 0};
+
+    // 1. Mark from global pointer roots
+    for (size_t i = 0; i < g_gc_roots_len; ++i) {
+        void* p = *g_gc_roots[i];
+        gc_try_mark((uintptr_t)p, &wl);
+    }
+
+    // 2. Mark from register save buffer + C stack up to g_gc_stack_base
+    gc_scan_range((uintptr_t)&regs, (uintptr_t)&regs + sizeof(regs), &wl);
+    uintptr_t a = (uintptr_t)&regs;
+    uintptr_t b = (uintptr_t)g_gc_stack_base;
+    if (a < b) gc_scan_range(a, b, &wl);
+    else gc_scan_range(b, a + sizeof(regs), &wl);
+
+    // 3. Transitively mark heap objects on iterative worklist
+    while (wl.len > 0) {
+        NpAllocHeader* h = wl.items[--wl.len];
+        uintptr_t payload = (uintptr_t)((char*)h + sizeof(NpAllocHeader));
+        gc_scan_range(payload, payload + h->size, &wl);
+    }
+    free(wl.items);
+
+    // 4. Sweep unmarked allocations
+    int64_t freed = 0;
+    NpAllocHeader* cur = g_gc_head;
+    while (cur) {
+        NpAllocHeader* next = cur->next;
+        if (!cur->marked) {
+            void* payload = (void*)((char*)cur + sizeof(NpAllocHeader));
+            np_free_tracked(payload);
+            freed++;
+        } else {
+            cur->marked = 0;
+        }
+        cur = next;
+    }
+
+    size_t next_thresh = (size_t)g_gc_live_bytes * 2u;
+    g_gc_threshold = (next_thresh > NP_GC_INIT_THRESHOLD) ? next_thresh : NP_GC_INIT_THRESHOLD;
+    g_gc_in_progress = 0;
+    return freed;
+}
+
+int64_t np_gc_live_objects(void) {
+    return g_gc_live_objects;
+}
+
+int64_t np_gc_live_bytes(void) {
+    return g_gc_live_bytes;
+}
 
 void* np_alloc(int64_t bytes) {
     if (bytes <= 0) bytes = 1;
-    void* p = calloc(1, (size_t)bytes);
-    if (!p) {
+    if (!g_gc_in_progress && g_gc_stack_base && (size_t)g_gc_live_bytes >= g_gc_threshold) {
+        np_gc_collect();
+    }
+    size_t payload_sz = (size_t)bytes;
+    NpAllocHeader* h = (NpAllocHeader*)calloc(1, sizeof(NpAllocHeader) + payload_sz);
+    if (!h) {
         fprintf(stderr, "NewPy Runtime Error: out of memory (requested %lld bytes)\n", (long long)bytes);
         exit(1);
     }
-    return p;
+    h->size = payload_sz;
+    h->marked = 0;
+    h->magic = NP_GC_MAGIC;
+    h->prev = NULL;
+    h->next = g_gc_head;
+    if (g_gc_head) g_gc_head->prev = h;
+    g_gc_head = h;
+
+    void* payload = (void*)((char*)h + sizeof(NpAllocHeader));
+    gc_set_insert((uintptr_t)payload);
+    g_gc_live_objects++;
+    g_gc_live_bytes += (int64_t)payload_sz;
+    return payload;
+}
+
+static void* np_realloc_tracked(void* ptr, int64_t new_bytes) {
+    if (!ptr) return np_alloc(new_bytes);
+    NpAllocHeader* old_h = (NpAllocHeader*)((char*)ptr - sizeof(NpAllocHeader));
+    size_t old_sz = (old_h->magic == NP_GC_MAGIC) ? old_h->size : 0;
+    void* new_ptr = np_alloc(new_bytes);
+    size_t copy_sz = ((size_t)new_bytes < old_sz) ? (size_t)new_bytes : old_sz;
+    if (copy_sz > 0) {
+        memcpy(new_ptr, ptr, copy_sz);
+    }
+    np_free_tracked(ptr);
+    return new_ptr;
 }
 
 void np_assert_fail(const char* msg, int64_t line) {
@@ -234,11 +555,7 @@ static void np_list_ensure(NpList* list, int64_t needed) {
     if (needed <= list->cap) return;
     int64_t new_cap = list->cap * 2;
     if (new_cap < needed) new_cap = needed;
-    int64_t* new_data = (int64_t*)realloc(list->data, (size_t)new_cap * sizeof(int64_t));
-    if (!new_data) {
-        fprintf(stderr, "NewPy Runtime Error: out of memory resizing list\n");
-        exit(1);
-    }
+    int64_t* new_data = (int64_t*)np_realloc_tracked(list->data, new_cap * (int64_t)sizeof(int64_t));
     list->data = new_data;
     list->cap = new_cap;
 }
@@ -377,8 +694,8 @@ static void np_dict_rehash(NpDict* d, int64_t new_bucket_cap) {
         new_len++;
     }
 
-    free(d->entries);
-    free(d->buckets);
+    np_free_tracked(d->entries);
+    np_free_tracked(d->buckets);
     d->entries = new_entries;
     d->entries_len = new_len;
     d->entries_cap = new_bucket_cap;
@@ -961,12 +1278,7 @@ char* np_input(const char* prompt) {
         if (ch == '\n') break;
         if (len + 2 >= cap) {
             cap *= 2;
-            char* nb = (char*)realloc(buf, cap);
-            if (!nb) {
-                fprintf(stderr, "NewPy Runtime Error: out of memory reading input\n");
-                exit(1);
-            }
-            buf = nb;
+            buf = (char*)np_realloc_tracked(buf, (int64_t)cap);
         }
         buf[len++] = (char)ch;
     }
@@ -1030,4 +1342,100 @@ bool np_file_exists(const char* path) {
 
 void np_exit(int64_t code) {
     exit((int)code);
+}
+
+static int np_sort_key_less(int64_t key_kind, int64_t a, int64_t b) {
+    if (key_kind == 1) {
+        double da = 0.0, db = 0.0;
+        memcpy(&da, &a, sizeof(da));
+        memcpy(&db, &b, sizeof(db));
+        return da < db;
+    }
+    if (key_kind == 2) {
+        const char* sa = (const char*)(uintptr_t)a;
+        const char* sb = (const char*)(uintptr_t)b;
+        if (!sa) sa = "";
+        if (!sb) sb = "";
+        return strcmp(sa, sb) < 0;
+    }
+    return a < b;
+}
+
+static void np_merge_sort_pairs(
+    int64_t* vals, int64_t* keys,
+    int64_t* tmp_vals, int64_t* tmp_keys,
+    int64_t left, int64_t right, int64_t key_kind
+) {
+    if (right - left <= 1) return;
+    int64_t mid = left + (right - left) / 2;
+    np_merge_sort_pairs(vals, keys, tmp_vals, tmp_keys, left, mid, key_kind);
+    np_merge_sort_pairs(vals, keys, tmp_vals, tmp_keys, mid, right, key_kind);
+
+    int64_t i = left;
+    int64_t j = mid;
+    int64_t k = left;
+    while (i < mid && j < right) {
+        if (!np_sort_key_less(key_kind, keys[j], keys[i])) {
+            tmp_vals[k] = vals[i];
+            tmp_keys[k] = keys[i];
+            i++;
+        } else {
+            tmp_vals[k] = vals[j];
+            tmp_keys[k] = keys[j];
+            j++;
+        }
+        k++;
+    }
+    while (i < mid) {
+        tmp_vals[k] = vals[i];
+        tmp_keys[k] = keys[i];
+        i++;
+        k++;
+    }
+    while (j < right) {
+        tmp_vals[k] = vals[j];
+        tmp_keys[k] = keys[j];
+        j++;
+        k++;
+    }
+    for (int64_t idx = left; idx < right; ++idx) {
+        vals[idx] = tmp_vals[idx];
+        keys[idx] = tmp_keys[idx];
+    }
+}
+
+void np_list_sort_by_keys(NpList* list, NpList* keys, int64_t key_kind) {
+    if (!list || !keys || list->len <= 1 || keys->len < list->len) return;
+    int64_t n = list->len;
+    int64_t* tmp_vals = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    int64_t* tmp_keys = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    if (!tmp_vals || !tmp_keys) {
+        free(tmp_vals);
+        free(tmp_keys);
+        fprintf(stderr, "NewPy Runtime Error: out of memory sorting list\n");
+        exit(1);
+    }
+    np_merge_sort_pairs(list->data, keys->data, tmp_vals, tmp_keys, 0, n, key_kind);
+    free(tmp_vals);
+    free(tmp_keys);
+}
+
+void np_list_sort_default(NpList* list, int64_t elem_kind) {
+    if (!list || list->len <= 1) return;
+    int64_t n = list->len;
+    int64_t* keys = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    int64_t* tmp_vals = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    int64_t* tmp_keys = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    if (!keys || !tmp_vals || !tmp_keys) {
+        free(keys);
+        free(tmp_vals);
+        free(tmp_keys);
+        fprintf(stderr, "NewPy Runtime Error: out of memory sorting list\n");
+        exit(1);
+    }
+    memcpy(keys, list->data, (size_t)n * sizeof(int64_t));
+    np_merge_sort_pairs(list->data, keys, tmp_vals, tmp_keys, 0, n, elem_kind);
+    free(keys);
+    free(tmp_vals);
+    free(tmp_keys);
 }
