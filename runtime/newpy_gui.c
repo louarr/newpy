@@ -24,9 +24,11 @@ static char* np_gui_strdup_gc(const char* s) {
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 static wchar_t* np_gui_u8_to_w(const char* s) {
@@ -74,6 +76,8 @@ typedef struct NpGuiWindow {
     HWND hwnd;
     HFONT font;
     HMENU menubar;
+    HWND toolbar;
+    HWND statusbar;
     int next_id;
     NpGuiCmdEntry* cmds;
     NpGuiAnchorEntry* anchors;
@@ -111,20 +115,24 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_SIZE:
-            if (w && w->anchors) {
-                int cw = LOWORD(lp);
-                int ch = HIWORD(lp);
-                for (NpGuiAnchorEntry* a = w->anchors; a; a = a->next) {
-                    int dx = cw - a->init_cw;
-                    int dy = ch - a->init_ch;
-                    int nx = a->x, ny = a->y, nw = a->w, nh = a->h;
-                    if ((a->flags & 1) && (a->flags & 4)) nw = a->w + dx;
-                    else if (a->flags & 4) nx = a->x + dx;
-                    if ((a->flags & 2) && (a->flags & 8)) nh = a->h + dy;
-                    else if (a->flags & 8) ny = a->y + dy;
-                    if (nw < 10) nw = 10;
-                    if (nh < 10) nh = 10;
-                    MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
+            if (w) {
+                if (w->toolbar) SendMessageW(w->toolbar, TB_AUTOSIZE, 0, 0);
+                if (w->statusbar) SendMessageW(w->statusbar, WM_SIZE, 0, 0);
+                if (w->anchors) {
+                    int cw = LOWORD(lp);
+                    int ch = HIWORD(lp);
+                    for (NpGuiAnchorEntry* a = w->anchors; a; a = a->next) {
+                        int dx = cw - a->init_cw;
+                        int dy = ch - a->init_ch;
+                        int nx = a->x, ny = a->y, nw = a->w, nh = a->h;
+                        if ((a->flags & 1) && (a->flags & 4)) nw = a->w + dx;
+                        else if (a->flags & 4) nx = a->x + dx;
+                        if ((a->flags & 2) && (a->flags & 8)) nh = a->h + dy;
+                        else if (a->flags & 8) ny = a->y + dy;
+                        if (nw < 10) nw = 10;
+                        if (nh < 10) nh = 10;
+                        MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
+                    }
                 }
             }
             return 0;
@@ -622,6 +630,174 @@ void np_gui_menu_add_sep(void* popup) {
     AppendMenuW((HMENU)popup, MF_SEPARATOR, 0, NULL);
 }
 
+/* ---- Icons, Bitmaps, ImageList, Toolbar, StatusBar ---- */
+void* np_gui_load_icon(const char* path, int64_t size) {
+    if (!path || !path[0]) return NULL;
+    wchar_t* wp = np_gui_u8_to_w(path);
+    HICON hi = (HICON)LoadImageW(NULL, wp, IMAGE_ICON, (int)size, (int)size, LR_LOADFROMFILE);
+    free(wp);
+    return (void*)hi;
+}
+
+void* np_gui_load_bitmap(const char* path) {
+    if (!path || !path[0]) return NULL;
+    wchar_t* wp = np_gui_u8_to_w(path);
+    HBITMAP hb = (HBITMAP)LoadImageW(NULL, wp, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    free(wp);
+    return (void*)hb;
+}
+
+void* np_gui_stock_icon(const char* name) {
+    if (!name) name = "file";
+    SHSTOCKICONID id = SIID_DOCNOASSOC;
+    if (strcmp(name, "folder") == 0) id = SIID_FOLDER;
+    else if (strcmp(name, "folder_open") == 0) id = SIID_FOLDEROPEN;
+    else if (strcmp(name, "file") == 0) id = SIID_DOCNOASSOC;
+    else if (strcmp(name, "app") == 0) id = SIID_APPLICATION;
+    else if (strcmp(name, "info") == 0) id = SIID_INFO;
+    else if (strcmp(name, "warning") == 0) id = SIID_WARNING;
+    else if (strcmp(name, "error") == 0) id = SIID_ERROR;
+    else if (strcmp(name, "delete") == 0) id = SIID_DELETE;
+    else if (strcmp(name, "find") == 0 || strcmp(name, "search") == 0) id = SIID_FIND;
+    else if (strcmp(name, "help") == 0) id = SIID_HELP;
+    else if (strcmp(name, "settings") == 0) id = SIID_SETTINGS;
+    else if (strcmp(name, "drive") == 0) id = SIID_DRIVEFIXED;
+    SHSTOCKICONINFO sii;
+    memset(&sii, 0, sizeof(sii));
+    sii.cbSize = sizeof(sii);
+    if (SUCCEEDED(SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_SMALLICON, &sii))) {
+        return (void*)sii.hIcon;
+    }
+    return (void*)LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+}
+
+void np_gui_window_set_icon(void* wh, void* icon) {
+    if (!wh || !icon) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    SendMessageW(w->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
+    SendMessageW(w->hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
+}
+
+void* np_gui_imagelist_new(int64_t size) {
+    int sz = (size > 0) ? (int)size : 16;
+    return (void*)ImageList_Create(sz, sz, ILC_COLOR32 | ILC_MASK, 8, 8);
+}
+
+int64_t np_gui_imagelist_add_icon(void* il, void* icon) {
+    if (!il || !icon) return -1;
+    return (int64_t)ImageList_AddIcon((HIMAGELIST)il, (HICON)icon);
+}
+
+void np_gui_tree_set_imagelist(void* tvh, void* il) {
+    if (!tvh || !il) return;
+    SendMessageW((HWND)tvh, TVM_SETIMAGELIST, TVSIL_NORMAL, (LPARAM)il);
+}
+
+void* np_gui_tree_add_node_icon(void* tvh, void* parent_item, const char* text, int64_t icon_idx) {
+    if (!tvh) return NULL;
+    HWND h = (HWND)tvh;
+    wchar_t* wt = np_gui_u8_to_w(text ? text : "");
+    TVINSERTSTRUCTW tvis;
+    memset(&tvis, 0, sizeof(tvis));
+    tvis.hParent = parent_item ? (HTREEITEM)parent_item : TVI_ROOT;
+    tvis.hInsertAfter = TVI_LAST;
+    tvis.item.mask = TVIF_TEXT | TVIF_IMAGE | TVIF_SELECTEDIMAGE;
+    tvis.item.pszText = wt;
+    tvis.item.iImage = (int)icon_idx;
+    tvis.item.iSelectedImage = (int)icon_idx;
+    HTREEITEM item = (HTREEITEM)SendMessageW(h, TVM_INSERTITEMW, 0, (LPARAM)&tvis);
+    free(wt);
+    return (void*)item;
+}
+
+void* np_gui_tree_add_root_icon(void* tvh, const char* text, int64_t icon_idx) {
+    return np_gui_tree_add_node_icon(tvh, NULL, text, icon_idx);
+}
+
+void np_gui_table_set_imagelist(void* th, void* il) {
+    if (!th || !il) return;
+    SendMessageW((HWND)th, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)il);
+}
+
+void* np_gui_toolbar_new(void* wh) {
+    if (!wh) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND tb = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
+                              WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_TOP,
+                              0, 0, 0, 0, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(tb, TB_BUTTONSTRUCTSIZE, (WPARAM)sizeof(TBBUTTON), 0);
+    np_gui_apply_font(w, tb);
+    w->toolbar = tb;
+    return (void*)tb;
+}
+
+void np_gui_toolbar_set_imagelist(void* tb, void* il) {
+    if (!tb || !il) return;
+    SendMessageW((HWND)tb, TB_SETIMAGELIST, 0, (LPARAM)il);
+}
+
+void np_gui_toolbar_add_btn(void* wh, void* tb, const char* text, int64_t icon_idx, void* fn_ptr) {
+    if (!wh || !tb) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    int id = w->next_id++;
+    if (fn_ptr) {
+        NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+        e->id = id;
+        e->kind = 1;
+        e->fn = (NpGuiClickFn)fn_ptr;
+        e->next = w->cmds;
+        w->cmds = e;
+    }
+    wchar_t* wt = np_gui_u8_to_w(text ? text : "");
+    TBBUTTON btn;
+    memset(&btn, 0, sizeof(btn));
+    btn.iBitmap = (icon_idx >= 0) ? (int)icon_idx : I_IMAGENONE;
+    btn.idCommand = id;
+    btn.fsState = TBSTATE_ENABLED;
+    btn.fsStyle = BTNS_BUTTON | BTNS_AUTOSIZE | BTNS_SHOWTEXT;
+    btn.iString = (INT_PTR)wt;
+    SendMessageW((HWND)tb, TB_ADDBUTTONSW, 1, (LPARAM)&btn);
+    SendMessageW((HWND)tb, TB_AUTOSIZE, 0, 0);
+    free(wt);
+}
+
+void np_gui_toolbar_add_sep(void* tb) {
+    if (!tb) return;
+    TBBUTTON btn;
+    memset(&btn, 0, sizeof(btn));
+    btn.fsStyle = BTNS_SEP;
+    SendMessageW((HWND)tb, TB_ADDBUTTONSW, 1, (LPARAM)&btn);
+}
+
+void* np_gui_statusbar_new(void* wh) {
+    if (!wh) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND sb = CreateWindowExW(0, STATUSCLASSNAMEW, NULL,
+                              WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
+                              0, 0, 0, 0, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    w->statusbar = sb;
+    return (void*)sb;
+}
+
+void np_gui_statusbar_set_text(void* sb, const char* text, int64_t part) {
+    if (!sb) return;
+    wchar_t* wt = np_gui_u8_to_w(text ? text : "");
+    SendMessageW((HWND)sb, SB_SETTEXTW, (WPARAM)part, (LPARAM)wt);
+    free(wt);
+}
+
+void* np_gui_image(void* wh, void* img, int64_t x, int64_t y, int64_t width, int64_t height, int64_t is_icon) {
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    DWORD st = WS_CHILD | WS_VISIBLE | (is_icon ? SS_ICON : SS_BITMAP);
+    HWND h = CreateWindowExW(0, L"STATIC", NULL, st,
+                             (int)x, (int)y, (int)width, (int)height,
+                             w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (img) {
+        SendMessageW(h, STM_SETIMAGE, is_icon ? IMAGE_ICON : IMAGE_BITMAP, (LPARAM)img);
+    }
+    return (void*)h;
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -657,4 +833,21 @@ void np_gui_set_anchor(void* w, void* c, int64_t f) { (void)w;(void)c;(void)f; }
 void* np_gui_menu_add_popup(void* w, const char* t) { (void)w;(void)t; return NULL; }
 void np_gui_menu_add_item(void* w, void* p, const char* l, void* f) { (void)w;(void)p;(void)l;(void)f; }
 void np_gui_menu_add_sep(void* p) { (void)p; }
+void* np_gui_load_icon(const char* p, int64_t s) { (void)p;(void)s; return NULL; }
+void* np_gui_load_bitmap(const char* p) { (void)p; return NULL; }
+void* np_gui_stock_icon(const char* n) { (void)n; return NULL; }
+void np_gui_window_set_icon(void* w, void* i) { (void)w;(void)i; }
+void* np_gui_imagelist_new(int64_t s) { (void)s; return NULL; }
+int64_t np_gui_imagelist_add_icon(void* il, void* i) { (void)il;(void)i; return -1; }
+void np_gui_tree_set_imagelist(void* tv, void* il) { (void)tv;(void)il; }
+void* np_gui_tree_add_node_icon(void* tv, void* p, const char* t, int64_t i) { (void)tv;(void)p;(void)t;(void)i; return NULL; }
+void* np_gui_tree_add_root_icon(void* tv, const char* t, int64_t i) { (void)tv;(void)t;(void)i; return NULL; }
+void np_gui_table_set_imagelist(void* t, void* il) { (void)t;(void)il; }
+void* np_gui_toolbar_new(void* w) { (void)w; return NULL; }
+void np_gui_toolbar_set_imagelist(void* tb, void* il) { (void)tb;(void)il; }
+void np_gui_toolbar_add_btn(void* w, void* tb, const char* t, int64_t i, void* f) { (void)w;(void)tb;(void)t;(void)i;(void)f; }
+void np_gui_toolbar_add_sep(void* tb) { (void)tb; }
+void* np_gui_statusbar_new(void* w) { (void)w; return NULL; }
+void np_gui_statusbar_set_text(void* sb, const char* t, int64_t p) { (void)sb;(void)t;(void)p; }
+void* np_gui_image(void* w, void* img, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t ii) { (void)w;(void)img;(void)x;(void)y;(void)wi;(void)hi;(void)ii; return NULL; }
 #endif

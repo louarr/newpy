@@ -40,6 +40,24 @@ extern
     def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> void
     def np_gui_menu_add_sep(popup: ptr) -> void
 
+    def np_gui_load_icon(path: str, size: int) -> ptr
+    def np_gui_load_bitmap(path: str) -> ptr
+    def np_gui_stock_icon(name: str) -> ptr
+    def np_gui_window_set_icon(win: ptr, icon: ptr) -> void
+    def np_gui_imagelist_new(size: int) -> ptr
+    def np_gui_imagelist_add_icon(il: ptr, icon: ptr) -> int
+    def np_gui_tree_set_imagelist(tv: ptr, il: ptr) -> void
+    def np_gui_tree_add_node_icon(tv: ptr, parent: ptr, text: str, icon_idx: int) -> ptr
+    def np_gui_tree_add_root_icon(tv: ptr, text: str, icon_idx: int) -> ptr
+    def np_gui_table_set_imagelist(tbl: ptr, il: ptr) -> void
+    def np_gui_toolbar_new(win: ptr) -> ptr
+    def np_gui_toolbar_set_imagelist(tb: ptr, il: ptr) -> void
+    def np_gui_toolbar_add_btn(win: ptr, tb: ptr, text: str, icon_idx: int, cb: ptr) -> void
+    def np_gui_toolbar_add_sep(tb: ptr) -> void
+    def np_gui_statusbar_new(win: ptr) -> ptr
+    def np_gui_statusbar_set_text(sb: ptr, text: str, part: int) -> void
+    def np_gui_image(win: ptr, img: ptr, x: int, y: int, w: int, h: int, is_icon: int) -> ptr
+
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
@@ -48,6 +66,55 @@ end
 
 def _noop_click(_: int) -> void
     pass
+end
+
+def load_icon(path: str, size: int = 16) -> ptr
+    return np_gui_load_icon(path, size)
+end
+
+def load_bitmap(path: str) -> ptr
+    return np_gui_load_bitmap(path)
+end
+
+def stock_icon(name: str) -> ptr
+    return np_gui_stock_icon(name)
+end
+
+class ImageList
+    handle: ptr
+
+    def __init__(self, size: int = 16)
+        self.handle = np_gui_imagelist_new(size)
+    end
+
+    def add_icon(self, icon: ptr) -> int
+        return np_gui_imagelist_add_icon(self.handle, icon)
+    end
+end
+
+class Toolbar
+    win_handle: ptr
+    handle: ptr
+
+    def set_image_list(self, il: ImageList) -> void
+        np_gui_toolbar_set_imagelist(self.handle, il.handle)
+    end
+
+    def add_button(self, text: str, icon_idx: int = -1, on_click: ptr = fn_ptr(_noop_click)) -> void
+        np_gui_toolbar_add_btn(self.win_handle, self.handle, text, icon_idx, on_click)
+    end
+
+    def add_separator(self) -> void
+        np_gui_toolbar_add_sep(self.handle)
+    end
+end
+
+class StatusBar
+    handle: ptr
+
+    def set_text(self, text: str, part: int = 0) -> void
+        np_gui_statusbar_set_text(self.handle, text, part)
+    end
 end
 
 def alert(title: str, message: str) -> void
@@ -155,11 +222,21 @@ class TreeView
     win_handle: ptr
     handle: ptr
 
-    def add_root(self, text: str) -> ptr
+    def set_image_list(self, il: ImageList) -> void
+        np_gui_tree_set_imagelist(self.handle, il.handle)
+    end
+
+    def add_root(self, text: str, icon_idx: int = -1) -> ptr
+        if icon_idx >= 0
+            return np_gui_tree_add_root_icon(self.handle, text, icon_idx)
+        end
         return np_gui_tree_add_root(self.handle, text)
     end
 
-    def add_child(self, parent: ptr, text: str) -> ptr
+    def add_child(self, parent: ptr, text: str, icon_idx: int = -1) -> ptr
+        if icon_idx >= 0
+            return np_gui_tree_add_node_icon(self.handle, parent, text, icon_idx)
+        end
         return np_gui_tree_add_node(self.handle, parent, text)
     end
 
@@ -274,6 +351,23 @@ class Window
 
     def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
         return TreeView(self.handle, np_gui_treeview(self.handle, x, y, w, h))
+    end
+
+    def set_icon(self, icon: ptr) -> void
+        np_gui_window_set_icon(self.handle, icon)
+    end
+
+    def toolbar(self) -> Toolbar
+        return Toolbar(self.handle, np_gui_toolbar_new(self.handle))
+    end
+
+    def statusbar(self) -> StatusBar
+        return StatusBar(np_gui_statusbar_new(self.handle))
+    end
+
+    def image(self, img: ptr, x: int, y: int, w: int, h: int, is_icon: bool = False) -> ptr
+        ii = 1 if is_icon else 0
+        return np_gui_image(self.handle, img, x, y, w, h, ii)
     end
 
     def menu(self, title: str) -> Menu

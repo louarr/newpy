@@ -1,51 +1,65 @@
-# Milestone 22 (Polished): Pure Native Win32 GUI Demo (std/gui)
-# Zero WebView2 dependency — HiDPI, ComCtl32 v6, TreeView/Table events, Select, Slider, Textarea
+# Milestone 22b: Pure Native Win32 GUI Demo (std/gui)
+# Icons, ImageList, Toolbar, StatusBar, Menu Bar, Resize Anchoring, TreeView, Table, Select, Slider, Textarea
 # Run with: .\build\newpyc.exe examples\native_gui_demo.np --run
 
 import gui
 
-win = gui.Window("NewPy Native Win32 GUI", width=860, height=508)
+win = gui.Window("NewPy Native Win32 GUI", width=860, height=548)
+win.set_icon(gui.stock_icon("app"))
 
-name_in = win.input("Ada Lovelace", x=16, y=16, w=180, h=26)
-role_sel = win.select(["Compiler Engineer", "Developer", "Designer", "Manager"], x=206, y=16, w=150, h=26)
-active_chk = win.checkbox("Active", x=366, y=18, w=70, h=24, checked=True)
-prog = win.progress(x=630, y=20, w=214, h=20, pct=50)
-status = win.label("Click a TreeView node, Table row, or drag the Slider!", x=16, y=468, w=828, h=24)
+# Shared 16x16 ImageList using built-in Windows shell stock icons (zero external .ico files!)
+il = gui.ImageList(16)
+ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
+ICO_FILE   = il.add_icon(gui.stock_icon("file"))
+ICO_OPEN   = il.add_icon(gui.stock_icon("folder_open"))
+ICO_DEL    = il.add_icon(gui.stock_icon("delete"))
+ICO_INFO   = il.add_icon(gui.stock_icon("info"))
+
+# Native Win32 StatusBar (auto-resizes at bottom with size grip)
+sb = win.statusbar()
+sb.set_text("Ready — click toolbar, TreeView nodes, Table rows, or drag the Slider!")
+
+# Controls (offset y by +36px to sit cleanly below the native Toolbar)
+name_in = win.input("Ada Lovelace", x=16, y=46, w=180, h=26)
+role_sel = win.select(["Compiler Engineer", "Developer", "Designer", "Manager"], x=206, y=46, w=150, h=26)
+active_chk = win.checkbox("Active", x=366, y=48, w=70, h=24, checked=True)
+prog = win.progress(x=630, y=50, w=214, h=20, pct=50)
 
 def on_slider_change(val: int) -> void
     prog.set_value(val)
-    status.set_text(f"Slider: {val}%")
+    sb.set_text(f"Slider: {val}%")
 end
 
 def on_tree_sel(node_text: str) -> void
-    status.set_text(f"TreeView selected: {node_text}")
+    sb.set_text(f"TreeView selected: {node_text}")
 end
 
 def on_tbl_sel(row_idx: int) -> void
-    status.set_text(f"Table row #{row_idx} selected")
+    sb.set_text(f"Table row #{row_idx} selected")
 end
 
-# Native Win32 TreeView (left)
-tv = win.treeview(x=16, y=56, w=210, h=290)
-root = tv.add_root("NewPy Workspace")
-src_node = tv.add_child(root, "src/")
-tv.add_child(src_node, "lexer.cpp")
-tv.add_child(src_node, "parser.cpp")
-std_node = tv.add_child(root, "std/")
-tv.add_child(std_node, "gui.np")
-tv.add_child(std_node, "ui.np")
+# Native Win32 TreeView with real Folder & File icons (left)
+tv = win.treeview(x=16, y=86, w=210, h=290)
+tv.set_image_list(il)
+root = tv.add_root("NewPy Workspace", ICO_FOLDER)
+src_node = tv.add_child(root, "src/", ICO_FOLDER)
+tv.add_child(src_node, "lexer.cpp", ICO_FILE)
+tv.add_child(src_node, "parser.cpp", ICO_FILE)
+std_node = tv.add_child(root, "std/", ICO_FOLDER)
+tv.add_child(std_node, "gui.np", ICO_FILE)
+tv.add_child(std_node, "ui.np", ICO_FILE)
 tv.expand(root)
 tv.expand(src_node)
 tv.expand(std_node)
 tv.on_select(fn_ptr(on_tree_sel))
 
 # Native Win32 Slider + Textarea (bottom-left)
-sld_lbl = win.label("Progress Slider:", x=16, y=354, w=120, h=20)
-sld = win.slider(x=16, y=376, w=210, h=28, min_val=0, max_val=100, value=50, on_change=fn_ptr(on_slider_change))
-notes_ta = win.textarea("Pure Win32 multiline textarea!", x=16, y=410, w=210, h=52)
+sld_lbl = win.label("Progress Slider:", x=16, y=384, w=120, h=20)
+sld = win.slider(x=16, y=406, w=210, h=28, min_val=0, max_val=100, value=50, on_change=fn_ptr(on_slider_change))
+notes_ta = win.textarea("Pure Win32 multiline textarea!", x=16, y=440, w=210, h=68)
 
 # Native Win32 ListView Table (right)
-tbl = win.table(["Name", "Role", "Status", "Notes"], x=240, y=56, w=604, h=406)
+tbl = win.table(["Name", "Role", "Status", "Notes"], x=240, y=86, w=604, h=422)
 tbl.add_row(["Ada Lovelace", "Compiler Engineer", "Active", "Analytical Engine"])
 tbl.add_row(["Grace Hopper", "Compiler Engineer", "Active", "COBOL & Linker"])
 tbl.on_select(fn_ptr(on_tbl_sel))
@@ -57,48 +71,56 @@ def on_add(_: int) -> void
     end
     st = "Active" if active_chk.is_checked() else "Inactive"
     tbl.add_row([who, role_sel.value(), st, notes_ta.value().strip()])
-    status.set_text(f"Added: {who} ({role_sel.value()}, {st})")
+    sb.set_text(f"Added: {who} ({role_sel.value()}, {st})")
 end
 
 def on_clear(_: int) -> void
     if gui.confirm("Clear Table", "Remove all rows?")
         tbl.clear()
-        status.set_text("Table cleared.")
+        sb.set_text("Table cleared.")
     end
 end
 
-win.button("Add Row", x=444, y=15, w=84, h=28, on_click=fn_ptr(on_add))
-win.button("Clear", x=536, y=15, w=76, h=28, on_click=fn_ptr(on_clear))
-
-# Native Menu Bar
-def on_open_menu(_: int) -> void
+def on_open_file(_: int) -> void
     f = gui.open_file_dialog("Open NewPy File", "NewPy (*.np)|*.np|All Files (*.*)|*.*")
-    status.set_text(f"Opened: {f ?? '(cancelled)'}")
+    sb.set_text(f"Opened: {f ?? '(cancelled)'}")
 end
 
-def on_about_menu(_: int) -> void
-    gui.alert("About NewPy", "Pure Native Win32 GUI (std/gui) — ComCtl32 v6, HiDPI, Resize Anchoring, Menus!")
+def on_about(_: int) -> void
+    gui.alert("About NewPy", "Pure Native Win32 GUI (std/gui) — Toolbar, StatusBar, Icons, ImageList, Menus & Resize Anchoring!")
 end
 
-def on_exit_menu(_: int) -> void
+def on_exit(_: int) -> void
     win.close()
 end
 
+win.button("Add Row", x=444, y=45, w=84, h=28, on_click=fn_ptr(on_add))
+win.button("Clear", x=536, y=45, w=76, h=28, on_click=fn_ptr(on_clear))
+
+# Native Toolbar with Stock Icons
+tb = win.toolbar()
+tb.set_image_list(il)
+tb.add_button("Open", ICO_OPEN, fn_ptr(on_open_file))
+tb.add_button("Add Row", ICO_FILE, fn_ptr(on_add))
+tb.add_button("Clear", ICO_DEL, fn_ptr(on_clear))
+tb.add_separator()
+tb.add_button("About", ICO_INFO, fn_ptr(on_about))
+
+# Native Menu Bar
 file_menu = win.menu("File")
-file_menu.item("Open...", fn_ptr(on_open_menu))
+file_menu.item("Open...", fn_ptr(on_open_file))
 file_menu.separator()
-file_menu.item("Exit", fn_ptr(on_exit_menu))
+file_menu.item("Exit", fn_ptr(on_exit))
 
 help_menu = win.menu("Help")
-help_menu.item("About NewPy", fn_ptr(on_about_menu))
+help_menu.item("About NewPy", fn_ptr(on_about))
 
-# Resize anchoring: Table stretches right & bottom; TreeView stretches bottom; bottom-left & status stick to bottom
+# Resize anchoring
 win.anchor(tbl.handle, left=True, top=True, right=True, bottom=True)
 win.anchor(tv.handle, left=True, top=True, right=False, bottom=True)
 win.anchor(sld_lbl.handle, left=True, top=False, right=False, bottom=True)
 win.anchor(sld.handle, left=True, top=False, right=False, bottom=True)
 win.anchor(notes_ta.handle, left=True, top=False, right=False, bottom=True)
-win.anchor(status.handle, left=True, top=False, right=True, bottom=True)
 win.anchor(prog.handle, left=False, top=True, right=True, bottom=False)
 
 win.run()
