@@ -231,6 +231,10 @@ private:
     TypePtr check_extern_call(CallExpr& call, const TypedExternFunc& ext, const SourceLoc& loc, Scope& scope);
     void fill_default_args(CallExpr& call, const FuncDecl& decl, int owner_m,
                            bool has_self_prepended, std::vector<TypePtr>& arg_types);
+    void reorder_kwargs(CallExpr& call, const std::vector<std::string>& param_names,
+                        const std::vector<bool>& has_default, const std::string& callee_desc,
+                        const SourceLoc& loc);
+    void extract_all_non_null_checks(const Expr& cond, std::vector<std::string>& out) const;
     void bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope);
 
     // First-class function & closure helpers

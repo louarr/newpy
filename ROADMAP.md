@@ -86,10 +86,25 @@
 - **Dynamic SQLite3 loader** (`runtime/newpy_rt.c`): Dynamically loads `sqlite3.dll` (or Windows' built-in `winsqlite3.dll`, or `libsqlite3.so`/`libsqlite3.dylib` on POSIX, or a custom `lib_path`) with zero static SQLite dependency.
 - **`std/db`**: `db.open(path, lib_path)`, `Connection` (`execute`, `query`, `query_one`, `begin`, `commit`, `rollback`, `last_insert_id`, `changes`, `is_open`, `close`), parameterized `enum Value` (`Null`, `Int`, `Float`, `Str`, `Bytes`), `Row` (`get`, `at`, `is_null`, `get_int`, `get_float`, `get_str`, `get_bytes`, `as_dict`), and `DbError` exceptions.
 
+### Milestone 15: Everyday Language Ergonomics
+- **Raw strings**: `r"..."` and `r'...'` literals (ideal for Windows paths and regexes).
+- **Keyword arguments**: Named arguments (`func(a, b=2)`, class/struct constructors, and methods) with default-gap filling and compile-time checks for unknown/duplicate/out-of-order arguments.
+- **List & Dict comprehensions**: `[expr for x in iter if cond]` and `{k: v for x in iter if cond}` supporting `range(...)`, `list`, `dict`, `str`, `bytes`, nesting, and tuple unpacking.
+- **Compound optional narrowing**: `if a != None and b != None` narrows all checked optional variables in the `if` branch.
+
+### Milestone 16: Practical Desktop Stdlib Pack (`std/datetime`, `std/encoding`, `std/cli`)
+- **`std/datetime`**: `DateTime`, `now()`, `utcnow()`, `of(...)`, `from_timestamp(...)`, `parse_iso(...)`, `.iso()`, `.format(...)`, `.add_seconds()`, `.add_days()`, `.diff_seconds()`.
+- **`std/encoding`**: RFC 4648 Base64 (`base64_encode`, `base64_decode`, `base64_encode_str`, `base64_decode_str`), FIPS 180-4 SHA-256 (`sha256_bytes`, `sha256_hex`, `sha256_str`), RFC 2104 HMAC-SHA256 (`hmac_sha256_bytes`, `hmac_sha256_hex`), and OS-entropy `uuid4()`.
+- **`std/cli`**: Pure-NewPy `CliParser` / `CliResult` supporting `--flag`, `-f`, `--opt=val`, `--opt val`, `-o val`, `--` end-of-options, defaults, `.usage()`, and `CliError`.
+
+### Milestone 17: Concurrency (`std/thread`)
+- **Thread-safe GC & runtime**: Mutex-protected GC heap allocation (`CRITICAL_SECTION` / `pthread_mutex_t`) with deferred auto-collection while worker threads are active.
+- **`std/thread`**: OS threads (`spawn(fn_ptr(worker), arg)`, `Thread.join()`, `current_id()`, `cpu_count()`, `sleep_ms()`), `Mutex`, and unbounded thread-safe `IntChannel` / `StrChannel` (`send`, `recv`, `len`, `close`, `is_closed`, `free`, `ChannelError`).
+
 ---
 
 ## Future Ideas
-- Generics (`class Box[T]`, `def id[T](x: T) -> T`), traits/interfaces, and async/concurrency primitives.
+- Generics (`class Box[T]`, `def id[T](x: T) -> T`), traits/interfaces, and async/await.
 
 ---
 
@@ -103,4 +118,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **124 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **132 passed, 0 failed** (`tests/run_tests.ps1`).

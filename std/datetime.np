@@ -1,0 +1,136 @@
+# NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
+
+extern
+    def np_dt_now_ts() -> int
+    def np_dt_parts_str(ts: int, is_utc: int) -> str
+    def np_dt_to_timestamp(year: int, month: int, day: int, hour: int, minute: int, second: int, is_utc: int) -> int
+    def np_dt_format(ts: int, is_utc: int, fmt: str) -> str
+end
+
+def _pad2(n: int) -> str
+    s = str(n)
+    if len(s) == 1
+        return "0" + s
+    end
+    return s
+end
+
+def _pad4(n: int) -> str
+    s = str(n)
+    while len(s) < 4
+        s = "0" + s
+    end
+    return s
+end
+
+class DateTime
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    weekday: int
+    yearday: int
+    is_utc: bool
+
+    def timestamp(self) -> int
+        u = 1
+        if not self.is_utc
+            u = 0
+        end
+        return np_dt_to_timestamp(self.year, self.month, self.day, self.hour, self.minute, self.second, u)
+    end
+
+    def iso(self) -> str
+        s = f"{_pad4(self.year)}-{_pad2(self.month)}-{_pad2(self.day)}T{_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)}"
+        if self.is_utc
+            return s + "Z"
+        end
+        return s
+    end
+
+    def format(self, fmt: str) -> str
+        u = 1
+        if not self.is_utc
+            u = 0
+        end
+        return np_dt_format(self.timestamp(), u, fmt)
+    end
+
+    def add_seconds(self, secs: int) -> DateTime
+        return from_timestamp(self.timestamp() + secs, self.is_utc)
+    end
+
+    def add_days(self, days: int) -> DateTime
+        return from_timestamp(self.timestamp() + days * 86400, self.is_utc)
+    end
+
+    def diff_seconds(self, other: DateTime) -> int
+        return self.timestamp() - other.timestamp()
+    end
+
+    def __str__(self) -> str
+        return self.iso()
+    end
+end
+
+def from_timestamp(ts: int, utc: bool = True) -> DateTime
+    u = 1
+    if not utc
+        u = 0
+    end
+    parts = np_dt_parts_str(ts, u).split(" ")
+    return DateTime(
+        int(parts[0]), int(parts[1]), int(parts[2]),
+        int(parts[3]), int(parts[4]), int(parts[5]),
+        int(parts[6]), int(parts[7]), utc
+    )
+end
+
+def utcnow() -> DateTime
+    return from_timestamp(np_dt_now_ts(), True)
+end
+
+def now() -> DateTime
+    return from_timestamp(np_dt_now_ts(), False)
+end
+
+def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True) -> DateTime
+    u = 1
+    if not utc
+        u = 0
+    end
+    ts = np_dt_to_timestamp(year, month, day, hour, minute, second, u)
+    return from_timestamp(ts, utc)
+end
+
+def parse_iso(s: str) -> DateTime
+    clean = s.strip()
+    is_utc = False
+    if clean.endswith("Z")
+        is_utc = True
+        clean = clean[:len(clean) - 1]
+    end
+    date_part = clean
+    time_part = "00:00:00"
+    if "T" in clean
+        idx = clean.find("T")
+        date_part = clean[:idx]
+        time_part = clean[idx + 1:]
+    elif " " in clean
+        idx = clean.find(" ")
+        date_part = clean[:idx]
+        time_part = clean[idx + 1:]
+    end
+    dp = date_part.split("-")
+    tp = time_part.split(":")
+    if len(dp) != 3 or len(tp) < 2
+        raise f"ValueError: invalid ISO-8601 datetime '{s}'"
+    end
+    sec = 0
+    if len(tp) >= 3
+        sec = int(tp[2])
+    end
+    return of(int(dp[0]), int(dp[1]), int(dp[2]), int(tp[0]), int(tp[1]), sec, is_utc)
+end

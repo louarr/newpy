@@ -74,6 +74,31 @@ struct DictLitExpr {
     std::vector<std::pair<ExprPtr, ExprPtr>> entries;
 };
 
+struct ListCompExpr {
+    ExprPtr elem_expr;
+    std::vector<std::string> var_names;
+    ExprPtr iterable;
+    ExprPtr filter_cond; // optional
+    // Filled by TypeChecker:
+    TypePtr var_type;
+    std::vector<TypePtr> var_types;
+    std::vector<std::string> resolved_var_locals;
+    bool is_range_loop = false;
+};
+
+struct DictCompExpr {
+    ExprPtr key_expr;
+    ExprPtr val_expr;
+    std::vector<std::string> var_names;
+    ExprPtr iterable;
+    ExprPtr filter_cond; // optional
+    // Filled by TypeChecker:
+    TypePtr var_type;
+    std::vector<TypePtr> var_types;
+    std::vector<std::string> resolved_var_locals;
+    bool is_range_loop = false;
+};
+
 struct FStringExpr {
     std::vector<ExprPtr> parts;
 };
@@ -116,6 +141,7 @@ enum class ExternLinkMode {
 struct CallExpr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
+    std::vector<std::pair<std::string, ExprPtr>> kwargs;
     // Filled in by typechecker for codegen:
     std::string resolved_callee_symbol;   // mangled LLVM symbol name or builtin tag
     bool is_builtin = false;
@@ -199,6 +225,8 @@ struct Expr {
         ListLitExpr,
         TupleLitExpr,
         DictLitExpr,
+        ListCompExpr,
+        DictCompExpr,
         FStringExpr,
         UnaryExpr,
         BinaryExpr,

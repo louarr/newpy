@@ -1,0 +1,49 @@
+# NewPy Standard Library: encoding (Base64, SHA-256, HMAC-SHA256, UUIDv4)
+
+extern
+    def np_b64_encode_hex(hex_in: str) -> str
+    def np_b64_decode_hex(b64: str) -> str
+    def np_sha256_hex_in(hex_in: str) -> str
+    def np_hmac_sha256_hex_in(key_hex: str, msg_hex: str) -> str
+    def np_uuid4() -> str
+end
+
+def base64_encode(data: bytes) -> str
+    return np_b64_encode_hex(data.to_hex())
+end
+
+def base64_decode(s: str) -> bytes
+    return bytes_from_hex(np_b64_decode_hex(s))
+end
+
+def base64_encode_str(s: str) -> str
+    return base64_encode(bytes(s))
+end
+
+def base64_decode_str(s: str) -> str
+    return base64_decode(s).to_str()
+end
+
+def sha256_hex(data: bytes) -> str
+    return np_sha256_hex_in(data.to_hex())
+end
+
+def sha256_bytes(data: bytes) -> bytes
+    return bytes_from_hex(sha256_hex(data))
+end
+
+def sha256_str(s: str) -> str
+    return sha256_hex(bytes(s))
+end
+
+def hmac_sha256_hex(key: bytes, msg: bytes) -> str
+    return np_hmac_sha256_hex_in(key.to_hex(), msg.to_hex())
+end
+
+def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
+    return bytes_from_hex(hmac_sha256_hex(key, msg))
+end
+
+def uuid4() -> str
+    return np_uuid4()
+end

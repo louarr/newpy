@@ -529,6 +529,74 @@ std::pair<std::string, bool> TypeChecker::extract_null_check(const Expr& cond) c
     return {"", false};
 }
 
+void TypeChecker::extract_all_non_null_checks(const Expr& cond, std::vector<std::string>& out) const {
+    if (auto* b = std::get_if<BinaryExpr>(&cond.node)) {
+        if (b->op == BinOp::And) {
+            extract_all_non_null_checks(*b->lhs, out);
+            extract_all_non_null_checks(*b->rhs, out);
+            return;
+        }
+    }
+    auto single = extract_null_check(cond);
+    if (!single.first.empty() && single.second) {
+        out.push_back(single.first);
+    }
+}
+
+void TypeChecker::reorder_kwargs(
+    CallExpr& call,
+    const std::vector<std::string>& param_names,
+    const std::vector<bool>& has_default,
+    const std::string& callee_desc,
+    const SourceLoc& loc
+) {
+    if (call.kwargs.empty()) return;
+    size_t nparams = param_names.size();
+    if (call.args.size() > nparams) {
+        throw CompileError(loc, callee_desc + " takes at most " + std::to_string(nparams) +
+            " argument(s), got " + std::to_string(call.args.size() + call.kwargs.size()));
+    }
+    std::vector<ExprPtr> ordered(nparams);
+    std::vector<bool> filled(nparams, false);
+    for (size_t i = 0; i < call.args.size(); ++i) {
+        ordered[i] = std::move(call.args[i]);
+        filled[i] = true;
+    }
+    for (auto& [kw, val] : call.kwargs) {
+        int found = -1;
+        for (size_t i = 0; i < nparams; ++i) {
+            if (param_names[i] == kw) {
+                found = static_cast<int>(i);
+                break;
+            }
+        }
+        if (found < 0) {
+            throw CompileError(val->loc, callee_desc + " got an unexpected keyword argument '" + kw + "'");
+        }
+        if (filled[static_cast<size_t>(found)]) {
+            throw CompileError(val->loc, callee_desc + " got multiple values for argument '" + kw + "'");
+        }
+        ordered[static_cast<size_t>(found)] = std::move(val);
+        filled[static_cast<size_t>(found)] = true;
+    }
+    call.kwargs.clear();
+    // Ensure all non-defaulted parameters are supplied (or leave trailing defaults to fill_default_args)
+    size_t last_filled = 0;
+    for (size_t i = 0; i < nparams; ++i) {
+        if (filled[i]) last_filled = i + 1;
+    }
+    for (size_t i = 0; i < last_filled; ++i) {
+        if (!filled[i] && !has_default[i]) {
+            throw CompileError(loc, callee_desc + " missing required argument '" + param_names[i] + "'");
+        }
+    }
+    call.args.clear();
+    call.args.reserve(last_filled);
+    for (size_t i = 0; i < last_filled; ++i) {
+        call.args.push_back(std::move(ordered[i])); // may be null if defaulted gap -> filled by caller
+    }
+}
+
 std::pair<TypePtr, std::string> TypeChecker::lookup_var_with_global(
     const std::string& name,
     const Scope& scope
@@ -566,7 +634,7 @@ std::pair<TypePtr, std::string> TypeChecker::lookup_var_with_global(
 TypeChecker::VarLookupResult TypeChecker::lookup_var_recursive(const std::string& name, Scope& scope) {
     auto ait = scope.var_aliases.find(name);
     if (ait != scope.var_aliases.end()) {
-        if (scope.is_global) {
+        if (scope.is_global && ait->second.first.rfind("__comp_", 0) != 0) {
             return {te_.resolve(ait->second.second), "@np_glob_" + mod_states_[cur_mod_].sym_prefix + ait->second.first, "", false, false};
         }
         return {te_.resolve(ait->second.second), "", ait->second.first, false, false};
@@ -1681,6 +1749,15 @@ void TypeChecker::check_stmt(
                     }
                 }
             }
+            {
+                std::vector<std::string> multi_nn;
+                extract_all_non_null_checks(*n.cond, multi_nn);
+                for (const auto& vname : multi_nn) {
+                    if (TypePtr inner = lookup_opt_elem(vname)) {
+                        scope.narrowed_vars[vname] = inner;
+                    }
+                }
+            }
             check_stmts(n.then_body, scope, expected_ret, in_loop, saw_return);
             prune_surviving(n.then_body);
 
@@ -2298,6 +2375,100 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 unify_or_lift(val_ty, *n.entries[i].second, "dict value " + std::to_string(i));
             }
             return te_.t_dict(te_.resolve(key_ty), te_.resolve(val_ty));
+        } else if constexpr (std::is_same_v<T, ListCompExpr>) {
+            auto check_comp_iter = [&](Expr& iter_expr, const std::vector<std::string>& vnames,
+                                       bool& out_is_range, TypePtr& out_vty, std::vector<TypePtr>& out_vtys) {
+                TypePtr raw_elem_ty = nullptr;
+                if (auto* rcall = std::get_if<CallExpr>(&iter_expr.node)) {
+                    if (auto* rv = std::get_if<VarExpr>(&rcall->callee->node); rv && rv->name == "range") {
+                        if (rcall->args.empty() || rcall->args.size() > 3) {
+                            throw CompileError(iter_expr.loc, "'range()' expects 1 to 3 arguments");
+                        }
+                        for (auto& a : rcall->args) {
+                            te_.unify(te_.t_int(), check_expr(*a, scope), a->loc, "range() argument");
+                        }
+                        out_is_range = true;
+                        raw_elem_ty = te_.t_int();
+                    }
+                }
+                if (!out_is_range) {
+                    TypePtr it_ty = te_.resolve(check_expr(iter_expr, scope));
+                    if (it_ty->kind == TypeKind::List) raw_elem_ty = te_.resolve(it_ty->elem);
+                    else if (it_ty->kind == TypeKind::Dict) raw_elem_ty = te_.resolve(it_ty->key_type);
+                    else if (it_ty->kind == TypeKind::Str) raw_elem_ty = te_.t_str();
+                    else if (it_ty->kind == TypeKind::Bytes) raw_elem_ty = te_.t_int();
+                    else throw CompileError(iter_expr.loc, "cannot iterate over type '" + te_.to_string(it_ty) + "' in comprehension");
+                }
+                out_vty = raw_elem_ty;
+                if (vnames.size() == 1) {
+                    out_vtys.push_back(raw_elem_ty);
+                } else {
+                    if (raw_elem_ty->kind != TypeKind::Tuple || raw_elem_ty->tuple_elems.size() != vnames.size()) {
+                        throw CompileError(iter_expr.loc, "cannot unpack comprehension item of type '" + te_.to_string(raw_elem_ty) + "'");
+                    }
+                    for (const auto& el : raw_elem_ty->tuple_elems) out_vtys.push_back(te_.resolve(el));
+                }
+            };
+            check_comp_iter(*n.iterable, n.var_names, n.is_range_loop, n.var_type, n.var_types);
+            auto saved_aliases = scope.var_aliases;
+            for (size_t i = 0; i < n.var_names.size(); ++i) {
+                std::string slot = "__comp_" + std::to_string(match_bind_counter_++) + "_" + n.var_names[i];
+                n.resolved_var_locals.push_back(slot);
+                scope.var_aliases[n.var_names[i]] = {slot, n.var_types[i]};
+            }
+            if (n.filter_cond) {
+                TypePtr fty = check_expr(*n.filter_cond, scope);
+                te_.unify(te_.t_bool(), fty, n.filter_cond->loc, "comprehension 'if' filter must be 'bool'");
+            }
+            TypePtr et = te_.resolve(check_expr(*n.elem_expr, scope));
+            scope.var_aliases = std::move(saved_aliases);
+            return te_.t_list(et);
+        } else if constexpr (std::is_same_v<T, DictCompExpr>) {
+            TypePtr raw_elem_ty = nullptr;
+            if (auto* rcall = std::get_if<CallExpr>(&n.iterable->node)) {
+                if (auto* rv = std::get_if<VarExpr>(&rcall->callee->node); rv && rv->name == "range") {
+                    if (rcall->args.empty() || rcall->args.size() > 3) {
+                        throw CompileError(n.iterable->loc, "'range()' expects 1 to 3 arguments");
+                    }
+                    for (auto& a : rcall->args) {
+                        te_.unify(te_.t_int(), check_expr(*a, scope), a->loc, "range() argument");
+                    }
+                    n.is_range_loop = true;
+                    raw_elem_ty = te_.t_int();
+                }
+            }
+            if (!n.is_range_loop) {
+                TypePtr it_ty = te_.resolve(check_expr(*n.iterable, scope));
+                if (it_ty->kind == TypeKind::List) raw_elem_ty = te_.resolve(it_ty->elem);
+                else if (it_ty->kind == TypeKind::Dict) raw_elem_ty = te_.resolve(it_ty->key_type);
+                else if (it_ty->kind == TypeKind::Str) raw_elem_ty = te_.t_str();
+                else if (it_ty->kind == TypeKind::Bytes) raw_elem_ty = te_.t_int();
+                else throw CompileError(n.iterable->loc, "cannot iterate over type '" + te_.to_string(it_ty) + "' in dict comprehension");
+            }
+            n.var_type = raw_elem_ty;
+            if (n.var_names.size() == 1) {
+                n.var_types.push_back(raw_elem_ty);
+            } else {
+                if (raw_elem_ty->kind != TypeKind::Tuple || raw_elem_ty->tuple_elems.size() != n.var_names.size()) {
+                    throw CompileError(n.iterable->loc, "cannot unpack dict comprehension item of type '" + te_.to_string(raw_elem_ty) + "'");
+                }
+                for (const auto& el : raw_elem_ty->tuple_elems) n.var_types.push_back(te_.resolve(el));
+            }
+            auto saved_aliases = scope.var_aliases;
+            for (size_t i = 0; i < n.var_names.size(); ++i) {
+                std::string slot = "__comp_" + std::to_string(match_bind_counter_++) + "_" + n.var_names[i];
+                n.resolved_var_locals.push_back(slot);
+                scope.var_aliases[n.var_names[i]] = {slot, n.var_types[i]};
+            }
+            if (n.filter_cond) {
+                TypePtr fty = check_expr(*n.filter_cond, scope);
+                te_.unify(te_.t_bool(), fty, n.filter_cond->loc, "dict comprehension 'if' filter must be 'bool'");
+            }
+            TypePtr kt = te_.resolve(check_expr(*n.key_expr, scope));
+            validate_dict_key_type(kt, n.key_expr->loc);
+            TypePtr vt = te_.resolve(check_expr(*n.val_expr, scope));
+            scope.var_aliases = std::move(saved_aliases);
+            return te_.t_dict(kt, vt);
         } else if constexpr (std::is_same_v<T, FStringExpr>) {
             for (auto& part : n.parts) {
                 TypePtr pt = te_.resolve(check_expr(*part, scope));
@@ -2652,13 +2823,28 @@ TypePtr TypeChecker::check_class_constructor(
         arg_types.push_back(te_.t_class(class_key)); // self
         const FuncDecl& init_decl = *init_it->second;
         int owner_m = class_owner_mod_[class_key];
+        if (!call.kwargs.empty()) {
+            std::vector<std::string> pnames;
+            std::vector<bool> hdef;
+            for (size_t i = 1; i < init_decl.params.size(); ++i) {
+                pnames.push_back(init_decl.params[i].name);
+                hdef.push_back(init_decl.params[i].default_value != nullptr);
+            }
+            reorder_kwargs(call, pnames, hdef, "constructor '" + display_name + "'", loc);
+        }
         for (size_t i = 0; i < call.args.size(); ++i) {
             TypePtr exp_ty = nullptr;
             if (i + 1 < init_decl.params.size() && init_decl.params[i + 1].type_annot.has_value()) {
                 ModGuard guard(cur_mod_, owner_m);
                 exp_ty = resolve_annot(*init_decl.params[i + 1].type_annot);
             }
-            arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
+            if (!call.args[i]) {
+                ModGuard guard(cur_mod_, owner_m);
+                call.args[i] = clone_expr(*init_decl.params[i + 1].default_value);
+                arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], mod_states_[owner_m].global_scope, exp_ty)));
+            } else {
+                arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
+            }
         }
         fill_default_args(call, init_decl, owner_m, true, arg_types);
         FuncSig sig = instantiate_function(init_decl, owner_m, arg_types, loc, &call.args, true);
@@ -2669,6 +2855,21 @@ TypePtr TypeChecker::check_class_constructor(
         call.class_name = class_key;
         call.init_symbol = sig.symbol;
         return te_.t_class(class_key);
+    }
+
+    if (!call.kwargs.empty()) {
+        std::vector<std::string> fnames;
+        std::vector<bool> hdef;
+        for (const auto& f : tcls.fields) {
+            fnames.push_back(f.name);
+            hdef.push_back(f.default_value != nullptr);
+        }
+        reorder_kwargs(call, fnames, hdef, "constructor '" + display_name + "'", loc);
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            if (!call.args[i]) {
+                call.args[i] = clone_expr(*tcls.fields[i].default_value);
+            }
+        }
     }
 
     if (call.args.size() > tcls.fields.size()) {
@@ -2713,11 +2914,21 @@ TypePtr TypeChecker::check_struct_constructor(
     Scope& scope
 ) {
     const TypedStruct& tst = typed_structs_.at(struct_key);
+    if (!call.kwargs.empty()) {
+        std::vector<std::string> fnames;
+        std::vector<bool> hdef;
+        for (const auto& f : tst.fields) {
+            fnames.push_back(f.name);
+            hdef.push_back(true); // structs zero-initialize any omitted field
+        }
+        reorder_kwargs(call, fnames, hdef, "struct constructor '" + display_name + "'", loc);
+    }
     if (call.args.size() > tst.fields.size()) {
         throw CompileError(loc, "struct constructor '" + display_name + "' takes at most " +
             std::to_string(tst.fields.size()) + " argument(s), got " + std::to_string(call.args.size()));
     }
     for (size_t i = 0; i < call.args.size(); ++i) {
+        if (!call.args[i]) continue; // omitted gap -> zero-init or default in codegen
         const auto& sf = tst.fields[i];
         TypePtr actual = te_.resolve(check_expr_with_expected(*call.args[i], scope, sf.type));
         if (sf.array_size > 0 && (sf.ffi_kind == FfiType::U8 || sf.ffi_kind == FfiType::I8) &&
@@ -2802,6 +3013,16 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     };
 
     auto check_decl_args = [&](const FuncDecl& decl, int owner_mod, bool has_self_prepended, TypePtr self_ty) {
+        if (!call.kwargs.empty()) {
+            std::vector<std::string> pnames;
+            std::vector<bool> hdef;
+            size_t start_p = has_self_prepended ? 1 : 0;
+            for (size_t i = start_p; i < decl.params.size(); ++i) {
+                pnames.push_back(decl.params[i].name);
+                hdef.push_back(decl.params[i].default_value != nullptr);
+            }
+            reorder_kwargs(call, pnames, hdef, "function '" + decl.name + "'", loc);
+        }
         std::vector<TypePtr> arg_types;
         if (has_self_prepended) arg_types.push_back(self_ty);
         for (size_t i = 0; i < call.args.size(); ++i) {
@@ -2813,7 +3034,14 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     ? resolve_ffi_annot(*decl.params[pidx].type_annot, false).second
                     : resolve_annot(*decl.params[pidx].type_annot);
             }
-            arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
+            if (!call.args[i]) {
+                // Defaulted gap from keyword argument reordering
+                ModGuard guard(cur_mod_, owner_mod);
+                call.args[i] = clone_expr(*decl.params[pidx].default_value);
+                arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], mod_states_[owner_mod].global_scope, exp_ty)));
+            } else {
+                arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
+            }
         }
         fill_default_args(call, decl, owner_mod, has_self_prepended, arg_types);
         return arg_types;
@@ -4039,6 +4267,15 @@ void TypeChecker::finalize_expr(Expr& expr) {
                 finalize_expr(*k);
                 finalize_expr(*v);
             }
+        } else if constexpr (std::is_same_v<T, ListCompExpr>) {
+            finalize_expr(*n.elem_expr);
+            finalize_expr(*n.iterable);
+            if (n.filter_cond) finalize_expr(*n.filter_cond);
+        } else if constexpr (std::is_same_v<T, DictCompExpr>) {
+            finalize_expr(*n.key_expr);
+            finalize_expr(*n.val_expr);
+            finalize_expr(*n.iterable);
+            if (n.filter_cond) finalize_expr(*n.filter_cond);
         } else if constexpr (std::is_same_v<T, FStringExpr>) {
             for (auto& p : n.parts) finalize_expr(*p);
         } else if constexpr (std::is_same_v<T, UnaryExpr>) {
@@ -4058,7 +4295,9 @@ void TypeChecker::finalize_expr(Expr& expr) {
                     }
                 }
             }
-            for (auto& a : n.args) finalize_expr(*a);
+            for (auto& a : n.args) {
+                if (a) finalize_expr(*a);
+            }
         } else if constexpr (std::is_same_v<T, IndexExpr>) {
             finalize_expr(*n.object);
             finalize_expr(*n.index);

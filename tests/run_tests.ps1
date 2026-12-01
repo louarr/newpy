@@ -2538,6 +2538,191 @@ print("db_ok")
     "db_ok"
 )
 
+# Milestone 15: Everyday Language Ergonomics
+Run-NewPyFile (Join-Path $Root "examples\ergonomics_demo.np") "example: ergonomics_demo.np" @(
+    "raw: C:\Users\newpy\docs\readme.txt \d+\.\d+",
+    "fn: https://example.com:443",
+    "fn default: https://local:80",
+    "method: HI, NEWPY!!!",
+    "struct: localhost 9000 True",
+    "squares: [1, 4, 9, 16, 25]",
+    "evens: [0, 2, 4, 6, 8]",
+    "sums: [22, 33]",
+    "sq_map[3]: 9 long_lens: 5 2",
+    "opts: 42 -1 -1"
+)
+
+Run-Inline "milestone15_ergonomics" @"
+# Raw strings
+p1 = r"a\nb\tc\d"
+p2 = r'x\y\z'
+assert(len(p1) == 9 and p1[1] == "\\" and p1[2] == "n")
+assert(p2 == "x\\y\\z")
+
+# Keyword arguments with defaults and gaps
+def fmt(a: str, b: int = 10, c: str = "end") -> str
+    return f"{a}-{b}-{c}"
+end
+assert(fmt("x") == "x-10-end")
+assert(fmt(c="z", a="x") == "x-10-z")
+assert(fmt("x", c="z") == "x-10-z")
+assert(fmt(b=20, a="x", c="y") == "x-20-y")
+
+# Nested comprehensions, str/dict/bytes iteration
+grid = [[r * 10 + c for c in range(3)] for r in range(2)]
+assert(grid[0] == [0, 1, 2] and grid[1] == [10, 11, 12])
+chars = [ch.upper() for ch in "abc" if ch != "b"]
+assert(chars == ["A", "C"])
+bvals = [b + 1 for b in b"AB"]
+assert(bvals == [66, 67])
+dsrc = {"a": 1, "b": 2, "c": 3}
+dkeys = [k for k in dsrc if k != "b"]
+assert(len(dkeys) == 2 and "a" in dkeys and "c" in dkeys)
+drev = {v: k for k, v in [("x", 10), ("y", 20)] if v > 10}
+assert(len(drev) == 1 and drev[20] == "y")
+
+# Compound optional narrowing (3-way)
+def sum3(a: int?, b: int?, c: int?) -> int
+    if a != None and b != None and c != None
+        return a + b + c
+    end
+    return 0
+end
+assert(sum3(1, 2, 3) == 6 and sum3(1, None, 3) == 0)
+
+print("m15_ok")
+"@ @(
+    "m15_ok"
+)
+
+Expect-CompileError "kwarg_positional_after_keyword" @"
+def f(a: int, b: int) -> int
+    return a + b
+end
+x = f(a=1, 2)
+"@ "positional argument follows keyword argument"
+
+Expect-CompileError "kwarg_unknown_name" @"
+def f(a: int, b: int) -> int
+    return a + b
+end
+x = f(a=1, c=2)
+"@ "unexpected keyword argument"
+
+# Milestone 16: Practical Desktop Stdlib Pack (datetime, encoding, cli)
+Run-NewPyFile (Join-Path $Root "examples\desktop_pack_demo.np") "example: desktop_pack_demo.np" @(
+    "epoch: 1970-01-01T00:00:00Z next: 2026-12-02T09:30:00Z diff: 86400",
+    "fmt: 2026/12/01 09:30",
+    "b64: SGVsbG8sIE5ld1B5IQ== dec: Hello, NewPy!",
+    "sha256(abc): ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "hmac: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    "uuid4 len: 36 v4: 4",
+    "cli: True 0.0.0.0 9090 [serve, --literal]"
+)
+
+Run-Inline "milestone16_desktop_pack" @"
+import datetime
+import encoding
+import cli
+
+# datetime
+dt = datetime.of(2025, 1, 15, 12, 0, 0, utc=True)
+assert(dt.iso() == "2025-01-15T12:00:00Z")
+assert(dt.add_seconds(3600).hour == 13)
+now_u = datetime.utcnow()
+assert(now_u.year >= 2024)
+
+# encoding
+assert(encoding.base64_encode_str("") == "")
+assert(encoding.base64_decode_str("Zm9vYmFy") == "foobar")
+assert(encoding.sha256_str("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+u1 = encoding.uuid4()
+u2 = encoding.uuid4()
+assert(len(u1) == 36 and u1 != u2 and u1[8] == "-" and u1[14] == "4")
+
+caught_b64 = False
+try
+    bad = encoding.base64_decode("!!!")
+catch err
+    assert("ValueError" in err)
+    caught_b64 = True
+end
+assert(caught_b64)
+
+# cli
+cp = cli.CliParser()
+cp.flag("debug", short="d", help="Debug mode")
+cp.option("out", short="o", default_val="a.out", help="Output file")
+r = cp.parse(["-d", "-o", "app.exe", "main.np"])
+assert(r.has("debug") and r.get("out") == "app.exe" and r.positionals == ["main.np"])
+assert("--debug" in cp.usage("mytool"))
+
+caught_cli = False
+try
+    bad_r = cp.parse(["--unknown"])
+catch err
+    assert("CliError" in err)
+    caught_cli = True
+end
+assert(caught_cli)
+
+print("m16_ok")
+"@ @(
+    "m16_ok"
+)
+
+# Milestone 17: Concurrency (std/thread)
+Run-NewPyFile (Join-Path $Root "examples\concurrency_demo.np") "example: concurrency_demo.np" @(
+    "sums: 5050 20100",
+    "mutex counter: 10000",
+    "chan: [10, 20, 30] [msg-1, msg-2, msg-3]"
+)
+
+Run-Inline "milestone17_concurrency" @"
+import thread
+
+def tid_worker(x: int) -> int
+    thread.sleep_ms(5)
+    return thread.current_id() + x
+end
+
+assert(thread.cpu_count() >= 1)
+main_tid = thread.current_id()
+t = thread.spawn(fn_ptr(tid_worker), 0)
+worker_tid = t.join()
+assert(worker_tid != main_tid)
+
+# Channel close error handling
+ch = thread.IntChannel()
+ch.send(7)
+ch.close()
+assert(ch.is_closed())
+assert(ch.recv() == 7)
+
+caught_recv = False
+try
+    ignored = ch.recv()
+catch err
+    assert("ChannelError" in err)
+    caught_recv = True
+end
+assert(caught_recv)
+
+caught_send = False
+try
+    ch.send(8)
+catch err
+    assert("ChannelError" in err)
+    caught_send = True
+end
+assert(caught_send)
+ch.free()
+
+print("m17_ok")
+"@ @(
+    "m17_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

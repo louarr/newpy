@@ -1,0 +1,146 @@
+# NewPy Standard Library: cli (Command-Line Flag & Option Parser)
+
+class CliResult
+    flags: dict[str, bool]
+    options: dict[str, str]
+    positionals: list[str]
+
+    def has(self, name: str) -> bool
+        if name in self.flags
+            return self.flags[name]
+        end
+        return False
+    end
+
+    def get(self, name: str, default_val: str = "") -> str
+        if name in self.options
+            return self.options[name]
+        end
+        return default_val
+    end
+
+    def get_int(self, name: str, default_val: int = 0) -> int
+        if name in self.options
+            v = self.options[name]
+            if v != ""
+                return int(v)
+            end
+        end
+        return default_val
+    end
+end
+
+class CliParser
+    flag_names: list[str]
+    opt_names: list[str]
+    opt_defaults: dict[str, str]
+    short_map: dict[str, str]
+    help_map: dict[str, str]
+
+    def __init__(self)
+        self.flag_names = []
+        self.opt_names = []
+        self.opt_defaults = {}
+        self.short_map = {}
+        self.help_map = {}
+    end
+
+    def flag(self, name: str, short: str = "", help: str = "") -> void
+        self.flag_names.append(name)
+        if short != ""
+            self.short_map[short] = name
+        end
+        self.help_map[name] = help
+    end
+
+    def option(self, name: str, short: str = "", default_val: str = "", help: str = "") -> void
+        self.opt_names.append(name)
+        self.opt_defaults[name] = default_val
+        if short != ""
+            self.short_map[short] = name
+        end
+        self.help_map[name] = help
+    end
+
+    def parse(self, argv: list[str]) -> CliResult
+        flags: dict[str, bool] = {}
+        for f in self.flag_names
+            flags[f] = False
+        end
+        opts: dict[str, str] = {}
+        for o in self.opt_names
+            opts[o] = self.opt_defaults[o]
+        end
+        pos: list[str] = []
+
+        i = 0
+        end_opts = False
+        while i < len(argv)
+            arg = argv[i]
+            if end_opts
+                pos.append(arg)
+                i += 1
+            elif arg == "--"
+                end_opts = True
+                i += 1
+            elif arg.startswith("--")
+                body = arg[2:]
+                eq_idx = body.find("=")
+                if eq_idx >= 0
+                    key = body[:eq_idx]
+                    val = body[eq_idx + 1:]
+                    if not (key in opts)
+                        raise f"CliError: unknown option '--{key}'"
+                    end
+                    opts[key] = val
+                    i += 1
+                elif body in flags
+                    flags[body] = True
+                    i += 1
+                elif body in opts
+                    if i + 1 >= len(argv)
+                        raise f"CliError: option '--{body}' requires a value"
+                    end
+                    opts[body] = argv[i + 1]
+                    i += 2
+                else
+                    raise f"CliError: unknown argument '--{body}'"
+                end
+            elif arg.startswith("-") and len(arg) == 2
+                sh = arg[1:]
+                if not (sh in self.short_map)
+                    raise f"CliError: unknown short flag '-{sh}'"
+                end
+                name = self.short_map[sh]
+                if name in flags
+                    flags[name] = True
+                    i += 1
+                else
+                    if i + 1 >= len(argv)
+                        raise f"CliError: option '-{sh}' requires a value"
+                    end
+                    opts[name] = argv[i + 1]
+                    i += 2
+                end
+            else
+                pos.append(arg)
+                i += 1
+            end
+        end
+        return CliResult(flags, opts, pos)
+    end
+
+    def usage(self, prog: str = "app") -> str
+        lines: list[str] = [f"Usage: {prog} [OPTIONS] [ARGS...]"]
+        for f in self.flag_names
+            h = self.help_map[f]
+            lines.append(f"  --{f}  {h}")
+        end
+        for o in self.opt_names
+            h = self.help_map[o]
+            d = self.opt_defaults[o]
+            lines.append(f"  --{o} <value> (default: {d})  {h}")
+        end
+        return "\n".join(lines)
+    end
+end

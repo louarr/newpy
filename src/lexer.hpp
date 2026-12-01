@@ -19,6 +19,7 @@ private:
 
     Token lex_number();
     Token lex_string(char quote);
+    Token lex_raw_string(char quote);
     Token lex_bytes(char quote);
     Token lex_fstring(char quote);
     Token lex_ident_or_keyword();

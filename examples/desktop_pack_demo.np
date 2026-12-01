@@ -1,0 +1,33 @@
+# Milestone 16: Practical Desktop Stdlib Pack Demo
+# std/datetime, std/encoding (Base64, SHA-256, HMAC-SHA256, UUIDv4), std/cli
+
+import datetime
+import encoding
+import cli
+
+# 1. std/datetime
+epoch = datetime.from_timestamp(0, utc=True)
+dt = datetime.of(2026, 12, 1, 9, 30, 0, utc=True)
+next_day = dt.add_days(1)
+parsed = datetime.parse_iso("2026-12-01T09:30:00Z")
+print("epoch:", epoch.iso(), "next:", next_day.iso(), "diff:", next_day.diff_seconds(parsed))
+print("fmt:", dt.format("%Y/%m/%d %H:%M"))
+
+# 2. std/encoding
+b64 = encoding.base64_encode_str("Hello, NewPy!")
+dec = encoding.base64_decode_str(b64)
+sha = encoding.sha256_str("abc")
+hmac = encoding.hmac_sha256_hex(bytes("key"), bytes("The quick brown fox jumps over the lazy dog"))
+u = encoding.uuid4()
+print("b64:", b64, "dec:", dec)
+print("sha256(abc):", sha)
+print("hmac:", hmac)
+print("uuid4 len:", len(u), "v4:", u[14])
+
+# 3. std/cli
+p = cli.CliParser()
+p.flag("verbose", short="v", help="Enable verbose logging")
+p.option("port", short="p", default_val="8080", help="Port number")
+p.option("host", default_val="127.0.0.1", help="Bind host")
+res = p.parse(["-v", "--port=9090", "--host", "0.0.0.0", "serve", "--", "--literal"])
+print("cli:", res.has("verbose"), res.get("host"), res.get_int("port"), res.positionals)

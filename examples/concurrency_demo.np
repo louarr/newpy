@@ -1,0 +1,58 @@
+# Milestone 17: Concurrency Demo (OS Threads, Mutex, IntChannel, StrChannel)
+
+import thread
+
+shared_counter = 0
+mtx = thread.Mutex()
+ich = thread.IntChannel()
+sch = thread.StrChannel()
+
+def sum_worker(n: int) -> int
+    total = 0
+    for i in range(1, n + 1)
+        total += i
+    end
+    return total
+end
+
+def mutex_worker(iters: int) -> int
+    for i in range(iters)
+        mtx.lock()
+        shared_counter += 1
+        mtx.unlock()
+    end
+    return iters
+end
+
+def producer_worker(count: int) -> int
+    for i in range(1, count + 1)
+        ich.send(i * 10)
+        sch.send(f"msg-{i}")
+    end
+    return count
+end
+
+# 1. Parallel OS threads with return values
+t1 = thread.spawn(fn_ptr(sum_worker), 100)
+t2 = thread.spawn(fn_ptr(sum_worker), 200)
+r1 = t1.join()
+r2 = t2.join()
+print("sums:", r1, r2)
+
+# 2. Mutex-protected shared counter across 4 OS threads
+workers = [thread.spawn(fn_ptr(mutex_worker), 2500) for _ in range(4)]
+for w in workers
+    ignored = w.join()
+end
+print("mutex counter:", shared_counter)
+
+# 3. Producer/consumer over IntChannel and StrChannel
+prod = thread.spawn(fn_ptr(producer_worker), 3)
+nums = [ich.recv() for _ in range(3)]
+msgs = [sch.recv() for _ in range(3)]
+ignored_p = prod.join()
+print("chan:", nums, msgs)
+
+mtx.close()
+ich.free()
+sch.free()

@@ -1,0 +1,132 @@
+# NewPy Standard Library: thread (OS Threads, Mutex, IntChannel, StrChannel)
+
+extern
+    def np_thread_spawn(func: ptr, arg: int) -> ptr
+    def np_thread_join(handle: ptr) -> int
+    def np_thread_current_id() -> int
+    def np_thread_cpu_count() -> int
+    def np_thread_sleep_ms(ms: int) -> void
+
+    def np_mutex_new() -> ptr
+    def np_mutex_lock(m: ptr) -> void
+    def np_mutex_unlock(m: ptr) -> void
+    def np_mutex_free(m: ptr) -> void
+
+    def np_chan_new() -> ptr
+    def np_chan_send_int(ch: ptr, val: int) -> void
+    def np_chan_recv_int(ch: ptr) -> int
+    def np_chan_send_str(ch: ptr, val: str) -> void
+    def np_chan_recv_str(ch: ptr) -> str
+    def np_chan_len(ch: ptr) -> int
+    def np_chan_close(ch: ptr) -> void
+    def np_chan_is_closed(ch: ptr) -> int
+    def np_chan_free(ch: ptr) -> void
+end
+
+class Thread
+    handle: ptr
+
+    def join(self) -> int
+        return np_thread_join(self.handle)
+    end
+end
+
+def spawn(func: ptr, arg: int = 0) -> Thread
+    return Thread(np_thread_spawn(func, arg))
+end
+
+def current_id() -> int
+    return np_thread_current_id()
+end
+
+def cpu_count() -> int
+    return np_thread_cpu_count()
+end
+
+def sleep_ms(ms: int) -> void
+    np_thread_sleep_ms(ms)
+end
+
+class Mutex
+    handle: ptr
+
+    def __init__(self)
+        self.handle = np_mutex_new()
+    end
+
+    def lock(self) -> void
+        np_mutex_lock(self.handle)
+    end
+
+    def unlock(self) -> void
+        np_mutex_unlock(self.handle)
+    end
+
+    def close(self) -> void
+        np_mutex_free(self.handle)
+    end
+end
+
+class IntChannel
+    handle: ptr
+
+    def __init__(self)
+        self.handle = np_chan_new()
+    end
+
+    def send(self, val: int) -> void
+        np_chan_send_int(self.handle, val)
+    end
+
+    def recv(self) -> int
+        return np_chan_recv_int(self.handle)
+    end
+
+    def len(self) -> int
+        return np_chan_len(self.handle)
+    end
+
+    def close(self) -> void
+        np_chan_close(self.handle)
+    end
+
+    def is_closed(self) -> bool
+        return np_chan_is_closed(self.handle) != 0
+    end
+
+    def free(self) -> void
+        np_chan_free(self.handle)
+    end
+end
+
+class StrChannel
+    handle: ptr
+
+    def __init__(self)
+        self.handle = np_chan_new()
+    end
+
+    def send(self, val: str) -> void
+        np_chan_send_str(self.handle, val)
+    end
+
+    def recv(self) -> str
+        return np_chan_recv_str(self.handle)
+    end
+
+    def len(self) -> int
+        return np_chan_len(self.handle)
+    end
+
+    def close(self) -> void
+        np_chan_close(self.handle)
+    end
+
+    def is_closed(self) -> bool
+        return np_chan_is_closed(self.handle) != 0
+    end
+
+    def free(self) -> void
+        np_chan_free(self.handle)
+    end
+end

@@ -115,6 +115,30 @@ Token Lexer::lex_number() {
     return tok;
 }
 
+Token Lexer::lex_raw_string(char quote) {
+    SourceLoc loc = current_loc();
+    advance(); // consume 'r' / 'R'
+    advance(); // consume opening quote
+    std::string out;
+    while (!at_end() && peek() != quote) {
+        char c = advance();
+        if (c == '\n') {
+            throw CompileError(loc, "unterminated raw string literal");
+        }
+        if (c == '\\' && !at_end() && peek() == quote) {
+            out.push_back(c);
+            out.push_back(advance());
+            continue;
+        }
+        out.push_back(c);
+    }
+    if (at_end() || peek() != quote) {
+        throw CompileError(loc, "unterminated raw string literal");
+    }
+    advance(); // consume closing quote
+    return Token{TokenKind::StringLit, std::move(out), 0, 0.0, loc};
+}
+
 Token Lexer::lex_string(char quote) {
     SourceLoc loc = current_loc();
     advance(); // consume opening quote
@@ -414,6 +438,12 @@ std::vector<Token> Lexer::tokenize() {
         // F-strings (f"..." or f'...')
         if ((c == 'f' || c == 'F') && (peek(1) == '"' || peek(1) == '\'')) {
             tokens.push_back(lex_fstring(peek(1)));
+            continue;
+        }
+
+        // Raw strings (r"..." or r'...')
+        if ((c == 'r' || c == 'R') && (peek(1) == '"' || peek(1) == '\'')) {
+            tokens.push_back(lex_raw_string(peek(1)));
             continue;
         }
 

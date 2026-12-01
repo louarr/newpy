@@ -1003,9 +1003,20 @@ ExprPtr Parser::parse_postfix() {
         if (match(TokenKind::LParen)) {
             SourceLoc loc = expr->loc;
             std::vector<ExprPtr> args;
+            std::vector<std::pair<std::string, ExprPtr>> kwargs;
             if (!check(TokenKind::RParen)) {
                 while (true) {
-                    args.push_back(parse_expr());
+                    if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Equal) {
+                        Token kw = advance();
+                        advance(); // '='
+                        ExprPtr val = parse_expr();
+                        kwargs.emplace_back(kw.text, std::move(val));
+                    } else {
+                        if (!kwargs.empty()) {
+                            throw CompileError(peek().loc, "positional argument follows keyword argument");
+                        }
+                        args.push_back(parse_expr());
+                    }
                     if (!match(TokenKind::Comma)) break;
                     if (check(TokenKind::RParen)) break;
                 }
@@ -1014,6 +1025,7 @@ ExprPtr Parser::parse_postfix() {
             CallExpr call;
             call.callee = std::move(expr);
             call.args = std::move(args);
+            call.kwargs = std::move(kwargs);
             expr = std::make_unique<Expr>(loc, std::move(call));
         } else if (match(TokenKind::LBracket)) {
             SourceLoc loc = expr->loc;
@@ -1123,10 +1135,30 @@ ExprPtr Parser::parse_primary() {
         SourceLoc loc = tok.loc;
         std::vector<ExprPtr> elems;
         if (!check(TokenKind::RBracket)) {
-            while (true) {
-                elems.push_back(parse_expr());
-                if (!match(TokenKind::Comma)) break;
+            ExprPtr first = parse_expr();
+            if (match(TokenKind::KwFor)) {
+                ListCompExpr comp;
+                comp.elem_expr = std::move(first);
+                bool has_paren = match(TokenKind::LParen);
+                while (true) {
+                    Token vt = expect(TokenKind::Ident, "expected loop variable in list comprehension");
+                    comp.var_names.push_back(vt.text);
+                    if (!match(TokenKind::Comma)) break;
+                    if (has_paren && check(TokenKind::RParen)) break;
+                }
+                if (has_paren) expect(TokenKind::RParen, "expected ')' after comprehension variables");
+                expect(TokenKind::KwIn, "expected 'in' in list comprehension");
+                comp.iterable = parse_expr();
+                if (match(TokenKind::KwIf)) {
+                    comp.filter_cond = parse_expr();
+                }
+                expect(TokenKind::RBracket, "expected ']' to close list comprehension");
+                return std::make_unique<Expr>(loc, std::move(comp));
+            }
+            elems.push_back(std::move(first));
+            while (match(TokenKind::Comma)) {
                 if (check(TokenKind::RBracket)) break;
+                elems.push_back(parse_expr());
             }
         }
         expect(TokenKind::RBracket, "expected ']' to close list literal");
@@ -1136,13 +1168,36 @@ ExprPtr Parser::parse_primary() {
         SourceLoc loc = tok.loc;
         std::vector<std::pair<ExprPtr, ExprPtr>> entries;
         if (!check(TokenKind::RBrace)) {
-            while (true) {
+            ExprPtr k0 = parse_expr();
+            expect(TokenKind::Colon, "expected ':' after dictionary key");
+            ExprPtr v0 = parse_expr();
+            if (match(TokenKind::KwFor)) {
+                DictCompExpr comp;
+                comp.key_expr = std::move(k0);
+                comp.val_expr = std::move(v0);
+                bool has_paren = match(TokenKind::LParen);
+                while (true) {
+                    Token vt = expect(TokenKind::Ident, "expected loop variable in dict comprehension");
+                    comp.var_names.push_back(vt.text);
+                    if (!match(TokenKind::Comma)) break;
+                    if (has_paren && check(TokenKind::RParen)) break;
+                }
+                if (has_paren) expect(TokenKind::RParen, "expected ')' after comprehension variables");
+                expect(TokenKind::KwIn, "expected 'in' in dict comprehension");
+                comp.iterable = parse_expr();
+                if (match(TokenKind::KwIf)) {
+                    comp.filter_cond = parse_expr();
+                }
+                expect(TokenKind::RBrace, "expected '}' to close dict comprehension");
+                return std::make_unique<Expr>(loc, std::move(comp));
+            }
+            entries.emplace_back(std::move(k0), std::move(v0));
+            while (match(TokenKind::Comma)) {
+                if (check(TokenKind::RBrace)) break;
                 ExprPtr k = parse_expr();
                 expect(TokenKind::Colon, "expected ':' after dictionary key");
                 ExprPtr v = parse_expr();
                 entries.emplace_back(std::move(k), std::move(v));
-                if (!match(TokenKind::Comma)) break;
-                if (check(TokenKind::RBrace)) break;
             }
         }
         expect(TokenKind::RBrace, "expected '}' to close dictionary literal");
@@ -1381,6 +1436,21 @@ ExprPtr clone_expr(const Expr& e) {
                 out.entries.emplace_back(clone_expr(*k), clone_expr(*v));
             }
             return std::make_unique<Expr>(e.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, ListCompExpr>) {
+            ListCompExpr out;
+            out.elem_expr = clone_expr(*n.elem_expr);
+            out.var_names = n.var_names;
+            out.iterable = clone_expr(*n.iterable);
+            out.filter_cond = n.filter_cond ? clone_expr(*n.filter_cond) : nullptr;
+            return std::make_unique<Expr>(e.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, DictCompExpr>) {
+            DictCompExpr out;
+            out.key_expr = clone_expr(*n.key_expr);
+            out.val_expr = clone_expr(*n.val_expr);
+            out.var_names = n.var_names;
+            out.iterable = clone_expr(*n.iterable);
+            out.filter_cond = n.filter_cond ? clone_expr(*n.filter_cond) : nullptr;
+            return std::make_unique<Expr>(e.loc, std::move(out));
         } else if constexpr (std::is_same_v<T, FStringExpr>) {
             FStringExpr out;
             for (const auto& p : n.parts) out.parts.push_back(clone_expr(*p));
@@ -1392,7 +1462,8 @@ ExprPtr clone_expr(const Expr& e) {
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             CallExpr out;
             out.callee = clone_expr(*n.callee);
-            for (const auto& a : n.args) out.args.push_back(clone_expr(*a));
+            for (const auto& a : n.args) out.args.push_back(a ? clone_expr(*a) : nullptr);
+            for (const auto& [kw, v] : n.kwargs) out.kwargs.emplace_back(kw, clone_expr(*v));
             return std::make_unique<Expr>(e.loc, std::move(out));
         } else if constexpr (std::is_same_v<T, IndexExpr>) {
             return std::make_unique<Expr>(e.loc, IndexExpr{clone_expr(*n.object), clone_expr(*n.index)});

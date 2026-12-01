@@ -1,0 +1,74 @@
+# Milestone 15: Everyday Language Ergonomics Demo
+# Raw strings, keyword arguments, list & dict comprehensions, compound optional narrowing
+
+struct Config
+    host: str = "localhost"
+    port: int = 8080
+    tls: bool = False
+end
+
+class Greeter
+    prefix: str
+    punct: str
+
+    def __init__(self, prefix: str = "Hello", punct: str = "!")
+        self.prefix = prefix
+        self.punct = punct
+    end
+
+    def greet(self, name: str, loud: bool = False) -> str
+        msg = f"{self.prefix}, {name}{self.punct}"
+        if loud
+            return msg.upper()
+        end
+        return msg
+    end
+end
+
+def connect(host: str, port: int = 80, secure: bool = False) -> str
+    proto = "http"
+    if secure
+        proto = "https"
+    end
+    return f"{proto}://{host}:{port}"
+end
+
+def add_opts(a: int?, b: int?) -> int
+    if a != None and b != None
+        return a + b
+    end
+    return -1
+end
+
+# 1. Raw strings
+win_path = r"C:\Users\newpy\docs\readme.txt"
+regex_pat = r'\d+\.\d+'
+print("raw:", win_path, regex_pat)
+
+# 2. Keyword arguments (functions, classes, methods, structs)
+print("fn:", connect(secure=True, host="example.com", port=443))
+print("fn default:", connect(host="local", secure=True))
+
+g = Greeter(punct="!!!", prefix="Hi")
+print("method:", g.greet(loud=True, name="NewPy"))
+
+cfg = Config(tls=True, port=9000)
+print("struct:", cfg.host, cfg.port, cfg.tls)
+
+# 3. List comprehensions
+squares = [x * x for x in range(1, 6)]
+evens = [x for x in range(10) if x % 2 == 0]
+pairs = [(1, 10), (2, 20), (3, 30)]
+sums = [a + b for a, b in pairs if a >= 2]
+print("squares:", squares)
+print("evens:", evens)
+print("sums:", sums)
+
+# 4. Dict comprehensions
+sq_map = {x: x * x for x in range(1, 5)}
+words = ["go", "rust", "newpy"]
+long_lens = {w: len(w) for w in words if len(w) >= 4}
+print("sq_map[3]:", sq_map[3], "long_lens:", long_lens["newpy"], len(long_lens))
+
+# 5. Compound optional narrowing
+print("opts:", add_opts(10, 32), add_opts(10, None), add_opts(None, 5))
