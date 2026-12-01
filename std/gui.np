@@ -35,6 +35,10 @@ extern
     def np_gui_slider_get(ctrl: ptr) -> int
     def np_gui_set_enabled(ctrl: ptr, en: int) -> void
     def np_gui_set_visible(ctrl: ptr, vis: int) -> void
+    def np_gui_set_anchor(win: ptr, ctrl: ptr, flags: int) -> void
+    def np_gui_menu_add_popup(win: ptr, title: str) -> ptr
+    def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> void
+    def np_gui_menu_add_sep(popup: ptr) -> void
 
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
@@ -168,6 +172,55 @@ class TreeView
     end
 end
 
+class Menu
+    win_handle: ptr
+    handle: ptr
+
+    def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
+        np_gui_menu_add_item(self.win_handle, self.handle, label, on_click)
+    end
+
+    def separator(self) -> void
+        np_gui_menu_add_sep(self.handle)
+    end
+end
+
+class VStack
+    x: int
+    y: int
+    gap: int
+
+    def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
+        self.x = x
+        self.y = y
+        self.gap = gap
+    end
+
+    def next_y(self, height: int) -> int
+        cur = self.y
+        self.y += height + self.gap
+        return cur
+    end
+end
+
+class HStack
+    x: int
+    y: int
+    gap: int
+
+    def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
+        self.x = x
+        self.y = y
+        self.gap = gap
+    end
+
+    def next_x(self, width: int) -> int
+        cur = self.x
+        self.x += width + self.gap
+        return cur
+    end
+end
+
 class Window
     handle: ptr
 
@@ -221,6 +274,27 @@ class Window
 
     def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
         return TreeView(self.handle, np_gui_treeview(self.handle, x, y, w, h))
+    end
+
+    def menu(self, title: str) -> Menu
+        return Menu(self.handle, np_gui_menu_add_popup(self.handle, title))
+    end
+
+    def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
+        flags = 0
+        if left
+            flags += 1
+        end
+        if top
+            flags += 2
+        end
+        if right
+            flags += 4
+        end
+        if bottom
+            flags += 8
+        end
+        np_gui_set_anchor(self.handle, ctrl_handle, flags)
     end
 
     def close(self) -> void

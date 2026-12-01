@@ -62,11 +62,21 @@ typedef struct NpGuiCmdEntry {
     struct NpGuiCmdEntry* next;
 } NpGuiCmdEntry;
 
+typedef struct NpGuiAnchorEntry {
+    HWND hwnd;
+    int x, y, w, h;
+    int init_cw, init_ch;
+    int flags; /* 1=L, 2=T, 4=R, 8=B */
+    struct NpGuiAnchorEntry* next;
+} NpGuiAnchorEntry;
+
 typedef struct NpGuiWindow {
     HWND hwnd;
     HFONT font;
+    HMENU menubar;
     int next_id;
     NpGuiCmdEntry* cmds;
+    NpGuiAnchorEntry* anchors;
 } NpGuiWindow;
 
 static void np_gui_init_once(void) {
@@ -90,13 +100,31 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     NpGuiWindow* w = (NpGuiWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_COMMAND:
-            if (w && HIWORD(wp) == BN_CLICKED) {
+            if (w && (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == 0)) {
                 int id = LOWORD(wp);
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 1 && e->id == id && e->fn) {
                         e->fn((int64_t)id);
                         return 0;
                     }
+                }
+            }
+            return 0;
+        case WM_SIZE:
+            if (w && w->anchors) {
+                int cw = LOWORD(lp);
+                int ch = HIWORD(lp);
+                for (NpGuiAnchorEntry* a = w->anchors; a; a = a->next) {
+                    int dx = cw - a->init_cw;
+                    int dy = ch - a->init_ch;
+                    int nx = a->x, ny = a->y, nw = a->w, nh = a->h;
+                    if ((a->flags & 1) && (a->flags & 4)) nw = a->w + dx;
+                    else if (a->flags & 4) nx = a->x + dx;
+                    if ((a->flags & 2) && (a->flags & 8)) nh = a->h + dy;
+                    else if (a->flags & 8) ny = a->y + dy;
+                    if (nw < 10) nw = 10;
+                    if (nh < 10) nh = 10;
+                    MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
                 }
             }
             return 0;
@@ -182,10 +210,12 @@ void* np_gui_window_new(const char* title, int64_t width, int64_t height) {
                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                           CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
+    RECT adj = { 0, 0, (LONG)width, (LONG)height };
+    AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW, FALSE, 0);
     wchar_t* wt = np_gui_u8_to_w(title ? title : "NewPy Native App");
     w->hwnd = CreateWindowExW(
         0, cls_name, wt, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, (int)width, (int)height,
+        CW_USEDEFAULT, CW_USEDEFAULT, adj.right - adj.left, adj.bottom - adj.top,
         NULL, NULL, GetModuleHandleW(NULL), NULL
     );
     free(wt);
@@ -528,6 +558,70 @@ void np_gui_set_visible(void* ch, int64_t vis) {
     ShowWindow((HWND)ch, vis ? SW_SHOW : SW_HIDE);
 }
 
+void np_gui_set_anchor(void* wh, void* ch, int64_t flags) {
+    if (!wh || !ch) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND ctrl = (HWND)ch;
+    RECT crc, wrc;
+    GetClientRect(w->hwnd, &crc);
+    GetWindowRect(ctrl, &wrc);
+    POINT pt = { wrc.left, wrc.top };
+    ScreenToClient(w->hwnd, &pt);
+    NpGuiAnchorEntry* a = (NpGuiAnchorEntry*)calloc(1, sizeof(NpGuiAnchorEntry));
+    a->hwnd = ctrl;
+    a->x = pt.x;
+    a->y = pt.y;
+    a->w = wrc.right - wrc.left;
+    a->h = wrc.bottom - wrc.top;
+    a->init_cw = crc.right - crc.left;
+    a->init_ch = crc.bottom - crc.top;
+    a->flags = (int)flags;
+    a->next = w->anchors;
+    w->anchors = a;
+}
+
+void* np_gui_menu_add_popup(void* wh, const char* title) {
+    if (!wh) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    if (!w->menubar) {
+        RECT old_c;
+        GetClientRect(w->hwnd, &old_c);
+        w->menubar = CreateMenu();
+        SetMenu(w->hwnd, w->menubar);
+        RECT adj = { 0, 0, old_c.right - old_c.left, old_c.bottom - old_c.top };
+        AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW, TRUE, 0);
+        SetWindowPos(w->hwnd, NULL, 0, 0, adj.right - adj.left, adj.bottom - adj.top, SWP_NOMOVE | SWP_NOZORDER);
+    }
+    HMENU sub = CreatePopupMenu();
+    wchar_t* wt = np_gui_u8_to_w(title ? title : "Menu");
+    AppendMenuW(w->menubar, MF_POPUP, (UINT_PTR)sub, wt);
+    free(wt);
+    DrawMenuBar(w->hwnd);
+    return (void*)sub;
+}
+
+void np_gui_menu_add_item(void* wh, void* popup, const char* label, void* fn_ptr) {
+    if (!wh || !popup) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    int id = w->next_id++;
+    if (fn_ptr) {
+        NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+        e->id = id;
+        e->kind = 1;
+        e->fn = (NpGuiClickFn)fn_ptr;
+        e->next = w->cmds;
+        w->cmds = e;
+    }
+    wchar_t* wl = np_gui_u8_to_w(label ? label : "Item");
+    AppendMenuW((HMENU)popup, MF_STRING, (UINT_PTR)id, wl);
+    free(wl);
+}
+
+void np_gui_menu_add_sep(void* popup) {
+    if (!popup) return;
+    AppendMenuW((HMENU)popup, MF_SEPARATOR, 0, NULL);
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -559,4 +653,8 @@ void* np_gui_slider(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, int64
 int64_t np_gui_slider_get(void* c) { (void)c; return 0; }
 void np_gui_set_enabled(void* c, int64_t e) { (void)c;(void)e; }
 void np_gui_set_visible(void* c, int64_t v) { (void)c;(void)v; }
+void np_gui_set_anchor(void* w, void* c, int64_t f) { (void)w;(void)c;(void)f; }
+void* np_gui_menu_add_popup(void* w, const char* t) { (void)w;(void)t; return NULL; }
+void np_gui_menu_add_item(void* w, void* p, const char* l, void* f) { (void)w;(void)p;(void)l;(void)f; }
+void np_gui_menu_add_sep(void* p) { (void)p; }
 #endif

@@ -4,13 +4,13 @@
 
 import gui
 
-win = gui.Window("NewPy Native Win32 GUI", width=860, height=540)
+win = gui.Window("NewPy Native Win32 GUI", width=860, height=508)
 
 name_in = win.input("Ada Lovelace", x=16, y=16, w=180, h=26)
 role_sel = win.select(["Compiler Engineer", "Developer", "Designer", "Manager"], x=206, y=16, w=150, h=26)
 active_chk = win.checkbox("Active", x=366, y=18, w=70, h=24, checked=True)
-prog = win.progress(x=630, y=20, w=200, h=20, pct=50)
-status = win.label("Click a TreeView node, Table row, or drag the Slider!", x=16, y=468, w=800, h=24)
+prog = win.progress(x=630, y=20, w=214, h=20, pct=50)
+status = win.label("Click a TreeView node, Table row, or drag the Slider!", x=16, y=468, w=828, h=24)
 
 def on_slider_change(val: int) -> void
     prog.set_value(val)
@@ -40,12 +40,12 @@ tv.expand(std_node)
 tv.on_select(fn_ptr(on_tree_sel))
 
 # Native Win32 Slider + Textarea (bottom-left)
-win.label("Progress Slider:", x=16, y=354, w=120, h=20)
+sld_lbl = win.label("Progress Slider:", x=16, y=354, w=120, h=20)
 sld = win.slider(x=16, y=376, w=210, h=28, min_val=0, max_val=100, value=50, on_change=fn_ptr(on_slider_change))
 notes_ta = win.textarea("Pure Win32 multiline textarea!", x=16, y=410, w=210, h=52)
 
 # Native Win32 ListView Table (right)
-tbl = win.table(["Name", "Role", "Status", "Notes"], x=240, y=56, w=590, h=406)
+tbl = win.table(["Name", "Role", "Status", "Notes"], x=240, y=56, w=604, h=406)
 tbl.add_row(["Ada Lovelace", "Compiler Engineer", "Active", "Analytical Engine"])
 tbl.add_row(["Grace Hopper", "Compiler Engineer", "Active", "COBOL & Linker"])
 tbl.on_select(fn_ptr(on_tbl_sel))
@@ -69,5 +69,36 @@ end
 
 win.button("Add Row", x=444, y=15, w=84, h=28, on_click=fn_ptr(on_add))
 win.button("Clear", x=536, y=15, w=76, h=28, on_click=fn_ptr(on_clear))
+
+# Native Menu Bar
+def on_open_menu(_: int) -> void
+    f = gui.open_file_dialog("Open NewPy File", "NewPy (*.np)|*.np|All Files (*.*)|*.*")
+    status.set_text(f"Opened: {f ?? '(cancelled)'}")
+end
+
+def on_about_menu(_: int) -> void
+    gui.alert("About NewPy", "Pure Native Win32 GUI (std/gui) — ComCtl32 v6, HiDPI, Resize Anchoring, Menus!")
+end
+
+def on_exit_menu(_: int) -> void
+    win.close()
+end
+
+file_menu = win.menu("File")
+file_menu.item("Open...", fn_ptr(on_open_menu))
+file_menu.separator()
+file_menu.item("Exit", fn_ptr(on_exit_menu))
+
+help_menu = win.menu("Help")
+help_menu.item("About NewPy", fn_ptr(on_about_menu))
+
+# Resize anchoring: Table stretches right & bottom; TreeView stretches bottom; bottom-left & status stick to bottom
+win.anchor(tbl.handle, left=True, top=True, right=True, bottom=True)
+win.anchor(tv.handle, left=True, top=True, right=False, bottom=True)
+win.anchor(sld_lbl.handle, left=True, top=False, right=False, bottom=True)
+win.anchor(sld.handle, left=True, top=False, right=False, bottom=True)
+win.anchor(notes_ta.handle, left=True, top=False, right=False, bottom=True)
+win.anchor(status.handle, left=True, top=False, right=True, bottom=True)
+win.anchor(prog.handle, left=False, top=True, right=True, bottom=False)
 
 win.run()
