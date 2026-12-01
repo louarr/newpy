@@ -1,0 +1,190 @@
+# NewPy Standard Library: gui (Pure Native Win32 GUI — zero WebView2 dependency)
+
+extern
+    def np_gui_window_new(title: str, width: int, height: int) -> ptr
+    def np_gui_window_set_title(win: ptr, title: str) -> void
+    def np_gui_window_close(win: ptr) -> void
+    def np_gui_window_run(win: ptr) -> void
+
+    def np_gui_label(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_button(win: ptr, text: str, x: int, y: int, w: int, h: int, on_click: ptr) -> ptr
+    def np_gui_input(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_checkbox(win: ptr, text: str, x: int, y: int, w: int, h: int, checked: int) -> ptr
+    def np_gui_progress(win: ptr, x: int, y: int, w: int, h: int, pct: int) -> ptr
+    def np_gui_progress_set(ctrl: ptr, pct: int) -> void
+
+    def np_gui_get_text(ctrl: ptr) -> str
+    def np_gui_set_text(ctrl: ptr, text: str) -> void
+    def np_gui_is_checked(ctrl: ptr) -> int
+    def np_gui_set_checked(ctrl: ptr, checked: int) -> void
+
+    def np_gui_table(win: ptr, x: int, y: int, w: int, h: int, cols_pipe: str) -> ptr
+    def np_gui_table_add_row(tbl: ptr, cells_pipe: str) -> void
+    def np_gui_table_clear(tbl: ptr) -> void
+
+    def np_gui_treeview(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_tree_add_root(tv: ptr, text: str) -> ptr
+    def np_gui_tree_add_node(tv: ptr, parent: ptr, text: str) -> ptr
+    def np_gui_tree_expand(tv: ptr, item: ptr) -> void
+
+    def np_dialog_alert(title: str, message: str) -> void
+    def np_dialog_confirm(title: str, message: str) -> int
+    def np_dialog_open_file(title: str, filter: str) -> str
+    def np_dialog_save_file(title: str, filter: str) -> str
+end
+
+def _noop_click(_: int) -> void
+    pass
+end
+
+def alert(title: str, message: str) -> void
+    np_dialog_alert(title, message)
+end
+
+def confirm(title: str, message: str) -> bool
+    return np_dialog_confirm(title, message) != 0
+end
+
+def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+    r = np_dialog_open_file(title, filter)
+    if r == ""
+        return None
+    end
+    return r
+end
+
+def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+    r = np_dialog_save_file(title, filter)
+    if r == ""
+        return None
+    end
+    return r
+end
+
+class Label
+    handle: ptr
+
+    def set_text(self, text: str) -> void
+        np_gui_set_text(self.handle, text)
+    end
+
+    def text(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+end
+
+class Input
+    handle: ptr
+
+    def value(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+
+    def set_value(self, text: str) -> void
+        np_gui_set_text(self.handle, text)
+    end
+end
+
+class Checkbox
+    handle: ptr
+
+    def is_checked(self) -> bool
+        return np_gui_is_checked(self.handle) != 0
+    end
+
+    def set_checked(self, checked: bool) -> void
+        v = 0
+        if checked
+            v = 1
+        end
+        np_gui_set_checked(self.handle, v)
+    end
+end
+
+class Progress
+    handle: ptr
+
+    def set_value(self, pct: int) -> void
+        np_gui_progress_set(self.handle, pct)
+    end
+end
+
+class Table
+    handle: ptr
+
+    def add_row(self, cells: list[str]) -> void
+        np_gui_table_add_row(self.handle, "|".join(cells))
+    end
+
+    def clear(self) -> void
+        np_gui_table_clear(self.handle)
+    end
+end
+
+class TreeView
+    handle: ptr
+
+    def add_root(self, text: str) -> ptr
+        return np_gui_tree_add_root(self.handle, text)
+    end
+
+    def add_child(self, parent: ptr, text: str) -> ptr
+        return np_gui_tree_add_node(self.handle, parent, text)
+    end
+
+    def expand(self, item: ptr) -> void
+        np_gui_tree_expand(self.handle, item)
+    end
+end
+
+class Window
+    handle: ptr
+
+    def __init__(self, title: str, width: int = 760, height: int = 480)
+        self.handle = np_gui_window_new(title, width, height)
+    end
+
+    def set_title(self, title: str) -> void
+        np_gui_window_set_title(self.handle, title)
+    end
+
+    def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
+        return Label(np_gui_label(self.handle, text, x, y, w, h))
+    end
+
+    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> void
+        np_gui_button(self.handle, text, x, y, w, h, on_click)
+    end
+
+    def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
+        return Input(np_gui_input(self.handle, text, x, y, w, h))
+    end
+
+    def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
+        c = 0
+        if checked
+            c = 1
+        end
+        return Checkbox(np_gui_checkbox(self.handle, text, x, y, w, h, c))
+    end
+
+    def progress(self, x: int, y: int, w: int = 220, h: int = 20, pct: int = 0) -> Progress
+        return Progress(np_gui_progress(self.handle, x, y, w, h, pct))
+    end
+
+    def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
+        return Table(np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
+    end
+
+    def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
+        return TreeView(np_gui_treeview(self.handle, x, y, w, h))
+    end
+
+    def close(self) -> void
+        np_gui_window_close(self.handle)
+    end
+
+    def run(self) -> void
+        np_gui_window_run(self.handle)
+    end
+end

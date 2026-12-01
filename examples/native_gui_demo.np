@@ -1,0 +1,63 @@
+# Milestone 22: Pure Native Win32 GUI Demo (std/gui — zero WebView2 dependency)
+# Run with: .\build\newpyc.exe examples\native_gui_demo.np --run
+
+import gui
+
+win = gui.Window("NewPy Native Win32 GUI", width=780, height=460)
+
+name_in = win.input("Ada Lovelace", x=16, y=16, w=220, h=26)
+active_chk = win.checkbox("Active", x=248, y=18, w=80, h=24, checked=True)
+prog = win.progress(x=540, y=20, w=210, h=20, pct=30)
+status = win.label("Pure Win32 controls — zero WebView2 needed!", x=16, y=386, w=500, h=24)
+
+# Native Win32 TreeView (left)
+tv = win.treeview(x=16, y=56, w=210, h=316)
+root = tv.add_root("NewPy Workspace")
+src_node = tv.add_child(root, "src/")
+tv.add_child(src_node, "lexer.cpp")
+tv.add_child(src_node, "parser.cpp")
+std_node = tv.add_child(root, "std/")
+tv.add_child(std_node, "gui.np")
+tv.add_child(std_node, "ui.np")
+tv.expand(root)
+tv.expand(src_node)
+tv.expand(std_node)
+
+# Native Win32 ListView Table (right)
+tbl = win.table(["Name", "Status", "Engine"], x=240, y=56, w=510, h=316)
+tbl.add_row(["Ada Lovelace", "Active", "Win32 Native"])
+tbl.add_row(["Grace Hopper", "Active", "Win32 Native"])
+
+pct_val = 30
+
+def on_add(_: int) -> void
+    who = name_in.value().strip()
+    if who == ""
+        who = "Unnamed"
+    end
+    st = "Active"
+    if not active_chk.is_checked()
+        st = "Inactive"
+    end
+    tbl.add_row([who, st, "Win32 Native"])
+    pct_val += 15
+    if pct_val > 100
+        pct_val = 100
+    end
+    prog.set_value(pct_val)
+    status.set_text(f"Added: {who} ({st})")
+end
+
+def on_clear(_: int) -> void
+    if gui.confirm("Clear Table", "Remove all rows?")
+        tbl.clear()
+        pct_val = 0
+        prog.set_value(0)
+        status.set_text("Table cleared.")
+    end
+end
+
+win.button("Add Row", x=336, y=15, w=90, h=28, on_click=fn_ptr(on_add))
+win.button("Clear", x=436, y=15, w=80, h=28, on_click=fn_ptr(on_clear))
+
+win.run()

@@ -12,6 +12,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_library(newpy_rt STATIC
     runtime/newpy_rt.c
     runtime/newpy_webview.c
+    runtime/newpy_gui.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 
