@@ -28,10 +28,13 @@ struct TypeAnnot {
     std::shared_ptr<TypeAnnot> return_annot;
 };
 
+struct Expr;
+
 struct Param {
     SourceLoc loc;
     std::string name;
     std::optional<TypeAnnot> type_annot;
+    std::shared_ptr<Expr> default_value;
 };
 
 // =========================================================================
@@ -45,6 +48,7 @@ struct IntLitExpr { int64_t value; };
 struct FloatLitExpr { double value; };
 struct BoolLitExpr { bool value; };
 struct StringLitExpr { std::string value; };
+struct BytesLitExpr { std::string value; };
 struct NoneLitExpr {};
 
 struct VarExpr {
@@ -199,6 +203,7 @@ struct Expr {
         FloatLitExpr,
         BoolLitExpr,
         StringLitExpr,
+        BytesLitExpr,
         NoneLitExpr,
         VarExpr,
         ListLitExpr,
@@ -397,6 +402,18 @@ struct MatchStmt {
     std::vector<MatchArm> arms;
 };
 
+struct RaiseStmt {
+    ExprPtr expr;
+};
+
+struct TryStmt {
+    std::vector<StmtPtr> try_body;
+    std::string catch_var;
+    std::vector<StmtPtr> catch_body;
+    // Filled by TypeChecker:
+    std::string resolved_catch_local;
+};
+
 struct Stmt {
     SourceLoc loc;
     std::variant<
@@ -416,6 +433,8 @@ struct Stmt {
         ClassDecl,
         EnumDecl,
         MatchStmt,
+        RaiseStmt,
+        TryStmt,
         ImportStmt,
         FromImportStmt
     > node;

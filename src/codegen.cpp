@@ -30,6 +30,7 @@ std::string CodeGen::llvm_type(const TypePtr& t) const {
         case TypeKind::Str: return "ptr";
         case TypeKind::Void: return "void";
         case TypeKind::Ptr: return "ptr";
+        case TypeKind::Bytes: return "ptr";
         case TypeKind::List: return "ptr";
         case TypeKind::Dict: return "ptr";
         case TypeKind::Tuple: return "ptr";
@@ -50,6 +51,7 @@ std::string CodeGen::llvm_zero(const TypePtr& t) const {
         case TypeKind::Bool: return "false";
         case TypeKind::Str:
         case TypeKind::Ptr:
+        case TypeKind::Bytes:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -318,6 +320,7 @@ std::string CodeGen::pack_to_i64(const std::string& val, const TypePtr& ty) {
         }
         case TypeKind::Str:
         case TypeKind::Ptr:
+        case TypeKind::Bytes:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -350,6 +353,7 @@ std::string CodeGen::unpack_from_i64(const std::string& raw, const TypePtr& ty) 
         }
         case TypeKind::Str:
         case TypeKind::Ptr:
+        case TypeKind::Bytes:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -626,85 +630,9 @@ std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
             return res;
         }
         case TypeKind::Enum: {
-            const TypedEnum* ten = enum_map_.at(ty->enum_name);
-            std::string res_slot = next_reg("estr_res");
-            emit(res_slot + " = alloca ptr");
-            std::string tag = next_reg("etag");
-            emit(tag + " = load i64, ptr " + val);
-            std::string end_lbl = next_label("estr.end");
-
-            for (size_t i = 0; i < ten->variants.size(); ++i) {
-                const auto& v = ten->variants[i];
-                std::string match_lbl = next_label("estr.v");
-                bool is_last = (i + 1 == ten->variants.size());
-                if (is_last) {
-                    emit("br label %" + match_lbl);
-                } else {
-                    std::string next_lbl = next_label("estr.n");
-                    std::string cmp = next_reg("ecmp");
-                    emit(cmp + " = icmp eq i64 " + tag + ", " + std::to_string(v.tag));
-                    emit("br i1 " + cmp + ", label %" + match_lbl + ", label %" + next_lbl);
-                    emit_label(match_lbl);
-                    if (v.payload_types.empty()) {
-                        emit("store ptr " + intern_string(ten->display_name + "." + v.name) + ", ptr " + res_slot);
-                    } else {
-                        std::string acc = intern_string(ten->display_name + "." + v.name + "(");
-                        for (size_t j = 0; j < v.payload_types.size(); ++j) {
-                            if (j > 0) {
-                                std::string c = next_reg("ecat");
-                                emit(c + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(", ") + ")");
-                                acc = c;
-                            }
-                            std::string ep = next_reg("eep");
-                            std::string raw = next_reg("eer");
-                            emit(ep + " = getelementptr inbounds i64, ptr " + val + ", i64 " + std::to_string(j + 1));
-                            emit(raw + " = load i64, ptr " + ep);
-                            std::string pv = unpack_from_i64(raw, v.payload_types[j]);
-                            std::string ps = emit_to_string(pv, v.payload_types[j]);
-                            std::string joined = next_reg("ejoin");
-                            emit(joined + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + ps + ")");
-                            acc = joined;
-                        }
-                        std::string full = next_reg("efull");
-                        emit(full + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(")") + ")");
-                        emit("store ptr " + full + ", ptr " + res_slot);
-                    }
-                    emit("br label %" + end_lbl);
-                    emit_label(next_lbl);
-                    continue;
-                }
-                emit_label(match_lbl);
-                if (v.payload_types.empty()) {
-                    emit("store ptr " + intern_string(ten->display_name + "." + v.name) + ", ptr " + res_slot);
-                } else {
-                    std::string acc = intern_string(ten->display_name + "." + v.name + "(");
-                    for (size_t j = 0; j < v.payload_types.size(); ++j) {
-                        if (j > 0) {
-                            std::string c = next_reg("ecat");
-                            emit(c + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(", ") + ")");
-                            acc = c;
-                        }
-                        std::string ep = next_reg("eep");
-                        std::string raw = next_reg("eer");
-                        emit(ep + " = getelementptr inbounds i64, ptr " + val + ", i64 " + std::to_string(j + 1));
-                        emit(raw + " = load i64, ptr " + ep);
-                        std::string pv = unpack_from_i64(raw, v.payload_types[j]);
-                        std::string ps = emit_to_string(pv, v.payload_types[j]);
-                        std::string joined = next_reg("ejoin");
-                        emit(joined + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + ps + ")");
-                        acc = joined;
-                    }
-                    std::string full = next_reg("efull");
-                    emit(full + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(")") + ")");
-                    emit("store ptr " + full + ", ptr " + res_slot);
-                }
-                emit("br label %" + end_lbl);
-            }
-
-            emit_label(end_lbl);
-            std::string res = next_reg("estr");
-            emit(res + " = load ptr, ptr " + res_slot);
-            return res;
+            std::string r = next_reg("estr");
+            emit(r + " = call ptr @__np_enum_str_" + ty->enum_name + "(ptr " + val + ")");
+            return r;
         }
         case TypeKind::Func:
             return intern_string("<function>");
@@ -714,6 +642,11 @@ std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
             std::string ps = next_reg("pstr");
             emit(ps + " = call ptr @np_int_to_str(i64 " + pi + ")");
             return ps;
+        }
+        case TypeKind::Bytes: {
+            std::string bs = next_reg("bstr");
+            emit(bs + " = call ptr @np_bytes_to_repr(ptr " + val + ")");
+            return bs;
         }
         default:
             return intern_string("");
@@ -761,76 +694,178 @@ std::string CodeGen::emit_value_eq(const std::string& lhs, const std::string& rh
         return res;
     }
     if (ty->kind == TypeKind::Enum) {
-        const TypedEnum* ten = enum_map_.at(ty->enum_name);
-        std::string ltag = next_reg("eltag");
-        std::string rtag = next_reg("ertag");
-        std::string tag_eq = next_reg("eteq");
-        emit(ltag + " = load i64, ptr " + lhs);
-        emit(rtag + " = load i64, ptr " + rhs);
-        emit(tag_eq + " = icmp eq i64 " + ltag + ", " + rtag);
-
-        bool any_payload = false;
-        for (const auto& v : ten->variants) {
-            if (!v.payload_types.empty()) { any_payload = true; break; }
-        }
-        if (!any_payload) {
-            return tag_eq;
-        }
-
-        std::string res_slot = next_reg("eeq_res");
+        std::string r = next_reg("eeq");
+        emit(r + " = call i1 @__np_enum_eq_" + ty->enum_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (ty->kind == TypeKind::Bytes) {
+        std::string r = next_reg("beq");
+        emit(r + " = call i1 @np_bytes_eq(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (ty->kind == TypeKind::List) {
+        std::string res_slot = next_reg("leq_res");
         emit(res_slot + " = alloca i1");
         emit("store i1 false, ptr " + res_slot);
 
-        std::string same_tag_lbl = next_label("eeq.sametag");
-        std::string end_lbl = next_label("eeq.end");
-        emit("br i1 " + tag_eq + ", label %" + same_tag_lbl + ", label %" + end_lbl);
-        emit_label(same_tag_lbl);
+        std::string same_ptr = next_reg("lsame");
+        std::string same_lbl = next_label("leq.same");
+        std::string cmp_lbl = next_label("leq.cmp");
+        std::string null_lbl = next_label("leq.nonnull");
+        std::string len_lbl = next_label("leq.len");
+        std::string loop_cond = next_label("leq.cond");
+        std::string loop_body = next_label("leq.body");
+        std::string loop_step = next_label("leq.step");
+        std::string match_lbl = next_label("leq.match");
+        std::string end_lbl = next_label("leq.end");
 
-        for (size_t i = 0; i < ten->variants.size(); ++i) {
-            const auto& v = ten->variants[i];
-            std::string match_lbl = next_label("eeq.v");
-            bool is_last = (i + 1 == ten->variants.size());
-            std::string next_lbl = is_last ? end_lbl : next_label("eeq.n");
-            if (is_last) {
-                emit("br label %" + match_lbl);
-            } else {
-                std::string cmp = next_reg("evcmp");
-                emit(cmp + " = icmp eq i64 " + ltag + ", " + std::to_string(v.tag));
-                emit("br i1 " + cmp + ", label %" + match_lbl + ", label %" + next_lbl);
-            }
-            emit_label(match_lbl);
-            if (v.payload_types.empty()) {
-                emit("store i1 true, ptr " + res_slot);
-            } else {
-                std::string acc = "true";
-                for (size_t j = 0; j < v.payload_types.size(); ++j) {
-                    std::string lp = next_reg("elp");
-                    std::string rp = next_reg("erp");
-                    std::string lr = next_reg("elr");
-                    std::string rr = next_reg("err");
-                    emit(lp + " = getelementptr inbounds i64, ptr " + lhs + ", i64 " + std::to_string(j + 1));
-                    emit(rp + " = getelementptr inbounds i64, ptr " + rhs + ", i64 " + std::to_string(j + 1));
-                    emit(lr + " = load i64, ptr " + lp);
-                    emit(rr + " = load i64, ptr " + rp);
-                    std::string lv = unpack_from_i64(lr, v.payload_types[j]);
-                    std::string rv = unpack_from_i64(rr, v.payload_types[j]);
-                    std::string eq_j = emit_value_eq(lv, rv, v.payload_types[j]);
-                    if (j == 0) {
-                        acc = eq_j;
-                    } else {
-                        std::string nxt = next_reg("eand");
-                        emit(nxt + " = and i1 " + acc + ", " + eq_j);
-                        acc = nxt;
-                    }
-                }
-                emit("store i1 " + acc + ", ptr " + res_slot);
-            }
-            emit("br label %" + end_lbl);
-            if (!is_last) emit_label(next_lbl);
-        }
+        emit(same_ptr + " = icmp eq ptr " + lhs + ", " + rhs);
+        emit("br i1 " + same_ptr + ", label %" + same_lbl + ", label %" + cmp_lbl);
+        emit_label(same_lbl);
+        emit("store i1 true, ptr " + res_slot);
+        emit("br label %" + end_lbl);
+
+        emit_label(cmp_lbl);
+        std::string lnull = next_reg("lln");
+        std::string rnull = next_reg("lrn");
+        std::string any_null = next_reg("lan");
+        emit(lnull + " = icmp eq ptr " + lhs + ", null");
+        emit(rnull + " = icmp eq ptr " + rhs + ", null");
+        emit(any_null + " = or i1 " + lnull + ", " + rnull);
+        emit("br i1 " + any_null + ", label %" + end_lbl + ", label %" + null_lbl);
+
+        emit_label(null_lbl);
+        std::string llen = next_reg("llen");
+        std::string rlen = next_reg("rlen");
+        std::string leq = next_reg("lleq");
+        emit(llen + " = call i64 @np_list_len(ptr " + lhs + ")");
+        emit(rlen + " = call i64 @np_list_len(ptr " + rhs + ")");
+        emit(leq + " = icmp eq i64 " + llen + ", " + rlen);
+        emit("br i1 " + leq + ", label %" + len_lbl + ", label %" + end_lbl);
+
+        emit_label(len_lbl);
+        std::string islot = next_reg("leq_i");
+        emit(islot + " = alloca i64");
+        emit("store i64 0, ptr " + islot);
+        emit("br label %" + loop_cond);
+
+        emit_label(loop_cond);
+        std::string ci = next_reg("leq_ci");
+        std::string clt = next_reg("leq_clt");
+        emit(ci + " = load i64, ptr " + islot);
+        emit(clt + " = icmp slt i64 " + ci + ", " + llen);
+        emit("br i1 " + clt + ", label %" + loop_body + ", label %" + match_lbl);
+
+        emit_label(loop_body);
+        std::string lraw = next_reg("lraw");
+        std::string rraw = next_reg("rraw");
+        emit(lraw + " = call i64 @np_list_get(ptr " + lhs + ", i64 " + ci + ")");
+        emit(rraw + " = call i64 @np_list_get(ptr " + rhs + ", i64 " + ci + ")");
+        std::string lv = unpack_from_i64(lraw, ty->elem);
+        std::string rv = unpack_from_i64(rraw, ty->elem);
+        std::string eeq = emit_value_eq(lv, rv, ty->elem);
+        emit("br i1 " + eeq + ", label %" + loop_step + ", label %" + end_lbl);
+
+        emit_label(loop_step);
+        std::string nxt = next_reg("leq_nxt");
+        emit(nxt + " = add i64 " + ci + ", 1");
+        emit("store i64 " + nxt + ", ptr " + islot);
+        emit("br label %" + loop_cond);
+
+        emit_label(match_lbl);
+        emit("store i1 true, ptr " + res_slot);
+        emit("br label %" + end_lbl);
 
         emit_label(end_lbl);
-        std::string res = next_reg("eeq");
+        std::string res = next_reg("leq");
+        emit(res + " = load i1, ptr " + res_slot);
+        return res;
+    }
+    if (ty->kind == TypeKind::Dict) {
+        std::string res_slot = next_reg("deq_res");
+        emit(res_slot + " = alloca i1");
+        emit("store i1 false, ptr " + res_slot);
+
+        std::string same_ptr = next_reg("dsame");
+        std::string same_lbl = next_label("deq.same");
+        std::string cmp_lbl = next_label("deq.cmp");
+        std::string null_lbl = next_label("deq.nonnull");
+        std::string len_lbl = next_label("deq.len");
+        std::string loop_cond = next_label("deq.cond");
+        std::string loop_body = next_label("deq.body");
+        std::string has_lbl = next_label("deq.has");
+        std::string loop_step = next_label("deq.step");
+        std::string match_lbl = next_label("deq.match");
+        std::string end_lbl = next_label("deq.end");
+
+        emit(same_ptr + " = icmp eq ptr " + lhs + ", " + rhs);
+        emit("br i1 " + same_ptr + ", label %" + same_lbl + ", label %" + cmp_lbl);
+        emit_label(same_lbl);
+        emit("store i1 true, ptr " + res_slot);
+        emit("br label %" + end_lbl);
+
+        emit_label(cmp_lbl);
+        std::string lnull = next_reg("dln");
+        std::string rnull = next_reg("drn");
+        std::string any_null = next_reg("dan");
+        emit(lnull + " = icmp eq ptr " + lhs + ", null");
+        emit(rnull + " = icmp eq ptr " + rhs + ", null");
+        emit(any_null + " = or i1 " + lnull + ", " + rnull);
+        emit("br i1 " + any_null + ", label %" + end_lbl + ", label %" + null_lbl);
+
+        emit_label(null_lbl);
+        std::string llen = next_reg("dlen");
+        std::string rlen = next_reg("drlen");
+        std::string leq = next_reg("dleq");
+        emit(llen + " = call i64 @np_dict_len(ptr " + lhs + ")");
+        emit(rlen + " = call i64 @np_dict_len(ptr " + rhs + ")");
+        emit(leq + " = icmp eq i64 " + llen + ", " + rlen);
+        emit("br i1 " + leq + ", label %" + len_lbl + ", label %" + end_lbl);
+
+        emit_label(len_lbl);
+        std::string klist = next_reg("dk");
+        emit(klist + " = call ptr @np_dict_keys(ptr " + lhs + ")");
+        std::string islot = next_reg("deq_i");
+        emit(islot + " = alloca i64");
+        emit("store i64 0, ptr " + islot);
+        emit("br label %" + loop_cond);
+
+        emit_label(loop_cond);
+        std::string ci = next_reg("deq_ci");
+        std::string clt = next_reg("deq_clt");
+        emit(ci + " = load i64, ptr " + islot);
+        emit(clt + " = icmp slt i64 " + ci + ", " + llen);
+        emit("br i1 " + clt + ", label %" + loop_body + ", label %" + match_lbl);
+
+        emit_label(loop_body);
+        std::string rawk = next_reg("drawk");
+        emit(rawk + " = call i64 @np_list_get(ptr " + klist + ", i64 " + ci + ")");
+        std::string hask = next_reg("dhask");
+        emit(hask + " = call i1 @np_dict_contains(ptr " + rhs + ", i64 " + rawk + ")");
+        emit("br i1 " + hask + ", label %" + has_lbl + ", label %" + end_lbl);
+
+        emit_label(has_lbl);
+        std::string lraw = next_reg("dlraw");
+        std::string rraw = next_reg("drraw");
+        emit(lraw + " = call i64 @np_dict_get(ptr " + lhs + ", i64 " + rawk + ")");
+        emit(rraw + " = call i64 @np_dict_get(ptr " + rhs + ", i64 " + rawk + ")");
+        std::string lv = unpack_from_i64(lraw, ty->val_type);
+        std::string rv = unpack_from_i64(rraw, ty->val_type);
+        std::string veq = emit_value_eq(lv, rv, ty->val_type);
+        emit("br i1 " + veq + ", label %" + loop_step + ", label %" + end_lbl);
+
+        emit_label(loop_step);
+        std::string nxt = next_reg("deq_nxt");
+        emit(nxt + " = add i64 " + ci + ", 1");
+        emit("store i64 " + nxt + ", ptr " + islot);
+        emit("br label %" + loop_cond);
+
+        emit_label(match_lbl);
+        emit("store i1 true, ptr " + res_slot);
+        emit("br label %" + end_lbl);
+
+        emit_label(end_lbl);
+        std::string res = next_reg("deq");
         emit(res + " = load i1, ptr " + res_slot);
         return res;
     }
@@ -892,6 +927,8 @@ void CodeGen::emit_store_target(const Expr& target, const std::string& val, cons
             std::string pk = pack_to_i64(idx_val, idx->index->inferred_type);
             std::string pv = pack_to_i64(val, val_ty);
             emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pk + ", i64 " + pv + ")");
+        } else if (idx->object->inferred_type->kind == TypeKind::Bytes) {
+            emit("call void @np_bytes_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + val + ")");
         } else {
             std::string pv = pack_to_i64(val, val_ty);
             emit("call void @np_list_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + pv + ")");
@@ -981,7 +1018,10 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
         global_types_[g.llvm_name] = g.type;
     }
 
-    // Generate all functions first (so string literals are collected before emitting header)
+    // Generate all enum helpers and functions first (so string literals are collected before emitting header)
+    for (const auto& en : prog.enums) {
+        emit_enum_helpers(en);
+    }
     for (const auto& fn : prog.functions) {
         emit_function(fn);
     }
@@ -1112,7 +1152,39 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare void @np_write_file(ptr, ptr)\n";
     mod << "declare i1 @np_file_exists(ptr)\n";
     mod << "declare void @np_exit(i64)\n";
-    mod << "declare ptr @np_dll_sym(ptr, ptr, ptr)\n\n";
+    mod << "declare ptr @np_dll_sym(ptr, ptr, ptr)\n";
+    mod << "declare ptr @np_try_push()\n";
+    mod << "declare void @np_try_pop()\n";
+    mod << "declare void @np_throw(ptr)\n";
+    mod << "declare ptr @np_get_error()\n";
+    mod << "declare ptr @np_bytes_new(i64)\n";
+    mod << "declare ptr @np_bytes_from_raw(ptr, i64)\n";
+    mod << "declare ptr @np_bytes_from_str(ptr)\n";
+    mod << "declare ptr @np_bytes_from_list(ptr)\n";
+    mod << "declare ptr @np_bytes_to_str(ptr)\n";
+    mod << "declare ptr @np_bytes_to_hex(ptr)\n";
+    mod << "declare ptr @np_bytes_from_hex(ptr)\n";
+    mod << "declare ptr @np_bytes_to_repr(ptr)\n";
+    mod << "declare i64 @np_bytes_len(ptr)\n";
+    mod << "declare i64 @np_bytes_get(ptr, i64)\n";
+    mod << "declare void @np_bytes_set(ptr, i64, i64)\n";
+    mod << "declare void @np_bytes_push(ptr, i64)\n";
+    mod << "declare void @np_bytes_extend(ptr, ptr)\n";
+    mod << "declare ptr @np_bytes_concat(ptr, ptr)\n";
+    mod << "declare ptr @np_bytes_slice(ptr, i64, i64, i64, i64, i64)\n";
+    mod << "declare i1 @np_bytes_eq(ptr, ptr)\n";
+    mod << "declare i1 @np_bytes_contains_byte(ptr, i64)\n";
+    mod << "declare i1 @np_bytes_contains_bytes(ptr, ptr)\n";
+    mod << "declare ptr @np_bytes_ptr(ptr)\n";
+    mod << "declare ptr @np_chr(i64)\n";
+    mod << "declare i64 @np_ord(ptr)\n";
+    if (is_windows_target_) {
+        mod << "declare ptr @llvm.frameaddress.p0(i32 immarg)\n";
+        mod << "declare i32 @_setjmp(ptr, ptr) #0\n";
+    } else {
+        mod << "declare i32 @setjmp(ptr) #0\n";
+    }
+    mod << "\n";
 
     // LLVM math intrinsics
     mod << "; LLVM intrinsics\n";
@@ -1290,6 +1362,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     }
 
     mod << body_out_.str();
+    mod << "\nattributes #0 = { returns_twice }\n";
 
     if (cg_opts_.debug_info) {
         mod << "\n!llvm.dbg.cu = !{!" << cu_md_id_ << "}\n";
@@ -1301,12 +1374,187 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     return mod.str();
 }
 
+void CodeGen::emit_enum_helpers(const TypedEnum& ten) {
+    // 1. __np_enum_str_<name>(ptr %val) -> ptr
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    try_depth_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Str);
+    block_terminated_ = false;
+    current_sp_md_id_ = -1;
+    current_dbg_loc_id_ = -1;
+
+    body_out_ << "define internal ptr @__np_enum_str_" << ten.name << "(ptr %val) {\n";
+    emit_label("entry");
+    std::string res_slot = next_reg("estr_res");
+    emit(res_slot + " = alloca ptr");
+    emit("store ptr " + intern_string(ten.display_name) + ", ptr " + res_slot);
+
+    std::string is_null = next_reg("enull");
+    std::string nonnull_lbl = next_label("estr.nonnull");
+    std::string end_lbl = next_label("estr.end");
+    emit(is_null + " = icmp eq ptr %val, null");
+    emit("br i1 " + is_null + ", label %" + end_lbl + ", label %" + nonnull_lbl);
+
+    emit_label(nonnull_lbl);
+    std::string tag = next_reg("etag");
+    emit(tag + " = load i64, ptr %val");
+    for (size_t i = 0; i < ten.variants.size(); ++i) {
+        const auto& v = ten.variants[i];
+        std::string match_lbl = next_label("estr.v");
+        bool is_last = (i + 1 == ten.variants.size());
+        std::string next_lbl = is_last ? end_lbl : next_label("estr.n");
+        if (is_last) {
+            emit("br label %" + match_lbl);
+        } else {
+            std::string cmp = next_reg("ecmp");
+            emit(cmp + " = icmp eq i64 " + tag + ", " + std::to_string(v.tag));
+            emit("br i1 " + cmp + ", label %" + match_lbl + ", label %" + next_lbl);
+        }
+        emit_label(match_lbl);
+        if (v.payload_types.empty()) {
+            emit("store ptr " + intern_string(ten.display_name + "." + v.name) + ", ptr " + res_slot);
+        } else {
+            std::string acc = intern_string(ten.display_name + "." + v.name + "(");
+            for (size_t j = 0; j < v.payload_types.size(); ++j) {
+                if (j > 0) {
+                    std::string c = next_reg("ecat");
+                    emit(c + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(", ") + ")");
+                    acc = c;
+                }
+                std::string ep = next_reg("eep");
+                std::string raw = next_reg("eer");
+                emit(ep + " = getelementptr inbounds i64, ptr %val, i64 " + std::to_string(j + 1));
+                emit(raw + " = load i64, ptr " + ep);
+                std::string pv = unpack_from_i64(raw, v.payload_types[j]);
+                std::string ps = emit_to_string(pv, v.payload_types[j]);
+                std::string joined = next_reg("ejoin");
+                emit(joined + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + ps + ")");
+                acc = joined;
+            }
+            std::string full = next_reg("efull");
+            emit(full + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(")") + ")");
+            emit("store ptr " + full + ", ptr " + res_slot);
+        }
+        emit("br label %" + end_lbl);
+        if (!is_last) emit_label(next_lbl);
+    }
+
+    emit_label(end_lbl);
+    std::string sres = next_reg("estr");
+    emit(sres + " = load ptr, ptr " + res_slot);
+    emit("ret ptr " + sres);
+    body_out_ << "}\n\n";
+
+    // 2. __np_enum_eq_<name>(ptr %lhs, ptr %rhs) -> i1
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    try_depth_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Bool);
+    block_terminated_ = false;
+
+    body_out_ << "define internal i1 @__np_enum_eq_" << ten.name << "(ptr %lhs, ptr %rhs) {\n";
+    emit_label("entry");
+    std::string eq_slot = next_reg("eeq_res");
+    emit(eq_slot + " = alloca i1");
+    emit("store i1 false, ptr " + eq_slot);
+
+    std::string same_ptr = next_reg("esame");
+    std::string same_lbl = next_label("eeq.same");
+    std::string cmp_lbl = next_label("eeq.cmp");
+    std::string nn_lbl = next_label("eeq.nonnull");
+    std::string same_tag_lbl = next_label("eeq.sametag");
+    std::string eq_end = next_label("eeq.end");
+
+    emit(same_ptr + " = icmp eq ptr %lhs, %rhs");
+    emit("br i1 " + same_ptr + ", label %" + same_lbl + ", label %" + cmp_lbl);
+
+    emit_label(same_lbl);
+    emit("store i1 true, ptr " + eq_slot);
+    emit("br label %" + eq_end);
+
+    emit_label(cmp_lbl);
+    std::string ln = next_reg("eln");
+    std::string rn = next_reg("ern");
+    std::string an = next_reg("ean");
+    emit(ln + " = icmp eq ptr %lhs, null");
+    emit(rn + " = icmp eq ptr %rhs, null");
+    emit(an + " = or i1 " + ln + ", " + rn);
+    emit("br i1 " + an + ", label %" + eq_end + ", label %" + nn_lbl);
+
+    emit_label(nn_lbl);
+    std::string ltag = next_reg("eltag");
+    std::string rtag = next_reg("ertag");
+    std::string tag_eq = next_reg("eteq");
+    emit(ltag + " = load i64, ptr %lhs");
+    emit(rtag + " = load i64, ptr %rhs");
+    emit(tag_eq + " = icmp eq i64 " + ltag + ", " + rtag);
+    emit("br i1 " + tag_eq + ", label %" + same_tag_lbl + ", label %" + eq_end);
+
+    emit_label(same_tag_lbl);
+    for (size_t i = 0; i < ten.variants.size(); ++i) {
+        const auto& v = ten.variants[i];
+        std::string match_lbl = next_label("eeq.v");
+        bool is_last = (i + 1 == ten.variants.size());
+        std::string next_lbl = is_last ? eq_end : next_label("eeq.n");
+        if (is_last) {
+            emit("br label %" + match_lbl);
+        } else {
+            std::string cmp = next_reg("evcmp");
+            emit(cmp + " = icmp eq i64 " + ltag + ", " + std::to_string(v.tag));
+            emit("br i1 " + cmp + ", label %" + match_lbl + ", label %" + next_lbl);
+        }
+        emit_label(match_lbl);
+        if (v.payload_types.empty()) {
+            emit("store i1 true, ptr " + eq_slot);
+        } else {
+            std::string acc = "true";
+            for (size_t j = 0; j < v.payload_types.size(); ++j) {
+                std::string lp = next_reg("elp");
+                std::string rp = next_reg("erp");
+                std::string lr = next_reg("elr");
+                std::string rr = next_reg("err");
+                emit(lp + " = getelementptr inbounds i64, ptr %lhs, i64 " + std::to_string(j + 1));
+                emit(rp + " = getelementptr inbounds i64, ptr %rhs, i64 " + std::to_string(j + 1));
+                emit(lr + " = load i64, ptr " + lp);
+                emit(rr + " = load i64, ptr " + rp);
+                std::string lv = unpack_from_i64(lr, v.payload_types[j]);
+                std::string rv = unpack_from_i64(rr, v.payload_types[j]);
+                std::string eq_j = emit_value_eq(lv, rv, v.payload_types[j]);
+                if (j == 0) {
+                    acc = eq_j;
+                } else {
+                    std::string nxt = next_reg("eand");
+                    emit(nxt + " = and i1 " + acc + ", " + eq_j);
+                    acc = nxt;
+                }
+            }
+            emit("store i1 " + acc + ", ptr " + eq_slot);
+        }
+        emit("br label %" + eq_end);
+        if (!is_last) emit_label(next_lbl);
+    }
+
+    emit_label(eq_end);
+    std::string eres = next_reg("eeq");
+    emit(eres + " = load i1, ptr " + eq_slot);
+    emit("ret i1 " + eres);
+    body_out_ << "}\n\n";
+}
+
 void CodeGen::emit_function(const TypedFunc& fn) {
     local_ptrs_.clear();
     local_types_.clear();
     loop_stack_.clear();
     reg_counter_ = 0;
     label_counter_ = 0;
+    try_depth_ = 0;
     current_ret_type_ = fn.return_type;
     block_terminated_ = false;
 
@@ -1397,6 +1645,7 @@ void CodeGen::emit_shared_init(const TypedProgram& prog) {
     loop_stack_.clear();
     reg_counter_ = 0;
     label_counter_ = 0;
+    try_depth_ = 0;
     current_ret_type_ = Type::make_prim(TypeKind::Void);
     block_terminated_ = false;
     current_sp_md_id_ = -1;
@@ -1436,6 +1685,7 @@ void CodeGen::emit_main(const TypedProgram& prog) {
     loop_stack_.clear();
     reg_counter_ = 0;
     label_counter_ = 0;
+    try_depth_ = 0;
     current_ret_type_ = Type::make_prim(TypeKind::Int);
     block_terminated_ = false;
 
@@ -1592,6 +1842,15 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                         std::string pval = pack_to_i64(rhs, val_ty);
                         emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pkey + ", i64 " + pval + ")");
                     }
+                } else if (idx->object->inferred_type->kind == TypeKind::Bytes) {
+                    if (n.aug_op.has_value()) {
+                        std::string cur = next_reg("bcur");
+                        emit(cur + " = call i64 @np_bytes_get(ptr " + obj_ptr + ", i64 " + idx_val + ")");
+                        std::string res = emit_aug_op(*n.aug_op, cur, n.target->inferred_type, rhs, n.value->inferred_type);
+                        emit("call void @np_bytes_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + res + ")");
+                    } else {
+                        emit("call void @np_bytes_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + rhs + ")");
+                    }
                 } else {
                     TypePtr elem_ty = idx->object->inferred_type->elem;
                     if (n.aug_op.has_value()) {
@@ -1644,15 +1903,29 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
         } else if constexpr (std::is_same_v<T, ReturnStmt>) {
             if (n.value) {
                 std::string v = emit_expr(*n.value);
+                for (int td = 0; td < try_depth_; ++td) {
+                    emit("call void @np_try_pop()");
+                }
                 emit("ret " + llvm_type(current_ret_type_) + " " + v);
             } else {
+                for (int td = 0; td < try_depth_; ++td) {
+                    emit("call void @np_try_pop()");
+                }
                 emit("ret void");
             }
             block_terminated_ = true;
         } else if constexpr (std::is_same_v<T, BreakStmt>) {
+            int pops = try_depth_ - loop_stack_.back().try_depth;
+            for (int td = 0; td < pops; ++td) {
+                emit("call void @np_try_pop()");
+            }
             emit("br label %" + loop_stack_.back().break_label);
             block_terminated_ = true;
         } else if constexpr (std::is_same_v<T, ContinueStmt>) {
+            int pops = try_depth_ - loop_stack_.back().try_depth;
+            for (int td = 0; td < pops; ++td) {
+                emit("call void @np_try_pop()");
+            }
             emit("br label %" + loop_stack_.back().continue_label);
             block_terminated_ = true;
         } else if constexpr (std::is_same_v<T, IfStmt>) {
@@ -1701,7 +1974,7 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
             emit("br i1 " + cond + ", label %" + body_lbl + ", label %" + end_lbl);
 
             emit_label(body_lbl);
-            loop_stack_.push_back({cond_lbl, end_lbl});
+            loop_stack_.push_back({cond_lbl, end_lbl, try_depth_});
             emit_stmts(n.body);
             loop_stack_.pop_back();
             if (!block_terminated_) emit("br label %" + cond_lbl);
@@ -1763,7 +2036,7 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 emit("br i1 " + keep_going + ", label %" + body_lbl + ", label %" + end_lbl);
 
                 emit_label(body_lbl);
-                loop_stack_.push_back({step_lbl, end_lbl});
+                loop_stack_.push_back({step_lbl, end_lbl, try_depth_});
                 emit_stmts(n.body);
                 loop_stack_.pop_back();
                 if (!block_terminated_) emit("br label %" + step_lbl);
@@ -1778,10 +2051,11 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
 
                 emit_label(end_lbl);
             } else {
-                // Iterate over list[T], dict[K, V] (keys), or str
+                // Iterate over list[T], dict[K, V] (keys), str, or bytes
                 std::string seq_ptr = emit_expr(*n.iterable);
                 TypePtr iter_ty = n.iterable->inferred_type;
                 bool is_str = (iter_ty->kind == TypeKind::Str);
+                bool is_bytes = (iter_ty->kind == TypeKind::Bytes);
                 if (iter_ty->kind == TypeKind::Dict) {
                     std::string klist = next_reg("dkeys");
                     emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
@@ -1795,6 +2069,8 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 std::string len_val = next_reg("flen");
                 if (is_str) {
                     emit(len_val + " = call i64 @np_str_len(ptr " + seq_ptr + ")");
+                } else if (is_bytes) {
+                    emit(len_val + " = call i64 @np_bytes_len(ptr " + seq_ptr + ")");
                 } else {
                     emit(len_val + " = call i64 @np_list_len(ptr " + seq_ptr + ")");
                 }
@@ -1817,6 +2093,10 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     std::string ch = next_reg("ch");
                     emit(ch + " = call ptr @np_str_index(ptr " + seq_ptr + ", i64 " + cur_idx + ")");
                     emit("store ptr " + ch + ", ptr " + loop_var_ptr(0));
+                } else if (is_bytes) {
+                    std::string bval = next_reg("bval");
+                    emit(bval + " = call i64 @np_bytes_get(ptr " + seq_ptr + ", i64 " + cur_idx + ")");
+                    emit("store i64 " + bval + ", ptr " + loop_var_ptr(0));
                 } else {
                     std::string raw = next_reg("elemraw");
                     emit(raw + " = call i64 @np_list_get(ptr " + seq_ptr + ", i64 " + cur_idx + ")");
@@ -1835,7 +2115,7 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     }
                 }
 
-                loop_stack_.push_back({step_lbl, end_lbl});
+                loop_stack_.push_back({step_lbl, end_lbl, try_depth_});
                 emit_stmts(n.body);
                 loop_stack_.pop_back();
                 if (!block_terminated_) emit("br label %" + step_lbl);
@@ -1948,6 +2228,60 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
             }
 
             emit_label(end_lbl);
+        } else if constexpr (std::is_same_v<T, RaiseStmt>) {
+            std::string msg = n.expr ? emit_expr(*n.expr) : intern_string("RuntimeError");
+            emit("call void @np_throw(ptr " + msg + ")");
+            emit("unreachable");
+            block_terminated_ = true;
+        } else if constexpr (std::is_same_v<T, TryStmt>) {
+            std::string body_lbl = next_label("try.body");
+            std::string catch_lbl = next_label("try.catch");
+            std::string end_lbl = next_label("try.end");
+
+            std::string jbuf = next_reg("jbuf");
+            emit(jbuf + " = call ptr @np_try_push()");
+            std::string sj = next_reg("sj");
+            if (is_windows_target_) {
+                std::string fa = next_reg("fa");
+                emit(fa + " = call ptr @llvm.frameaddress.p0(i32 0)");
+                emit(sj + " = call i32 @_setjmp(ptr " + jbuf + ", ptr " + fa + ") #0");
+            } else {
+                emit(sj + " = call i32 @setjmp(ptr " + jbuf + ") #0");
+            }
+            std::string ok = next_reg("tryok");
+            emit(ok + " = icmp eq i32 " + sj + ", 0");
+            emit("br i1 " + ok + ", label %" + body_lbl + ", label %" + catch_lbl);
+
+            emit_label(body_lbl);
+            try_depth_++;
+            emit_stmts(n.try_body);
+            try_depth_--;
+            bool body_term = block_terminated_;
+            if (!body_term) {
+                emit("call void @np_try_pop()");
+                emit("br label %" + end_lbl);
+            }
+
+            emit_label(catch_lbl);
+            if (!n.resolved_catch_local.empty()) {
+                std::string err_msg = next_reg("catch_err");
+                emit(err_msg + " = call ptr @np_get_error()");
+                std::string ep = (n.resolved_catch_local[0] == '@')
+                    ? n.resolved_catch_local
+                    : var_ptr(n.resolved_catch_local);
+                emit("store ptr " + err_msg + ", ptr " + ep);
+            }
+            emit_stmts(n.catch_body);
+            bool catch_term = block_terminated_;
+            if (!catch_term) {
+                emit("br label %" + end_lbl);
+            }
+
+            if (!body_term || !catch_term) {
+                emit_label(end_lbl);
+            } else {
+                block_terminated_ = true;
+            }
         }
     }, stmt.node);
 }
@@ -1973,6 +2307,11 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
             return n.value ? "true" : "false";
         } else if constexpr (std::is_same_v<T, StringLitExpr>) {
             return intern_string(n.value);
+        } else if constexpr (std::is_same_v<T, BytesLitExpr>) {
+            std::string raw_g = intern_string(n.value);
+            std::string r = next_reg("bytes");
+            emit(r + " = call ptr @np_bytes_from_raw(ptr " + raw_g + ", i64 " + std::to_string(n.value.size()) + ")");
+            return r;
         } else if constexpr (std::is_same_v<T, NoneLitExpr>) {
             return "null";
         } else if constexpr (std::is_same_v<T, LambdaExpr>) {
@@ -2099,6 +2438,11 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 emit(r + " = call ptr @np_str_index(ptr " + obj + ", i64 " + idx + ")");
                 return r;
             }
+            if (n.object->inferred_type->kind == TypeKind::Bytes) {
+                std::string r = next_reg("bch");
+                emit(r + " = call i64 @np_bytes_get(ptr " + obj + ", i64 " + idx + ")");
+                return r;
+            }
             if (n.object->inferred_type->kind == TypeKind::Dict) {
                 std::string pkey = pack_to_i64(idx, n.index->inferred_type);
                 std::string raw = next_reg("dget");
@@ -2118,6 +2462,11 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
             std::string r = next_reg("slice");
             if (n.object->inferred_type->kind == TypeKind::Str) {
                 emit(r + " = call ptr @np_str_slice(ptr " + obj +
+                     ", i64 " + has_start + ", i64 " + start_v +
+                     ", i64 " + has_stop + ", i64 " + stop_v +
+                     ", i64 " + step_v + ")");
+            } else if (n.object->inferred_type->kind == TypeKind::Bytes) {
+                emit(r + " = call ptr @np_bytes_slice(ptr " + obj +
                      ", i64 " + has_start + ", i64 " + start_v +
                      ", i64 " + has_stop + ", i64 " + stop_v +
                      ", i64 " + step_v + ")");
@@ -2199,6 +2548,13 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
         } else if (rt->kind == TypeKind::Str) {
             found = next_reg("sin");
             emit(found + " = call i1 @np_str_contains(ptr " + rhs + ", ptr " + lhs + ")");
+        } else if (rt->kind == TypeKind::Bytes) {
+            found = next_reg("bin");
+            if (lt->kind == TypeKind::Int) {
+                emit(found + " = call i1 @np_bytes_contains_byte(ptr " + rhs + ", i64 " + lhs + ")");
+            } else {
+                emit(found + " = call i1 @np_bytes_contains_bytes(ptr " + rhs + ", ptr " + lhs + ")");
+            }
         } else {
             // List membership loop
             std::string res_slot = next_reg("lin_res");
@@ -2266,6 +2622,11 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
         emit(r + " = call ptr @np_str_concat(ptr " + lhs + ", ptr " + rhs + ")");
         return r;
     }
+    if (bin.op == BinOp::Add && lt->kind == TypeKind::Bytes && rt->kind == TypeKind::Bytes) {
+        std::string r = next_reg("bcat");
+        emit(r + " = call ptr @np_bytes_concat(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
     if (bin.op == BinOp::Add && lt->kind == TypeKind::List && rt->kind == TypeKind::List) {
         std::string r = next_reg("lcat");
         emit(r + " = call ptr @np_list_concat(ptr " + lhs + ", ptr " + rhs + ")");
@@ -2301,10 +2662,13 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
         return r;
     }
 
-    // Bool / tuple / class / pointer equality
+    // Bool / bytes / list / dict / tuple / class / pointer equality
     if ((bin.op == BinOp::Eq || bin.op == BinOp::Neq) &&
         !TypeEngine::is_numeric(lt)) {
         if (lt->kind == TypeKind::Tuple ||
+            lt->kind == TypeKind::List ||
+            lt->kind == TypeKind::Dict ||
+            lt->kind == TypeKind::Bytes ||
             lt->kind == TypeKind::Optional ||
             lt->kind == TypeKind::Enum ||
             (lt->kind == TypeKind::Class && !class_map_.at(lt->class_name)->eq_symbol.empty())) {
@@ -2452,7 +2816,8 @@ void CodeGen::emit_print_value(const std::string& val, const TypePtr& ty) {
         case TypeKind::Optional:
         case TypeKind::Enum:
         case TypeKind::Func:
-        case TypeKind::Ptr: {
+        case TypeKind::Ptr:
+        case TypeKind::Bytes: {
             std::string s = emit_to_string(val, ty);
             emit("call void @np_print_str(ptr " + s + ")");
             break;
@@ -2486,6 +2851,8 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
             emit(r + " = call i64 @np_str_len(ptr " + v + ")");
         } else if (k == TypeKind::Dict) {
             emit(r + " = call i64 @np_dict_len(ptr " + v + ")");
+        } else if (k == TypeKind::Bytes) {
+            emit(r + " = call i64 @np_bytes_len(ptr " + v + ")");
         } else {
             emit(r + " = call i64 @np_list_len(ptr " + v + ")");
         }
@@ -3019,6 +3386,95 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
 
     if (b == "null_ptr") {
         return "null";
+    }
+
+    if (b == "bytes_empty") {
+        std::string r = next_reg("bempty");
+        emit(r + " = call ptr @np_bytes_new(i64 0)");
+        return r;
+    }
+
+    if (b == "bytes_alloc") {
+        std::string n = emit_expr(*call.args[0]);
+        std::string r = next_reg("balloc");
+        emit(r + " = call ptr @np_bytes_new(i64 " + n + ")");
+        return r;
+    }
+
+    if (b == "bytes_from_str") {
+        std::string s = emit_expr(*call.args[0]);
+        std::string r = next_reg("bstr");
+        emit(r + " = call ptr @np_bytes_from_str(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "bytes_copy") {
+        std::string src = emit_expr(*call.args[0]);
+        std::string r = next_reg("bcp");
+        emit(r + " = call ptr @np_bytes_slice(ptr " + src + ", i64 0, i64 0, i64 0, i64 0, i64 1)");
+        return r;
+    }
+
+    if (b == "bytes_from_list") {
+        std::string xs = emit_expr(*call.args[0]);
+        std::string r = next_reg("blst");
+        emit(r + " = call ptr @np_bytes_from_list(ptr " + xs + ")");
+        return r;
+    }
+
+    if (b == "bytes_from_hex") {
+        std::string s = emit_expr(*call.args[0]);
+        std::string r = next_reg("bhex");
+        emit(r + " = call ptr @np_bytes_from_hex(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "bytes_append" || b == "bytes_extend" || b == "bytes_to_str" ||
+        b == "bytes_to_hex" || b == "bytes_ptr" || b == "bytes_len") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string recv = emit_expr(*mem.object);
+        if (b == "bytes_append") {
+            std::string val = emit_expr(*call.args[0]);
+            emit("call void @np_bytes_push(ptr " + recv + ", i64 " + val + ")");
+            return "0";
+        }
+        if (b == "bytes_extend") {
+            std::string other = emit_expr(*call.args[0]);
+            emit("call void @np_bytes_extend(ptr " + recv + ", ptr " + other + ")");
+            return "0";
+        }
+        if (b == "bytes_to_str") {
+            std::string r = next_reg("btos");
+            emit(r + " = call ptr @np_bytes_to_str(ptr " + recv + ")");
+            return r;
+        }
+        if (b == "bytes_to_hex") {
+            std::string r = next_reg("btoh");
+            emit(r + " = call ptr @np_bytes_to_hex(ptr " + recv + ")");
+            return r;
+        }
+        if (b == "bytes_ptr") {
+            std::string r = next_reg("bptr");
+            emit(r + " = call ptr @np_bytes_ptr(ptr " + recv + ")");
+            return r;
+        }
+        std::string r = next_reg("blen");
+        emit(r + " = call i64 @np_bytes_len(ptr " + recv + ")");
+        return r;
+    }
+
+    if (b == "chr") {
+        std::string code = emit_expr(*call.args[0]);
+        std::string r = next_reg("chr");
+        emit(r + " = call ptr @np_chr(i64 " + code + ")");
+        return r;
+    }
+
+    if (b == "ord") {
+        std::string s = emit_expr(*call.args[0]);
+        std::string r = next_reg("ord");
+        emit(r + " = call i64 @np_ord(ptr " + s + ")");
+        return r;
     }
 
     return "0";

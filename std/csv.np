@@ -1,0 +1,131 @@
+# NewPy Standard Library: csv (RFC 4180 CSV parser & serializer)
+import fs
+
+def parse(text: str, delimiter: str = ",") -> list[list[str]]
+    if len(delimiter) != 1
+        raise "CsvError: delimiter must be a single character"
+    end
+    rows: list[list[str]] = []
+    n = len(text)
+    if n == 0
+        return rows
+    end
+
+    row: list[str] = []
+    field: list[str] = []
+    in_quotes = False
+    field_started = False
+    i = 0
+
+    while i < n
+        ch = text[i]
+        if in_quotes
+            if ch == "\""
+                if i + 1 < n and text[i + 1] == "\""
+                    field.append("\"")
+                    i += 2
+                    continue
+                end
+                in_quotes = False
+                i += 1
+            else
+                field.append(ch)
+                i += 1
+            end
+        else
+            if ch == "\"" and not field_started
+                in_quotes = True
+                field_started = True
+                i += 1
+            elif ch == delimiter
+                row.append("".join(field))
+                field = []
+                field_started = False
+                i += 1
+            elif ch == "\r"
+                if i + 1 < n and text[i + 1] == "\n"
+                    i += 1
+                end
+                row.append("".join(field))
+                rows.append(row)
+                row = []
+                field = []
+                field_started = False
+                i += 1
+            elif ch == "\n"
+                row.append("".join(field))
+                rows.append(row)
+                row = []
+                field = []
+                field_started = False
+                i += 1
+            else
+                field.append(ch)
+                field_started = True
+                i += 1
+            end
+        end
+    end
+
+    if in_quotes
+        raise "CsvError: unclosed quoted field"
+    end
+
+    if field_started or len(row) > 0
+        row.append("".join(field))
+        rows.append(row)
+    end
+    return rows
+end
+
+def parse_dicts(text: str, delimiter: str = ",") -> list[dict[str, str]]
+    rows = parse(text, delimiter)
+    out: list[dict[str, str]] = []
+    if len(rows) <= 1
+        return out
+    end
+    headers = rows[0]
+    for r in range(1, len(rows))
+        row = rows[r]
+        rec: dict[str, str] = {}
+        for c in range(len(headers))
+            val = ""
+            if c < len(row)
+                val = row[c]
+            end
+            rec[headers[c]] = val
+        end
+        out.append(rec)
+    end
+    return out
+end
+
+def stringify(rows: list[list[str]], delimiter: str = ",") -> str
+    if len(delimiter) != 1
+        raise "CsvError: delimiter must be a single character"
+    end
+    out_rows: list[str] = []
+    for row in rows
+        cols: list[str] = []
+        for cell in row
+            if (delimiter in cell) or ("\"" in cell) or ("\n" in cell) or ("\r" in cell)
+                cols.append("\"" + cell.replace("\"", "\"\"") + "\"")
+            else
+                cols.append(cell)
+            end
+        end
+        out_rows.append(delimiter.join(cols))
+    end
+    if len(out_rows) == 0
+        return ""
+    end
+    return "\n".join(out_rows) + "\n"
+end
+
+def load(path: str, delimiter: str = ",") -> list[list[str]]
+    return parse(fs.read_text(path), delimiter)
+end
+
+def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
+    fs.write_text(path, stringify(rows, delimiter))
+end

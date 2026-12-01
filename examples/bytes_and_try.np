@@ -1,0 +1,62 @@
+import fs
+import os
+import path
+
+def format_tag(label: str, tag: str = "INFO", repeat: int = 1) -> str
+    return f"[{tag}] " + (label * repeat)
+end
+
+def safe_read(p: str) -> str
+    try
+        return fs.read_text(p)
+    catch err
+        return f"caught: {err}"
+    end
+end
+
+def main() -> int
+    # 1. bytes literals (including embedded NUL & hex escapes)
+    pkt = b"NP\x00\x01\xff"
+    assert(len(pkt) == 5 and pkt[0] == 78 and pkt[-1] == 255 and 0 in pkt)
+    assert(b"\x00\x01" in pkt)
+    assert(pkt.to_hex() == "4e500001ff")
+    assert(bytes_from_hex("4e500001ff") == pkt)
+
+    # Mutable bytes & binary file I/O
+    buf = bytes("Hi")
+    buf.append(33)
+    buf[0] += 1
+    assert(buf.to_str() == "Ii!")
+
+    bin_path = path.join("build", "m9_demo.bin")
+    fs.write_bytes(bin_path, pkt)
+    loaded = fs.read_bytes(bin_path)
+    assert(loaded == pkt)
+    assert(fs.remove(bin_path))
+
+    # 2. try / catch / raise & runtime error recovery
+    assert(safe_read("build/does_not_exist_12345.txt").startswith("caught: IOError"))
+
+    caught_custom = ""
+    try
+        raise "custom failure"
+    catch err
+        caught_custom = err
+    end
+    assert(caught_custom == "custom failure")
+
+    # 3. Default parameters & deep list/dict equality
+    assert(format_tag("ok") == "[INFO] ok")
+    assert(format_tag("x", "WARN", 2) == "[WARN] xx")
+    assert([[1, 2], [3]] == [[1, 2], [3]])
+    assert({"nums": [10, 20]} == {"nums": [10, 20]})
+
+    # 4. chr / ord & os.capture
+    assert(ord("A") == 65 and chr(65) == "A")
+    assert(ord(chr(0x3042)) == 0x3042)
+    code, out = os.capture("echo newpy_capture")
+    assert(code == 0 and "newpy_capture" in out)
+
+    print("bytes_and_try ok:", pkt, format_tag("ready"))
+    return 0
+end

@@ -17,6 +17,7 @@ enum class TokenKind {
     FloatLit,
     StringLit,
     FStringLit,
+    BytesLit,
 
     // Keywords
     KwDef,
@@ -49,6 +50,9 @@ enum class TokenKind {
     KwFn,
     KwLambda,
     KwExport,
+    KwTry,
+    KwCatch,
+    KwRaise,
 
     // Operators
     Plus,        // +
@@ -107,6 +111,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::FloatLit: return "float literal";
         case TokenKind::StringLit: return "string literal";
         case TokenKind::FStringLit: return "f-string literal";
+        case TokenKind::BytesLit: return "bytes literal";
         case TokenKind::KwDef: return "'def'";
         case TokenKind::KwEnd: return "'end'";
         case TokenKind::KwIf: return "'if'";
@@ -137,6 +142,9 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwFn: return "'fn'";
         case TokenKind::KwLambda: return "'lambda'";
         case TokenKind::KwExport: return "'export'";
+        case TokenKind::KwTry: return "'try'";
+        case TokenKind::KwCatch: return "'catch'";
+        case TokenKind::KwRaise: return "'raise'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";

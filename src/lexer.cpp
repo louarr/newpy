@@ -40,6 +40,40 @@ Token Lexer::lex_number() {
     std::string text;
     bool is_float = false;
 
+    if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
+        advance(); advance();
+        while (!at_end() && (std::isxdigit(static_cast<unsigned char>(peek())) || peek() == '_')) {
+            char c = advance();
+            if (c != '_') text.push_back(c);
+        }
+        if (text.empty()) {
+            throw CompileError(loc, "invalid hexadecimal literal");
+        }
+        Token tok;
+        tok.loc = loc;
+        tok.text = "0x" + text;
+        tok.kind = TokenKind::IntLit;
+        tok.int_val = static_cast<int64_t>(std::strtoull(text.c_str(), nullptr, 16));
+        return tok;
+    }
+
+    if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B')) {
+        advance(); advance();
+        while (!at_end() && (peek() == '0' || peek() == '1' || peek() == '_')) {
+            char c = advance();
+            if (c != '_') text.push_back(c);
+        }
+        if (text.empty()) {
+            throw CompileError(loc, "invalid binary literal");
+        }
+        Token tok;
+        tok.loc = loc;
+        tok.text = "0b" + text;
+        tok.kind = TokenKind::IntLit;
+        tok.int_val = static_cast<int64_t>(std::strtoull(text.c_str(), nullptr, 2));
+        return tok;
+    }
+
     while (!at_end() && (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')) {
         char c = advance();
         if (c != '_') text.push_back(c);
@@ -119,6 +153,77 @@ Token Lexer::lex_string(char quote) {
 
     Token tok;
     tok.kind = TokenKind::StringLit;
+    tok.text = std::move(out);
+    tok.loc = loc;
+    return tok;
+}
+
+Token Lexer::lex_bytes(char quote) {
+    SourceLoc loc = current_loc();
+    advance(); // consume 'b' or 'B'
+    advance(); // consume opening quote
+    std::string out;
+
+    auto hex_val = [](char ch) -> int {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+        if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+        return -1;
+    };
+
+    while (!at_end() && peek() != quote) {
+        char c = advance();
+        if (c == '\n') {
+            throw CompileError(loc, "unterminated bytes literal");
+        }
+        if (c == '\\') {
+            if (at_end()) {
+                throw CompileError(loc, "unterminated escape sequence in bytes literal");
+            }
+            char esc = advance();
+            switch (esc) {
+                case 'n': out.push_back('\n'); break;
+                case 't': out.push_back('\t'); break;
+                case 'r': out.push_back('\r'); break;
+                case '\\': out.push_back('\\'); break;
+                case '"': out.push_back('"'); break;
+                case '\'': out.push_back('\''); break;
+                case '0': out.push_back('\0'); break;
+                case 'x': {
+                    if (at_end()) {
+                        throw CompileError(current_loc(), "incomplete '\\x' escape in bytes literal");
+                    }
+                    char h1 = advance();
+                    if (at_end()) {
+                        throw CompileError(current_loc(), "incomplete '\\x' escape in bytes literal");
+                    }
+                    char h2 = advance();
+                    int v1 = hex_val(h1);
+                    int v2 = hex_val(h2);
+                    if (v1 < 0 || v2 < 0) {
+                        throw CompileError(current_loc(), "invalid hex digit in '\\x' escape in bytes literal");
+                    }
+                    out.push_back(static_cast<char>((v1 << 4) | v2));
+                    break;
+                }
+                default:
+                    throw CompileError(current_loc(), std::string("unknown escape sequence '\\") + esc + "'");
+            }
+        } else {
+            if (static_cast<unsigned char>(c) > 0x7F) {
+                throw CompileError(current_loc(), "bytes literal may only contain ASCII characters (use '\\xHH' for non-ASCII bytes)");
+            }
+            out.push_back(c);
+        }
+    }
+
+    if (at_end()) {
+        throw CompileError(loc, "unterminated bytes literal");
+    }
+    advance(); // consume closing quote
+
+    Token tok;
+    tok.kind = TokenKind::BytesLit;
     tok.text = std::move(out);
     tok.loc = loc;
     return tok;
@@ -236,6 +341,9 @@ Token Lexer::lex_ident_or_keyword() {
         {"fn", TokenKind::KwFn},
         {"lambda", TokenKind::KwLambda},
         {"export", TokenKind::KwExport},
+        {"try", TokenKind::KwTry},
+        {"catch", TokenKind::KwCatch},
+        {"raise", TokenKind::KwRaise},
     };
 
     SourceLoc loc = current_loc();
@@ -305,6 +413,12 @@ std::vector<Token> Lexer::tokenize() {
         // F-strings (f"..." or f'...')
         if ((c == 'f' || c == 'F') && (peek(1) == '"' || peek(1) == '\'')) {
             tokens.push_back(lex_fstring(peek(1)));
+            continue;
+        }
+
+        // Bytes literals (b"..." or b'...')
+        if ((c == 'b' || c == 'B') && (peek(1) == '"' || peek(1) == '\'')) {
+            tokens.push_back(lex_bytes(peek(1)));
             continue;
         }
 

@@ -1,6 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <ctype.h>
 #include <setjmp.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -194,6 +195,17 @@ static void np_gc_shutdown(void) {
     g_gc_roots_cap = 0;
 }
 
+typedef struct NpTryNode {
+    jmp_buf env;
+    struct NpTryNode* prev;
+} NpTryNode;
+
+static NpTryNode* g_try_top = NULL;
+static char* g_last_error = NULL;
+static int g_last_error_rooted = 0;
+
+void np_gc_add_root(void** root_slot);
+
 void np_gc_init(void* stack_base) {
     if (!g_gc_stack_base) {
         g_gc_stack_base = stack_base;
@@ -201,6 +213,10 @@ void np_gc_init(void* stack_base) {
     if (!g_gc_atexit_registered) {
         atexit(np_gc_shutdown);
         g_gc_atexit_registered = 1;
+    }
+    if (!g_last_error_rooted) {
+        g_last_error_rooted = 1;
+        np_gc_add_root((void**)&g_last_error);
     }
 }
 
@@ -357,13 +373,67 @@ static void* np_realloc_tracked(void* ptr, int64_t new_bytes) {
     return new_ptr;
 }
 
+static char* np_strdup_gc(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+void* np_try_push(void) {
+    NpTryNode* node = (NpTryNode*)calloc(1, sizeof(NpTryNode));
+    if (!node) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory pushing exception handler\n");
+        exit(1);
+    }
+    node->prev = g_try_top;
+    g_try_top = node;
+    return (void*)&node->env;
+}
+
+void np_try_pop(void) {
+    if (!g_try_top) return;
+    NpTryNode* node = g_try_top;
+    g_try_top = node->prev;
+    free(node);
+}
+
+void np_throw(const char* msg) {
+    g_last_error = np_strdup_gc(msg ? msg : "RuntimeError");
+    if (g_try_top) {
+        NpTryNode* node = g_try_top;
+        jmp_buf env_copy;
+        g_try_top = node->prev;
+        memcpy(&env_copy, &node->env, sizeof(jmp_buf));
+        free(node);
+        longjmp(env_copy, 1);
+    }
+    fprintf(stderr, "%s\n", g_last_error);
+    exit(1);
+}
+
+static void np_throwf(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    buf[sizeof(buf) - 1] = '\0';
+    np_throw(buf);
+}
+
+char* np_get_error(void) {
+    return g_last_error ? g_last_error : np_strdup_gc("");
+}
+
 void np_assert_fail(const char* msg, int64_t line) {
     if (msg && msg[0] != '\0') {
-        fprintf(stderr, "AssertionError (line %lld): %s\n", (long long)line, msg);
+        np_throwf("AssertionError (line %lld): %s", (long long)line, msg);
     } else {
-        fprintf(stderr, "AssertionError (line %lld)\n", (long long)line);
+        np_throwf("AssertionError (line %lld)", (long long)line);
     }
-    exit(1);
 }
 
 /* =========================================================================
@@ -385,8 +455,7 @@ int64_t np_ipow(int64_t base, int64_t exp) {
 
 int64_t np_floordiv(int64_t a, int64_t b) {
     if (b == 0) {
-        fprintf(stderr, "ZeroDivisionError: integer division by zero\n");
-        exit(1);
+        np_throw("ZeroDivisionError: integer division by zero");
     }
     int64_t q = a / b;
     int64_t r = a % b;
@@ -398,8 +467,7 @@ int64_t np_floordiv(int64_t a, int64_t b) {
 
 int64_t np_floormod(int64_t a, int64_t b) {
     if (b == 0) {
-        fprintf(stderr, "ZeroDivisionError: integer modulo by zero\n");
-        exit(1);
+        np_throw("ZeroDivisionError: integer modulo by zero");
     }
     int64_t r = a % b;
     if ((r != 0) && ((r < 0) != (b < 0))) {
@@ -449,9 +517,8 @@ char* np_str_index(const char* s, int64_t idx) {
     int64_t len = (int64_t)strlen(s);
     if (idx < 0) idx += len;
     if (idx < 0 || idx >= len) {
-        fprintf(stderr, "IndexError: string index %lld out of range (len=%lld)\n",
-                (long long)idx, (long long)len);
-        exit(1);
+        np_throwf("IndexError: string index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)len);
     }
     char* out = (char*)np_alloc(2);
     out[0] = s[idx];
@@ -587,36 +654,31 @@ void np_list_push(NpList* list, int64_t raw_val) {
 
 int64_t np_list_pop(NpList* list) {
     if (!list || list->len <= 0) {
-        fprintf(stderr, "IndexError: pop from empty list\n");
-        exit(1);
+        np_throw("IndexError: pop from empty list");
     }
     return list->data[--list->len];
 }
 
 int64_t np_list_get(NpList* list, int64_t idx) {
     if (!list) {
-        fprintf(stderr, "RuntimeError: null list access\n");
-        exit(1);
+        np_throw("RuntimeError: null list access");
     }
     if (idx < 0) idx += list->len;
     if (idx < 0 || idx >= list->len) {
-        fprintf(stderr, "IndexError: list index %lld out of range (len=%lld)\n",
-                (long long)idx, (long long)list->len);
-        exit(1);
+        np_throwf("IndexError: list index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)list->len);
     }
     return list->data[idx];
 }
 
 void np_list_set(NpList* list, int64_t idx, int64_t raw_val) {
     if (!list) {
-        fprintf(stderr, "RuntimeError: null list assignment\n");
-        exit(1);
+        np_throw("RuntimeError: null list assignment");
     }
     if (idx < 0) idx += list->len;
     if (idx < 0 || idx >= list->len) {
-        fprintf(stderr, "IndexError: list assignment index %lld out of range (len=%lld)\n",
-                (long long)idx, (long long)list->len);
-        exit(1);
+        np_throwf("IndexError: list assignment index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)list->len);
     }
     list->data[idx] = raw_val;
 }
@@ -801,22 +863,20 @@ void np_dict_set(NpDict* d, int64_t key, int64_t val) {
 
 static void np_dict_key_error(int64_t key_kind, int64_t key) {
     if (key_kind == 0) {
-        fprintf(stderr, "KeyError: %lld\n", (long long)key);
+        np_throwf("KeyError: %lld", (long long)key);
     } else if (key_kind == 1) {
         double dv = 0.0;
         memcpy(&dv, &key, sizeof(dv));
-        fprintf(stderr, "KeyError: %.15g\n", dv);
+        np_throwf("KeyError: %.15g", dv);
     } else {
         const char* s = (const char*)(uintptr_t)key;
-        fprintf(stderr, "KeyError: '%s'\n", s ? s : "");
+        np_throwf("KeyError: '%s'", s ? s : "");
     }
-    exit(1);
 }
 
 int64_t np_dict_get(NpDict* d, int64_t key) {
     if (!d) {
-        fprintf(stderr, "RuntimeError: null dict access\n");
-        exit(1);
+        np_throw("RuntimeError: null dict access");
     }
     int64_t slot = np_dict_find_bucket(d, key, NULL);
     if (slot == -1) {
@@ -839,8 +899,7 @@ bool np_dict_contains(NpDict* d, int64_t key) {
 
 int64_t np_dict_pop(NpDict* d, int64_t key) {
     if (!d) {
-        fprintf(stderr, "RuntimeError: null dict pop\n");
-        exit(1);
+        np_throw("RuntimeError: null dict pop");
     }
     int64_t slot = np_dict_find_bucket(d, key, NULL);
     if (slot == -1) {
@@ -902,8 +961,7 @@ static void np_normalize_slice(
     int64_t* out_start, int64_t* out_count
 ) {
     if (step == 0) {
-        fprintf(stderr, "ValueError: slice step cannot be zero\n");
-        exit(1);
+        np_throw("ValueError: slice step cannot be zero");
     }
 
     if (step > 0) {
@@ -1129,8 +1187,7 @@ NpList* np_str_split(const char* s, const char* sep) {
 
     size_t lsep = strlen(sep);
     if (lsep == 0) {
-        fprintf(stderr, "ValueError: empty separator\n");
-        exit(1);
+        np_throw("ValueError: empty separator");
     }
 
     const char* p = s;
@@ -1308,13 +1365,11 @@ char* np_read_file(const char* path) {
     if (!path) path = "";
     FILE* f = fopen(path, "rb");
     if (!f) {
-        fprintf(stderr, "IOError: cannot read file '%s'\n", path);
-        exit(1);
+        np_throwf("IOError: cannot read file '%s'", path);
     }
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);
-        fprintf(stderr, "IOError: cannot seek file '%s'\n", path);
-        exit(1);
+        np_throwf("IOError: cannot seek file '%s'", path);
     }
     long sz = ftell(f);
     if (sz < 0) sz = 0;
@@ -1332,16 +1387,14 @@ void np_write_file(const char* path, const char* content) {
     if (!content) content = "";
     FILE* f = fopen(path, "wb");
     if (!f) {
-        fprintf(stderr, "IOError: cannot write file '%s'\n", path);
-        exit(1);
+        np_throwf("IOError: cannot write file '%s'", path);
     }
     size_t len = strlen(content);
     if (len > 0) {
         size_t written = fwrite(content, 1, len, f);
         if (written != len) {
             fclose(f);
-            fprintf(stderr, "IOError: failed writing file '%s'\n", path);
-            exit(1);
+            np_throwf("IOError: failed writing file '%s'", path);
         }
     }
     fclose(f);
@@ -1470,8 +1523,7 @@ static size_t g_dll_cache_cap = 0;
 
 static void* np_dll_open(const char* lib_name) {
     if (!lib_name || !lib_name[0]) {
-        fprintf(stderr, "NewPy Runtime Error: empty library name in dynamic load\n");
-        exit(1);
+        np_throw("RuntimeError: empty library name in dynamic load");
     }
     for (size_t i = 0; i < g_dll_cache_len; ++i) {
         if (strcmp(g_dll_cache[i].name, lib_name) == 0) {
@@ -1485,17 +1537,15 @@ static void* np_dll_open(const char* lib_name) {
     handle = (void*)mod;
     if (!handle) {
         DWORD err = GetLastError();
-        fprintf(stderr, "NewPy Runtime Error: failed to load DLL '%s' (Windows error %lu)\n",
-                lib_name, (unsigned long)err);
-        exit(1);
+        np_throwf("RuntimeError: failed to load DLL '%s' (Windows error %lu)",
+                  lib_name, (unsigned long)err);
     }
 #else
     handle = dlopen(lib_name, RTLD_LAZY | RTLD_LOCAL);
     if (!handle) {
         const char* err = dlerror();
-        fprintf(stderr, "NewPy Runtime Error: failed to load shared library '%s': %s\n",
-                lib_name, err ? err : "unknown error");
-        exit(1);
+        np_throwf("RuntimeError: failed to load shared library '%s': %s",
+                  lib_name, err ? err : "unknown error");
     }
 #endif
 
@@ -1534,9 +1584,8 @@ void* np_dll_sym(const char* lib_name, const char* sym_name, const char* fallbac
     }
     if (!sym) {
         DWORD err = GetLastError();
-        fprintf(stderr, "NewPy Runtime Error: symbol '%s' not found in '%s' (Windows error %lu)\n",
-                sym_name, lib_name, (unsigned long)err);
-        exit(1);
+        np_throwf("RuntimeError: symbol '%s' not found in '%s' (Windows error %lu)",
+                  sym_name, lib_name, (unsigned long)err);
     }
 #else
     sym = dlsym(handle, sym_name);
@@ -1545,9 +1594,8 @@ void* np_dll_sym(const char* lib_name, const char* sym_name, const char* fallbac
     }
     if (!sym) {
         const char* err = dlerror();
-        fprintf(stderr, "NewPy Runtime Error: symbol '%s' not found in '%s': %s\n",
-                sym_name, lib_name, err ? err : "unknown error");
-        exit(1);
+        np_throwf("RuntimeError: symbol '%s' not found in '%s': %s",
+                  sym_name, lib_name, err ? err : "unknown error");
     }
 #endif
     return sym;
@@ -1556,15 +1604,6 @@ void* np_dll_sym(const char* lib_name, const char* sym_name, const char* fallbac
 /* =========================================================================
  * Standard Library Support (math, sys, os, fs, io, time, random)
  * ========================================================================= */
-
-static char* np_strdup_gc(const char* s) {
-    if (!s) s = "";
-    size_t len = strlen(s);
-    char* out = (char*)np_alloc((int64_t)(len + 1));
-    memcpy(out, s, len);
-    out[len] = '\0';
-    return out;
-}
 
 static void np_normalize_stat_path(const char* raw, char* buf, size_t cap) {
     if (!raw || cap == 0) {
@@ -1720,16 +1759,14 @@ void np_fs_append_file(const char* path, const char* content) {
     if (!content) content = "";
     FILE* f = fopen(path, "ab");
     if (!f) {
-        fprintf(stderr, "IOError: cannot append file '%s'\n", path);
-        exit(1);
+        np_throwf("IOError: cannot append file '%s'", path);
     }
     size_t len = strlen(content);
     if (len > 0) {
         size_t written = fwrite(content, 1, len, f);
         if (written != len) {
             fclose(f);
-            fprintf(stderr, "IOError: failed appending file '%s'\n", path);
-            exit(1);
+            np_throwf("IOError: failed appending file '%s'", path);
         }
     }
     fclose(f);
@@ -2090,4 +2127,440 @@ int64_t np_rand_int(int64_t lo, int64_t hi) {
 double np_rand_float(void) {
     uint64_t r = np_rand_next_u64() >> 11; /* top 53 bits */
     return (double)r * (1.0 / 9007199254740992.0);
+}
+
+/* =========================================================================
+ * NpBytes (mutable GC-managed byte buffer)
+ * ========================================================================= */
+
+typedef struct NpBytes {
+    uint8_t* data;
+    int64_t len;
+    int64_t cap;
+} NpBytes;
+
+NpBytes* np_bytes_new(int64_t size) {
+    if (size < 0) {
+        np_throwf("ValueError: negative bytes size (%lld)", (long long)size);
+    }
+    int64_t cap = size > 0 ? size : 4;
+    NpBytes* b = (NpBytes*)np_alloc((int64_t)sizeof(NpBytes));
+    b->data = (uint8_t*)np_alloc(cap + 1);
+    b->len = size;
+    b->cap = cap;
+    return b;
+}
+
+NpBytes* np_bytes_from_raw(const uint8_t* raw, int64_t len) {
+    if (len < 0) len = 0;
+    NpBytes* b = np_bytes_new(len);
+    if (raw && len > 0) {
+        memcpy(b->data, raw, (size_t)len);
+    }
+    b->data[len] = '\0';
+    return b;
+}
+
+NpBytes* np_bytes_from_str(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    return np_bytes_from_raw((const uint8_t*)s, (int64_t)len);
+}
+
+NpBytes* np_bytes_from_list(NpList* list) {
+    int64_t n = list ? list->len : 0;
+    NpBytes* b = np_bytes_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t v = list->data[i];
+        if (v < 0 || v > 255) {
+            np_throwf("ValueError: byte must be in range(0, 256), got %lld", (long long)v);
+        }
+        b->data[i] = (uint8_t)v;
+    }
+    b->data[n] = '\0';
+    return b;
+}
+
+char* np_bytes_to_str(NpBytes* b) {
+    if (!b || b->len <= 0) return np_strdup_gc("");
+    char* out = (char*)np_alloc(b->len + 1);
+    memcpy(out, b->data, (size_t)b->len);
+    out[b->len] = '\0';
+    return out;
+}
+
+char* np_bytes_to_hex(NpBytes* b) {
+    static const char hex[] = "0123456789abcdef";
+    int64_t n = b ? b->len : 0;
+    char* out = (char*)np_alloc(n * 2 + 1);
+    for (int64_t i = 0; i < n; ++i) {
+        uint8_t byte = b->data[i];
+        out[i * 2] = hex[(byte >> 4) & 0xF];
+        out[i * 2 + 1] = hex[byte & 0xF];
+    }
+    out[n * 2] = '\0';
+    return out;
+}
+
+static int np_hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+NpBytes* np_bytes_from_hex(const char* hex) {
+    if (!hex) hex = "";
+    size_t len = strlen(hex);
+    if (len % 2 != 0) {
+        np_throw("ValueError: bytes_from_hex() requires an even-length hex string");
+    }
+    int64_t n = (int64_t)(len / 2);
+    NpBytes* b = np_bytes_new(n);
+    for (int64_t i = 0; i < n; ++i) {
+        int hi = np_hex_digit(hex[i * 2]);
+        int lo = np_hex_digit(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            np_throw("ValueError: invalid hex character in bytes_from_hex()");
+        }
+        b->data[i] = (uint8_t)((hi << 4) | lo);
+    }
+    b->data[n] = '\0';
+    return b;
+}
+
+char* np_bytes_to_repr(NpBytes* b) {
+    static const char hex[] = "0123456789abcdef";
+    int64_t n = b ? b->len : 0;
+    /* Worst case 4 chars per byte (\xHH) + b"" + NUL */
+    char* out = (char*)np_alloc(n * 4 + 4);
+    size_t pos = 0;
+    out[pos++] = 'b';
+    out[pos++] = '"';
+    for (int64_t i = 0; i < n; ++i) {
+        uint8_t ch = b->data[i];
+        if (ch == '\n') { out[pos++] = '\\'; out[pos++] = 'n'; }
+        else if (ch == '\r') { out[pos++] = '\\'; out[pos++] = 'r'; }
+        else if (ch == '\t') { out[pos++] = '\\'; out[pos++] = 't'; }
+        else if (ch == '\\') { out[pos++] = '\\'; out[pos++] = '\\'; }
+        else if (ch == '"') { out[pos++] = '\\'; out[pos++] = '"'; }
+        else if (ch >= 0x20 && ch < 0x7F) { out[pos++] = (char)ch; }
+        else {
+            out[pos++] = '\\';
+            out[pos++] = 'x';
+            out[pos++] = hex[(ch >> 4) & 0xF];
+            out[pos++] = hex[ch & 0xF];
+        }
+    }
+    out[pos++] = '"';
+    out[pos] = '\0';
+    return out;
+}
+
+int64_t np_bytes_len(NpBytes* b) {
+    return b ? b->len : 0;
+}
+
+int64_t np_bytes_get(NpBytes* b, int64_t idx) {
+    if (!b) {
+        np_throw("RuntimeError: null bytes access");
+    }
+    if (idx < 0) idx += b->len;
+    if (idx < 0 || idx >= b->len) {
+        np_throwf("IndexError: bytes index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)b->len);
+    }
+    return (int64_t)b->data[idx];
+}
+
+void np_bytes_set(NpBytes* b, int64_t idx, int64_t val) {
+    if (!b) {
+        np_throw("RuntimeError: null bytes assignment");
+    }
+    if (val < 0 || val > 255) {
+        np_throwf("ValueError: byte must be in range(0, 256), got %lld", (long long)val);
+    }
+    if (idx < 0) idx += b->len;
+    if (idx < 0 || idx >= b->len) {
+        np_throwf("IndexError: bytes assignment index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)b->len);
+    }
+    b->data[idx] = (uint8_t)val;
+}
+
+static void np_bytes_ensure(NpBytes* b, int64_t need) {
+    if (need <= b->cap) return;
+    int64_t ncap = b->cap == 0 ? 16 : b->cap;
+    while (ncap < need) ncap *= 2;
+    uint8_t* nd = (uint8_t*)np_alloc(ncap + 1);
+    if (b->len > 0 && b->data) {
+        memcpy(nd, b->data, (size_t)b->len);
+    }
+    nd[b->len] = '\0';
+    b->data = nd;
+    b->cap = ncap;
+}
+
+void np_bytes_push(NpBytes* b, int64_t val) {
+    if (!b) {
+        np_throw("RuntimeError: null bytes append");
+    }
+    if (val < 0 || val > 255) {
+        np_throwf("ValueError: byte must be in range(0, 256), got %lld", (long long)val);
+    }
+    np_bytes_ensure(b, b->len + 1);
+    b->data[b->len++] = (uint8_t)val;
+    b->data[b->len] = '\0';
+}
+
+void np_bytes_extend(NpBytes* dst, NpBytes* src) {
+    if (!dst || !src || src->len <= 0) return;
+    int64_t slen = src->len;
+    uint8_t* tmp = NULL;
+    const uint8_t* ptr = src->data;
+    if (dst == src) {
+        tmp = (uint8_t*)malloc((size_t)slen);
+        if (!tmp) return;
+        memcpy(tmp, src->data, (size_t)slen);
+        ptr = tmp;
+    }
+    np_bytes_ensure(dst, dst->len + slen);
+    memcpy(dst->data + dst->len, ptr, (size_t)slen);
+    dst->len += slen;
+    dst->data[dst->len] = '\0';
+    if (tmp) free(tmp);
+}
+
+NpBytes* np_bytes_concat(NpBytes* a, NpBytes* b) {
+    int64_t la = a ? a->len : 0;
+    int64_t lb = b ? b->len : 0;
+    NpBytes* out = np_bytes_new(la + lb);
+    if (a && la > 0) memcpy(out->data, a->data, (size_t)la);
+    if (b && lb > 0) memcpy(out->data + la, b->data, (size_t)lb);
+    out->data[la + lb] = '\0';
+    return out;
+}
+
+NpBytes* np_bytes_slice(
+    NpBytes* b,
+    int64_t has_start, int64_t start,
+    int64_t has_stop, int64_t stop,
+    int64_t step
+) {
+    int64_t len = b ? b->len : 0;
+    int64_t s = 0, count = 0;
+    np_normalize_slice(len, has_start, start, has_stop, stop, step, &s, &count);
+    NpBytes* out = np_bytes_new(count);
+    for (int64_t i = 0; i < count; ++i) {
+        out->data[i] = b->data[s + i * step];
+    }
+    out->data[count] = '\0';
+    return out;
+}
+
+bool np_bytes_eq(NpBytes* a, NpBytes* b) {
+    if (a == b) return true;
+    int64_t la = a ? a->len : 0;
+    int64_t lb = b ? b->len : 0;
+    if (la != lb) return false;
+    if (la == 0) return true;
+    return memcmp(a->data, b->data, (size_t)la) == 0;
+}
+
+bool np_bytes_contains_byte(NpBytes* b, int64_t val) {
+    if (!b || b->len <= 0 || val < 0 || val > 255) return false;
+    return memchr(b->data, (int)val, (size_t)b->len) != NULL;
+}
+
+bool np_bytes_contains_bytes(NpBytes* hay, NpBytes* needle) {
+    if (!hay) return false;
+    if (!needle || needle->len == 0) return true;
+    if (needle->len > hay->len) return false;
+    int64_t limit = hay->len - needle->len;
+    for (int64_t i = 0; i <= limit; ++i) {
+        if (memcmp(hay->data + i, needle->data, (size_t)needle->len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void* np_bytes_ptr(NpBytes* b) {
+    return (b && b->data) ? (void*)b->data : NULL;
+}
+
+/* =========================================================================
+ * Binary File I/O, chr/ord, and Subprocess Capture
+ * ========================================================================= */
+
+void np_fs_read_into(const char* path, void* dst, int64_t nbytes) {
+    if (!path) path = "";
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        np_throwf("IOError: cannot read binary file '%s'", path);
+    }
+    if (nbytes > 0 && dst) {
+        size_t got = fread(dst, 1, (size_t)nbytes, f);
+        if ((int64_t)got != nbytes) {
+            fclose(f);
+            np_throwf("IOError: failed reading %lld bytes from '%s'", (long long)nbytes, path);
+        }
+    }
+    fclose(f);
+}
+
+void np_fs_write_raw(const char* path, const void* src, int64_t nbytes) {
+    if (!path) path = "";
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        np_throwf("IOError: cannot write binary file '%s'", path);
+    }
+    if (nbytes > 0 && src) {
+        size_t put = fwrite(src, 1, (size_t)nbytes, f);
+        if ((int64_t)put != nbytes) {
+            fclose(f);
+            np_throwf("IOError: failed writing %lld bytes to '%s'", (long long)nbytes, path);
+        }
+    }
+    fclose(f);
+}
+
+char* np_chr(int64_t code) {
+    if (code < 0 || code > 0x10FFFF) {
+        np_throwf("ValueError: chr() arg %lld not in range(0x110000)", (long long)code);
+    }
+    char* out = (char*)np_alloc(5);
+    if (code < 0x80) {
+        out[0] = (char)code;
+        out[1] = '\0';
+    } else if (code < 0x800) {
+        out[0] = (char)(0xC0 | (code >> 6));
+        out[1] = (char)(0x80 | (code & 0x3F));
+        out[2] = '\0';
+    } else if (code < 0x10000) {
+        out[0] = (char)(0xE0 | (code >> 12));
+        out[1] = (char)(0x80 | ((code >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (code & 0x3F));
+        out[3] = '\0';
+    } else {
+        out[0] = (char)(0xF0 | (code >> 18));
+        out[1] = (char)(0x80 | ((code >> 12) & 0x3F));
+        out[2] = (char)(0x80 | ((code >> 6) & 0x3F));
+        out[3] = (char)(0x80 | (code & 0x3F));
+        out[4] = '\0';
+    }
+    return out;
+}
+
+int64_t np_ord(const char* s) {
+    if (!s || s[0] == '\0') {
+        np_throw("TypeError: ord() expected a character, got empty string");
+    }
+    const unsigned char* u = (const unsigned char*)s;
+    int64_t cp = 0;
+    size_t clen = 0;
+    if (u[0] < 0x80) {
+        cp = u[0];
+        clen = 1;
+    } else if ((u[0] & 0xE0) == 0xC0 && (u[1] & 0xC0) == 0x80) {
+        cp = ((int64_t)(u[0] & 0x1F) << 6) | (u[1] & 0x3F);
+        clen = 2;
+    } else if ((u[0] & 0xF0) == 0xE0 && (u[1] & 0xC0) == 0x80 && (u[2] & 0xC0) == 0x80) {
+        cp = ((int64_t)(u[0] & 0x0F) << 12) | ((int64_t)(u[1] & 0x3F) << 6) | (u[2] & 0x3F);
+        clen = 3;
+    } else if ((u[0] & 0xF8) == 0xF0 && (u[1] & 0xC0) == 0x80 && (u[2] & 0xC0) == 0x80 && (u[3] & 0xC0) == 0x80) {
+        cp = ((int64_t)(u[0] & 0x07) << 18) | ((int64_t)(u[1] & 0x3F) << 12) |
+             ((int64_t)(u[2] & 0x3F) << 6) | (u[3] & 0x3F);
+        clen = 4;
+    } else {
+        np_throw("ValueError: invalid UTF-8 sequence passed to ord()");
+    }
+    if (s[clen] != '\0') {
+        np_throw("TypeError: ord() expected a single character, got longer string");
+    }
+    return cp;
+}
+
+typedef struct NpCaptureResult {
+    int64_t exit_code;
+    char* output;
+} NpCaptureResult;
+
+void* np_os_capture_run(const char* cmd) {
+    if (!cmd) cmd = "";
+#ifdef _WIN32
+    FILE* pipe = _popen(cmd, "r");
+#else
+    FILE* pipe = popen(cmd, "r");
+#endif
+    if (!pipe) {
+        np_throwf("IOError: failed executing command '%s'", cmd);
+    }
+    size_t cap = 512;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+#ifdef _WIN32
+        _pclose(pipe);
+#else
+        pclose(pipe);
+#endif
+        fprintf(stderr, "NewPy Runtime Error: out of memory reading process output\n");
+        exit(1);
+    }
+    char chunk[512];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof(chunk), pipe)) > 0) {
+        if (len + n + 1 > cap) {
+            while (len + n + 1 > cap) cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+#ifdef _WIN32
+                _pclose(pipe);
+#else
+                pclose(pipe);
+#endif
+                fprintf(stderr, "NewPy Runtime Error: out of memory growing capture buffer\n");
+                exit(1);
+            }
+            buf = nb;
+        }
+        memcpy(buf + len, chunk, n);
+        len += n;
+    }
+    buf[len] = '\0';
+#ifdef _WIN32
+    int status = _pclose(pipe);
+    int64_t code = (int64_t)status;
+#else
+    int status = pclose(pipe);
+    int64_t code = WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : (int64_t)status;
+#endif
+    NpCaptureResult* res = (NpCaptureResult*)malloc(sizeof(NpCaptureResult));
+    if (!res) {
+        free(buf);
+        fprintf(stderr, "NewPy Runtime Error: out of memory storing capture result\n");
+        exit(1);
+    }
+    res->exit_code = code;
+    res->output = buf;
+    return res;
+}
+
+int64_t np_os_capture_code(void* h) {
+    NpCaptureResult* res = (NpCaptureResult*)h;
+    return res ? res->exit_code : -1;
+}
+
+char* np_os_capture_output(void* h) {
+    NpCaptureResult* res = (NpCaptureResult*)h;
+    return (res && res->output) ? np_strdup_gc(res->output) : np_strdup_gc("");
+}
+
+void np_os_capture_close(void* h) {
+    NpCaptureResult* res = (NpCaptureResult*)h;
+    if (!res) return;
+    free(res->output);
+    free(res);
 }

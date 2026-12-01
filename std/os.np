@@ -9,6 +9,10 @@ extern
     def np_os_system(cmd: str) -> int
     def np_os_pid() -> int
     def np_os_cpu_count() -> int
+    def np_os_capture_run(cmd: str) -> ptr
+    def np_os_capture_code(h: ptr) -> int
+    def np_os_capture_output(h: ptr) -> str
+    def np_os_capture_close(h: ptr) -> void
 end
 
 def getenv(name: str) -> str?
@@ -40,4 +44,12 @@ end
 
 def cpu_count() -> int
     return np_os_cpu_count()
+end
+
+def capture(cmd: str) -> tuple[int, str]
+    h = np_os_capture_run(cmd)
+    code = np_os_capture_code(h)
+    out = np_os_capture_output(h)
+    np_os_capture_close(h)
+    return code, out
 end

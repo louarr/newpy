@@ -1401,6 +1401,383 @@ if ($LASTEXITCODE -ne 0 -and $stubErr -like "*'--emit-stub' requires '--shared'*
     $Failed++
 }
 
+# =========================================================================
+# Milestone 9: try/catch/raise, bytes, Deep Equality, Defaults, chr/ord
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\bytes_and_try.np") "example: bytes_and_try.np" @(
+    'bytes_and_try ok: b"NP\x00\x01\xff" [INFO] ready'
+)
+
+Run-Inline "try_catch_semantics_and_control_flow" @"
+def divide_checked(a: int, b: int) -> int
+    try
+        if b < 0
+            raise "negative divisor"
+        end
+        return a // b
+    catch err
+        if err == "negative divisor"
+            return -1
+        end
+        return -999
+    end
+end
+
+# Nested try/catch + break/continue inside try
+acc = 0
+for i in range(5)
+    try
+        if i == 1
+            continue
+        end
+        if i == 3
+            try
+                raise "inner"
+            catch inner_e
+                assert(inner_e == "inner")
+            end
+        end
+        if i == 4
+            break
+        end
+        acc += i
+    catch
+        acc += 100
+    end
+end
+
+# Catch runtime IndexError, KeyError, ZeroDivisionError
+hits = []
+xs = [10, 20]
+try
+    v = xs[99]
+    hits.append("nope")
+catch e1
+    assert("IndexError" in e1)
+    hits.append("idx")
+end
+
+d = {"a": 1}
+try
+    v2 = d["missing"]
+    hits.append("nope")
+catch e2
+    assert("KeyError" in e2)
+    hits.append("key")
+end
+
+assert(divide_checked(10, 2) == 5)
+assert(divide_checked(10, 0) == -999)
+assert(divide_checked(10, -3) == -1)
+assert(acc == 5)
+assert(hits == ["idx", "key"])
+print("try_ok")
+"@ @(
+    "try_ok"
+)
+
+Run-Inline "bytes_operations_and_binary_io" @"
+import fs
+
+raw = b"ABC\x00\xff"
+assert(len(raw) == 5 and raw.len() == 5)
+assert(raw[0] == 65 and raw[3] == 0 and raw[-1] == 255)
+assert(0 in raw and 255 in raw and 99 not in raw)
+assert(b"BC\x00" in raw and b"\xff\x00" not in raw)
+
+# Slicing, reverse, concat, iteration
+sub = raw[1:4]
+assert(sub == b"BC\x00")
+rev = raw[::-1]
+assert(rev == b"\xff\x00CBA")
+combined = b"X" + sub
+assert(combined == b"XBC\x00" and combined != b"XBC")
+
+sum_bytes = 0
+for b in b"\x01\x02\x03\x04"
+    sum_bytes += b
+end
+assert(sum_bytes == 10)
+
+# Constructors, mutation, extend, hex
+empty_b = bytes()
+zero4 = bytes(4)
+assert(len(empty_b) == 0 and len(zero4) == 4 and zero4[2] == 0)
+zero4[1] = 10
+zero4[1] += 5
+zero4.append(254)
+assert(zero4 == b"\x00\x0f\x00\x00\xfe")
+
+from_list = bytes([72, 105])
+from_list.extend(b"!")
+assert(from_list.to_str() == "Hi!")
+assert(from_list.to_hex() == "486921")
+assert(bytes_from_hex("486921") == b"Hi!")
+
+# Out-of-range byte assignment caught cleanly
+caught_val = False
+try
+    zero4[0] = 300
+catch ve
+    assert("ValueError" in ve)
+    caught_val = True
+end
+assert(caught_val)
+
+# Binary roundtrip via fs
+bfile = "$TmpForward/m9_bin.dat"
+fs.write_bytes(bfile, raw)
+read_back = fs.read_bytes(bfile)
+assert(read_back == raw)
+assert(fs.remove(bfile))
+print("bytes_ok")
+"@ @(
+    "bytes_ok"
+)
+
+Run-Inline "deep_equality_defaults_and_chr_ord" @"
+import os
+
+# Nested deep list & dict equality
+a = [[1, 2], [3, 4]]
+b = [[1, 2], [3, 4]]
+c = [[1, 2], [3, 5]]
+assert(a == b and a != c)
+
+d1 = {"x": [1, 2], "y": [3]}
+d2 = {"y": [3], "x": [1, 2]}
+d3 = {"x": [1, 2], "y": [9]}
+assert(d1 == d2 and d1 != d3)
+
+# Default parameters in functions & class __init__ / methods
+def greet(name: str, prefix: str = "Hi", punct: str = "!") -> str
+    return f"{prefix}, {name}{punct}"
+end
+
+class Config
+    host: str
+    port: int
+    def __init__(self, host: str = "127.0.0.1", port: int = 8080)
+        self.host = host
+        self.port = port
+    end
+    def url(self, scheme: str = "http") -> str
+        return f"{scheme}://{self.host}:{self.port}"
+    end
+end
+
+cfg1 = Config()
+cfg2 = Config("localhost", 9000)
+assert(greet("Ada") == "Hi, Ada!")
+assert(greet("Ada", "Hello", ".") == "Hello, Ada.")
+assert(cfg1.url() == "http://127.0.0.1:8080")
+assert(cfg2.url("https") == "https://localhost:9000")
+
+# chr / ord (ASCII + UTF-8) + os.capture
+assert(chr(90) == "Z" and ord("Z") == 90)
+assert(ord(chr(0x1F680)) == 0x1F680)
+rc, out = os.capture("echo m9_ok")
+assert(rc == 0 and "m9_ok" in out)
+print("m9_extras_ok")
+"@ @(
+    "m9_extras_ok"
+)
+
+Expect-CompileError "try_colon_rejected" @"
+try:
+    x = 1
+catch err
+    print(err)
+end
+"@ "do not use ':'"
+
+Expect-CompileError "raise_non_str_rejected" @"
+raise 123
+"@ "expected 'str', got 'int'"
+
+Expect-CompileError "non_default_after_default_rejected" @"
+def f(a: int = 1, b: int) -> int
+    return a + b
+end
+"@ "follows default parameter"
+
+Expect-CompileError "invalid_bytes_hex_escape_rejected" @"
+x = b"\xZZ"
+"@ "invalid hex digit"
+
+# =========================================================================
+# Milestone 10: Recursive Enums + Structured Data (json, toml, csv)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\data_formats.np") "example: data_formats.np" @(
+    "data_formats ok: NewPy 127.0.0.1 2"
+)
+
+Run-Inline "recursive_enum_str_and_eq" @"
+enum Expr
+    Num(int)
+    Add(Expr, Expr)
+    Neg(Expr)
+end
+
+e1 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))
+e2 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))
+e3 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(4)))
+assert(e1 == e2 and e1 != e3)
+print(str(e1))
+"@ @(
+    "Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))"
+)
+
+Run-Inline "stdlib_json_full" @"
+import json
+
+raw = '{"n": null, "b": false, "i": -42, "f": 1.5e2, "s": "hi\\n\\"u\\u3042\\uD83D\\uDE80", "a": [1, true, {}]}'
+v = json.parse(raw)
+assert(json.get_int(v, "i") == -42)
+assert(json.get_float(v, "f") == 150.0)
+assert(not json.get_bool(v, "b", True))
+nopt = json.get(v, "n")
+assert(nopt != None)
+if nopt != None
+    assert(json.is_null(nopt))
+end
+s_got = json.get_str(v, "s")
+assert("hi\n\"u" in s_got and chr(0x3042) in s_got and chr(0x1F680) in s_got)
+
+arr = json.get(v, "a")
+assert(arr != None)
+if arr != None
+    first = json.at(arr, 0)
+    assert(first != None)
+    if first != None
+        assert(json.as_float(first) == 1.0)
+    end
+end
+
+compact = json.stringify(v)
+pretty = json.stringify(v, 2)
+assert(json.parse(compact) == v)
+assert(json.parse(pretty) == v)
+assert("\n" in pretty)
+
+jpath = "$TmpForward/m10_test.json"
+json.dump(jpath, v)
+assert(json.load(jpath) == v)
+
+bad_cases = ["", "[1, 2,]", "01", "{\"a\": 1} extra", "\"unterminated"]
+caught = 0
+for bad in bad_cases
+    try
+        ignored = json.parse(bad)
+    catch err
+        assert("JsonError" in err)
+        caught += 1
+    end
+end
+assert(caught == len(bad_cases))
+print("json_ok")
+"@ @(
+    "json_ok"
+)
+
+Run-Inline "stdlib_toml_full" @"
+import toml
+
+doc = toml.parse("\n".join([
+    '# config',
+    'name = "newpy"',
+    'hex_val = 0xff_00',
+    'bin_val = 0b1010_0101',
+    'oct_val = 0o755',
+    "lit = 'C:\\path\\to\\file'",
+    'inline = { x = 1, y = 2.5 }',
+    'nums = [',
+    '  1, # first',
+    '  2,',
+    ']',
+    '',
+    '[db.primary]',
+    'enabled = true',
+    'port = 5432',
+    '',
+    '[[plugins]]',
+    'name = "alpha"',
+    '[[plugins]]',
+    'name = "beta"',
+]))
+
+assert(toml.get_str(doc, "name") == "newpy")
+assert(toml.get_int(doc, "hex_val") == 0xff00)
+assert(toml.get_int(doc, "bin_val") == 0b10100101)
+assert(toml.get_int(doc, "oct_val") == 493)
+assert(toml.get_str(doc, "lit") == "C:\\path\\to\\file")
+assert(toml.get_int(doc, "inline.x") == 1)
+assert(toml.get_float(doc, "inline.y") == 2.5)
+assert(toml.get_bool(doc, "db.primary.enabled"))
+assert(toml.get_int(doc, "db.primary.port") == 5432)
+assert(toml.get_int(doc, "db.missing", 99) == 99)
+
+plugs = toml.get(doc, "plugins")
+assert(plugs != None)
+if plugs != None
+    parr = toml.as_array(plugs)
+    assert(parr != None)
+    if parr != None
+        assert(len(parr) == 2 and toml.get_str(parr[1], "name") == "beta")
+    end
+end
+
+# Round-trip simple document via stringify/dump/load
+simple = toml.parse("title = \"ok\"\n[net]\nport = 8080\n")
+tpath = "$TmpForward/m10_test.toml"
+toml.dump(tpath, simple)
+assert(toml.load(tpath) == simple)
+
+caught_toml = False
+try
+    ignored = toml.parse("[unclosed")
+catch err
+    assert("TomlError" in err)
+    caught_toml = True
+end
+assert(caught_toml)
+print("toml_ok")
+"@ @(
+    "toml_ok"
+)
+
+Run-Inline "stdlib_csv_full" @"
+import csv
+
+src = "id,label,desc\r\n1,a,\"hello, world\"\r\n2,b,\"line1\nline2\"\r\n3,c,\"quote \"\"x\"\"\"\r\n"
+rows = csv.parse(src)
+assert(len(rows) == 4)
+assert(rows[1][2] == "hello, world")
+assert(rows[2][2] == "line1\nline2")
+assert(rows[3][2] == "quote \"x\"")
+
+dicts = csv.parse_dicts(src)
+assert(len(dicts) == 3 and dicts[0]["id"] == "1" and dicts[2]["desc"] == "quote \"x\"")
+
+cpath = "$TmpForward/m10_test.csv"
+csv.dump(cpath, rows, ";")
+assert(csv.load(cpath, ";") == rows)
+
+caught_csv = False
+try
+    ignored = csv.parse("a,\"unclosed")
+catch err
+    assert("CsvError" in err)
+    caught_csv = True
+end
+assert(caught_csv)
+print("csv_ok")
+"@ @(
+    "csv_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

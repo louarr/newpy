@@ -23,6 +23,7 @@ private:
     struct LoopTargets {
         std::string continue_label;
         std::string break_label;
+        int try_depth = 0;
     };
 
     // Type helpers
@@ -66,6 +67,7 @@ private:
 
     // Function & statement generation
     void emit_function(const TypedFunc& fn);
+    void emit_enum_helpers(const TypedEnum& ten);
     void emit_shared_init(const TypedProgram& prog);
     void emit_main(const TypedProgram& prog);
     void emit_stmts(const std::vector<StmtPtr>& stmts);
@@ -96,6 +98,7 @@ private:
     bool block_terminated_ = false;
     int reg_counter_ = 0;
     int label_counter_ = 0;
+    int try_depth_ = 0;
 
     // FFI & calling convention helpers
     std::string ffi_llvm_type(FfiType t) const;

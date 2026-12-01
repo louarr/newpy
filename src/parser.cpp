@@ -105,6 +105,10 @@ StmtPtr Parser::parse_stmt() {
             return parse_enum_decl();
         case TokenKind::KwMatch:
             return parse_match_stmt();
+        case TokenKind::KwTry:
+            return parse_try_stmt();
+        case TokenKind::KwRaise:
+            return parse_raise_stmt();
         case TokenKind::KwImport:
             return parse_import_stmt();
         case TokenKind::KwFrom:
@@ -246,6 +250,7 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
     expect(TokenKind::LParen, "expected '(' after function name");
 
     std::vector<Param> params;
+    bool seen_default = false;
     if (!check(TokenKind::RParen)) {
         while (true) {
             Token ptok = expect(TokenKind::Ident, "expected parameter name");
@@ -254,6 +259,16 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
             p.name = ptok.text;
             if (match(TokenKind::Colon)) {
                 p.type_annot = parse_type_annot();
+            }
+            if (match(TokenKind::Equal)) {
+                if (is_export) {
+                    throw CompileError(ptok.loc, "exported DLL functions cannot have default parameter values");
+                }
+                ExprPtr def_expr = parse_expr();
+                p.default_value = std::shared_ptr<Expr>(std::move(def_expr));
+                seen_default = true;
+            } else if (seen_default) {
+                throw CompileError(ptok.loc, "non-default parameter '" + p.name + "' follows default parameter");
             }
             params.push_back(std::move(p));
             if (!match(TokenKind::Comma)) break;
@@ -1011,6 +1026,9 @@ ExprPtr Parser::parse_primary() {
     if (match(TokenKind::StringLit)) {
         return std::make_unique<Expr>(tok.loc, StringLitExpr{tok.text});
     }
+    if (match(TokenKind::BytesLit)) {
+        return std::make_unique<Expr>(tok.loc, BytesLitExpr{tok.text});
+    }
     if (match(TokenKind::FStringLit)) {
         return parse_fstring(tok);
     }
@@ -1295,6 +1313,7 @@ ExprPtr clone_expr(const Expr& e) {
                       std::is_same_v<T, FloatLitExpr> ||
                       std::is_same_v<T, BoolLitExpr> ||
                       std::is_same_v<T, StringLitExpr> ||
+                      std::is_same_v<T, BytesLitExpr> ||
                       std::is_same_v<T, NoneLitExpr> ||
                       std::is_same_v<T, VarExpr>) {
             return std::make_unique<Expr>(e.loc, n);
@@ -1457,8 +1476,50 @@ StmtPtr clone_stmt(const Stmt& s) {
                 out.arms.push_back(std::move(carm));
             }
             return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, RaiseStmt>) {
+            RaiseStmt out;
+            out.expr = n.expr ? clone_expr(*n.expr) : nullptr;
+            return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, TryStmt>) {
+            TryStmt out;
+            out.try_body = clone_stmts(n.try_body);
+            out.catch_var = n.catch_var;
+            out.catch_body = clone_stmts(n.catch_body);
+            out.resolved_catch_local = n.resolved_catch_local;
+            return std::make_unique<Stmt>(s.loc, std::move(out));
         }
     }, s.node);
+}
+
+StmtPtr Parser::parse_try_stmt() {
+    SourceLoc loc = expect(TokenKind::KwTry, "expected 'try'").loc;
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+    }
+    skip_separators();
+
+    TryStmt ts;
+    ts.try_body = parse_block({TokenKind::KwCatch});
+    expect(TokenKind::KwCatch, "expected 'catch' inside 'try' block");
+    if (check(TokenKind::Ident)) {
+        ts.catch_var = advance().text;
+    }
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+    }
+    skip_separators();
+
+    ts.catch_body = parse_block({TokenKind::KwEnd});
+    expect(TokenKind::KwEnd, "expected 'end' to close 'try'/'catch' block");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(ts));
+}
+
+StmtPtr Parser::parse_raise_stmt() {
+    SourceLoc loc = expect(TokenKind::KwRaise, "expected 'raise'").loc;
+    ExprPtr msg = parse_expr();
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, RaiseStmt{std::move(msg)});
 }
 
 } // namespace newpy

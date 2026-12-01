@@ -1,0 +1,56 @@
+import json
+import toml
+import csv
+
+def main() -> int
+    # 1. JSON parse, match, query & stringify
+    j_src = '{"app": "NewPy", "version": 10, "ok": true, "tags": ["fast", "native"], "meta": {"pi": 3.5}}'
+    doc = json.parse(j_src)
+    assert(json.get_str(doc, "app") == "NewPy")
+    assert(json.get_int(doc, "version") == 10)
+    assert(json.get_bool(doc, "ok"))
+
+    tags_opt = json.get(doc, "tags")
+    assert(tags_opt != None)
+    if tags_opt != None
+        match tags_opt
+            case json.Json.Array(arr)
+                assert(len(arr) == 2)
+                assert(json.as_str(arr[0]) == "fast")
+            case _
+                assert(False)
+        end
+    end
+
+    compact = json.stringify(doc)
+    assert(json.parse(compact) == doc)
+
+    # 2. TOML config parse, dotted keys & stringify round-trip
+    t_src = "\n".join([
+        'title = "Desktop App"',
+        '[server]',
+        'host = "127.0.0.1"',
+        'port = 8080',
+        'tls = false',
+        'ports = [80, 443]',
+    ])
+    cfg = toml.parse(t_src)
+    assert(toml.get_str(cfg, "title") == "Desktop App")
+    assert(toml.get_str(cfg, "server.host") == "127.0.0.1")
+    assert(toml.get_int(cfg, "server.port") == 8080)
+    assert(not toml.get_bool(cfg, "server.tls", True))
+    assert(toml.parse(toml.stringify(cfg)) == cfg)
+
+    # 3. CSV parse, dict rows & serialize
+    c_src = 'name,role,note\nAlice,Admin,"team, lead"\nBob,User,"said ""hi"""\n'
+    recs = csv.parse_dicts(c_src)
+    assert(len(recs) == 2)
+    assert(recs[0]["name"] == "Alice" and recs[0]["note"] == "team, lead")
+    assert(recs[1]["note"] == 'said "hi"')
+
+    rows = csv.parse(c_src)
+    assert(csv.parse(csv.stringify(rows)) == rows)
+
+    print("data_formats ok:", json.get_str(doc, "app"), toml.get_str(cfg, "server.host"), len(recs))
+    return 0
+end

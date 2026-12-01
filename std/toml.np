@@ -1,0 +1,724 @@
+# NewPy Standard Library: toml (TOML parser, serializer & dotted-key helpers)
+import fs
+
+enum Toml
+    Bool(bool)
+    Int(int)
+    Float(float)
+    Str(str)
+    Array(list[Toml])
+    Table(dict[str, Toml])
+end
+
+def _hex_val(ch: str) -> int
+    c = ord(ch)
+    if c >= 48 and c <= 57
+        return c - 48
+    end
+    if c >= 97 and c <= 102
+        return 10 + (c - 97)
+    end
+    if c >= 65 and c <= 70
+        return 10 + (c - 65)
+    end
+    return -1
+end
+
+def _is_bare_key_char(ch: str) -> bool
+    c = ord(ch)
+    if c >= 65 and c <= 90 return True end
+    if c >= 97 and c <= 122 return True end
+    if c >= 48 and c <= 57 return True end
+    return ch == "_" or ch == "-"
+end
+
+def _parse_base_int(digits: str, base: int, line: int) -> int
+    if digits == ""
+        raise f"TomlError (line {line}): empty integer literal"
+    end
+    acc = 0
+    for i in range(len(digits))
+        ch = digits[i]
+        if ch == "_"
+            continue
+        end
+        d = _hex_val(ch)
+        if d < 0 or d >= base
+            raise f"TomlError (line {line}): invalid digit '{ch}' for base {base}"
+        end
+        acc = acc * base + d
+    end
+    return acc
+end
+
+class _TomlParser
+    src: str
+    n: int
+    pos: int
+    line: int
+
+    def __init__(self, src: str)
+        self.src = src
+        self.n = len(src)
+        self.pos = 0
+        self.line = 1
+    end
+
+    def skip_hspace(self) -> void
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == " " or ch == "\t"
+                self.pos += 1
+            else
+                break
+            end
+        end
+    end
+
+    def skip_ws_and_comments(self) -> void
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == " " or ch == "\t" or ch == "\r"
+                self.pos += 1
+            elif ch == "\n"
+                self.pos += 1
+                self.line += 1
+            elif ch == "#"
+                while self.pos < self.n and self.src[self.pos] != "\n"
+                    self.pos += 1
+                end
+            else
+                break
+            end
+        end
+    end
+
+    def skip_line_tail(self) -> void
+        self.skip_hspace()
+        if self.pos < self.n and self.src[self.pos] == "#"
+            while self.pos < self.n and self.src[self.pos] != "\n"
+                self.pos += 1
+            end
+        end
+        if self.pos >= self.n
+            return
+        end
+        if self.src[self.pos] == "\r"
+            self.pos += 1
+        end
+        if self.pos < self.n and self.src[self.pos] == "\n"
+            self.pos += 1
+            self.line += 1
+            return
+        end
+        if self.pos < self.n
+            raise f"TomlError (line {self.line}): unexpected trailing token '{self.src[self.pos]}'"
+        end
+    end
+
+    def parse_basic_string(self) -> str
+        self.pos += 1 # skip opening '"'
+        parts: list[str] = []
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == "\""
+                self.pos += 1
+                return "".join(parts)
+            end
+            if ch == "\n" or ch == "\r"
+                raise f"TomlError (line {self.line}): newline inside single-line basic string"
+            end
+            if ch == "\\"
+                self.pos += 1
+                if self.pos >= self.n
+                    raise f"TomlError (line {self.line}): unterminated string escape"
+                end
+                esc = self.src[self.pos]
+                self.pos += 1
+                if esc == "\""
+                    parts.append("\"")
+                elif esc == "\\"
+                    parts.append("\\")
+                elif esc == "n"
+                    parts.append("\n")
+                elif esc == "r"
+                    parts.append("\r")
+                elif esc == "t"
+                    parts.append("\t")
+                elif esc == "b"
+                    parts.append(chr(8))
+                elif esc == "f"
+                    parts.append(chr(12))
+                elif esc == "u"
+                    if self.pos + 4 > self.n
+                        raise f"TomlError (line {self.line}): incomplete \\uXXXX escape"
+                    end
+                    cp = _parse_base_int(self.src[self.pos:self.pos + 4], 16, self.line)
+                    self.pos += 4
+                    parts.append(chr(cp))
+                elif esc == "U"
+                    if self.pos + 8 > self.n
+                        raise f"TomlError (line {self.line}): incomplete \\UXXXXXXXX escape"
+                    end
+                    cp = _parse_base_int(self.src[self.pos:self.pos + 8], 16, self.line)
+                    self.pos += 8
+                    parts.append(chr(cp))
+                else
+                    raise f"TomlError (line {self.line}): invalid escape '\\{esc}'"
+                end
+            else
+                parts.append(ch)
+                self.pos += 1
+            end
+        end
+        raise f"TomlError (line {self.line}): unterminated basic string"
+    end
+
+    def parse_literal_string(self) -> str
+        self.pos += 1 # skip opening '\''
+        start = self.pos
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == "'"
+                res = self.src[start:self.pos]
+                self.pos += 1
+                return res
+            end
+            if ch == "\n" or ch == "\r"
+                raise f"TomlError (line {self.line}): newline inside literal string"
+            end
+            self.pos += 1
+        end
+        raise f"TomlError (line {self.line}): unterminated literal string"
+    end
+
+    def parse_simple_key(self) -> str
+        self.skip_hspace()
+        if self.pos >= self.n
+            raise f"TomlError (line {self.line}): expected key"
+        end
+        ch = self.src[self.pos]
+        if ch == "\""
+            return self.parse_basic_string()
+        end
+        if ch == "'"
+            return self.parse_literal_string()
+        end
+        start = self.pos
+        while self.pos < self.n and _is_bare_key_char(self.src[self.pos])
+            self.pos += 1
+        end
+        if self.pos == start
+            raise f"TomlError (line {self.line}): expected key near '{ch}'"
+        end
+        return self.src[start:self.pos]
+    end
+
+    def parse_key_path(self) -> list[str]
+        keys: list[str] = [self.parse_simple_key()]
+        while True
+            self.skip_hspace()
+            if self.pos < self.n and self.src[self.pos] == "."
+                self.pos += 1
+                keys.append(self.parse_simple_key())
+            else
+                break
+            end
+        end
+        return keys
+    end
+
+    def parse_array(self) -> Toml
+        self.pos += 1 # skip '['
+        items: list[Toml] = []
+        while True
+            self.skip_ws_and_comments()
+            if self.pos >= self.n
+                raise f"TomlError (line {self.line}): unterminated array"
+            end
+            if self.src[self.pos] == "]"
+                self.pos += 1
+                return Toml.Array(items)
+            end
+            items.append(self.parse_value())
+            self.skip_ws_and_comments()
+            if self.pos >= self.n
+                raise f"TomlError (line {self.line}): unterminated array"
+            end
+            ch = self.src[self.pos]
+            if ch == "]"
+                self.pos += 1
+                return Toml.Array(items)
+            end
+            if ch != ","
+                raise f"TomlError (line {self.line}): expected ',' or ']' in array"
+            end
+            self.pos += 1
+        end
+        raise f"TomlError (line {self.line}): unterminated array"
+    end
+
+    def _set_path(self, tbl: dict[str, Toml], path: list[str], val: Toml) -> void
+        cur = tbl
+        last_i = len(path) - 1
+        for i in range(last_i)
+            seg = path[i]
+            if seg in cur
+                existing = cur[seg]
+                match existing
+                    case Toml.Table(sub)
+                        cur = sub
+                    case _
+                        raise f"TomlError (line {self.line}): key '{seg}' is not a table"
+                end
+            else
+                sub: dict[str, Toml] = {}
+                cur[seg] = Toml.Table(sub)
+                cur = sub
+            end
+        end
+        leaf = path[last_i]
+        if leaf in cur
+            raise f"TomlError (line {self.line}): duplicate key '{leaf}'"
+        end
+        cur[leaf] = val
+    end
+
+    def parse_inline_table(self) -> Toml
+        self.pos += 1 # skip '{'
+        tbl: dict[str, Toml] = {}
+        self.skip_hspace()
+        if self.pos < self.n and self.src[self.pos] == "}"
+            self.pos += 1
+            return Toml.Table(tbl)
+        end
+        while True
+            path = self.parse_key_path()
+            self.skip_hspace()
+            if self.pos >= self.n or self.src[self.pos] != "="
+                raise f"TomlError (line {self.line}): expected '=' in inline table"
+            end
+            self.pos += 1
+            val = self.parse_value()
+            self._set_path(tbl, path, val)
+            self.skip_hspace()
+            if self.pos >= self.n
+                raise f"TomlError (line {self.line}): unterminated inline table"
+            end
+            ch = self.src[self.pos]
+            if ch == "}"
+                self.pos += 1
+                return Toml.Table(tbl)
+            end
+            if ch != ","
+                raise f"TomlError (line {self.line}): expected ',' or '}}' in inline table"
+            end
+            self.pos += 1
+        end
+        raise f"TomlError (line {self.line}): unterminated inline table"
+    end
+
+    def parse_scalar_or_bool(self) -> Toml
+        start = self.pos
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == "#" or ch == "," or ch == "]" or ch == "}"
+                break
+            end
+            self.pos += 1
+        end
+        raw = self.src[start:self.pos]
+        if raw == ""
+            raise f"TomlError (line {self.line}): expected value"
+        end
+        if raw == "true"
+            return Toml.Bool(True)
+        end
+        if raw == "false"
+            return Toml.Bool(False)
+        end
+        if raw.startswith("0x") or raw.startswith("0X")
+            return Toml.Int(_parse_base_int(raw[2:], 16, self.line))
+        end
+        if raw.startswith("0b") or raw.startswith("0B")
+            return Toml.Int(_parse_base_int(raw[2:], 2, self.line))
+        end
+        if raw.startswith("0o") or raw.startswith("0O")
+            return Toml.Int(_parse_base_int(raw[2:], 8, self.line))
+        end
+
+        clean = raw.replace("_", "")
+        if clean == "" or clean == "+" or clean == "-"
+            raise f"TomlError (line {self.line}): invalid value '{raw}'"
+        end
+        is_float = ("." in clean) or ("e" in clean) or ("E" in clean)
+        if is_float
+            return Toml.Float(float(clean))
+        end
+
+        sign = 1
+        digits = clean
+        if clean[0] == "-"
+            sign = -1
+            digits = clean[1:]
+        elif clean[0] == "+"
+            digits = clean[1:]
+        end
+        return Toml.Int(sign * _parse_base_int(digits, 10, self.line))
+    end
+
+    def parse_value(self) -> Toml
+        self.skip_hspace()
+        if self.pos >= self.n
+            raise f"TomlError (line {self.line}): expected value"
+        end
+        ch = self.src[self.pos]
+        if ch == "\""
+            return Toml.Str(self.parse_basic_string())
+        end
+        if ch == "'"
+            return Toml.Str(self.parse_literal_string())
+        end
+        if ch == "["
+            return self.parse_array()
+        end
+        if ch == "{"
+            return self.parse_inline_table()
+        end
+        return self.parse_scalar_or_bool()
+    end
+
+    def _navigate_table(self, root: dict[str, Toml], path: list[str], is_array_item: bool) -> dict[str, Toml]
+        cur = root
+        last_i = len(path) - 1
+        for i in range(last_i)
+            seg = path[i]
+            if seg in cur
+                existing = cur[seg]
+                match existing
+                    case Toml.Table(sub)
+                        cur = sub
+                    case Toml.Array(arr)
+                        if len(arr) == 0
+                            raise f"TomlError (line {self.line}): empty table array '{seg}'"
+                        end
+                        last_elem = arr[-1]
+                        match last_elem
+                            case Toml.Table(sub2)
+                                cur = sub2
+                            case _
+                                raise f"TomlError (line {self.line}): '{seg}' is not a table"
+                        end
+                    case _
+                        raise f"TomlError (line {self.line}): '{seg}' is not a table"
+                end
+            else
+                sub: dict[str, Toml] = {}
+                cur[seg] = Toml.Table(sub)
+                cur = sub
+            end
+        end
+
+        leaf = path[last_i]
+        if is_array_item
+            elem_tbl: dict[str, Toml] = {}
+            if leaf in cur
+                existing = cur[leaf]
+                match existing
+                    case Toml.Array(arr)
+                        arr.append(Toml.Table(elem_tbl))
+                    case _
+                        raise f"TomlError (line {self.line}): '{leaf}' already defined as non-array"
+                end
+            else
+                arr: list[Toml] = [Toml.Table(elem_tbl)]
+                cur[leaf] = Toml.Array(arr)
+            end
+            return elem_tbl
+        end
+
+        if leaf in cur
+            existing = cur[leaf]
+            match existing
+                case Toml.Table(sub)
+                    return sub
+                case _
+                    raise f"TomlError (line {self.line}): '{leaf}' already defined as non-table"
+            end
+        end
+        sub: dict[str, Toml] = {}
+        cur[leaf] = Toml.Table(sub)
+        return sub
+    end
+
+    def parse_doc(self) -> Toml
+        root: dict[str, Toml] = {}
+        cur = root
+        while True
+            self.skip_ws_and_comments()
+            if self.pos >= self.n
+                break
+            end
+            if self.src[self.pos] == "["
+                self.pos += 1
+                is_array = False
+                if self.pos < self.n and self.src[self.pos] == "["
+                    is_array = True
+                    self.pos += 1
+                end
+                path = self.parse_key_path()
+                self.skip_hspace()
+                if self.pos >= self.n or self.src[self.pos] != "]"
+                    raise f"TomlError (line {self.line}): expected ']' closing header"
+                end
+                self.pos += 1
+                if is_array
+                    if self.pos >= self.n or self.src[self.pos] != "]"
+                        raise f"TomlError (line {self.line}): expected ']]' closing array-of-tables header"
+                    end
+                    self.pos += 1
+                end
+                self.skip_line_tail()
+                cur = self._navigate_table(root, path, is_array)
+            else
+                path = self.parse_key_path()
+                self.skip_hspace()
+                if self.pos >= self.n or self.src[self.pos] != "="
+                    raise f"TomlError (line {self.line}): expected '=' after key"
+                end
+                self.pos += 1
+                val = self.parse_value()
+                self.skip_line_tail()
+                self._set_path(cur, path, val)
+            end
+        end
+        return Toml.Table(root)
+    end
+end
+
+def parse(text: str) -> Toml
+    p = _TomlParser(text)
+    return p.parse_doc()
+end
+
+def load(path: str) -> Toml
+    return parse(fs.read_text(path))
+end
+
+def _escape_toml_str(s: str) -> str
+    parts: list[str] = ["\""]
+    for i in range(len(s))
+        ch = s[i]
+        if ch == "\""
+            parts.append("\\\"")
+        elif ch == "\\"
+            parts.append("\\\\")
+        elif ch == "\n"
+            parts.append("\\n")
+        elif ch == "\r"
+            parts.append("\\r")
+        elif ch == "\t"
+            parts.append("\\t")
+        else
+            parts.append(ch)
+        end
+    end
+    parts.append("\"")
+    return "".join(parts)
+end
+
+def _format_toml_key(k: str) -> str
+    if k == ""
+        return "\"\""
+    end
+    for i in range(len(k))
+        if not _is_bare_key_char(k[i])
+            return _escape_toml_str(k)
+        end
+    end
+    return k
+end
+
+def _stringify_inline(val: Toml) -> str
+    match val
+        case Toml.Bool(b)
+            if b
+                return "true"
+            end
+            return "false"
+        case Toml.Int(n)
+            return str(n)
+        case Toml.Float(x)
+            return str(x)
+        case Toml.Str(s)
+            return _escape_toml_str(s)
+        case Toml.Array(items)
+            parts: list[str] = []
+            for item in items
+                parts.append(_stringify_inline(item))
+            end
+            return "[" + ", ".join(parts) + "]"
+        case Toml.Table(tbl)
+            parts: list[str] = []
+            for k, v in tbl.items()
+                parts.append(_format_toml_key(k) + " = " + _stringify_inline(v))
+            end
+            return "{ " + ", ".join(parts) + " }"
+    end
+end
+
+def _stringify_table(tbl: dict[str, Toml], prefix: str, out_lines: list[str]) -> void
+    subtables: list[tuple[str, dict[str, Toml]]] = []
+    for k, v in tbl.items()
+        match v
+            case Toml.Table(sub)
+                subtables.append((k, sub))
+            case _
+                out_lines.append(_format_toml_key(k) + " = " + _stringify_inline(v))
+        end
+    end
+    for k, sub in subtables
+        full = _format_toml_key(k)
+        if prefix != ""
+            full = prefix + "." + full
+        end
+        if len(out_lines) > 0
+            out_lines.append("")
+        end
+        out_lines.append(f"[{full}]")
+        _stringify_table(sub, full, out_lines)
+    end
+end
+
+def stringify(val: Toml) -> str
+    lines: list[str] = []
+    match val
+        case Toml.Table(tbl)
+            _stringify_table(tbl, "", lines)
+            return "\n".join(lines) + "\n"
+        case _
+            return _stringify_inline(val) + "\n"
+    end
+end
+
+def dump(path: str, val: Toml) -> void
+    fs.write_text(path, stringify(val))
+end
+
+def get(v: Toml, dotted_key: str) -> Toml?
+    parts = dotted_key.split(".")
+    cur = v
+    for part in parts
+        match cur
+            case Toml.Table(tbl)
+                if part in tbl
+                    cur = tbl[part]
+                else
+                    return None
+                end
+            case _
+                return None
+        end
+    end
+    return cur
+end
+
+def as_str(v: Toml) -> str?
+    match v
+        case Toml.Str(s)
+            return s
+        case _
+            return None
+    end
+end
+
+def as_int(v: Toml) -> int?
+    match v
+        case Toml.Int(n)
+            return n
+        case _
+            return None
+    end
+end
+
+def as_float(v: Toml) -> float?
+    match v
+        case Toml.Float(x)
+            return x
+        case Toml.Int(n)
+            return n * 1.0
+        case _
+            return None
+    end
+end
+
+def as_bool(v: Toml) -> bool?
+    match v
+        case Toml.Bool(b)
+            return b
+        case _
+            return None
+    end
+end
+
+def as_array(v: Toml) -> list[Toml]?
+    match v
+        case Toml.Array(items)
+            return items
+        case _
+            return None
+    end
+end
+
+def as_table(v: Toml) -> dict[str, Toml]?
+    match v
+        case Toml.Table(tbl)
+            return tbl
+        case _
+            return None
+    end
+end
+
+def get_str(v: Toml, key: str, default: str = "") -> str
+    found = get(v, key)
+    if found != None
+        s = as_str(found)
+        if s != None
+            return s
+        end
+    end
+    return default
+end
+
+def get_int(v: Toml, key: str, default: int = 0) -> int
+    found = get(v, key)
+    if found != None
+        n = as_int(found)
+        if n != None
+            return n
+        end
+    end
+    return default
+end
+
+def get_float(v: Toml, key: str, default: float = 0.0) -> float
+    found = get(v, key)
+    if found != None
+        x = as_float(found)
+        if x != None
+            return x
+        end
+    end
+    return default
+end
+
+def get_bool(v: Toml, key: str, default: bool = False) -> bool
+    found = get(v, key)
+    if found != None
+        b = as_bool(found)
+        if b != None
+            return b
+        end
+    end
+    return default
+end

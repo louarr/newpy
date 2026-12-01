@@ -57,6 +57,17 @@
 - **Package & native module resolution** (`src/module_loader.cpp`, `src/main.cpp`): search path precedence (`importer_dir` -> `entry_dir` -> `-I <dir>` -> `NEWPY_PATH` -> `<exe_dir>/std`), package `init.np` / `__init__.np` imports, automatic `-L` forwarding from module directories, local dynamic DLL staging next to executables, and `--emit-stub` binding generation for `--shared` libraries.
 - **Entry `def main()` + module initializers fix** (`src/codegen.cpp`): ensures `def main()` runs even when imported modules contain top-level initializers (`PI`, `SEP`, etc.).
 
+### Milestone 9: Exceptions (`try`/`catch`/`raise`), `bytes`, Deep Equality & Default Parameters
+- **Exception handling** (`src/parser.cpp`, `src/typechecker.cpp`, `src/codegen.cpp`, `runtime/newpy_rt.c`): `try ... catch [err] ... end` and `raise` backed by `jmp_buf` frames (`_setjmp`/`setjmp` + `returns_twice`), popping frames automatically on `return`/`break`/`continue`, catching both `raise` and runtime errors (`IOError`, `IndexError`, `KeyError`, `ZeroDivisionError`, `ValueError`, `AssertionError`).
+- **`bytes` type & binary I/O**: `b"...\xHH"` literals with embedded NUL bytes, `NpBytes` runtime buffer, indexing/mutation/slicing/concatenation/membership/iteration, `bytes(...)`, `bytes_from_hex()`, `.append()`, `.extend()`, `.to_str()`, `.to_hex()`, `.ptr()`, and `fs.read_bytes()` / `fs.write_bytes()`.
+- **Practical language ergonomics**: Default parameter values (`def foo(a: int, b: int = 10)` including `__init__` and cross-module defaults), deep `list` & `dict` value equality (`==`/`!=`), UTF-8 `chr()` / `ord()`, and `os.capture()`.
+
+### Milestone 10: Recursive Enums & Structured Data (`std/json`, `std/toml`, `std/csv`)
+- **Recursive ADT codegen helpers** (`src/codegen.cpp`): emits runtime `@__np_enum_str_*` and `@__np_enum_eq_*` helpers for each enum, enabling arbitrarily nested recursive sum types (`enum Json`, `enum Toml`).
+- **`std/json`**: RFC 8259 recursive-descent parser (`parse`, `load`), Unicode `\uXXXX` + UTF-16 surrogate-pair escapes, compact & pretty `stringify` / `dump`, and `get` / `at` / `as_*` / `get_*` helpers.
+- **`std/toml`**: TOML parser (`parse`, `load`) supporting tables `[a.b]`, array-of-tables `[[items]]`, dotted & quoted keys, basic/literal strings, base-prefixed/underscored ints, floats, multi-line arrays, inline tables, `stringify` / `dump`, and dotted `toml.get`.
+- **`std/csv`**: RFC 4180 parser (`parse`, `parse_dicts`, `load`) and serializer (`stringify`, `dump`) with configurable delimiters and quote escaping.
+
 ---
 
 ## Future Ideas
@@ -74,4 +85,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **97 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **110 passed, 0 failed** (`tests/run_tests.ps1`).

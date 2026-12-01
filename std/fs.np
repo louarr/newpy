@@ -16,6 +16,8 @@ extern
     def np_fs_listdir_len(h: ptr) -> int
     def np_fs_listdir_get(h: ptr, idx: int) -> str
     def np_fs_listdir_close(h: ptr) -> void
+    def np_fs_read_into(path: str, dst: ptr, nbytes: int) -> void
+    def np_fs_write_raw(path: str, src: ptr, nbytes: int) -> void
 end
 
 def read_text(path: str) -> str
@@ -109,4 +111,20 @@ def listdir(path: str) -> list[str]
     end
     np_fs_listdir_close(h)
     return out
+end
+
+def read_bytes(path: str) -> bytes
+    sz = file_size(path)
+    if sz < 0
+        raise f"IOError: cannot read binary file '{path}'"
+    end
+    buf = bytes(sz)
+    if sz > 0
+        np_fs_read_into(path, buf.ptr(), sz)
+    end
+    return buf
+end
+
+def write_bytes(path: str, data: bytes) -> void
+    np_fs_write_raw(path, data.ptr(), len(data))
 end

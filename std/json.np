@@ -1,0 +1,539 @@
+# NewPy Standard Library: json (RFC 8259 JSON parser, serializer & query helpers)
+import fs
+
+enum Json
+    Null
+    Bool(bool)
+    Int(int)
+    Float(float)
+    Str(str)
+    Array(list[Json])
+    Object(dict[str, Json])
+end
+
+def _hex_digit(ch: str) -> int
+    c = ord(ch)
+    if c >= 48 and c <= 57
+        return c - 48
+    end
+    if c >= 97 and c <= 102
+        return 10 + (c - 97)
+    end
+    if c >= 65 and c <= 70
+        return 10 + (c - 65)
+    end
+    return -1
+end
+
+class _JsonParser
+    src: str
+    n: int
+    pos: int
+
+    def __init__(self, src: str)
+        self.src = src
+        self.n = len(src)
+        self.pos = 0
+    end
+
+    def skip_ws(self) -> void
+        while self.pos < self.n
+            ch = self.src[self.pos]
+            if ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+                self.pos += 1
+            else
+                break
+            end
+        end
+    end
+
+    def expect_word(self, word: str) -> void
+        wlen = len(word)
+        if self.pos + wlen > self.n or self.src[self.pos:self.pos + wlen] != word
+            raise f"JsonError at position {self.pos}: expected '{word}'"
+        end
+        self.pos += wlen
+    end
+
+    def parse_hex4(self) -> int
+        if self.pos + 4 > self.n
+            raise f"JsonError at position {self.pos}: incomplete \\uXXXX escape"
+        end
+        acc = 0
+        for i in range(4)
+            d = _hex_digit(self.src[self.pos + i])
+            if d < 0
+                raise f"JsonError at position {self.pos + i}: invalid hex digit in \\u escape"
+            end
+            acc = acc * 16 + d
+        end
+        self.pos += 4
+        return acc
+    end
+
+    def parse_string(self) -> str
+        if self.pos >= self.n or self.src[self.pos] != "\""
+            raise f"JsonError at position {self.pos}: expected '\"'"
+        end
+        self.pos += 1
+        raw = bytes(self.src)
+        parts: list[str] = []
+        while self.pos < self.n
+            byte = raw[self.pos]
+            if byte == 34
+                self.pos += 1
+                return "".join(parts)
+            end
+            if byte < 32
+                raise f"JsonError at position {self.pos}: unescaped control character in string"
+            end
+            if byte == 92
+                self.pos += 1
+                if self.pos >= self.n
+                    raise f"JsonError at position {self.pos}: unterminated escape sequence"
+                end
+                esc = self.src[self.pos]
+                self.pos += 1
+                if esc == "\""
+                    parts.append("\"")
+                elif esc == "\\"
+                    parts.append("\\")
+                elif esc == "/"
+                    parts.append("/")
+                elif esc == "b"
+                    parts.append(chr(8))
+                elif esc == "f"
+                    parts.append(chr(12))
+                elif esc == "n"
+                    parts.append("\n")
+                elif esc == "r"
+                    parts.append("\r")
+                elif esc == "t"
+                    parts.append("\t")
+                elif esc == "u"
+                    code = self.parse_hex4()
+                    if code >= 0xD800 and code <= 0xDBFF
+                        if self.pos + 2 <= self.n and self.src[self.pos] == "\\" and self.src[self.pos + 1] == "u"
+                            self.pos += 2
+                            low = self.parse_hex4()
+                            if low < 0xDC00 or low > 0xDFFF
+                                raise f"JsonError at position {self.pos}: invalid low surrogate"
+                            end
+                            full_cp = 0x10000 + ((code - 0xD800) * 1024) + (low - 0xDC00)
+                            parts.append(chr(full_cp))
+                        else
+                            raise f"JsonError at position {self.pos}: lone high surrogate"
+                        end
+                    else
+                        parts.append(chr(code))
+                    end
+                else
+                    raise f"JsonError at position {self.pos}: invalid escape '\\{esc}'"
+                end
+            else
+                parts.append(self.src[self.pos])
+                self.pos += 1
+            end
+        end
+        raise f"JsonError at position {self.pos}: unterminated string"
+    end
+
+    def _is_digit(self, ch: str) -> bool
+        c = ord(ch)
+        return c >= 48 and c <= 57
+    end
+
+    def parse_number(self) -> Json
+        start = self.pos
+        if self.pos < self.n and self.src[self.pos] == "-"
+            self.pos += 1
+        end
+        if self.pos >= self.n or not self._is_digit(self.src[self.pos])
+            raise f"JsonError at position {self.pos}: invalid number"
+        end
+        if self.src[self.pos] == "0"
+            self.pos += 1
+            if self.pos < self.n and self._is_digit(self.src[self.pos])
+                raise f"JsonError at position {self.pos}: leading zeros are not allowed in JSON numbers"
+            end
+        else
+            while self.pos < self.n and self._is_digit(self.src[self.pos])
+                self.pos += 1
+            end
+        end
+
+        is_float = False
+        if self.pos < self.n and self.src[self.pos] == "."
+            is_float = True
+            self.pos += 1
+            if self.pos >= self.n or not self._is_digit(self.src[self.pos])
+                raise f"JsonError at position {self.pos}: expected digit after decimal point"
+            end
+            while self.pos < self.n and self._is_digit(self.src[self.pos])
+                self.pos += 1
+            end
+        end
+
+        if self.pos < self.n and (self.src[self.pos] == "e" or self.src[self.pos] == "E")
+            is_float = True
+            self.pos += 1
+            if self.pos < self.n and (self.src[self.pos] == "+" or self.src[self.pos] == "-")
+                self.pos += 1
+            end
+            if self.pos >= self.n or not self._is_digit(self.src[self.pos])
+                raise f"JsonError at position {self.pos}: expected exponent digit"
+            end
+            while self.pos < self.n and self._is_digit(self.src[self.pos])
+                self.pos += 1
+            end
+        end
+
+        tok = self.src[start:self.pos]
+        if is_float
+            return Json.Float(float(tok))
+        end
+        return Json.Int(int(tok))
+    end
+
+    def parse_array(self) -> Json
+        self.pos += 1 # skip '['
+        self.skip_ws()
+        items: list[Json] = []
+        if self.pos < self.n and self.src[self.pos] == "]"
+            self.pos += 1
+            return Json.Array(items)
+        end
+        while True
+            items.append(self.parse_value())
+            self.skip_ws()
+            if self.pos >= self.n
+                raise f"JsonError at position {self.pos}: unterminated array"
+            end
+            ch = self.src[self.pos]
+            if ch == "]"
+                self.pos += 1
+                return Json.Array(items)
+            end
+            if ch != ","
+                raise f"JsonError at position {self.pos}: expected ',' or ']' in array"
+            end
+            self.pos += 1
+            self.skip_ws()
+        end
+        raise f"JsonError at position {self.pos}: unterminated array"
+    end
+
+    def parse_object(self) -> Json
+        self.pos += 1 # skip '{'
+        self.skip_ws()
+        obj: dict[str, Json] = {}
+        if self.pos < self.n and self.src[self.pos] == "}"
+            self.pos += 1
+            return Json.Object(obj)
+        end
+        while True
+            self.skip_ws()
+            key = self.parse_string()
+            self.skip_ws()
+            if self.pos >= self.n or self.src[self.pos] != ":"
+                raise f"JsonError at position {self.pos}: expected ':' after object key"
+            end
+            self.pos += 1
+            val = self.parse_value()
+            obj[key] = val
+            self.skip_ws()
+            if self.pos >= self.n
+                raise f"JsonError at position {self.pos}: unterminated object"
+            end
+            ch = self.src[self.pos]
+            if ch == "}"
+                self.pos += 1
+                return Json.Object(obj)
+            end
+            if ch != ","
+                raise f"JsonError at position {self.pos}: expected ',' or '}}' in object"
+            end
+            self.pos += 1
+        end
+        raise f"JsonError at position {self.pos}: unterminated object"
+    end
+
+    def parse_value(self) -> Json
+        self.skip_ws()
+        if self.pos >= self.n
+            raise f"JsonError at position {self.pos}: unexpected end of JSON input"
+        end
+        ch = self.src[self.pos]
+        if ch == "\""
+            return Json.Str(self.parse_string())
+        end
+        if ch == "{"
+            return self.parse_object()
+        end
+        if ch == "["
+            return self.parse_array()
+        end
+        if ch == "t"
+            self.expect_word("true")
+            return Json.Bool(True)
+        end
+        if ch == "f"
+            self.expect_word("false")
+            return Json.Bool(False)
+        end
+        if ch == "n"
+            self.expect_word("null")
+            return Json.Null
+        end
+        if ch == "-" or self._is_digit(ch)
+            return self.parse_number()
+        end
+        raise f"JsonError at position {self.pos}: unexpected character '{ch}'"
+    end
+end
+
+def parse(text: str) -> Json
+    p = _JsonParser(text)
+    val = p.parse_value()
+    p.skip_ws()
+    if p.pos < p.n
+        raise f"JsonError at position {p.pos}: unexpected trailing content"
+    end
+    return val
+end
+
+def load(path: str) -> Json
+    return parse(fs.read_text(path))
+end
+
+def _escape_json_str(s: str) -> str
+    hex_chars = "0123456789abcdef"
+    raw = bytes(s)
+    parts: list[str] = ["\""]
+    for i in range(len(raw))
+        c = raw[i]
+        if c == 34
+            parts.append("\\\"")
+        elif c == 92
+            parts.append("\\\\")
+        elif c == 10
+            parts.append("\\n")
+        elif c == 13
+            parts.append("\\r")
+        elif c == 9
+            parts.append("\\t")
+        elif c == 8
+            parts.append("\\b")
+        elif c == 12
+            parts.append("\\f")
+        elif c < 32
+            hi = hex_chars[(c // 16) % 16]
+            lo = hex_chars[c % 16]
+            parts.append(f"\\u00{hi}{lo}")
+        else
+            parts.append(s[i])
+        end
+    end
+    parts.append("\"")
+    return "".join(parts)
+end
+
+def _stringify_rec(val: Json, indent: int, depth: int) -> str
+    match val
+        case Json.Null
+            return "null"
+        case Json.Bool(b)
+            if b
+                return "true"
+            end
+            return "false"
+        case Json.Int(n)
+            return str(n)
+        case Json.Float(x)
+            return str(x)
+        case Json.Str(s)
+            return _escape_json_str(s)
+        case Json.Array(items)
+            if len(items) == 0
+                return "[]"
+            end
+            parts: list[str] = []
+            if indent > 0
+                pad_inner = " " * (indent * (depth + 1))
+                pad_outer = " " * (indent * depth)
+                for item in items
+                    parts.append(pad_inner + _stringify_rec(item, indent, depth + 1))
+                end
+                return "[\n" + ",\n".join(parts) + "\n" + pad_outer + "]"
+            else
+                for item in items
+                    parts.append(_stringify_rec(item, 0, 0))
+                end
+                return "[" + ",".join(parts) + "]"
+            end
+        case Json.Object(obj)
+            if len(obj) == 0
+                return "{}"
+            end
+            parts: list[str] = []
+            if indent > 0
+                pad_inner = " " * (indent * (depth + 1))
+                pad_outer = " " * (indent * depth)
+                for k, v in obj.items()
+                    parts.append(pad_inner + _escape_json_str(k) + ": " + _stringify_rec(v, indent, depth + 1))
+                end
+                return "{\n" + ",\n".join(parts) + "\n" + pad_outer + "}"
+            else
+                for k, v in obj.items()
+                    parts.append(_escape_json_str(k) + ":" + _stringify_rec(v, 0, 0))
+                end
+                return "{" + ",".join(parts) + "}"
+            end
+    end
+end
+
+def stringify(val: Json, indent: int = 0) -> str
+    return _stringify_rec(val, indent, 0)
+end
+
+def dump(path: str, val: Json, indent: int = 2) -> void
+    fs.write_text(path, stringify(val, indent))
+end
+
+def is_null(v: Json) -> bool
+    match v
+        case Json.Null
+            return True
+        case _
+            return False
+    end
+end
+
+def get(v: Json, key: str) -> Json?
+    match v
+        case Json.Object(obj)
+            if key in obj
+                return obj[key]
+            end
+            return None
+        case _
+            return None
+    end
+end
+
+def at(v: Json, idx: int) -> Json?
+    match v
+        case Json.Array(items)
+            n = len(items)
+            i = idx
+            if i < 0
+                i += n
+            end
+            if i >= 0 and i < n
+                return items[i]
+            end
+            return None
+        case _
+            return None
+    end
+end
+
+def as_str(v: Json) -> str?
+    match v
+        case Json.Str(s)
+            return s
+        case _
+            return None
+    end
+end
+
+def as_int(v: Json) -> int?
+    match v
+        case Json.Int(n)
+            return n
+        case _
+            return None
+    end
+end
+
+def as_float(v: Json) -> float?
+    match v
+        case Json.Float(x)
+            return x
+        case Json.Int(n)
+            return n * 1.0
+        case _
+            return None
+    end
+end
+
+def as_bool(v: Json) -> bool?
+    match v
+        case Json.Bool(b)
+            return b
+        case _
+            return None
+    end
+end
+
+def as_array(v: Json) -> list[Json]?
+    match v
+        case Json.Array(items)
+            return items
+        case _
+            return None
+    end
+end
+
+def as_object(v: Json) -> dict[str, Json]?
+    match v
+        case Json.Object(obj)
+            return obj
+        case _
+            return None
+    end
+end
+
+def get_str(v: Json, key: str, default: str = "") -> str
+    found = get(v, key)
+    if found != None
+        s = as_str(found)
+        if s != None
+            return s
+        end
+    end
+    return default
+end
+
+def get_int(v: Json, key: str, default: int = 0) -> int
+    found = get(v, key)
+    if found != None
+        n = as_int(found)
+        if n != None
+            return n
+        end
+    end
+    return default
+end
+
+def get_float(v: Json, key: str, default: float = 0.0) -> float
+    found = get(v, key)
+    if found != None
+        x = as_float(found)
+        if x != None
+            return x
+        end
+    end
+    return default
+end
+
+def get_bool(v: Json, key: str, default: bool = False) -> bool
+    found = get(v, key)
+    if found != None
+        b = as_bool(found)
+        if b != None
+            return b
+        end
+    end
+    return default
+end

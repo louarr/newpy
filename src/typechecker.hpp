@@ -183,7 +183,10 @@ private:
     TypePtr check_list_method(CallExpr& call, MemberExpr& mem, TypePtr list_ty, const SourceLoc& loc, Scope& scope);
     TypePtr check_dict_method(CallExpr& call, MemberExpr& mem, TypePtr dict_ty, const SourceLoc& loc, Scope& scope);
     TypePtr check_str_method(CallExpr& call, MemberExpr& mem, const SourceLoc& loc, Scope& scope);
+    TypePtr check_bytes_method(CallExpr& call, MemberExpr& mem, const SourceLoc& loc, Scope& scope);
     TypePtr check_extern_call(CallExpr& call, const TypedExternFunc& ext, const SourceLoc& loc, Scope& scope);
+    void fill_default_args(CallExpr& call, const FuncDecl& decl, int owner_m,
+                           bool has_self_prepended, std::vector<TypePtr>& arg_types);
     void bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope);
 
     // First-class function & closure helpers

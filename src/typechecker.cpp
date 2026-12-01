@@ -101,6 +101,10 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'ptr' does not take type arguments");
         return wrap_opt(te_.t_ptr());
     }
+    if (annot.name == "bytes") {
+        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'bytes' does not take type arguments");
+        return wrap_opt(te_.t_bytes());
+    }
     if (annot.name == "list") {
         if (annot.type_args.size() != 1) {
             throw CompileError(annot.loc, "'list' requires exactly 1 type argument, e.g. list[int]");
@@ -187,7 +191,8 @@ bool TypeChecker::is_fully_annotated(const FuncDecl& decl) const {
 
 bool TypeChecker::definitely_returns(const std::vector<StmtPtr>& stmts) const {
     for (const auto& s : stmts) {
-        if (std::holds_alternative<ReturnStmt>(s->node)) {
+        if (std::holds_alternative<ReturnStmt>(s->node) ||
+            std::holds_alternative<RaiseStmt>(s->node)) {
             return true;
         }
         if (auto* es = std::get_if<ExprStmt>(&s->node)) {
@@ -221,6 +226,11 @@ bool TypeChecker::definitely_returns(const std::vector<StmtPtr>& stmts) const {
                 }
             }
             if (all_arms) {
+                return true;
+            }
+        }
+        if (auto* ts = std::get_if<TryStmt>(&s->node)) {
+            if (definitely_returns(ts->try_body) && definitely_returns(ts->catch_body)) {
                 return true;
             }
         }
@@ -1277,8 +1287,17 @@ void TypeChecker::check_stmt(
                     }
                     n.target->inferred_type = te_.resolve(val_ty);
                     n.var_type = n.target->inferred_type;
+                } else if (obj_ty->kind == TypeKind::Bytes) {
+                    te_.unify(te_.t_int(), idx_ty, idx->index->loc, "bytes index");
+                    TypePtr rhs_ty = te_.resolve(check_expr(*n.value, scope));
+                    te_.unify(te_.t_int(), rhs_ty, n.value->loc, "bytes element assignment");
+                    if (n.aug_op.has_value() && *n.aug_op == BinOp::Div) {
+                        throw CompileError(stmt.loc, "cannot use '/=' on 'bytes' element");
+                    }
+                    n.target->inferred_type = te_.t_int();
+                    n.var_type = te_.t_int();
                 } else {
-                    throw CompileError(stmt.loc, "index assignment requires a list or dict, got '" + te_.to_string(obj_ty) + "'");
+                    throw CompileError(stmt.loc, "index assignment requires a list, dict, or bytes, got '" + te_.to_string(obj_ty) + "'");
                 }
             } else if (auto* mem = std::get_if<MemberExpr>(&n.target->node)) {
                 if (n.type_annot.has_value()) {
@@ -1464,9 +1483,11 @@ void TypeChecker::check_stmt(
                     n.var_type = te_.resolve(iter_ty->key_type);
                 } else if (iter_ty->kind == TypeKind::Str) {
                     n.var_type = te_.t_str();
+                } else if (iter_ty->kind == TypeKind::Bytes) {
+                    n.var_type = te_.t_int();
                 } else {
                     throw CompileError(n.iterable->loc,
-                        "cannot iterate over type '" + te_.to_string(iter_ty) + "' (expected range(...), list[T], dict[K, V], or str)");
+                        "cannot iterate over type '" + te_.to_string(iter_ty) + "' (expected range(...), list[T], dict[K, V], str, or bytes)");
                 }
             }
 
@@ -1712,6 +1733,35 @@ void TypeChecker::check_stmt(
                     throw CompileError(stmt.loc, "non-exhaustive match on '" + te_.to_string(subj_ty) + "'; add a wildcard 'case _'");
                 }
             }
+        } else if constexpr (std::is_same_v<T, RaiseStmt>) {
+            if (n.expr) {
+                TypePtr ety = te_.resolve(check_expr_with_expected(*n.expr, scope, te_.t_str()));
+                te_.unify(te_.t_str(), ety, n.expr->loc, "'raise' message must be 'str'");
+            }
+        } else if constexpr (std::is_same_v<T, TryStmt>) {
+            auto saved_narrow = scope.narrowed_vars;
+            bool try_ret = false;
+            check_stmts(n.try_body, scope, expected_ret, in_loop, try_ret);
+
+            scope.narrowed_vars = saved_narrow;
+            auto saved_aliases = scope.var_aliases;
+            if (!n.catch_var.empty()) {
+                std::string slot = "__catch_" + std::to_string(match_bind_counter_++);
+                scope.vars[slot] = te_.t_str();
+                scope.var_order.push_back(slot);
+                scope.var_aliases[n.catch_var] = {slot, te_.t_str()};
+                n.resolved_catch_local = scope.is_global
+                    ? ("@np_glob_" + mod_states_[cur_mod_].sym_prefix + slot)
+                    : slot;
+            }
+            bool catch_ret = false;
+            check_stmts(n.catch_body, scope, expected_ret, in_loop, catch_ret);
+            scope.var_aliases = std::move(saved_aliases);
+            scope.narrowed_vars = std::move(saved_narrow);
+
+            if (try_ret && catch_ret) {
+                saw_return = true;
+            }
         } else {
             throw CompileError(stmt.loc, "nested function/class/enum/import declarations are not supported");
         }
@@ -1871,6 +1921,8 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             return te_.t_bool();
         } else if constexpr (std::is_same_v<T, StringLitExpr>) {
             return te_.t_str();
+        } else if constexpr (std::is_same_v<T, BytesLitExpr>) {
+            return te_.t_bytes();
         } else if constexpr (std::is_same_v<T, NoneLitExpr>) {
             if (exp_inner && exp_inner->kind == TypeKind::Ptr) {
                 return te_.t_ptr();
@@ -2049,6 +2101,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
 
                 case BinOp::Add:
                     if (lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) return te_.t_str();
+                    if (lt->kind == TypeKind::Bytes && rt->kind == TypeKind::Bytes) return te_.t_bytes();
                     if (lt->kind == TypeKind::List && rt->kind == TypeKind::List) {
                         te_.unify(lt->elem, rt->elem, expr.loc, "list concatenation");
                         return te_.t_list(te_.resolve(lt->elem));
@@ -2124,7 +2177,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         te_.unify(te_.t_str(), lt, n.lhs->loc, "substring check");
                         return te_.t_bool();
                     }
-                    throw CompileError(expr.loc, "membership operator requires 'dict', 'list', or 'str' on right-hand side, got '" +
+                    if (rt->kind == TypeKind::Bytes) {
+                        if (lt->kind != TypeKind::Int && lt->kind != TypeKind::Bytes) {
+                            throw CompileError(expr.loc, "membership operator on 'bytes' requires 'int' (byte) or 'bytes' on left-hand side, got '" +
+                                te_.to_string(lt) + "'");
+                        }
+                        return te_.t_bool();
+                    }
+                    throw CompileError(expr.loc, "membership operator requires 'dict', 'list', 'str', or 'bytes' on right-hand side, got '" +
                         te_.to_string(rt) + "'");
             }
             return te_.t_void();
@@ -2138,6 +2198,10 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             if (obj_ty->kind == TypeKind::Str) {
                 te_.unify(te_.t_int(), idx_ty, n.index->loc, "index expression");
                 return te_.t_str();
+            }
+            if (obj_ty->kind == TypeKind::Bytes) {
+                te_.unify(te_.t_int(), idx_ty, n.index->loc, "bytes index");
+                return te_.t_int();
             }
             if (obj_ty->kind == TypeKind::Dict) {
                 te_.unify(obj_ty->key_type, idx_ty, n.index->loc, "dict key");
@@ -2172,8 +2236,8 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             throw CompileError(expr.loc, "cannot index into type '" + te_.to_string(obj_ty) + "'");
         } else if constexpr (std::is_same_v<T, SliceExpr>) {
             TypePtr obj_ty = te_.resolve(check_expr(*n.object, scope));
-            if (obj_ty->kind != TypeKind::List && obj_ty->kind != TypeKind::Str) {
-                throw CompileError(expr.loc, "cannot slice type '" + te_.to_string(obj_ty) + "' (expected 'list' or 'str')");
+            if (obj_ty->kind != TypeKind::List && obj_ty->kind != TypeKind::Str && obj_ty->kind != TypeKind::Bytes) {
+                throw CompileError(expr.loc, "cannot slice type '" + te_.to_string(obj_ty) + "' (expected 'list', 'str', or 'bytes')");
             }
             if (n.start) {
                 te_.unify(te_.t_int(), check_expr(*n.start, scope), n.start->loc, "slice start");
@@ -2306,6 +2370,7 @@ TypePtr TypeChecker::check_class_constructor(
             }
             arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
         }
+        fill_default_args(call, init_decl, owner_m, true, arg_types);
         FuncSig sig = instantiate_function(init_decl, owner_m, arg_types, loc, &call.args, true);
         if (te_.resolve(sig.return_type)->kind != TypeKind::Void) {
             throw CompileError(init_it->second->loc, "'__init__' must not return a value");
@@ -2370,6 +2435,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             }
             arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
         }
+        fill_default_args(call, decl, owner_mod, has_self_prepended, arg_types);
         return arg_types;
     };
 
@@ -2467,6 +2533,10 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             return check_str_method(call, *mem, loc, scope);
         }
 
+        if (obj_ty->kind == TypeKind::Bytes) {
+            return check_bytes_method(call, *mem, loc, scope);
+        }
+
         if (obj_ty->kind == TypeKind::Class) {
             auto mit = class_methods_[obj_ty->class_name].find(mem->member);
             if (mit != class_methods_[obj_ty->class_name].end()) {
@@ -2505,7 +2575,8 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     static const std::vector<std::string> builtins = {
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
         "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
-        "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr"
+        "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr",
+        "bytes", "bytes_from_hex", "chr", "ord"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
@@ -2565,6 +2636,74 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     }
 
     throw CompileError(loc, "undefined function '" + name + "'");
+}
+
+void TypeChecker::fill_default_args(
+    CallExpr& call,
+    const FuncDecl& decl,
+    int owner_m,
+    bool has_self_prepended,
+    std::vector<TypePtr>& arg_types
+) {
+    size_t start_pidx = call.args.size() + (has_self_prepended ? 1 : 0);
+    for (size_t pidx = start_pidx; pidx < decl.params.size(); ++pidx) {
+        if (!decl.params[pidx].default_value) break;
+        ModGuard guard(cur_mod_, owner_m);
+        TypePtr exp_ty = nullptr;
+        if (decl.params[pidx].type_annot.has_value()) {
+            exp_ty = decl.is_export
+                ? resolve_ffi_annot(*decl.params[pidx].type_annot, false).second
+                : resolve_annot(*decl.params[pidx].type_annot);
+        }
+        ExprPtr def_copy = clone_expr(*decl.params[pidx].default_value);
+        TypePtr dt = te_.resolve(check_expr_with_expected(*def_copy, mod_states_[owner_m].global_scope, exp_ty));
+        arg_types.push_back(dt);
+        call.args.push_back(std::move(def_copy));
+    }
+}
+
+TypePtr TypeChecker::check_bytes_method(
+    CallExpr& call,
+    MemberExpr& mem,
+    const SourceLoc& loc,
+    Scope& scope
+) {
+    call.is_builtin = true;
+    call.is_method_call = true;
+
+    if (mem.member == "append") {
+        if (call.args.size() != 1) throw CompileError(loc, "'bytes.append' expects 1 argument");
+        te_.unify(te_.t_int(), check_expr(*call.args[0], scope), call.args[0]->loc, "bytes.append");
+        call.builtin_name = "bytes_append";
+        return te_.t_void();
+    }
+    if (mem.member == "extend") {
+        if (call.args.size() != 1) throw CompileError(loc, "'bytes.extend' expects 1 argument");
+        te_.unify(te_.t_bytes(), check_expr(*call.args[0], scope), call.args[0]->loc, "bytes.extend");
+        call.builtin_name = "bytes_extend";
+        return te_.t_void();
+    }
+    if (mem.member == "to_str") {
+        if (!call.args.empty()) throw CompileError(loc, "'bytes.to_str' takes 0 arguments");
+        call.builtin_name = "bytes_to_str";
+        return te_.t_str();
+    }
+    if (mem.member == "to_hex") {
+        if (!call.args.empty()) throw CompileError(loc, "'bytes.to_hex' takes 0 arguments");
+        call.builtin_name = "bytes_to_hex";
+        return te_.t_str();
+    }
+    if (mem.member == "ptr") {
+        if (!call.args.empty()) throw CompileError(loc, "'bytes.ptr' takes 0 arguments");
+        call.builtin_name = "bytes_ptr";
+        return te_.t_ptr();
+    }
+    if (mem.member == "len") {
+        if (!call.args.empty()) throw CompileError(loc, "'bytes.len' takes 0 arguments");
+        call.builtin_name = "bytes_len";
+        return te_.t_int();
+    }
+    throw CompileError(loc, "bytes has no method '" + mem.member + "'");
 }
 
 TypePtr TypeChecker::check_extern_call(
@@ -2981,8 +3120,9 @@ TypePtr TypeChecker::check_builtin_call(
         if (arg_types.size() != 1) throw CompileError(loc, "'len()' expects 1 argument");
         TypePtr t = arg_types[0];
         if (t->kind != TypeKind::Str && t->kind != TypeKind::List &&
-            t->kind != TypeKind::Dict && t->kind != TypeKind::Tuple) {
-            throw CompileError(loc, "'len()' expects 'str', 'list', 'dict', or 'tuple', got '" + te_.to_string(t) + "'");
+            t->kind != TypeKind::Dict && t->kind != TypeKind::Tuple &&
+            t->kind != TypeKind::Bytes) {
+            throw CompileError(loc, "'len()' expects 'str', 'list', 'dict', 'tuple', or 'bytes', got '" + te_.to_string(t) + "'");
         }
         return te_.t_int();
     }
@@ -3135,6 +3275,53 @@ TypePtr TypeChecker::check_builtin_call(
         return te_.t_ptr();
     }
 
+    if (name == "bytes") {
+        if (arg_types.empty()) {
+            call.builtin_name = "bytes_empty";
+            return te_.t_bytes();
+        }
+        if (arg_types.size() != 1) {
+            throw CompileError(loc, "'bytes()' expects 0 or 1 argument");
+        }
+        TypePtr t = arg_types[0];
+        if (t->kind == TypeKind::Int) {
+            call.builtin_name = "bytes_alloc";
+            return te_.t_bytes();
+        }
+        if (t->kind == TypeKind::Str) {
+            call.builtin_name = "bytes_from_str";
+            return te_.t_bytes();
+        }
+        if (t->kind == TypeKind::Bytes) {
+            call.builtin_name = "bytes_copy";
+            return te_.t_bytes();
+        }
+        if (t->kind == TypeKind::List) {
+            te_.unify(te_.t_int(), t->elem, call.args[0]->loc, "bytes(list[int])");
+            call.builtin_name = "bytes_from_list";
+            return te_.t_bytes();
+        }
+        throw CompileError(loc, "'bytes()' cannot convert type '" + te_.to_string(t) + "'");
+    }
+
+    if (name == "bytes_from_hex") {
+        if (arg_types.size() != 1) throw CompileError(loc, "'bytes_from_hex()' expects 1 argument");
+        te_.unify(te_.t_str(), arg_types[0], call.args[0]->loc, "bytes_from_hex");
+        return te_.t_bytes();
+    }
+
+    if (name == "chr") {
+        if (arg_types.size() != 1) throw CompileError(loc, "'chr()' expects 1 argument");
+        te_.unify(te_.t_int(), arg_types[0], call.args[0]->loc, "chr");
+        return te_.t_str();
+    }
+
+    if (name == "ord") {
+        if (arg_types.size() != 1) throw CompileError(loc, "'ord()' expects 1 argument");
+        te_.unify(te_.t_str(), arg_types[0], call.args[0]->loc, "ord");
+        return te_.t_int();
+    }
+
     throw CompileError(loc, "unknown builtin '" + name + "'");
 }
 
@@ -3189,6 +3376,11 @@ void TypeChecker::finalize_stmts(std::vector<StmtPtr>& stmts) {
                 for (auto& arm : n.arms) {
                     finalize_stmts(arm.body);
                 }
+            } else if constexpr (std::is_same_v<T, RaiseStmt>) {
+                if (n.expr) finalize_expr(*n.expr);
+            } else if constexpr (std::is_same_v<T, TryStmt>) {
+                finalize_stmts(n.try_body);
+                finalize_stmts(n.catch_body);
             }
         }, s->node);
     }

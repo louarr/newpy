@@ -42,7 +42,7 @@ def main() -> int
     assert(len(lines) == 2 and lines[0] == "line1" and lines[1] == "line2")
     assert(fs.is_file(f1) and fs.file_size(f1) > 0)
     entries = fs.listdir(demo_dir)
-    assert(len(entries) == 1 and entries[0] == "notes.txt")
+    assert(entries == ["notes.txt"])
     assert(fs.remove(f1))
     assert(fs.rmdir(demo_dir))
 
