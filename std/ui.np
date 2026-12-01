@@ -308,6 +308,54 @@ class App
         return Progress(self.win, cid)
     end
 
+    def textarea(self, placeholder: str = "", value: str = "", rows: int = 3) -> Input
+        cid = self._next_id("ta")
+        _ui_values[cid] = value
+        self.parts.append(
+            f"<textarea id=\"{cid}\" class=\"np-ta\" rows=\"{rows}\" placeholder=\"{_esc_html(placeholder)}\" " +
+            f"oninput=\"window.__ui_sync('{cid}|' + this.value)\">{_esc_html(value)}</textarea>"
+        )
+        return Input(self.win, cid)
+    end
+
+    def slider(self, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr? = None) -> Input
+        cid = self._next_id("sld")
+        _ui_values[cid] = str(value)
+        extra = ""
+        if on_change != None
+            cb = self._next_id("sld_cb")
+            self.win.bind(cb, on_change)
+            extra = f"; window.{cb}(this.value)"
+        end
+        self.parts.append(
+            f"<input id=\"{cid}\" class=\"np-sld\" type=\"range\" min=\"{min_val}\" max=\"{max_val}\" value=\"{value}\" " +
+            f"oninput=\"window.__ui_sync('{cid}|' + this.value){extra}\" />"
+        )
+        return Input(self.win, cid)
+    end
+
+    def badge(self, text: str) -> Label
+        cid = self._next_id("bdg")
+        self.parts.append(f"<span id=\"{cid}\" class=\"np-badge\">{_esc_html(text)}</span>")
+        return Label(self.win, cid)
+    end
+
+    def divider(self) -> void
+        self.parts.append("<hr class=\"np-hr\" />")
+    end
+
+    def begin_card(self, title: str = "") -> void
+        if title != ""
+            self.parts.append(f"<div class=\"np-card\"><div class=\"np-card-title\">{_esc_html(title)}</div>")
+        else
+            self.parts.append("<div class=\"np-card\">")
+        end
+    end
+
+    def end_card(self) -> void
+        self.parts.append("</div>")
+    end
+
     def table(self, columns: list[str], rows: list[list[str]], on_select: ptr? = None) -> Table
         cid = self._next_id("tbl")
         cb = ""
@@ -369,6 +417,21 @@ class App
   .np-chk {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #cbd5e1; }}
   .np-prog {{ height: 10px; background: #1e293b; border-radius: 99px; overflow: hidden; border: 1px solid #334155; }}
   .np-prog-bar {{ height: 100%; background: #38bdf8; transition: width 0.2s; }}
+  .np-ta {{
+    padding: 8px 10px; border-radius: 8px; border: 1px solid #334155;
+    background: #0f172a; color: #f8fafc; font-family: inherit; font-size: 13px; resize: vertical;
+  }}
+  .np-sld {{ width: 100%; accent-color: #38bdf8; cursor: pointer; }}
+  .np-badge {{
+    display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 12px;
+    font-weight: 600; background: #0284c7; color: #ffffff; align-self: flex-start;
+  }}
+  .np-hr {{ border: none; border-top: 1px solid #334155; margin: 8px 0; }}
+  .np-card {{
+    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    padding: 14px; display: flex; flex-direction: column; gap: 8px;
+  }}
+  .np-card-title {{ font-size: 13px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.04em; }}
 
   /* TreeView */
   .np-tree {{

@@ -1,0 +1,186 @@
+# NewPy UI Kitchen Sink Demo — All std/ui Controls + Native OS Dialogs
+# Run with: .\build\newpyc.exe examples\ui_kitchen_sink.np --run
+
+import ui
+import webview
+
+app = ui.App("NewPy UI Kitchen Sink", width=1060, height=720)
+
+# Refs for live updates
+name_in: ui.Input? = None
+notes_ta: ui.Input? = None
+role_sel: ui.Select? = None
+active_chk: ui.Checkbox? = None
+prog_bar: ui.Progress? = None
+slider_lbl: ui.Label? = None
+status_lbl: ui.Label? = None
+badge_lbl: ui.Label? = None
+tbl_ref: ui.Table? = None
+
+def on_slider(val: str) -> str
+    pct = int(val)
+    if slider_lbl != None
+        slider_lbl.set_text(f"Completion: {pct}%")
+    end
+    if prog_bar != None
+        prog_bar.set_value(pct)
+    end
+    return ""
+end
+
+def on_add_record(_: str) -> str
+    n = "Unnamed"
+    if name_in != None
+        if name_in.value().strip() != ""
+            n = name_in.value().strip()
+        end
+    end
+    r = "Developer"
+    if role_sel != None
+        r = role_sel.value()
+    end
+    st = "Active"
+    if active_chk != None
+        if not active_chk.is_checked()
+            st = "Inactive"
+        end
+    end
+    note = ""
+    if notes_ta != None
+        note = notes_ta.value().strip()
+    end
+    if tbl_ref != None
+        tbl_ref.add_row([n, r, st, note])
+    end
+    if status_lbl != None
+        status_lbl.set_text(f"Added record: {n} ({r}, {st})")
+    end
+    if badge_lbl != None and tbl_ref != None
+        badge_lbl.set_text(f"{len(tbl_ref.rows)} rows")
+    end
+    return ""
+end
+
+def on_clear_table(_: str) -> str
+    if webview.confirm("Clear Table", "Remove all rows from the table?")
+        if tbl_ref != None
+            tbl_ref.clear()
+        end
+        if badge_lbl != None
+            badge_lbl.set_text("0 rows")
+        end
+        if status_lbl != None
+            status_lbl.set_text("Table cleared.")
+        end
+    end
+    return ""
+end
+
+def on_open_file(_: str) -> str
+    picked = webview.open_file_dialog("Pick any file", "NewPy (*.np)|*.np|All Files (*.*)|*.*")
+    if picked != None
+        if status_lbl != None
+            status_lbl.set_text(f"Picked file: {picked}")
+        end
+    else
+        if status_lbl != None
+            status_lbl.set_text("File dialog cancelled.")
+        end
+    end
+    return ""
+end
+
+def on_alert(_: str) -> str
+    webview.alert("NewPy Native Alert", "This is a native Win32 MessageBox triggered from std/ui!")
+    return ""
+end
+
+def on_tree_sel(node_id: str) -> str
+    if status_lbl != None
+        status_lbl.set_text(f"TreeView selected: {node_id}")
+    end
+    return ""
+end
+
+def on_tbl_sel(idx: str) -> str
+    if status_lbl != None
+        status_lbl.set_text(f"Table row #{idx} selected")
+    end
+    return ""
+end
+
+# Header row
+app.begin_row()
+app.begin_col()
+app.heading("NewPy UI Kitchen Sink")
+app.end_col()
+app.begin_col(width_px=120)
+badge_lbl = app.badge("3 rows")
+app.end_col()
+app.end_row()
+
+# Main 2-column layout
+app.begin_row()
+
+# Left column: Form Card + TreeView Card
+app.begin_col(width_px=340)
+
+app.begin_card("Form Controls")
+name_in = app.input(placeholder="Full name...", value="Ada Lovelace")
+role_sel = app.select(["Developer", "Designer", "Compiler Engineer", "Manager"], selected="Compiler Engineer")
+active_chk = app.checkbox("Active member", checked=True)
+notes_ta = app.textarea(placeholder="Notes...", value="Built with NewPy + WebView2", rows=2)
+slider_lbl = app.label("Completion: 65%")
+app.slider(0, 100, 65, on_change=fn_ptr(on_slider))
+prog_bar = app.progress(65)
+app.divider()
+app.begin_row()
+app.button("Add to Table", on_click=fn_ptr(on_add_record))
+app.button("Clear", on_click=fn_ptr(on_clear_table))
+app.end_row()
+app.end_card()
+
+app.begin_card("TreeView")
+nodes = [
+    ui.TreeNode("workspace", "Workspace", [
+        ui.TreeNode("team", "Team", [
+            ui.TreeNode("eng", "Engineering"),
+            ui.TreeNode("design", "Design"),
+        ]),
+        ui.TreeNode("modules", "Stdlib Modules", [
+            ui.TreeNode("mod_ui", "std/ui"),
+            ui.TreeNode("mod_wv", "std/webview"),
+            ui.TreeNode("mod_db", "std/db"),
+        ], expanded=False),
+    ])
+]
+app.treeview(nodes, on_select=fn_ptr(on_tree_sel))
+app.end_card()
+
+app.end_col()
+
+# Right column: Native Dialogs Card + Sortable Table Card
+app.begin_col()
+
+app.begin_card("Native OS Dialogs")
+app.begin_row()
+app.button("Show Alert", on_click=fn_ptr(on_alert))
+app.button("Open File Dialog...", on_click=fn_ptr(on_open_file))
+app.end_row()
+app.end_card()
+
+app.begin_card("Sortable Data Table (click headers to sort)")
+init_rows = [
+    ["Ada Lovelace", "Compiler Engineer", "Active", "Analytical Engine"],
+    ["Grace Hopper", "Compiler Engineer", "Active", "COBOL & Linker"],
+    ["Alan Turing", "Developer", "Active", "Computability"],
+]
+tbl_ref = app.table(["Name", "Role", "Status", "Notes"], init_rows, on_select=fn_ptr(on_tbl_sel))
+app.end_card()
+
+status_lbl = app.label("Ready — interact with any control above!")
+app.end_col()
+
+app.end_row()
+
+app.run()
