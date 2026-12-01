@@ -95,6 +95,8 @@ StmtPtr Parser::parse_stmt() {
             return parse_for_stmt();
         case TokenKind::KwDef:
             return parse_func_decl();
+        case TokenKind::KwExport:
+            return parse_export_decl();
         case TokenKind::KwExtern:
             return parse_extern_decl();
         case TokenKind::KwClass:
@@ -211,7 +213,34 @@ StmtPtr Parser::parse_for_stmt() {
     return std::make_unique<Stmt>(loc, std::move(node));
 }
 
-StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class) {
+static CallingConv parse_calling_conv_name(const std::string& raw, const SourceLoc& loc) {
+    std::string low;
+    low.reserve(raw.size());
+    for (char c : raw) {
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (low == "c" || low == "cdecl") return CallingConv::C;
+    if (low == "stdcall" || low == "winapi") return CallingConv::Stdcall;
+    if (low == "fastcall") return CallingConv::Fastcall;
+    if (low == "vectorcall") return CallingConv::Vectorcall;
+    if (low == "win64") return CallingConv::Win64;
+    if (low == "sysv64") return CallingConv::SysV64;
+    throw CompileError(loc, "unknown calling convention '" + raw +
+        "' (expected one of: C, cdecl, stdcall, winapi, fastcall, vectorcall, win64, sysv64)");
+}
+
+static bool is_calling_conv_name(const std::string& raw) {
+    std::string low;
+    low.reserve(raw.size());
+    for (char c : raw) {
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return low == "c" || low == "cdecl" || low == "stdcall" || low == "winapi" ||
+           low == "fastcall" || low == "vectorcall" || low == "win64" || low == "sysv64";
+}
+
+StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
+                                bool is_export, CallingConv cc) {
     SourceLoc loc = expect(TokenKind::KwDef, "expected 'def'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected function name after 'def'");
     expect(TokenKind::LParen, "expected '(' after function name");
@@ -237,6 +266,13 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class) 
     if (match(TokenKind::Arrow)) {
         ret_annot = parse_type_annot();
     }
+    std::string export_name;
+    if (is_export) {
+        export_name = name_tok.text;
+        if (match(TokenKind::KwAs)) {
+            export_name = expect(TokenKind::Ident, "expected exported symbol name after 'as'").text;
+        }
+    }
     if (check(TokenKind::Colon)) {
         throw CompileError(peek().loc, "NewPy function headers do not use ':' (close with 'end')");
     }
@@ -249,6 +285,9 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class) 
     fn.return_annot = std::move(ret_annot);
     fn.is_method = is_method;
     fn.owner_class = owner_class;
+    fn.is_export = is_export;
+    fn.export_name = std::move(export_name);
+    fn.cc = cc;
     fn.body = parse_block({TokenKind::KwEnd});
 
     expect(TokenKind::KwEnd, "expected 'end' to close 'def " + fn.name + "'");
@@ -256,9 +295,23 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class) 
     return std::make_unique<Stmt>(loc, std::move(fn));
 }
 
-StmtPtr Parser::parse_extern_decl() {
-    SourceLoc loc = expect(TokenKind::KwExtern, "expected 'extern'").loc;
-    expect(TokenKind::KwDef, "expected 'def' after 'extern'");
+StmtPtr Parser::parse_export_decl() {
+    SourceLoc loc = expect(TokenKind::KwExport, "expected 'export'").loc;
+    CallingConv cc = CallingConv::C;
+    if (check(TokenKind::StringLit)) {
+        Token cc_tok = advance();
+        cc = parse_calling_conv_name(cc_tok.text, cc_tok.loc);
+    }
+    if (!check(TokenKind::KwDef)) {
+        throw CompileError(peek().loc, "expected 'def' in 'export' declaration");
+    }
+    StmtPtr fn_stmt = parse_func_decl(false, "", true, cc);
+    fn_stmt->loc = loc;
+    return fn_stmt;
+}
+
+ExternFuncDecl Parser::parse_extern_sig(const std::string& library, CallingConv cc) {
+    SourceLoc loc = expect(TokenKind::KwDef, "expected 'def'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected extern function name");
     expect(TokenKind::LParen, "expected '(' after extern function name");
 
@@ -273,6 +326,7 @@ StmtPtr Parser::parse_extern_decl() {
             p.type_annot = parse_type_annot();
             params.push_back(std::move(p));
             if (!match(TokenKind::Comma)) break;
+            if (check(TokenKind::RParen)) break;
         }
     }
     expect(TokenKind::RParen, "expected ')' after extern parameter list");
@@ -281,14 +335,71 @@ StmtPtr Parser::parse_extern_decl() {
     if (match(TokenKind::Arrow)) {
         ret_annot = parse_type_annot();
     }
+    std::string link_name = name_tok.text;
+    if (match(TokenKind::KwAs)) {
+        if (check(TokenKind::Ident) || check(TokenKind::StringLit)) {
+            link_name = advance().text;
+        } else {
+            throw CompileError(peek().loc, "expected external symbol name after 'as'");
+        }
+    }
     expect_stmt_end();
 
     ExternFuncDecl ext;
     ext.loc = loc;
     ext.name = name_tok.text;
+    ext.link_name = std::move(link_name);
+    ext.library = library;
+    ext.cc = cc;
     ext.params = std::move(params);
     ext.return_annot = std::move(ret_annot);
-    return std::make_unique<Stmt>(loc, std::move(ext));
+    return ext;
+}
+
+StmtPtr Parser::parse_extern_decl() {
+    SourceLoc loc = expect(TokenKind::KwExtern, "expected 'extern'").loc;
+    std::string library;
+    CallingConv cc = CallingConv::C;
+    bool has_lib = false;
+    bool has_cc = false;
+
+    while (check(TokenKind::StringLit)) {
+        Token mod_tok = advance();
+        if (!has_cc && is_calling_conv_name(mod_tok.text)) {
+            cc = parse_calling_conv_name(mod_tok.text, mod_tok.loc);
+            has_cc = true;
+        } else if (!has_lib) {
+            library = mod_tok.text;
+            has_lib = true;
+        } else {
+            throw CompileError(mod_tok.loc, "unexpected extra string modifier '" + mod_tok.text + "' in 'extern'");
+        }
+    }
+
+    if (check(TokenKind::KwDef)) {
+        ExternFuncDecl ext = parse_extern_sig(library, cc);
+        return std::make_unique<Stmt>(loc, std::move(ext));
+    }
+
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+    }
+    skip_separators();
+
+    ExternBlockDecl blk;
+    blk.loc = loc;
+    blk.library = library;
+    blk.cc = cc;
+    while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
+        if (!check(TokenKind::KwDef)) {
+            throw CompileError(peek().loc, "expected 'def' or 'end' inside 'extern' block");
+        }
+        blk.decls.push_back(parse_extern_sig(library, cc));
+        skip_separators();
+    }
+    expect(TokenKind::KwEnd, "expected 'end' to close 'extern' block");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(blk));
 }
 
 StmtPtr Parser::parse_class_decl() {
@@ -1300,8 +1411,12 @@ StmtPtr clone_stmt(const Stmt& s) {
             out.body = clone_stmts(n.body);
             out.is_method = n.is_method;
             out.owner_class = n.owner_class;
+            out.is_export = n.is_export;
+            out.export_name = n.export_name;
+            out.cc = n.cc;
             return std::make_unique<Stmt>(s.loc, std::move(out));
         } else if constexpr (std::is_same_v<T, ExternFuncDecl> ||
+                             std::is_same_v<T, ExternBlockDecl> ||
                              std::is_same_v<T, ImportStmt> ||
                              std::is_same_v<T, FromImportStmt>) {
             return std::make_unique<Stmt>(s.loc, n);

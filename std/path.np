@@ -1,0 +1,171 @@
+# NewPy Standard Library: path (pure path string manipulation)
+import sys
+
+def _detect_sep() -> str
+    if sys.platform() == "windows"
+        return "\\"
+    end
+    return "/"
+end
+
+SEP = _detect_sep()
+
+def is_abs(p: str) -> bool
+    n = len(p)
+    if n == 0
+        return False
+    end
+    if p[0] == "/" or p[0] == "\\"
+        return True
+    end
+    if n >= 3 and p[1] == ":" and (p[2] == "/" or p[2] == "\\")
+        return True
+    end
+    return False
+end
+
+def _rfind_sep(s: str) -> int
+    n = len(s)
+    i = n - 1
+    while i >= 0
+        ch = s[i]
+        if ch == "/" or ch == "\\"
+            return i
+        end
+        i -= 1
+    end
+    return -1
+end
+
+def _strip_trailing_seps(s: str) -> str
+    n = len(s)
+    if n <= 1
+        return s
+    end
+    while n > 1 and (s[n - 1] == "/" or s[n - 1] == "\\")
+        if n == 3 and s[1] == ":"
+            break
+        end
+        n -= 1
+    end
+    return s[:n]
+end
+
+def join(a: str, b: str) -> str
+    if a == ""
+        return b
+    end
+    if b == "" or is_abs(b)
+        return b
+    end
+    last = a[len(a) - 1]
+    if last == "/" or last == "\\"
+        return a + b
+    end
+    return a + SEP + b
+end
+
+def basename(p: str) -> str
+    if p == ""
+        return ""
+    end
+    trimmed = _strip_trailing_seps(p)
+    if trimmed == "/" or trimmed == "\\"
+        return trimmed
+    end
+    idx = _rfind_sep(trimmed)
+    if idx < 0
+        return trimmed
+    end
+    return trimmed[idx + 1:]
+end
+
+def dirname(p: str) -> str
+    if p == ""
+        return ""
+    end
+    trimmed = _strip_trailing_seps(p)
+    if trimmed == "/" or trimmed == "\\"
+        return trimmed
+    end
+    if len(trimmed) == 3 and trimmed[1] == ":" and (trimmed[2] == "/" or trimmed[2] == "\\")
+        return trimmed
+    end
+    idx = _rfind_sep(trimmed)
+    if idx < 0
+        return ""
+    end
+    if idx == 0
+        return trimmed[0:1]
+    end
+    if idx == 2 and trimmed[1] == ":"
+        return trimmed[0:3]
+    end
+    return trimmed[:idx]
+end
+
+def ext(p: str) -> str
+    b = basename(p)
+    n = len(b)
+    i = n - 1
+    while i > 0
+        if b[i] == "."
+            return b[i:]
+        end
+        i -= 1
+    end
+    return ""
+end
+
+def stem(p: str) -> str
+    b = basename(p)
+    e = ext(b)
+    if e == ""
+        return b
+    end
+    return b[:len(b) - len(e)]
+end
+
+def normalize(p: str) -> str
+    if p == ""
+        return "."
+    end
+    unix = p.replace("\\", "/")
+    root = ""
+    rest = unix
+    rooted = False
+    if len(unix) >= 3 and unix[1] == ":" and unix[2] == "/"
+        root = unix[0:2] + SEP
+        rest = unix[3:]
+        rooted = True
+    elif len(unix) >= 1 and unix[0] == "/"
+        root = SEP
+        rest = unix[1:]
+        rooted = True
+    end
+
+    parts = rest.split("/")
+    stack: list[str] = []
+    for seg in parts
+        if seg == "" or seg == "."
+            continue
+        end
+        if seg == ".."
+            if len(stack) > 0 and stack[-1] != ".."
+                stack.pop()
+            elif not rooted
+                stack.append("..")
+            end
+        else
+            stack.append(seg)
+        end
+    end
+
+    if len(stack) == 0
+        if rooted
+            return root
+        end
+        return "."
+    end
+    return root + SEP.join(stack)
+end

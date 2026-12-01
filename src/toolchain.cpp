@@ -254,6 +254,10 @@ static fs::path find_in_path(const std::string& filename) {
 }
 #endif
 
+fs::path get_executable_dir() {
+    return get_self_dir();
+}
+
 static std::string trim_str(std::string s) {
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
@@ -426,10 +430,9 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         return rc;
     }
 
-    // Step 2: Link COFF .obj + newpy_rt.lib -> native Windows .exe using MSVC link.exe
+    // Step 2: Link COFF .obj + newpy_rt.lib -> native Windows .exe or .dll using MSVC link.exe
     std::vector<std::string> link_args = {
         "/NOLOGO",
-        "/SUBSYSTEM:CONSOLE",
         "/MACHINE:X64",
         "/OUT:" + opts.output_exe_path.string(),
         obj_path.string(),
@@ -440,11 +443,33 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         "kernel32.lib",
         "legacy_stdio_definitions.lib"
     };
+    if (opts.shared_lib) {
+        fs::path implib_path = opts.output_exe_path;
+        implib_path.replace_extension(".lib");
+        link_args.insert(link_args.begin() + 1, "/DLL");
+        link_args.push_back("/IMPLIB:" + implib_path.string());
+    } else {
+        link_args.insert(link_args.begin() + 1, "/SUBSYSTEM:CONSOLE");
+    }
+    for (const auto& raw_lib : opts.link_libs) {
+        fs::path lp(raw_lib);
+        bool has_dir = lp.has_parent_path() || raw_lib.find('/') != std::string::npos || raw_lib.find('\\') != std::string::npos;
+        if (!lp.has_extension() && !has_dir) {
+            link_args.push_back(raw_lib + ".lib");
+        } else {
+            link_args.push_back(raw_lib);
+        }
+    }
     if (opts.debug_info) {
         fs::path pdb_path = opts.output_exe_path;
         pdb_path.replace_extension(".pdb");
         link_args.push_back("/DEBUG");
         link_args.push_back("/PDB:" + pdb_path.string());
+    }
+    for (const auto& dir : opts.link_lib_dirs) {
+        if (!dir.empty()) {
+            link_args.push_back("/LIBPATH:" + dir);
+        }
     }
     if (!tc.msvc_lib_dir.empty()) {
         link_args.push_back("/LIBPATH:" + tc.msvc_lib_dir.string());
@@ -470,24 +495,47 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         "-O" + std::to_string(opts.opt_level),
         "--target=" + target,
         "-Wno-override-module",
-        opts.output_ll_path.string(),
-        "-o",
-        obj_path.string()
     };
+    if (opts.shared_lib) {
+        clang_args.push_back("-fPIC");
+    }
+    clang_args.push_back(opts.output_ll_path.string());
+    clang_args.push_back("-o");
+    clang_args.push_back(obj_path.string());
     int rc = run_process(tc.clang_exe, clang_args, opts.verbose);
     if (rc != 0) {
         std::cerr << "error: LLVM IR lowering failed (clang exit code " << rc << ")\n";
         return rc;
     }
 
-    // Step 2: Link .o + libnewpy_rt.a -> native executable via clang
+    // Step 2: Link .o + libnewpy_rt.a -> native executable or shared library via clang
     std::vector<std::string> link_args;
+    if (opts.shared_lib) {
+        link_args.push_back("-shared");
+    }
     if (opts.debug_info) {
         link_args.push_back("-g");
     }
     link_args.push_back(obj_path.string());
     link_args.push_back(tc.runtime_lib.string());
+    for (const auto& dir : opts.link_lib_dirs) {
+        if (!dir.empty()) {
+            link_args.push_back("-L" + dir);
+        }
+    }
+    for (const auto& raw_lib : opts.link_libs) {
+        fs::path lp(raw_lib);
+        bool has_dir = lp.has_parent_path() || raw_lib.find('/') != std::string::npos || raw_lib.find('\\') != std::string::npos;
+        if (has_dir || lp.extension() == ".a" || lp.extension() == ".so" || lp.extension() == ".dylib") {
+            link_args.push_back(raw_lib);
+        } else {
+            link_args.push_back("-l" + raw_lib);
+        }
+    }
     link_args.push_back("-lm");
+#if defined(__linux__)
+    link_args.push_back("-ldl");
+#endif
     link_args.push_back("-o");
     link_args.push_back(opts.output_exe_path.string());
 

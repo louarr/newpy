@@ -1,0 +1,134 @@
+# NewPy Standard Library: math
+
+extern
+    def np_math_sin(x: f64) -> f64
+    def np_math_cos(x: f64) -> f64
+    def np_math_tan(x: f64) -> f64
+    def np_math_asin(x: f64) -> f64
+    def np_math_acos(x: f64) -> f64
+    def np_math_atan(x: f64) -> f64
+    def np_math_atan2(y: f64, x: f64) -> f64
+    def np_math_exp(x: f64) -> f64
+    def np_math_log(x: f64) -> f64
+    def np_math_log2(x: f64) -> f64
+    def np_math_log10(x: f64) -> f64
+    def np_math_floor(x: f64) -> f64
+    def np_math_ceil(x: f64) -> f64
+    def np_math_round(x: f64) -> f64
+    def np_math_trunc(x: f64) -> f64
+    def np_math_pow(x: f64, y: f64) -> f64
+    def np_math_hypot(x: f64, y: f64) -> f64
+    def np_math_fabs(x: f64) -> f64
+    def np_math_isnan(x: f64) -> bool
+    def np_math_isinf(x: f64) -> bool
+    def np_math_inf() -> f64
+    def np_math_nan() -> f64
+end
+
+PI = 3.141592653589793
+TAU = 6.283185307179586
+E = 2.718281828459045
+INF = np_math_inf()
+NAN = np_math_nan()
+
+def sqrt(x: float) -> float
+    return sqrt(x)
+end
+
+def sin(x: float) -> float
+    return np_math_sin(x)
+end
+
+def cos(x: float) -> float
+    return np_math_cos(x)
+end
+
+def tan(x: float) -> float
+    return np_math_tan(x)
+end
+
+def asin(x: float) -> float
+    return np_math_asin(x)
+end
+
+def acos(x: float) -> float
+    return np_math_acos(x)
+end
+
+def atan(x: float) -> float
+    return np_math_atan(x)
+end
+
+def atan2(y: float, x: float) -> float
+    return np_math_atan2(y, x)
+end
+
+def exp(x: float) -> float
+    return np_math_exp(x)
+end
+
+def log(x: float) -> float
+    return np_math_log(x)
+end
+
+def log2(x: float) -> float
+    return np_math_log2(x)
+end
+
+def log10(x: float) -> float
+    return np_math_log10(x)
+end
+
+def floor(x: float) -> float
+    return np_math_floor(x)
+end
+
+def ceil(x: float) -> float
+    return np_math_ceil(x)
+end
+
+def round(x: float) -> float
+    return np_math_round(x)
+end
+
+def trunc(x: float) -> float
+    return np_math_trunc(x)
+end
+
+def pow(x: float, y: float) -> float
+    return np_math_pow(x, y)
+end
+
+def hypot(x: float, y: float) -> float
+    return np_math_hypot(x, y)
+end
+
+def fabs(x: float) -> float
+    return np_math_fabs(x)
+end
+
+def isnan(x: float) -> bool
+    return np_math_isnan(x)
+end
+
+def isinf(x: float) -> bool
+    return np_math_isinf(x)
+end
+
+def degrees(rad: float) -> float
+    return rad * (180.0 / PI)
+end
+
+def radians(deg: float) -> float
+    return deg * (PI / 180.0)
+end
+
+def clamp(x, lo, hi)
+    if x < lo
+        return lo
+    end
+    if x > hi
+        return hi
+    end
+    return x
+end

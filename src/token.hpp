@@ -48,6 +48,7 @@ enum class TokenKind {
     KwIs,
     KwFn,
     KwLambda,
+    KwExport,
 
     // Operators
     Plus,        // +
@@ -135,6 +136,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwIs: return "'is'";
         case TokenKind::KwFn: return "'fn'";
         case TokenKind::KwLambda: return "'lambda'";
+        case TokenKind::KwExport: return "'export'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";

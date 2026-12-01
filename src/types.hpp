@@ -12,6 +12,7 @@ enum class TypeKind {
     Bool,
     Str,
     Void,
+    Ptr,
     List,
     Dict,
     Tuple,
@@ -109,13 +110,15 @@ public:
           float_(Type::make_prim(TypeKind::Float)),
           bool_(Type::make_prim(TypeKind::Bool)),
           str_(Type::make_prim(TypeKind::Str)),
-          void_(Type::make_prim(TypeKind::Void)) {}
+          void_(Type::make_prim(TypeKind::Void)),
+          ptr_(Type::make_prim(TypeKind::Ptr)) {}
 
     TypePtr t_int() const { return int_; }
     TypePtr t_float() const { return float_; }
     TypePtr t_bool() const { return bool_; }
     TypePtr t_str() const { return str_; }
     TypePtr t_void() const { return void_; }
+    TypePtr t_ptr() const { return ptr_; }
     TypePtr t_list(TypePtr elem) const { return Type::make_list(std::move(elem)); }
     TypePtr t_dict(TypePtr k, TypePtr v) const { return Type::make_dict(std::move(k), std::move(v)); }
     TypePtr t_tuple(std::vector<TypePtr> elems) const { return Type::make_tuple(std::move(elems)); }
@@ -317,6 +320,7 @@ public:
             case TypeKind::Bool: return "bool";
             case TypeKind::Str: return "str";
             case TypeKind::Void: return "void";
+            case TypeKind::Ptr: return "ptr";
             case TypeKind::List: return "list[" + to_string(t->elem) + "]";
             case TypeKind::Dict: return "dict[" + to_string(t->key_type) + ", " + to_string(t->val_type) + "]";
             case TypeKind::Tuple: {
@@ -353,6 +357,7 @@ public:
             case TypeKind::Bool: return "bool";
             case TypeKind::Str: return "str";
             case TypeKind::Void: return "void";
+            case TypeKind::Ptr: return "ptr";
             case TypeKind::List: return "list_" + mangle(t->elem);
             case TypeKind::Optional: return "opt_" + mangle(t->elem);
             case TypeKind::Dict: return "dict_" + mangle(t->key_type) + "_" + mangle(t->val_type);
@@ -388,6 +393,7 @@ private:
     TypePtr bool_;
     TypePtr str_;
     TypePtr void_;
+    TypePtr ptr_;
     int next_var_id_ = 0;
 };
 

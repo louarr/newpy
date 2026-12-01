@@ -92,6 +92,39 @@ struct BinaryExpr {
     std::string dunder_symbol; // set when + dispatches to __add__
 };
 
+enum class CallingConv {
+    C,
+    Stdcall,
+    Fastcall,
+    Vectorcall,
+    Win64,
+    SysV64
+};
+
+enum class ExternLinkMode {
+    CRT,       // Default C runtime (libc / UCRT)
+    ImportLib, // Linker import library (.lib / .a / bare name)
+    Dynamic    // Runtime dynamic load (.dll / .so / .dylib)
+};
+
+enum class FfiType {
+    None,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+    Bool,
+    Str,
+    Ptr,
+    Void
+};
+
 struct CallExpr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
@@ -107,6 +140,8 @@ struct CallExpr {
     std::string enum_name;
     int enum_tag = -1;
     bool is_indirect_call = false;        // set when calling a first-class closure value
+    bool is_extern_call = false;          // set when calling an extern C/DLL function directly
+    std::string extern_key;               // key in TypedProgram::extern_map
 };
 
 struct IndexExpr {
@@ -276,13 +311,26 @@ struct FuncDecl {
     std::vector<StmtPtr> body;
     bool is_method = false;
     std::string owner_class;
+    bool is_export = false;
+    std::string export_name;
+    CallingConv cc = CallingConv::C;
 };
 
 struct ExternFuncDecl {
     SourceLoc loc;
     std::string name;
+    std::string link_name; // external C/DLL symbol name (from `as ...` or defaults to `name`)
+    std::string library;   // empty = CRT, otherwise DLL/lib path or name
+    CallingConv cc = CallingConv::C;
     std::vector<Param> params;
     std::optional<TypeAnnot> return_annot;
+};
+
+struct ExternBlockDecl {
+    SourceLoc loc;
+    std::string library;
+    CallingConv cc = CallingConv::C;
+    std::vector<ExternFuncDecl> decls;
 };
 
 struct FieldDecl {
@@ -364,6 +412,7 @@ struct Stmt {
         ForStmt,
         FuncDecl,
         ExternFuncDecl,
+        ExternBlockDecl,
         ClassDecl,
         EnumDecl,
         MatchStmt,

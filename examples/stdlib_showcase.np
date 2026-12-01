@@ -1,0 +1,65 @@
+import math
+import sys
+import os
+import path
+import fs
+import io
+import time
+import random
+
+def main() -> int
+    # math
+    assert(math.PI > 3.14 and math.PI < 3.15)
+    assert(math.sqrt(144.0) == 12.0)
+    assert(math.hypot(3.0, 4.0) == 5.0)
+    assert(math.clamp(15, 0, 10) == 10)
+    assert(math.isnan(math.NAN))
+    assert(math.isinf(math.INF))
+
+    # sys & os
+    plat = sys.platform()
+    assert(plat == "windows" or plat == "linux" or plat == "macos")
+    assert(os.pid() > 0)
+    assert(os.cpu_count() >= 1)
+    assert(os.getenv("NEWPY_MISSING_ENV_VAR_XYZ") == None)
+    assert(os.setenv("NEWPY_STDLIB_DEMO", "ok"))
+    assert(os.getenv("NEWPY_STDLIB_DEMO") == "ok")
+
+    # path
+    joined = path.join("src", "main.np")
+    assert(path.basename(joined) == "main.np")
+    assert(path.stem(joined) == "main")
+    assert(path.ext(joined) == ".np")
+    assert(path.normalize("a/b/../c/./file.np") == "a" + path.SEP + "c" + path.SEP + "file.np")
+
+    # fs
+    demo_dir = path.join("build", "stdlib_demo_tmp")
+    assert(fs.mkdir_all(demo_dir))
+    f1 = path.join(demo_dir, "notes.txt")
+    fs.write_text(f1, "line1\n")
+    fs.append_text(f1, "line2\n")
+    lines = fs.read_lines(f1)
+    assert(len(lines) == 2 and lines[0] == "line1" and lines[1] == "line2")
+    assert(fs.is_file(f1) and fs.file_size(f1) > 0)
+    entries = fs.listdir(demo_dir)
+    assert(len(entries) == 1 and entries[0] == "notes.txt")
+    assert(fs.remove(f1))
+    assert(fs.rmdir(demo_dir))
+
+    # time & random
+    t0 = time.monotonic_ms()
+    time.sleep_ms(10)
+    t1 = time.monotonic_ms()
+    assert(t1 >= t0)
+
+    random.seed(12345)
+    r1 = random.randint(1, 100)
+    f_val = random.random()
+    assert(r1 >= 1 and r1 <= 100)
+    assert(f_val >= 0.0 and f_val < 1.0)
+
+    # io
+    io.writeln(f"stdlib ok: plat={plat} sep={path.SEP} hypot={math.hypot(3.0, 4.0)}")
+    io.flush()
+    return 0
+end

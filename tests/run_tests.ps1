@@ -1031,6 +1031,376 @@ Expect-CompileError "gc_stats_arity_rejected" @"
 s = gc_stats(1)
 "@ "takes 0 arguments"
 
+# =========================================================================
+# Milestone 7: DLL Interop, Calling Conventions, FFI Types & Export Shared Lib
+# =========================================================================
+
+# Build examples/dll_plugin.np as DLL + import .lib, then compile & run examples/dll_host.np
+$pluginDll = Join-Path $TmpDir "dll_plugin.dll"
+$pluginLib = Join-Path $TmpDir "dll_plugin.lib"
+$hostExe   = Join-Path $TmpDir "dll_host.exe"
+& $Compiler (Join-Path $Root "examples\dll_plugin.np") --shared -o $pluginDll
+if ($LASTEXITCODE -eq 0 -and (Test-Path $pluginDll) -and (Test-Path $pluginLib)) {
+    Write-Host "[PASS] dll_plugin_shared_build" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] dll_plugin_shared_build" -ForegroundColor Red
+    $Failed++
+}
+
+& $Compiler (Join-Path $Root "examples\dll_host.np") -o $hostExe -L $TmpDir
+if ($LASTEXITCODE -eq 0) {
+    $hostOut = (& $hostExe) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $hostOut -like "*scaled: 50 sum1: 142 dot: 39.0 msg: Hello from NewPy DLL, NewPy!*") {
+        Write-Host "[PASS] example: dll_host.np (DLL + import-lib + dynamic + winapi/stdcall/vectorcall)" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] example: dll_host.np (unexpected output: $hostOut)" -ForegroundColor Red
+        $Failed++
+    }
+} else {
+    Write-Host "[FAIL] example: dll_host.np (compilation failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Comprehensive FFI width marshaling (i8..u64, f32, bool, str, ptr) + calling conventions round-trip
+$ffiPluginNp  = Join-Path $TmpDir "ffi_plugin.np"
+$ffiPluginDll = Join-Path $TmpDir "ffi_plugin.dll"
+$ffiPluginLib = Join-Path $TmpDir "ffi_plugin.lib"
+Set-Content -Path $ffiPluginNp -Value @"
+init_tag = "READY"
+
+export def echo_i8(x: i8) -> i8
+    return x
+end
+
+export def echo_u8(x: u8) -> u8
+    return x
+end
+
+export def echo_i16(x: i16) -> i16
+    return x
+end
+
+export def echo_u16(x: u16) -> u16
+    return x
+end
+
+export def echo_u32(x: u32) -> u32
+    return x
+end
+
+export "fastcall" def fast_add(a: i32, b: i32) -> i32
+    return a + b
+end
+
+export "win64" def w64_sub(a: i64, b: i64) -> i64 as custom_sub
+    return a - b
+end
+
+export "vectorcall" def vcall_sum4(a: i32, b: i32, c: f32, d: f32) -> f64
+    return a + b + c + d
+end
+
+export def get_flag(ok: bool) -> bool
+    return not ok
+end
+
+export def get_tag() -> str
+    return init_tag
+end
+
+export def check_null(p: ptr) -> bool
+    return p == None
+end
+"@ -Encoding UTF8
+
+& $Compiler $ffiPluginNp --shared -o $ffiPluginDll
+if ($LASTEXITCODE -eq 0 -and (Test-Path $ffiPluginDll) -and (Test-Path $ffiPluginLib)) {
+    Write-Host "[PASS] ffi_plugin_shared_build" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] ffi_plugin_shared_build" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "ffi_widths_and_calling_conventions" @"
+extern "ffi_plugin.dll"
+    def echo_i8(x: i8) -> i8
+    def echo_u8(x: u8) -> u8
+    def echo_i16(x: i16) -> i16
+    def echo_u16(x: u16) -> u16
+    def echo_u32(x: u32) -> u32
+    def get_flag(ok: bool) -> bool
+    def get_tag() -> str
+    def check_null(p: ptr) -> bool
+end
+
+extern "ffi_plugin.lib" "fastcall" def fast_add(a: i32, b: i32) -> i32
+extern "ffi_plugin.dll" "win64" def wsub(a: i64, b: i64) -> i64 as custom_sub
+extern "ffi_plugin.dll" "vectorcall" def vcall_sum4(a: i32, b: i32, c: f32, d: f32) -> f64
+
+print(echo_i8(-5), echo_u8(250), echo_i16(-1234), echo_u16(65000))
+print(echo_u32(3000000000), fast_add(19, 23), wsub(100, 37))
+print(vcall_sum4(2, 3, 1.5, 2.5), get_flag(False), get_tag())
+p: ptr = None
+q: ptr = null_ptr()
+print(check_null(p), check_null(q))
+"@ @(
+    "-5 250 -1234 65000",
+    "3000000000 42 63",
+    "9.0 True READY",
+    "True True"
+)
+
+# LLVM IR verification for dllimport, dllexport, calling conventions, and dynamic np_dll_sym
+$llCheckSrc = Join-Path $TmpDir "ir_check_m7.np"
+$llCheckOut = Join-Path $TmpDir "ir_check_m7.ll"
+Set-Content -Path $llCheckSrc -Value @"
+extern "kernel32.lib" "stdcall" def GetCurrentProcessId() -> u32
+extern "kernel32.dll" "winapi" def GetTickCount() -> u32
+extern "sysv64" def sysv_helper(a: i32) -> i32
+
+export "vectorcall" def exported_vc(a: i32, b: f32) -> f64
+    return a + b
+end
+"@ -Encoding UTF8
+& $Compiler $llCheckSrc --emit-ll -o $llCheckOut
+$irText = if (Test-Path $llCheckOut) { Get-Content -Raw $llCheckOut } else { "" }
+if ($LASTEXITCODE -eq 0 -and
+    $irText -like "*declare dllimport win64cc i32 @GetCurrentProcessId()*" -and
+    $irText -like "*declare x86_64_sysvcc i32 @sysv_helper(i32)*" -and
+    $irText -like "*@np_dll_sym*" -and
+    $irText -like "*define dllexport x86_vectorcallcc double @exported_vc(i32 %arg0, float %arg1)*") {
+    Write-Host "[PASS] llvm_ir_dll_and_calling_conventions" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] llvm_ir_dll_and_calling_conventions" -ForegroundColor Red
+    $Failed++
+}
+
+# Milestone 7 negative tests
+Expect-CompileError "unknown_calling_conv_rejected" @"
+export "weirdcall" def foo() -> void
+end
+"@ "unknown calling convention"
+
+Expect-CompileError "invalid_ffi_type_rejected" @"
+extern "msvcrt.lib" def foo(xs: list[int]) -> void
+"@ "FFI boundary type"
+
+Expect-CompileError "extern_block_colon_rejected" @"
+extern "kernel32.dll":
+    def GetTickCount() -> u32
+end
+"@ "do not use ':'"
+
+Expect-CompileError "export_missing_annot_rejected" @"
+export def bad(x) -> int
+    return 1
+end
+"@ "must have an explicit type annotation"
+
+Expect-CompileError "duplicate_export_symbol_rejected" @"
+export def a() -> int
+    return 1
+end
+export def b() -> int as a
+    return 2
+end
+"@ "duplicate exported symbol"
+
+$sharedRunErr = & $Compiler (Join-Path $Root "examples\dll_plugin.np") --shared -r 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $sharedRunErr -like "*cannot use '--run' when building a shared library*") {
+    Write-Host "[PASS] cli_shared_with_run_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_shared_with_run_rejected" -ForegroundColor Red
+    $Failed++
+}
+
+# =========================================================================
+# Milestone 8: Built-in Standard Library (std) & Native Module Ecosystem
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\stdlib_showcase.np") "example: stdlib_showcase.np" @(
+    'stdlib ok: plat=windows sep=\ hypot=5.0'
+)
+
+$TmpForward = $TmpDir -replace '\\', '/'
+
+Run-Inline "stdlib_math_sys_os_path_time_random" @"
+import math
+import sys
+import os
+import path
+import io
+import time
+import random
+
+# math trig, rounding, powers, clamp
+assert(math.fabs(-3.5) == 3.5)
+assert(math.floor(3.9) == 3.0 and math.ceil(3.1) == 4.0)
+assert(math.round(2.6) == 3.0 and math.trunc(-2.9) == -2.0)
+assert(math.pow(2.0, 10.0) == 1024.0)
+assert(math.fabs(math.sin(math.radians(30.0)) - 0.5) < 0.0001)
+assert(math.fabs(math.degrees(math.atan2(1.0, 1.0)) - 45.0) < 0.0001)
+assert(math.clamp(5, 1, 10) == 5 and math.clamp(-3, 0, 10) == 0)
+
+# sys + gc forwarding
+st = sys.gc_stats()
+assert(st[0] >= 0 and len(sys.args()) >= 1)
+assert(sys.arch() == "x86_64" or sys.arch() == "aarch64")
+
+# os
+assert(os.getcwd() != "")
+assert(os.setenv("NEWPY_M8_ENV", "hello_env"))
+assert(os.getenv("NEWPY_M8_ENV") == "hello_env")
+assert(os.getenv("NEWPY_DEFINITELY_UNSET_999") == None)
+
+# path
+assert(path.is_abs("C:\\Windows\\System32") and path.is_abs("/usr/bin") and not path.is_abs("foo/bar.np"))
+assert(path.dirname("a/b/c.txt") == "a/b")
+assert(path.basename("a/b/c.txt/") == "c.txt")
+assert(path.ext(".gitignore") == "" and path.stem(".gitignore") == ".gitignore")
+assert(path.ext("archive.tar.gz") == ".gz" and path.stem("archive.tar.gz") == "archive.tar")
+
+# random determinism
+random.seed(777)
+a1 = random.randint(10, 99)
+a2 = random.randint(10, 99)
+random.seed(777)
+assert(random.randint(10, 99) == a1 and random.randint(10, 99) == a2)
+
+# time
+assert(time.now_ms() > 1700000000000)
+
+io.writeln("m8_core_ok")
+"@ @(
+    "m8_core_ok"
+)
+
+Run-Inline "stdlib_fs_operations" @"
+import fs
+import path
+
+base = "$TmpForward/fs_suite_tmp"
+sub = path.join(base, "nested/sub")
+assert(fs.mkdir_all(sub))
+assert(fs.is_dir(sub) and fs.exists(sub) and not fs.is_file(sub))
+
+f1 = path.join(sub, "alpha.txt")
+f2 = path.join(sub, "beta.txt")
+f3 = path.join(sub, "gamma.txt")
+fs.write_text(f1, "one\n")
+fs.append_text(f1, "two\r\nthree")
+assert(fs.file_size(f1) > 0)
+assert(fs.copy_file(f1, f2))
+assert(fs.rename(f2, f3))
+assert(not fs.exists(f2) and fs.is_file(f3))
+
+ls = fs.listdir(sub)
+assert(len(ls) == 2 and ls[0] == "alpha.txt" and ls[1] == "gamma.txt")
+lines = fs.read_lines(f3)
+assert(len(lines) == 3 and lines[0] == "one" and lines[1] == "two" and lines[2] == "three")
+
+assert(fs.remove(f1) and fs.remove(f3))
+assert(fs.rmdir(sub) and fs.rmdir(path.join(base, "nested")) and fs.rmdir(base))
+print("fs_ok")
+"@ @(
+    "fs_ok"
+)
+
+# External native module package workflow: --shared --emit-stub -> -I pkg_dir + auto DLL staging
+$PkgRoot = Join-Path $TmpDir "ext_pkgs"
+$PkgDir = Join-Path $PkgRoot "nativecalc"
+New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
+$NativeSrc = Join-Path $TmpDir "nativecalc_src.np"
+$NativeDll = Join-Path $PkgDir "nativecalc.dll"
+$NativeStub = Join-Path $PkgDir "init.np"
+Set-Content -Path $NativeSrc -Value @"
+offset = 10
+
+export def compute(x: i32, y: i32) -> i32
+    return x * 2 + y + offset
+end
+
+export "stdcall" def tag() -> str
+    return "native_pkg_v1"
+end
+"@ -Encoding UTF8
+
+& $Compiler $NativeSrc --shared -o $NativeDll "--emit-stub=$NativeStub"
+if ($LASTEXITCODE -eq 0 -and (Test-Path $NativeDll) -and (Test-Path $NativeStub)) {
+    Write-Host "[PASS] emit_stub_shared_package" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] emit_stub_shared_package" -ForegroundColor Red
+    $Failed++
+}
+
+$ConsumerDir = Join-Path $TmpDir "consumer_app"
+New-Item -ItemType Directory -Force -Path $ConsumerDir | Out-Null
+$ConsumerSrc = Join-Path $ConsumerDir "app.np"
+$ConsumerExe = Join-Path $ConsumerDir "app.exe"
+Set-Content -Path $ConsumerSrc -Value @"
+import nativecalc
+
+def main() -> int
+    print(nativecalc.compute(5, 7), nativecalc.tag())
+    return 0
+end
+"@ -Encoding UTF8
+
+& $Compiler $ConsumerSrc -I $PkgRoot -o $ConsumerExe
+$StagedDll = Join-Path $ConsumerDir "nativecalc.dll"
+if ($LASTEXITCODE -eq 0 -and (Test-Path $StagedDll)) {
+    $appOut = (& $ConsumerExe) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $appOut.Trim() -eq "27 native_pkg_v1") {
+        Write-Host "[PASS] external_native_package_import_and_dll_staging" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] external_native_package_import_and_dll_staging (output: $appOut)" -ForegroundColor Red
+        $Failed++
+    }
+} else {
+    Write-Host "[FAIL] external_native_package_import_and_dll_staging (compile or DLL staging failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# NEWPY_PATH environment variable module resolution check
+$EnvModDir = Join-Path $TmpDir "env_mod_repo"
+New-Item -ItemType Directory -Force -Path $EnvModDir | Out-Null
+Set-Content -Path (Join-Path $EnvModDir "envhelper.np") -Value @"
+GREETING = "from_newpy_path"
+def twice(n: int) -> int
+    return n * 2
+end
+"@ -Encoding UTF8
+
+$prevNewpyPath = $env:NEWPY_PATH
+$env:NEWPY_PATH = $EnvModDir
+try {
+    Run-Inline "newpy_path_resolution" @"
+import envhelper
+print(envhelper.GREETING, envhelper.twice(21))
+"@ @(
+        "from_newpy_path 42"
+    )
+} finally {
+    $env:NEWPY_PATH = $prevNewpyPath
+}
+
+# Negative test: --emit-stub without --shared
+$stubErr = & $Compiler (Join-Path $Root "examples\hello.np") --emit-stub -o (Join-Path $TmpDir "bad_stub.exe") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $stubErr -like "*'--emit-stub' requires '--shared'*") {
+    Write-Host "[PASS] emit_stub_without_shared_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] emit_stub_without_shared_rejected" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

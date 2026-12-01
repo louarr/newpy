@@ -1,0 +1,43 @@
+# NewPy Standard Library: os
+
+extern
+    def np_os_has_env(name: str) -> bool
+    def np_os_getenv(name: str) -> str
+    def np_os_setenv(name: str, value: str) -> bool
+    def np_os_getcwd() -> str
+    def np_os_chdir(dir: str) -> bool
+    def np_os_system(cmd: str) -> int
+    def np_os_pid() -> int
+    def np_os_cpu_count() -> int
+end
+
+def getenv(name: str) -> str?
+    if not np_os_has_env(name)
+        return None
+    end
+    return np_os_getenv(name)
+end
+
+def setenv(name: str, value: str) -> bool
+    return np_os_setenv(name, value)
+end
+
+def getcwd() -> str
+    return np_os_getcwd()
+end
+
+def chdir(dir: str) -> bool
+    return np_os_chdir(dir)
+end
+
+def system(cmd: str) -> int
+    return np_os_system(cmd)
+end
+
+def pid() -> int
+    return np_os_pid()
+end
+
+def cpu_count() -> int
+    return np_os_cpu_count()
+end

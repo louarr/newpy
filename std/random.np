@@ -1,0 +1,19 @@
+# NewPy Standard Library: random
+
+extern
+    def np_rand_seed(s: int) -> void
+    def np_rand_int(lo: int, hi: int) -> int
+    def np_rand_float() -> float
+end
+
+def seed(s: int) -> void
+    np_rand_seed(s)
+end
+
+def randint(lo: int, hi: int) -> int
+    return np_rand_int(lo, hi)
+end
+
+def random() -> float
+    return np_rand_float()
+end

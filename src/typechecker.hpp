@@ -39,9 +39,27 @@ struct TypedEnum {
 };
 
 struct TypedExternFunc {
+    std::string key;
     std::string name;
+    std::string link_name;
+    std::string thunk_symbol;
+    std::string library;
+    ExternLinkMode link_mode = ExternLinkMode::CRT;
+    CallingConv cc = CallingConv::C;
     std::vector<TypePtr> param_types;
+    std::vector<FfiType> ffi_param_types;
     TypePtr return_type;
+    FfiType ffi_return_type = FfiType::Void;
+};
+
+struct TypedExportFunc {
+    std::string export_name;
+    std::string target_symbol;
+    CallingConv cc = CallingConv::C;
+    std::vector<TypePtr> param_types;
+    std::vector<FfiType> ffi_param_types;
+    TypePtr return_type;
+    FfiType ffi_return_type = FfiType::Void;
 };
 
 struct TypedVar {
@@ -55,6 +73,8 @@ struct TypedFuncWrapper {
     std::string target_symbol;
     std::vector<TypePtr> param_types;
     TypePtr return_type;
+    bool is_extern = false;
+    std::string extern_key;
 };
 
 struct TypedFunc {
@@ -73,6 +93,9 @@ struct TypedProgram {
     std::vector<TypedClass> classes;
     std::vector<TypedEnum> enums;
     std::vector<TypedExternFunc> externs;
+    std::unordered_map<std::string, TypedExternFunc> extern_map;
+    std::vector<TypedExportFunc> exports;
+    std::vector<std::string> link_libraries;
     std::vector<TypedVar> globals;
     std::vector<TypedFuncWrapper> func_wrappers;
     std::vector<TypedFunc> functions;
@@ -130,6 +153,8 @@ private:
 
     // Resolve syntactic TypeAnnot to TypePtr in current module
     TypePtr resolve_annot(const TypeAnnot& annot);
+    std::pair<FfiType, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
+    static ExternLinkMode classify_extern_library(const std::string& library);
     void validate_dict_key_type(const TypePtr& key_ty, const SourceLoc& loc) const;
 
     // Function & method monomorphization
@@ -158,6 +183,7 @@ private:
     TypePtr check_list_method(CallExpr& call, MemberExpr& mem, TypePtr list_ty, const SourceLoc& loc, Scope& scope);
     TypePtr check_dict_method(CallExpr& call, MemberExpr& mem, TypePtr dict_ty, const SourceLoc& loc, Scope& scope);
     TypePtr check_str_method(CallExpr& call, MemberExpr& mem, const SourceLoc& loc, Scope& scope);
+    TypePtr check_extern_call(CallExpr& call, const TypedExternFunc& ext, const SourceLoc& loc, Scope& scope);
     void bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope);
 
     // First-class function & closure helpers
@@ -169,7 +195,8 @@ private:
         bool is_captured = false;
     };
     VarLookupResult lookup_var_recursive(const std::string& name, Scope& scope);
-    std::string register_func_wrapper(const std::string& target_sym, const std::vector<TypePtr>& param_types, TypePtr ret_type);
+    std::string register_func_wrapper(const std::string& target_sym, const std::vector<TypePtr>& param_types, TypePtr ret_type,
+                                      bool is_extern = false, const std::string& extern_key = "");
     TypePtr resolve_named_func_value(const FuncDecl& decl, int owner_mod, const SourceLoc& loc,
                                      TypePtr expected, std::string& out_wrapper_sym);
     void validate_comparable_sort_key(const TypePtr& ty, const SourceLoc& loc) const;
@@ -200,9 +227,11 @@ private:
     std::vector<std::string> enum_order_;
     int match_bind_counter_ = 0;
 
-    // Deduplicated global extern declarations by C symbol name
+    // Deduplicated global extern declarations, exports, and link libraries
     std::unordered_map<std::string, TypedExternFunc> all_externs_;
     std::vector<std::string> all_extern_order_;
+    std::vector<TypedExportFunc> typed_exports_;
+    std::vector<std::string> link_libraries_;
 
     // Cache of instantiated / checked functions by mangled symbol
     std::unordered_map<std::string, FuncSig> instantiated_sigs_;

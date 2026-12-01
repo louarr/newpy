@@ -97,6 +97,10 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'void' does not take type arguments");
         return wrap_opt(te_.t_void());
     }
+    if (annot.name == "ptr") {
+        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'ptr' does not take type arguments");
+        return wrap_opt(te_.t_ptr());
+    }
     if (annot.name == "list") {
         if (annot.type_args.size() != 1) {
             throw CompileError(annot.loc, "'list' requires exactly 1 type argument, e.g. list[int]");
@@ -224,8 +228,56 @@ bool TypeChecker::definitely_returns(const std::vector<StmtPtr>& stmts) const {
     return false;
 }
 
+ExternLinkMode TypeChecker::classify_extern_library(const std::string& library) {
+    if (library.empty()) return ExternLinkMode::CRT;
+    std::string low;
+    low.reserve(library.size());
+    for (char c : library) {
+        low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    auto ends_with = [&](const std::string& suf) {
+        return low.size() >= suf.size() && low.compare(low.size() - suf.size(), suf.size(), suf) == 0;
+    };
+    if (ends_with(".dll") || ends_with(".so") || ends_with(".dylib") || low.find(".so.") != std::string::npos) {
+        return ExternLinkMode::Dynamic;
+    }
+    return ExternLinkMode::ImportLib;
+}
+
+std::pair<FfiType, TypePtr> TypeChecker::resolve_ffi_annot(const TypeAnnot& annot, bool is_return) {
+    if (annot.is_func || !annot.module_qualifier.empty() || !annot.type_args.empty() || annot.is_optional) {
+        throw CompileError(annot.loc, "FFI boundary type must be a non-optional primitive, 'str', 'ptr', or 'void'");
+    }
+    const std::string& n = annot.name;
+    if (n == "i8" || n == "c_char") return {FfiType::I8, te_.t_int()};
+    if (n == "u8" || n == "c_uchar" || n == "byte") return {FfiType::U8, te_.t_int()};
+    if (n == "i16" || n == "c_short") return {FfiType::I16, te_.t_int()};
+    if (n == "u16" || n == "c_ushort") return {FfiType::U16, te_.t_int()};
+    if (n == "i32" || n == "c_int") return {FfiType::I32, te_.t_int()};
+    if (n == "u32" || n == "c_uint") return {FfiType::U32, te_.t_int()};
+    if (n == "i64" || n == "int" || n == "c_longlong") return {FfiType::I64, te_.t_int()};
+    if (n == "u64" || n == "c_ulonglong") return {FfiType::U64, te_.t_int()};
+    if (n == "f32" || n == "c_float") return {FfiType::F32, te_.t_float()};
+    if (n == "f64" || n == "float" || n == "c_double") return {FfiType::F64, te_.t_float()};
+    if (n == "bool" || n == "c_bool") return {FfiType::Bool, te_.t_bool()};
+    if (n == "str" || n == "c_str") return {FfiType::Str, te_.t_str()};
+    if (n == "ptr" || n == "c_ptr" || n == "void_ptr") return {FfiType::Ptr, te_.t_ptr()};
+    if (n == "void" || n == "None") {
+        if (!is_return) {
+            throw CompileError(annot.loc, "FFI parameter type cannot be 'void'");
+        }
+        return {FfiType::Void, te_.t_void()};
+    }
+    throw CompileError(annot.loc, "unsupported FFI type '" + n +
+        "' (supported: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, int, float, bool, str, ptr, void)");
+}
+
 bool TypeChecker::unify_or_lift(TypePtr expected, Expr& rhs_expr, const std::string& context) {
     TypePtr exp = te_.resolve(expected);
+    if (exp->kind == TypeKind::Ptr && std::holds_alternative<NoneLitExpr>(rhs_expr.node)) {
+        rhs_expr.inferred_type = te_.t_ptr();
+        return false;
+    }
     TypePtr actual = te_.resolve(rhs_expr.inferred_type);
     if (exp->kind == TypeKind::Optional && actual->kind != TypeKind::Optional && actual->kind != TypeKind::TypeVar) {
         te_.unify(exp->elem, actual, rhs_expr.loc, context);
@@ -382,15 +434,19 @@ TypeChecker::VarLookupResult TypeChecker::lookup_var_recursive(const std::string
 std::string TypeChecker::register_func_wrapper(
     const std::string& target_sym,
     const std::vector<TypePtr>& param_types,
-    TypePtr ret_type
+    TypePtr ret_type,
+    bool is_extern,
+    const std::string& extern_key
 ) {
-    std::string wsym = "np_wrap_" + target_sym;
+    std::string wsym = (is_extern ? "np_wrap_ext_" : "np_wrap_") + target_sym;
     if (!func_wrapper_map_.count(wsym)) {
         TypedFuncWrapper w;
         w.wrapper_symbol = wsym;
         w.target_symbol = target_sym;
         w.param_types = param_types;
         w.return_type = te_.resolve(ret_type);
+        w.is_extern = is_extern;
+        w.extern_key = extern_key;
         func_wrapper_map_[wsym] = std::move(w);
         func_wrapper_order_.push_back(wsym);
     }
@@ -413,7 +469,9 @@ TypePtr TypeChecker::resolve_named_func_value(
         ModGuard guard(cur_mod_, owner_mod);
         for (size_t i = 0; i < decl.params.size(); ++i) {
             if (decl.params[i].type_annot.has_value()) {
-                param_types.push_back(resolve_annot(*decl.params[i].type_annot));
+                param_types.push_back(decl.is_export
+                    ? resolve_ffi_annot(*decl.params[i].type_annot, false).second
+                    : resolve_annot(*decl.params[i].type_annot));
             } else if (exp && exp->kind == TypeKind::Func && exp->param_types.size() == decl.params.size()) {
                 TypePtr pt = te_.resolve(exp->param_types[i]);
                 if (te_.contains_typevar(pt)) {
@@ -455,6 +513,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     match_bind_counter_ = 0;
     all_externs_.clear();
     all_extern_order_.clear();
+    typed_exports_.clear();
+    link_libraries_.clear();
     instantiated_sigs_.clear();
     typed_funcs_.clear();
     lambda_counter_ = 0;
@@ -510,6 +570,14 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 }
                 ms.extern_order.push_back(ext->name);
                 ms.extern_funcs[ext->name] = TypedExternFunc{};
+            } else if (auto* blk = std::get_if<ExternBlockDecl>(&stmt->node)) {
+                for (const auto& d : blk->decls) {
+                    if (ms.extern_funcs.count(d.name) || ms.func_decls.count(d.name)) {
+                        throw CompileError(d.loc, "duplicate function definition '" + d.name + "'");
+                    }
+                    ms.extern_order.push_back(d.name);
+                    ms.extern_funcs[d.name] = TypedExternFunc{};
+                }
             } else if (auto* imp = std::get_if<ImportStmt>(&stmt->node)) {
                 ms.module_aliases[imp->alias] = imp->resolved_module_id;
             } else if (auto* fimp = std::get_if<FromImportStmt>(&stmt->node)) {
@@ -521,21 +589,82 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     }
 
     // Pass 2: Resolve extern function signatures per module
+    auto sanitize_sym = [](const std::string& raw) {
+        std::string out;
+        out.reserve(raw.size());
+        for (char c : raw) {
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+                out.push_back(c);
+            } else {
+                out.push_back('_');
+            }
+        }
+        return out;
+    };
+    auto add_link_lib = [&](const std::string& lib) {
+        if (lib.empty()) return;
+        if (std::find(link_libraries_.begin(), link_libraries_.end(), lib) == link_libraries_.end()) {
+            link_libraries_.push_back(lib);
+        }
+    };
+    auto register_extern = [&](ModuleState& ms, const ExternFuncDecl& ext) {
+        TypedExternFunc tf;
+        tf.name = ext.name;
+        tf.link_name = ext.link_name.empty() ? ext.name : ext.link_name;
+        tf.library = ext.library;
+        tf.link_mode = classify_extern_library(ext.library);
+        tf.cc = ext.cc;
+        for (const auto& p : ext.params) {
+            auto [ffi_p, np_p] = resolve_ffi_annot(*p.type_annot, false);
+            tf.ffi_param_types.push_back(ffi_p);
+            tf.param_types.push_back(std::move(np_p));
+        }
+        if (ext.return_annot) {
+            auto [ffi_r, np_r] = resolve_ffi_annot(*ext.return_annot, true);
+            tf.ffi_return_type = ffi_r;
+            tf.return_type = std::move(np_r);
+        } else {
+            tf.ffi_return_type = FfiType::Void;
+            tf.return_type = te_.t_void();
+        }
+
+        if (tf.link_mode == ExternLinkMode::Dynamic) {
+            tf.key = "dyn::" + tf.library + "::" + tf.link_name;
+        } else {
+            tf.key = tf.link_name;
+            if (tf.link_mode == ExternLinkMode::ImportLib) {
+                add_link_lib(tf.library);
+            }
+        }
+
+        auto existing = all_externs_.find(tf.key);
+        if (existing == all_externs_.end()) {
+            if (tf.link_mode == ExternLinkMode::Dynamic) {
+                tf.thunk_symbol = "np_dyn_" + std::to_string(all_extern_order_.size()) + "_" + sanitize_sym(tf.link_name);
+            } else {
+                tf.thunk_symbol = tf.link_name;
+            }
+            all_externs_[tf.key] = tf;
+            all_extern_order_.push_back(tf.key);
+        } else {
+            tf.thunk_symbol = existing->second.thunk_symbol;
+            if (existing->second.link_mode == ExternLinkMode::CRT && tf.link_mode == ExternLinkMode::ImportLib) {
+                existing->second.link_mode = ExternLinkMode::ImportLib;
+                existing->second.library = tf.library;
+            }
+        }
+        ms.extern_funcs[ext.name] = tf;
+    };
+
     for (int m = 0; m < num_mods; ++m) {
         ModGuard guard(cur_mod_, m);
         auto& ms = mod_states_[m];
         for (const auto& stmt : graph.modules[m].ast.statements) {
             if (auto* ext = std::get_if<ExternFuncDecl>(&stmt->node)) {
-                TypedExternFunc tf;
-                tf.name = ext->name;
-                for (const auto& p : ext->params) {
-                    tf.param_types.push_back(resolve_annot(*p.type_annot));
-                }
-                tf.return_type = ext->return_annot ? resolve_annot(*ext->return_annot) : te_.t_void();
-                ms.extern_funcs[ext->name] = tf;
-                if (!all_externs_.count(ext->name)) {
-                    all_externs_[ext->name] = tf;
-                    all_extern_order_.push_back(ext->name);
+                register_extern(ms, *ext);
+            } else if (auto* blk = std::get_if<ExternBlockDecl>(&stmt->node)) {
+                for (const auto& d : blk->decls) {
+                    register_extern(ms, d);
                 }
             }
         }
@@ -647,6 +776,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         for (const auto& stmt : graph.modules[m].ast.statements) {
             if (std::holds_alternative<FuncDecl>(stmt->node) ||
                 std::holds_alternative<ExternFuncDecl>(stmt->node) ||
+                std::holds_alternative<ExternBlockDecl>(stmt->node) ||
                 std::holds_alternative<ClassDecl>(stmt->node) ||
                 std::holds_alternative<EnumDecl>(stmt->node) ||
                 std::holds_alternative<ImportStmt>(stmt->node) ||
@@ -673,7 +803,42 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         ModGuard guard(cur_mod_, m);
         for (const auto& stmt : graph.modules[m].ast.statements) {
             if (auto* fn = std::get_if<FuncDecl>(&stmt->node)) {
-                if (is_fully_annotated(*fn)) {
+                if (fn->is_export) {
+                    std::string exp_name = fn->export_name.empty() ? fn->name : fn->export_name;
+                    for (const auto& prev : typed_exports_) {
+                        if (prev.export_name == exp_name) {
+                            throw CompileError(fn->loc, "duplicate exported symbol '" + exp_name + "'");
+                        }
+                    }
+                    std::vector<TypePtr> ptypes;
+                    std::vector<FfiType> ffi_ptypes;
+                    for (const auto& p : fn->params) {
+                        if (!p.type_annot) {
+                            throw CompileError(p.loc, "exported function parameter '" + p.name + "' must have an explicit type annotation");
+                        }
+                        auto [ffi_p, np_p] = resolve_ffi_annot(*p.type_annot, false);
+                        ffi_ptypes.push_back(ffi_p);
+                        ptypes.push_back(std::move(np_p));
+                    }
+                    FfiType ffi_ret = FfiType::Void;
+                    TypePtr expected_rt = te_.t_void();
+                    if (fn->return_annot) {
+                        auto [fr, nr] = resolve_ffi_annot(*fn->return_annot, true);
+                        ffi_ret = fr;
+                        expected_rt = std::move(nr);
+                    }
+                    FuncSig sig = instantiate_function(*fn, m, ptypes, fn->loc);
+                    te_.unify(expected_rt, sig.return_type, fn->loc, "export function '" + exp_name + "' return type");
+                    TypedExportFunc tex;
+                    tex.export_name = exp_name;
+                    tex.target_symbol = sig.symbol;
+                    tex.cc = fn->cc;
+                    tex.param_types = std::move(ptypes);
+                    tex.ffi_param_types = std::move(ffi_ptypes);
+                    tex.return_type = te_.resolve(sig.return_type);
+                    tex.ffi_return_type = ffi_ret;
+                    typed_exports_.push_back(std::move(tex));
+                } else if (is_fully_annotated(*fn)) {
                     std::vector<TypePtr> ptypes;
                     for (const auto& p : fn->params) ptypes.push_back(resolve_annot(*p.type_annot));
                     instantiate_function(*fn, m, ptypes, fn->loc);
@@ -774,6 +939,9 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     for (const auto& ename : all_extern_order_) {
         out.externs.push_back(all_externs_[ename]);
     }
+    out.extern_map = all_externs_;
+    out.exports = typed_exports_;
+    out.link_libraries = link_libraries_;
     for (int m = 0; m < num_mods; ++m) {
         const auto& ms = mod_states_[m];
         for (const auto& gname : ms.global_scope.var_order) {
@@ -823,7 +991,9 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     for (size_t i = 0; i < decl.params.size(); ++i) {
         TypePtr actual = te_.resolve(arg_types[i]);
         if (decl.params[i].type_annot.has_value()) {
-            TypePtr expected = resolve_annot(*decl.params[i].type_annot);
+            TypePtr expected = decl.is_export
+                ? resolve_ffi_annot(*decl.params[i].type_annot, false).second
+                : resolve_annot(*decl.params[i].type_annot);
             int arg_idx = static_cast<int>(i) - (has_self_prepended ? 1 : 0);
             if (call_args && arg_idx >= 0 && static_cast<size_t>(arg_idx) < call_args->size()) {
                 unify_or_lift(expected, *(*call_args)[static_cast<size_t>(arg_idx)],
@@ -874,7 +1044,9 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
         return it->second;
     }
 
-    TypePtr ret_type = decl.return_annot ? resolve_annot(*decl.return_annot) : te_.fresh_var();
+    TypePtr ret_type = decl.return_annot
+        ? (decl.is_export ? resolve_ffi_annot(*decl.return_annot, true).second : resolve_annot(*decl.return_annot))
+        : te_.fresh_var();
     FuncSig sig;
     sig.symbol = symbol;
     sig.param_types = concrete_params;
@@ -1700,6 +1872,9 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
         } else if constexpr (std::is_same_v<T, StringLitExpr>) {
             return te_.t_str();
         } else if constexpr (std::is_same_v<T, NoneLitExpr>) {
+            if (exp_inner && exp_inner->kind == TypeKind::Ptr) {
+                return te_.t_ptr();
+            }
             return te_.t_optional(te_.fresh_var());
         } else if constexpr (std::is_same_v<T, LambdaExpr>) {
             return check_lambda_expr(n, expr.loc, scope, exp_inner);
@@ -1721,7 +1896,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             if (eit != cur.extern_funcs.end()) {
                 const TypedExternFunc& ext = eit->second;
                 n.is_func_value = true;
-                n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                n.resolved_func_symbol = register_func_wrapper(ext.thunk_symbol, ext.param_types, ext.return_type, true, ext.key);
                 return te_.t_func(ext.param_types, ext.return_type);
             }
             auto iit = cur.imported_symbols.find(n.name);
@@ -1738,7 +1913,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 if (teit != target.extern_funcs.end()) {
                     const TypedExternFunc& ext = teit->second;
                     n.is_func_value = true;
-                    n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                    n.resolved_func_symbol = register_func_wrapper(ext.thunk_symbol, ext.param_types, ext.return_type, true, ext.key);
                     return te_.t_func(ext.param_types, ext.return_type);
                 }
             }
@@ -1827,6 +2002,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 case BinOp::Eq:
                 case BinOp::Neq: {
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
+                        return te_.t_bool();
+                    }
+                    if (lt->kind == TypeKind::Ptr && std::holds_alternative<NoneLitExpr>(n.rhs->node)) {
+                        n.rhs->inferred_type = te_.t_ptr();
+                        return te_.t_bool();
+                    }
+                    if (rt->kind == TypeKind::Ptr && std::holds_alternative<NoneLitExpr>(n.lhs->node)) {
+                        n.lhs->inferred_type = te_.t_ptr();
                         return te_.t_bool();
                     }
                     if (lt->kind == TypeKind::Optional && rt->kind != TypeKind::Optional && rt->kind != TypeKind::TypeVar) {
@@ -2070,7 +2253,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                     if (eit != target.extern_funcs.end()) {
                         const TypedExternFunc& ext = eit->second;
                         n.is_func_value = true;
-                        n.resolved_func_symbol = register_func_wrapper(ext.name, ext.param_types, ext.return_type);
+                        n.resolved_func_symbol = register_func_wrapper(ext.thunk_symbol, ext.param_types, ext.return_type, true, ext.key);
                         return te_.t_func(ext.param_types, ext.return_type);
                     }
                     throw CompileError(expr.loc, "module '" + target.name + "' has no global or function '" + n.member + "'");
@@ -2181,7 +2364,9 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             TypePtr exp_ty = nullptr;
             if (pidx < decl.params.size() && decl.params[pidx].type_annot.has_value()) {
                 ModGuard guard(cur_mod_, owner_mod);
-                exp_ty = resolve_annot(*decl.params[pidx].type_annot);
+                exp_ty = decl.is_export
+                    ? resolve_ffi_annot(*decl.params[pidx].type_annot, false).second
+                    : resolve_annot(*decl.params[pidx].type_annot);
             }
             arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
         }
@@ -2255,17 +2440,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     return check_class_constructor(call, target.class_keys.at(sym_name), sym_name, loc, scope);
                 }
                 if (target.extern_funcs.count(sym_name)) {
-                    const TypedExternFunc& ext = target.extern_funcs.at(sym_name);
-                    if (call.args.size() != ext.param_types.size()) {
-                        throw CompileError(loc, "extern function '" + sym_name + "' expects " +
-                            std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
-                    }
-                    for (size_t i = 0; i < call.args.size(); ++i) {
-                        check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
-                        unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + sym_name + "'");
-                    }
-                    call.resolved_callee_symbol = sym_name;
-                    return ext.return_type;
+                    return check_extern_call(call, target.extern_funcs.at(sym_name), loc, scope);
                 }
                 auto fit = target.func_decls.find(sym_name);
                 if (fit != target.func_decls.end()) {
@@ -2330,7 +2505,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     static const std::vector<std::string> builtins = {
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
         "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
-        "file_exists", "exit", "gc_collect", "gc_stats"
+        "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
@@ -2353,19 +2528,9 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         return check_class_constructor(call, cur.class_keys.at(name), name, loc, scope);
     }
 
-    // 4. Local module extern C function
+    // 4. Local module extern C / DLL function
     if (cur.extern_funcs.count(name)) {
-        const TypedExternFunc& ext = cur.extern_funcs.at(name);
-        if (call.args.size() != ext.param_types.size()) {
-            throw CompileError(loc, "extern function '" + name + "' expects " +
-                std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
-        }
-        for (size_t i = 0; i < call.args.size(); ++i) {
-            check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
-            unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + name + "'");
-        }
-        call.resolved_callee_symbol = name;
-        return ext.return_type;
+        return check_extern_call(call, cur.extern_funcs.at(name), loc, scope);
     }
 
     // 5. Local module user-defined function
@@ -2388,17 +2553,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             return check_class_constructor(call, target.class_keys.at(orig), orig, loc, scope);
         }
         if (target.extern_funcs.count(orig)) {
-            const TypedExternFunc& ext = target.extern_funcs.at(orig);
-            if (call.args.size() != ext.param_types.size()) {
-                throw CompileError(loc, "extern function '" + orig + "' expects " +
-                    std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
-            }
-            for (size_t i = 0; i < call.args.size(); ++i) {
-                check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
-                unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + orig + "'");
-            }
-            call.resolved_callee_symbol = orig;
-            return ext.return_type;
+            return check_extern_call(call, target.extern_funcs.at(orig), loc, scope);
         }
         auto tfit = target.func_decls.find(orig);
         if (tfit != target.func_decls.end()) {
@@ -2410,6 +2565,26 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     }
 
     throw CompileError(loc, "undefined function '" + name + "'");
+}
+
+TypePtr TypeChecker::check_extern_call(
+    CallExpr& call,
+    const TypedExternFunc& ext,
+    const SourceLoc& loc,
+    Scope& scope
+) {
+    if (call.args.size() != ext.param_types.size()) {
+        throw CompileError(loc, "extern function '" + ext.name + "' expects " +
+            std::to_string(ext.param_types.size()) + " argument(s), got " + std::to_string(call.args.size()));
+    }
+    for (size_t i = 0; i < call.args.size(); ++i) {
+        check_expr_with_expected(*call.args[i], scope, ext.param_types[i]);
+        unify_or_lift(ext.param_types[i], *call.args[i], "extern call '" + ext.name + "'");
+    }
+    call.is_extern_call = true;
+    call.extern_key = ext.key;
+    call.resolved_callee_symbol = ext.thunk_symbol;
+    return ext.return_type;
 }
 
 TypePtr TypeChecker::check_list_method(
@@ -2953,6 +3128,11 @@ TypePtr TypeChecker::check_builtin_call(
     if (name == "gc_stats") {
         if (!arg_types.empty()) throw CompileError(loc, "'gc_stats()' takes 0 arguments");
         return te_.t_tuple({te_.t_int(), te_.t_int()});
+    }
+
+    if (name == "null_ptr") {
+        if (!arg_types.empty()) throw CompileError(loc, "'null_ptr()' takes 0 arguments");
+        return te_.t_ptr();
     }
 
     throw CompileError(loc, "unknown builtin '" + name + "'");

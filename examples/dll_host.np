@@ -1,0 +1,59 @@
+# Host executable demonstrating:
+# 1. Dynamic DLL loading (.dll) + WinAPI / stdcall / vectorcall calling conventions
+# 2. Import-library linking (.lib) with Windows SDK & NewPy-built plugin DLLs
+# 3. FFI boundary widths (i32, u32, f32, f64, str, ptr) + `as` symbol aliases
+
+extern "kernel32.dll" "winapi"
+    def GetCurrentProcessId() -> u32
+    def GetTickCount() -> u32
+end
+
+extern "kernel32.lib" "stdcall" def MulDiv(nNumber: i32, nNumerator: i32, nDenominator: i32) -> i32
+
+extern "dll_plugin.lib"
+    def add_i32(a: i32, b: i32) -> i32
+    def get_call_count() -> int
+end
+
+extern "dll_plugin.dll" "stdcall" def mul_f32(a: f32, b: f32) -> f32
+extern "dll_plugin.dll" "vectorcall" def vec_dot2(ax: f64, ay: f64, bx: f64, by: f64) -> f64
+extern "dll_plugin.dll"
+    def greet(name: str) -> str as plugin_greet
+    def dyn_add(a: i32, b: i32) -> i32 as add_i32
+    def pass_ptr_or_null(p: ptr) -> ptr
+end
+
+def main() -> int
+    pid = GetCurrentProcessId()
+    ticks = GetTickCount()
+    assert(pid > 0)
+    assert(ticks >= 0)
+
+    scaled = MulDiv(10, 25, 5)
+    assert(scaled == 50)
+
+    sum1 = add_i32(15, 27)
+    assert(sum1 == 142)
+
+    op: (int, int) -> int = dyn_add
+    sum2 = op(10, 20)
+    assert(sum2 == 130)
+    assert(get_call_count() == 2)
+
+    prod = mul_f32(2.5, 4.0)
+    assert(prod > 9.9 and prod < 10.1)
+
+    dot = vec_dot2(3.0, 4.0, 5.0, 6.0)
+    assert(dot == 39.0)
+
+    msg = greet("NewPy")
+    assert(msg == "Hello from NewPy DLL, NewPy!")
+
+    p1 = pass_ptr_or_null(None)
+    assert(p1 == None)
+    p2 = pass_ptr_or_null(null_ptr())
+    assert(p2 == None)
+
+    print("pid:", pid, "scaled:", scaled, "sum1:", sum1, "dot:", dot, "msg:", msg)
+    return 0
+end

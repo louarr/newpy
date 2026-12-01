@@ -26,7 +26,10 @@ private:
     StmtPtr parse_if_stmt();
     StmtPtr parse_while_stmt();
     StmtPtr parse_for_stmt();
-    StmtPtr parse_func_decl(bool is_method = false, const std::string& owner_class = "");
+    StmtPtr parse_func_decl(bool is_method = false, const std::string& owner_class = "",
+                            bool is_export = false, CallingConv cc = CallingConv::C);
+    StmtPtr parse_export_decl();
+    ExternFuncDecl parse_extern_sig(const std::string& library, CallingConv cc);
     StmtPtr parse_extern_decl();
     StmtPtr parse_class_decl();
     StmtPtr parse_enum_decl();

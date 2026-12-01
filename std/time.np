@@ -1,0 +1,19 @@
+# NewPy Standard Library: time
+
+extern
+    def np_time_now_ms() -> int
+    def np_time_monotonic_ms() -> int
+    def np_time_sleep_ms(ms: int) -> void
+end
+
+def now_ms() -> int
+    return np_time_now_ms()
+end
+
+def monotonic_ms() -> int
+    return np_time_monotonic_ms()
+end
+
+def sleep_ms(ms: int) -> void
+    np_time_sleep_ms(ms)
+end

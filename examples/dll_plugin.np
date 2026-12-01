@@ -1,0 +1,30 @@
+# Example plugin compiled to a native Windows DLL / POSIX shared library:
+#   newpyc examples/dll_plugin.np --shared -o examples/dll_plugin.dll
+
+plugin_base = 100
+plugin_calls = [0]
+
+export def add_i32(a: i32, b: i32) -> i32
+    plugin_calls[0] = plugin_calls[0] + 1
+    return a + b + plugin_base
+end
+
+export "stdcall" def mul_f32(a: f32, b: f32) -> f32
+    return a * b
+end
+
+export "vectorcall" def vec_dot2(ax: f64, ay: f64, bx: f64, by: f64) -> f64
+    return ax * bx + ay * by
+end
+
+export def make_greeting(name: str) -> str as plugin_greet
+    return f"Hello from NewPy DLL, {name}!"
+end
+
+export def get_call_count() -> int
+    return plugin_calls[0]
+end
+
+export def pass_ptr_or_null(p: ptr) -> ptr
+    return p
+end

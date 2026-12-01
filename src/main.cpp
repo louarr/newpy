@@ -4,21 +4,28 @@
 #include "toolchain.hpp"
 #include "typechecker.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
 static void print_usage() {
     std::cout
-        << "NewPy Compiler (newpyc) - Python-like static language with 'end' blocks -> LLVM IR -> MSVC .exe\n\n"
+        << "NewPy Compiler (newpyc) - Python-like static language with 'end' blocks -> LLVM IR -> MSVC .exe/.dll\n\n"
         << "Usage:\n"
         << "  newpyc <input.np> [options]\n\n"
         << "Options:\n"
-        << "  -o <path>         Output path (.exe on Windows, or .ll when --emit-ll is set)\n"
+        << "  -o <path>          Output path (.exe/.dll on Windows, or .ll when --emit-ll is set)\n"
+        << "  --shared, --dll    Build a shared library (.dll + import .lib on Windows, .so/.dylib on POSIX)\n"
+        << "  --emit-stub[=path] Emit an importable .np FFI stub alongside a --shared library\n"
+        << "  -I <dir>           Add a module search directory (checked before NEWPY_PATH and stdlib)\n"
+        << "  -L <dir>           Add a library search directory for linking\n"
+        << "  -l <lib>           Link an additional import library or native library\n"
         << "  --emit-ll, -S     Emit LLVM IR (.ll) only without linking an executable\n"
         << "  --keep-ll         Keep the generated .ll file alongside the executable\n"
         << "  --keep-obj        Keep the intermediate object file\n"
@@ -50,6 +57,37 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--emit-ll" || arg == "-S") {
             opts.emit_ll_only = true;
+        } else if (arg == "--shared" || arg == "--dll") {
+            opts.shared_lib = true;
+        } else if (arg == "--emit-stub") {
+            opts.emit_stub = true;
+        } else if (arg.rfind("--emit-stub=", 0) == 0) {
+            opts.emit_stub = true;
+            opts.stub_path = arg.substr(12);
+        } else if (arg == "-I") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: expected module search directory after '-I'\n";
+                return 1;
+            }
+            opts.include_dirs.emplace_back(argv[++i]);
+        } else if (arg.rfind("-I", 0) == 0 && arg.size() > 2) {
+            opts.include_dirs.emplace_back(arg.substr(2));
+        } else if (arg == "-L") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: expected library directory after '-L'\n";
+                return 1;
+            }
+            opts.link_lib_dirs.push_back(argv[++i]);
+        } else if (arg.rfind("-L", 0) == 0 && arg.size() > 2) {
+            opts.link_lib_dirs.push_back(arg.substr(2));
+        } else if (arg == "-l") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: expected library name after '-l'\n";
+                return 1;
+            }
+            opts.link_libs.push_back(argv[++i]);
+        } else if (arg.rfind("-l", 0) == 0 && arg.size() > 2) {
+            opts.link_libs.push_back(arg.substr(2));
         } else if (arg == "--keep-ll") {
             opts.keep_ll = true;
         } else if (arg == "--keep-obj") {
@@ -107,6 +145,15 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (opts.shared_lib && opts.run_after_build) {
+        std::cerr << "error: cannot use '--run' when building a shared library ('--shared' / '--dll')\n";
+        return 1;
+    }
+    if (opts.emit_stub && !opts.shared_lib) {
+        std::cerr << "error: '--emit-stub' requires '--shared' / '--dll'\n";
+        return 1;
+    }
+
     if (opts.debug_info && !opt_specified) {
         opts.opt_level = 0;
     }
@@ -117,21 +164,43 @@ int main(int argc, char** argv) {
             opts.output_ll_path = output_arg;
         } else {
             opts.output_exe_path = output_arg;
+            if (opts.shared_lib) {
+                if (opts.output_exe_path.extension().empty()) {
 #ifdef _WIN32
-            if (opts.output_exe_path.extension().empty()) {
-                opts.output_exe_path.replace_extension(".exe");
-            }
+                    opts.output_exe_path.replace_extension(".dll");
+#elif defined(__APPLE__)
+                    opts.output_exe_path.replace_extension(".dylib");
+#else
+                    opts.output_exe_path.replace_extension(".so");
 #endif
+                }
+            } else {
+#ifdef _WIN32
+                if (opts.output_exe_path.extension().empty()) {
+                    opts.output_exe_path.replace_extension(".exe");
+                }
+#endif
+            }
             opts.output_ll_path = opts.output_exe_path;
             opts.output_ll_path.replace_extension(".ll");
         }
     } else {
         opts.output_exe_path = opts.input_path;
+        if (opts.shared_lib) {
 #ifdef _WIN32
-        opts.output_exe_path.replace_extension(".exe");
+            opts.output_exe_path.replace_extension(".dll");
+#elif defined(__APPLE__)
+            opts.output_exe_path.replace_extension(".dylib");
 #else
-        opts.output_exe_path.replace_extension("");
+            opts.output_exe_path.replace_extension(".so");
 #endif
+        } else {
+#ifdef _WIN32
+            opts.output_exe_path.replace_extension(".exe");
+#else
+            opts.output_exe_path.replace_extension("");
+#endif
+        }
         opts.output_ll_path = opts.input_path;
         opts.output_ll_path.replace_extension(".ll");
     }
@@ -139,17 +208,39 @@ int main(int argc, char** argv) {
     ModuleGraph graph;
     try {
         // 1-3. Load entry module & imported dependency modules (lex + parse)
-        graph = load_module_graph(opts.input_path);
+        graph = load_module_graph(opts.input_path, opts.include_dirs);
 
         // 4. Static type-check, type inference, and cross-module resolution
         TypeChecker checker;
         TypedProgram typed = checker.check(graph);
+
+        auto add_unique = [](std::vector<std::string>& vec, const std::string& val) {
+            if (!val.empty() && std::find(vec.begin(), vec.end(), val) == vec.end()) {
+                vec.push_back(val);
+            }
+        };
+        if (opts.input_path.has_parent_path()) {
+            add_unique(opts.link_lib_dirs, opts.input_path.parent_path().string());
+        }
+        if (opts.output_exe_path.has_parent_path()) {
+            add_unique(opts.link_lib_dirs, opts.output_exe_path.parent_path().string());
+        }
+        for (const auto& lm : graph.modules) {
+            fs::path mod_parent = fs::path(lm.filepath).parent_path();
+            if (!mod_parent.empty()) {
+                add_unique(opts.link_lib_dirs, mod_parent.string());
+            }
+        }
+        for (const auto& lib : typed.link_libraries) {
+            add_unique(opts.link_libs, lib);
+        }
 
         // 5. Generate LLVM IR
         CodeGenOptions cg_opts;
         cg_opts.debug_info = opts.debug_info;
         cg_opts.source_file = fs::absolute(opts.input_path).string();
         cg_opts.target_triple = opts.target_triple;
+        cg_opts.shared_lib = opts.shared_lib;
 
         CodeGen codegen;
         std::string ir = codegen.generate(typed, cg_opts);
@@ -182,7 +273,105 @@ int main(int argc, char** argv) {
         }
 
         if (opts.verbose) {
-            std::cout << "Built executable: " << opts.output_exe_path.string() << "\n";
+            std::cout << (opts.shared_lib ? "Built shared library: " : "Built executable: ")
+                      << opts.output_exe_path.string() << "\n";
+        }
+
+        // Stage local dynamic libraries referenced by extern declarations next to the output binary
+        if (!opts.shared_lib) {
+            fs::path out_dir = opts.output_exe_path.has_parent_path()
+                ? opts.output_exe_path.parent_path() : fs::current_path();
+            for (const auto& ext : typed.externs) {
+                if (ext.link_mode != ExternLinkMode::Dynamic) continue;
+                fs::path lib_p(ext.library);
+                if (lib_p.is_absolute()) continue;
+                for (const auto& sdir : opts.link_lib_dirs) {
+                    fs::path cand = fs::path(sdir) / lib_p;
+                    if (fs::exists(cand) && fs::is_regular_file(cand)) {
+                        fs::path dst = out_dir / lib_p.filename();
+                        std::error_code ec;
+                        if (!fs::equivalent(cand, dst, ec)) {
+                            fs::create_directories(out_dir, ec);
+                            fs::copy_file(cand, dst, fs::copy_options::overwrite_existing, ec);
+                            if (opts.verbose && !ec) {
+                                std::cout << "Staged native library: " << dst.string() << "\n";
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Optionally emit an importable .np FFI stub for shared libraries
+        if (opts.emit_stub) {
+            auto ffi_name = [](FfiType t) -> std::string {
+                switch (t) {
+                    case FfiType::I8: return "i8";
+                    case FfiType::U8: return "u8";
+                    case FfiType::I16: return "i16";
+                    case FfiType::U16: return "u16";
+                    case FfiType::I32: return "i32";
+                    case FfiType::U32: return "u32";
+                    case FfiType::I64:
+                    case FfiType::None: return "i64";
+                    case FfiType::U64: return "u64";
+                    case FfiType::F32: return "f32";
+                    case FfiType::F64: return "f64";
+                    case FfiType::Bool: return "bool";
+                    case FfiType::Str: return "str";
+                    case FfiType::Ptr: return "ptr";
+                    case FfiType::Void: return "void";
+                }
+                return "i64";
+            };
+            auto cc_name = [](CallingConv cc) -> std::string {
+                switch (cc) {
+                    case CallingConv::C: return "C";
+                    case CallingConv::Stdcall: return "stdcall";
+                    case CallingConv::Fastcall: return "fastcall";
+                    case CallingConv::Vectorcall: return "vectorcall";
+                    case CallingConv::Win64: return "win64";
+                    case CallingConv::SysV64: return "sysv64";
+                }
+                return "C";
+            };
+
+            fs::path stub_out = opts.stub_path;
+            if (stub_out.empty()) {
+                stub_out = opts.output_exe_path;
+                stub_out.replace_extension(".np");
+                std::error_code ec;
+                if (fs::equivalent(stub_out, opts.input_path, ec)) {
+                    stub_out = opts.output_exe_path.parent_path() /
+                               (opts.output_exe_path.stem().string() + "_stub.np");
+                }
+            }
+            if (stub_out.has_parent_path()) {
+                fs::create_directories(stub_out.parent_path());
+            }
+            std::ofstream stub_f(stub_out, std::ios::binary);
+            if (!stub_f) {
+                std::cerr << "error: cannot write stub '" << stub_out.string() << "'\n";
+                return 1;
+            }
+            std::string dll_name = opts.output_exe_path.filename().string();
+            stub_f << "# Auto-generated NewPy native module stub for " << dll_name << "\n\n";
+            for (const auto& ex : typed.exports) {
+                stub_f << "extern \"" << dll_name << "\"";
+                if (ex.cc != CallingConv::C) {
+                    stub_f << " \"" << cc_name(ex.cc) << "\"";
+                }
+                stub_f << " def " << ex.export_name << "(";
+                for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
+                    if (i > 0) stub_f << ", ";
+                    stub_f << "p" << i << ": " << ffi_name(ex.ffi_param_types[i]);
+                }
+                stub_f << ") -> " << ffi_name(ex.ffi_return_type) << "\n";
+            }
+            if (opts.verbose) {
+                std::cout << "Emitted native stub: " << stub_out.string() << "\n";
+            }
         }
 
         // 8. Optionally run the compiled executable

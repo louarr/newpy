@@ -26,6 +26,9 @@ struct ModuleGraph {
     }
 };
 
-ModuleGraph load_module_graph(const std::filesystem::path& entry_path);
+ModuleGraph load_module_graph(
+    const std::filesystem::path& entry_path,
+    const std::vector<std::filesystem::path>& extra_search_dirs = {}
+);
 
 } // namespace newpy

@@ -1,6 +1,7 @@
 #include "codegen.hpp"
 #include "toolchain.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,6 +29,7 @@ std::string CodeGen::llvm_type(const TypePtr& t) const {
         case TypeKind::Bool: return "i1";
         case TypeKind::Str: return "ptr";
         case TypeKind::Void: return "void";
+        case TypeKind::Ptr: return "ptr";
         case TypeKind::List: return "ptr";
         case TypeKind::Dict: return "ptr";
         case TypeKind::Tuple: return "ptr";
@@ -47,6 +49,7 @@ std::string CodeGen::llvm_zero(const TypePtr& t) const {
         case TypeKind::Float: return "0.0";
         case TypeKind::Bool: return "false";
         case TypeKind::Str:
+        case TypeKind::Ptr:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -56,6 +59,127 @@ std::string CodeGen::llvm_zero(const TypePtr& t) const {
         case TypeKind::Func:
             return "null";
         default: return "0";
+    }
+}
+
+std::string CodeGen::ffi_llvm_type(FfiType t) const {
+    switch (t) {
+        case FfiType::I8:
+        case FfiType::U8: return "i8";
+        case FfiType::I16:
+        case FfiType::U16: return "i16";
+        case FfiType::I32:
+        case FfiType::U32: return "i32";
+        case FfiType::I64:
+        case FfiType::U64:
+        case FfiType::None: return "i64";
+        case FfiType::F32: return "float";
+        case FfiType::F64: return "double";
+        case FfiType::Bool: return "i1";
+        case FfiType::Str:
+        case FfiType::Ptr: return "ptr";
+        case FfiType::Void: return "void";
+    }
+    return "i64";
+}
+
+std::string CodeGen::ffi_llvm_cc(CallingConv cc) const {
+    const bool is_x64 = (target_triple_.rfind("x86_64", 0) == 0);
+    switch (cc) {
+        case CallingConv::C:
+            return "";
+        case CallingConv::Stdcall:
+            if (!is_windows_target_) return "";
+            return is_x64 ? "win64cc" : "x86_stdcallcc";
+        case CallingConv::Fastcall:
+            if (!is_windows_target_) return "";
+            return is_x64 ? "win64cc" : "x86_fastcallcc";
+        case CallingConv::Vectorcall:
+            return "x86_vectorcallcc";
+        case CallingConv::Win64:
+            return "win64cc";
+        case CallingConv::SysV64:
+            return "x86_64_sysvcc";
+    }
+    return "";
+}
+
+std::string CodeGen::ffi_cc_prefix(CallingConv cc) const {
+    std::string name = ffi_llvm_cc(cc);
+    return name.empty() ? "" : (name + " ");
+}
+
+template <typename EmitFn, typename RegFn>
+static std::string marshal_to_ffi(const std::string& val, FfiType t, EmitFn&& emit_fn, RegFn&& reg_fn) {
+    switch (t) {
+        case FfiType::I8:
+        case FfiType::U8: {
+            std::string r = reg_fn("ffi_t8");
+            emit_fn(r + " = trunc i64 " + val + " to i8");
+            return r;
+        }
+        case FfiType::I16:
+        case FfiType::U16: {
+            std::string r = reg_fn("ffi_t16");
+            emit_fn(r + " = trunc i64 " + val + " to i16");
+            return r;
+        }
+        case FfiType::I32:
+        case FfiType::U32: {
+            std::string r = reg_fn("ffi_t32");
+            emit_fn(r + " = trunc i64 " + val + " to i32");
+            return r;
+        }
+        case FfiType::F32: {
+            std::string r = reg_fn("ffi_f32");
+            emit_fn(r + " = fptrunc double " + val + " to float");
+            return r;
+        }
+        default:
+            return val;
+    }
+}
+
+template <typename EmitFn, typename RegFn>
+static std::string marshal_from_ffi(const std::string& val, FfiType t, EmitFn&& emit_fn, RegFn&& reg_fn) {
+    switch (t) {
+        case FfiType::I8: {
+            std::string r = reg_fn("ffi_s8");
+            emit_fn(r + " = sext i8 " + val + " to i64");
+            return r;
+        }
+        case FfiType::U8: {
+            std::string r = reg_fn("ffi_z8");
+            emit_fn(r + " = zext i8 " + val + " to i64");
+            return r;
+        }
+        case FfiType::I16: {
+            std::string r = reg_fn("ffi_s16");
+            emit_fn(r + " = sext i16 " + val + " to i64");
+            return r;
+        }
+        case FfiType::U16: {
+            std::string r = reg_fn("ffi_z16");
+            emit_fn(r + " = zext i16 " + val + " to i64");
+            return r;
+        }
+        case FfiType::I32: {
+            std::string r = reg_fn("ffi_s32");
+            emit_fn(r + " = sext i32 " + val + " to i64");
+            return r;
+        }
+        case FfiType::U32: {
+            std::string r = reg_fn("ffi_z32");
+            emit_fn(r + " = zext i32 " + val + " to i64");
+            return r;
+        }
+        case FfiType::F32: {
+            std::string r = reg_fn("ffi_f64");
+            emit_fn(r + " = fpext float " + val + " to double");
+            return r;
+        }
+        default:
+            return val;
     }
 }
 
@@ -193,6 +317,7 @@ std::string CodeGen::pack_to_i64(const std::string& val, const TypePtr& ty) {
             return r;
         }
         case TypeKind::Str:
+        case TypeKind::Ptr:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -224,6 +349,7 @@ std::string CodeGen::unpack_from_i64(const std::string& raw, const TypePtr& ty) 
             return r;
         }
         case TypeKind::Str:
+        case TypeKind::Ptr:
         case TypeKind::List:
         case TypeKind::Dict:
         case TypeKind::Tuple:
@@ -582,6 +708,13 @@ std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
         }
         case TypeKind::Func:
             return intern_string("<function>");
+        case TypeKind::Ptr: {
+            std::string pi = next_reg("pi");
+            emit(pi + " = ptrtoint ptr " + val + " to i64");
+            std::string ps = next_reg("pstr");
+            emit(ps + " = call ptr @np_int_to_str(i64 " + pi + ")");
+            return ps;
+        }
         default:
             return intern_string("");
     }
@@ -809,6 +942,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     di_loc_cache_.clear();
 
     std::string triple = cg_opts_.target_triple.empty() ? default_host_target_triple() : cg_opts_.target_triple;
+    target_triple_ = triple;
     is_windows_target_ = (triple.find("windows") != std::string::npos || triple.find("msvc") != std::string::npos);
 
     int flag_fmt_id = -1;
@@ -851,7 +985,28 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     for (const auto& fn : prog.functions) {
         emit_function(fn);
     }
-    emit_main(prog);
+    const bool need_shared_init = cg_opts_.shared_lib || !prog.exports.empty();
+    if (need_shared_init) {
+        emit_shared_init(prog);
+    }
+    if (!cg_opts_.shared_lib) {
+        emit_main(prog);
+    }
+
+    // Intern DLL loader metadata strings before emitting string literals
+    std::unordered_map<std::string, std::array<std::string, 3>> dyn_str_globals;
+    for (const auto& ext : prog.externs) {
+        if (ext.link_mode == ExternLinkMode::Dynamic) {
+            std::string lib_g = intern_string(ext.library);
+            std::string sym_g = intern_string(ext.link_name);
+            std::string fb;
+            if (is_windows_target_ && ext.cc == CallingConv::Vectorcall) {
+                fb = ext.link_name + "@@" + std::to_string(ext.ffi_param_types.size() * 8);
+            }
+            std::string fb_g = intern_string(fb);
+            dyn_str_globals[ext.key] = {lib_g, sym_g, fb_g};
+        }
+    }
 
     // Assemble final LLVM IR module
     std::ostringstream mod;
@@ -956,7 +1111,8 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare ptr @np_read_file(ptr)\n";
     mod << "declare void @np_write_file(ptr, ptr)\n";
     mod << "declare i1 @np_file_exists(ptr)\n";
-    mod << "declare void @np_exit(i64)\n\n";
+    mod << "declare void @np_exit(i64)\n";
+    mod << "declare ptr @np_dll_sym(ptr, ptr, ptr)\n\n";
 
     // LLVM math intrinsics
     mod << "; LLVM intrinsics\n";
@@ -965,16 +1121,56 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare double @llvm.fabs.f64(double)\n";
     mod << "declare double @llvm.floor.f64(double)\n\n";
 
-    // User extern declarations
+    // User extern declarations & dynamic DLL thunks
     if (!prog.externs.empty()) {
-        mod << "; Extern C declarations\n";
+        mod << "; Extern C / DLL declarations\n";
         for (const auto& ext : prog.externs) {
-            mod << "declare " << llvm_type(ext.return_type) << " @" << ext.name << "(";
-            for (size_t i = 0; i < ext.param_types.size(); ++i) {
-                if (i > 0) mod << ", ";
-                mod << llvm_type(ext.param_types[i]);
+            std::string rty = ffi_llvm_type(ext.ffi_return_type);
+            std::string cc_pref = ffi_cc_prefix(ext.cc);
+            std::ostringstream ptypes;
+            for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
+                if (i > 0) ptypes << ", ";
+                ptypes << ffi_llvm_type(ext.ffi_param_types[i]);
             }
-            mod << ")\n";
+            if (ext.link_mode == ExternLinkMode::Dynamic) {
+                std::string fp_glob = "@__np_fp_" + ext.thunk_symbol;
+                mod << fp_glob << " = internal global ptr null\n";
+                mod << "define internal " << rty << " @" << ext.thunk_symbol << "(";
+                for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
+                    if (i > 0) mod << ", ";
+                    mod << ffi_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
+                }
+                mod << ") {\nentry:\n";
+                mod << "  %fp0 = load ptr, ptr " << fp_glob << "\n";
+                mod << "  %isnull = icmp eq ptr %fp0, null\n";
+                mod << "  br i1 %isnull, label %load_sym, label %call_sym\n";
+                mod << "load_sym:\n";
+                const auto& strs = dyn_str_globals.at(ext.key);
+                mod << "  %fp1 = call ptr @np_dll_sym(ptr " << strs[0]
+                    << ", ptr " << strs[1] << ", ptr " << strs[2] << ")\n";
+                mod << "  store ptr %fp1, ptr " << fp_glob << "\n";
+                mod << "  br label %call_sym\n";
+                mod << "call_sym:\n";
+                mod << "  %fp = phi ptr [ %fp0, %entry ], [ %fp1, %load_sym ]\n";
+                std::ostringstream cargs;
+                for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
+                    if (i > 0) cargs << ", ";
+                    cargs << ffi_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
+                }
+                if (rty == "void") {
+                    mod << "  call " << cc_pref << "void %fp(" << cargs.str() << ")\n";
+                    mod << "  ret void\n";
+                } else {
+                    mod << "  %res = call " << cc_pref << rty << " %fp(" << cargs.str() << ")\n";
+                    mod << "  ret " << rty << " %res\n";
+                }
+                mod << "}\n";
+            } else {
+                std::string dll_attr = (is_windows_target_ && ext.link_mode == ExternLinkMode::ImportLib)
+                    ? "dllimport " : "";
+                mod << "declare " << dll_attr << cc_pref << rty << " @" << ext.thunk_symbol
+                    << "(" << ptypes.str() << ")\n";
+            }
         }
         mod << "\n";
     }
@@ -999,6 +1195,10 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
         }
         mod << "\n";
     }
+    if (need_shared_init) {
+        mod << "@__np_dll_inited = internal global i1 false\n";
+        mod << "@__np_dll_gc_anchor = internal global i64 0\n\n";
+    }
 
     // First-class function trampolines (adapting direct C/NewPy ABI to closure ABI)
     if (!prog.func_wrappers.empty()) {
@@ -1010,17 +1210,80 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
                 mod << ", " << llvm_type(w.param_types[i]) << " %a" << i;
             }
             mod << ") {\nentry:\n";
-            std::ostringstream call_args;
-            for (size_t i = 0; i < w.param_types.size(); ++i) {
-                if (i > 0) call_args << ", ";
-                call_args << llvm_type(w.param_types[i]) << " %a" << i;
-            }
-            if (rty == "void") {
-                mod << "  call void @" << w.target_symbol << "(" << call_args.str() << ")\n";
-                mod << "  ret void\n";
+            if (w.is_extern) {
+                const TypedExternFunc& ext = prog.extern_map.at(w.extern_key);
+                int wreg = 0;
+                auto w_emit = [&](const std::string& line) { mod << "  " << line << "\n"; };
+                auto w_reg = [&](const std::string& hint) { return "%" + hint + "." + std::to_string(wreg++); };
+                std::ostringstream call_args;
+                for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
+                    if (i > 0) call_args << ", ";
+                    std::string mv = marshal_to_ffi("%a" + std::to_string(i), ext.ffi_param_types[i], w_emit, w_reg);
+                    call_args << ffi_llvm_type(ext.ffi_param_types[i]) << " " << mv;
+                }
+                std::string cc_pref = (ext.link_mode == ExternLinkMode::Dynamic) ? "" : ffi_cc_prefix(ext.cc);
+                std::string ffi_rty = ffi_llvm_type(ext.ffi_return_type);
+                if (ffi_rty == "void") {
+                    w_emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + call_args.str() + ")");
+                    w_emit("ret void");
+                } else {
+                    w_emit("%raw = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + call_args.str() + ")");
+                    std::string res = marshal_from_ffi("%raw", ext.ffi_return_type, w_emit, w_reg);
+                    w_emit("ret " + rty + " " + res);
+                }
             } else {
-                mod << "  %res = call " << rty << " @" << w.target_symbol << "(" << call_args.str() << ")\n";
-                mod << "  ret " << rty << " %res\n";
+                std::ostringstream call_args;
+                for (size_t i = 0; i < w.param_types.size(); ++i) {
+                    if (i > 0) call_args << ", ";
+                    call_args << llvm_type(w.param_types[i]) << " %a" << i;
+                }
+                if (rty == "void") {
+                    mod << "  call void @" << w.target_symbol << "(" << call_args.str() << ")\n";
+                    mod << "  ret void\n";
+                } else {
+                    mod << "  %res = call " << rty << " @" << w.target_symbol << "(" << call_args.str() << ")\n";
+                    mod << "  ret " << rty << " %res\n";
+                }
+            }
+            mod << "}\n\n";
+        }
+    }
+
+    // Exported DLL / shared-library entry points
+    if (!prog.exports.empty()) {
+        mod << "; Exported DLL / shared-library functions\n";
+        for (const auto& ex : prog.exports) {
+            std::string dll_attr = is_windows_target_ ? "dllexport " : "";
+            std::string cc_pref = ffi_cc_prefix(ex.cc);
+            std::string ffi_rty = ffi_llvm_type(ex.ffi_return_type);
+            mod << "define " << dll_attr << cc_pref << ffi_rty << " @" << ex.export_name << "(";
+            for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
+                if (i > 0) mod << ", ";
+                mod << ffi_llvm_type(ex.ffi_param_types[i]) << " %arg" << i;
+            }
+            mod << ") {\nentry:\n";
+            int ereg = 0;
+            auto e_emit = [&](const std::string& line) { mod << "  " << line << "\n"; };
+            auto e_reg = [&](const std::string& hint) { return "%" + hint + "." + std::to_string(ereg++); };
+            e_emit("call void @__np_module_init()");
+            std::ostringstream np_args;
+            for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
+                if (i > 0) np_args << ", ";
+                std::string npv = marshal_from_ffi("%arg" + std::to_string(i), ex.ffi_param_types[i], e_emit, e_reg);
+                np_args << llvm_type(ex.param_types[i]) << " " << npv;
+            }
+            std::string np_rty = llvm_type(ex.return_type);
+            if (ffi_rty == "void") {
+                if (np_rty == "void") {
+                    e_emit("call void @" + ex.target_symbol + "(" + np_args.str() + ")");
+                } else {
+                    e_emit("%ignored = call " + np_rty + " @" + ex.target_symbol + "(" + np_args.str() + ")");
+                }
+                e_emit("ret void");
+            } else {
+                e_emit("%npres = call " + np_rty + " @" + ex.target_symbol + "(" + np_args.str() + ")");
+                std::string ffires = marshal_to_ffi("%npres", ex.ffi_return_type, e_emit, e_reg);
+                e_emit("ret " + ffi_rty + " " + ffires);
             }
             mod << "}\n\n";
         }
@@ -1128,6 +1391,45 @@ void CodeGen::emit_function(const TypedFunc& fn) {
     current_dbg_loc_id_ = -1;
 }
 
+void CodeGen::emit_shared_init(const TypedProgram& prog) {
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Void);
+    block_terminated_ = false;
+    current_sp_md_id_ = -1;
+    current_dbg_loc_id_ = -1;
+
+    body_out_ << "; Shared library / export module initializer\n";
+    body_out_ << "define internal void @__np_module_init() {\n";
+    emit_label("entry");
+    std::string inited = next_reg("inited");
+    emit(inited + " = load i1, ptr @__np_dll_inited");
+    std::string init_lbl = next_label("init");
+    std::string done_lbl = next_label("done");
+    emit("br i1 " + inited + ", label %" + done_lbl + ", label %" + init_lbl);
+
+    emit_label(init_lbl);
+    emit("store i1 true, ptr @__np_dll_inited");
+    emit("call void @np_gc_init(ptr @__np_dll_gc_anchor)");
+    for (const auto& g : prog.globals) {
+        if (llvm_type(g.type) == "ptr") {
+            emit("call void @np_gc_add_root(ptr @" + g.llvm_name + ")");
+        }
+    }
+    if (!prog.top_level_stmts.empty()) {
+        emit_stmts(prog.top_level_stmts);
+    }
+    if (!block_terminated_) {
+        emit("br label %" + done_lbl);
+    }
+    emit_label(done_lbl);
+    emit("ret void");
+    body_out_ << "}\n\n";
+}
+
 void CodeGen::emit_main(const TypedProgram& prog) {
     local_ptrs_.clear();
     local_types_.clear();
@@ -1163,30 +1465,33 @@ void CodeGen::emit_main(const TypedProgram& prog) {
     }
     emit("call void @np_init_args(i32 %argc, ptr %argv)");
 
-    if (!prog.top_level_stmts.empty()) {
+    if (!prog.exports.empty()) {
+        emit("call void @__np_module_init()");
+    } else if (!prog.top_level_stmts.empty()) {
         emit_stmts(prog.top_level_stmts);
-        if (!block_terminated_) {
-            emit("ret i32 0");
-        }
-    } else if (!prog.entry_main_symbol.empty()) {
-        if (prog.entry_main_return_type && prog.entry_main_return_type->kind == TypeKind::Int) {
-            std::string r = next_reg("ret");
-            std::string r32 = next_reg("ret32");
-            emit(r + " = call i64 @" + prog.entry_main_symbol + "()");
-            emit(r32 + " = trunc i64 " + r + " to i32");
-            emit("ret i32 " + r32);
-        } else {
-            std::string rty = llvm_type(prog.entry_main_return_type);
-            if (rty == "void") {
-                emit("call void @" + prog.entry_main_symbol + "()");
+    }
+
+    if (!block_terminated_) {
+        if (!prog.entry_main_symbol.empty()) {
+            if (prog.entry_main_return_type && prog.entry_main_return_type->kind == TypeKind::Int) {
+                std::string r = next_reg("ret");
+                std::string r32 = next_reg("ret32");
+                emit(r + " = call i64 @" + prog.entry_main_symbol + "()");
+                emit(r32 + " = trunc i64 " + r + " to i32");
+                emit("ret i32 " + r32);
             } else {
-                std::string r = next_reg("ignored");
-                emit(r + " = call " + rty + " @" + prog.entry_main_symbol + "()");
+                std::string rty = llvm_type(prog.entry_main_return_type);
+                if (rty == "void") {
+                    emit("call void @" + prog.entry_main_symbol + "()");
+                } else {
+                    std::string r = next_reg("ignored");
+                    emit(r + " = call " + rty + " @" + prog.entry_main_symbol + "()");
+                }
+                emit("ret i32 0");
             }
+        } else {
             emit("ret i32 0");
         }
-    } else {
-        emit("ret i32 0");
     }
 
     body_out_ << "}\n";
@@ -2146,7 +2451,8 @@ void CodeGen::emit_print_value(const std::string& val, const TypePtr& ty) {
         }
         case TypeKind::Optional:
         case TypeKind::Enum:
-        case TypeKind::Func: {
+        case TypeKind::Func:
+        case TypeKind::Ptr: {
             std::string s = emit_to_string(val, ty);
             emit("call void @np_print_str(ptr " + s + ")");
             break;
@@ -2711,6 +3017,10 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         return tup;
     }
 
+    if (b == "null_ptr") {
+        return "null";
+    }
+
     return "0";
 }
 
@@ -2791,6 +3101,27 @@ std::string CodeGen::emit_call(const CallExpr& call, const TypePtr& res_ty, cons
         std::string r = next_reg("icall");
         emit(r + " = call " + rty + " " + fn_ptr + "(" + args_str.str() + ")");
         return r;
+    }
+    if (call.is_extern_call) {
+        const TypedExternFunc& ext = prog_->extern_map.at(call.extern_key);
+        auto c_emit = [&](const std::string& line) { emit(line); };
+        auto c_reg = [&](const std::string& hint) { return next_reg(hint); };
+        std::ostringstream args_str;
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            if (i > 0) args_str << ", ";
+            std::string av = emit_expr(*call.args[i]);
+            std::string mv = marshal_to_ffi(av, ext.ffi_param_types[i], c_emit, c_reg);
+            args_str << ffi_llvm_type(ext.ffi_param_types[i]) << " " << mv;
+        }
+        std::string cc_pref = (ext.link_mode == ExternLinkMode::Dynamic) ? "" : ffi_cc_prefix(ext.cc);
+        std::string ffi_rty = ffi_llvm_type(ext.ffi_return_type);
+        if (ffi_rty == "void") {
+            emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + args_str.str() + ")");
+            return "0";
+        }
+        std::string raw = next_reg("extc");
+        emit(raw + " = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + args_str.str() + ")");
+        return marshal_from_ffi(raw, ext.ffi_return_type, c_emit, c_reg);
     }
 
     std::vector<std::pair<std::string, std::string>> lowered_args;

@@ -1,0 +1,30 @@
+# NewPy Standard Library: sys
+
+extern
+    def np_sys_platform() -> str
+    def np_sys_arch() -> str
+end
+
+def args() -> list[str]
+    return args()
+end
+
+def exit(code: int) -> void
+    exit(code)
+end
+
+def platform() -> str
+    return np_sys_platform()
+end
+
+def arch() -> str
+    return np_sys_arch()
+end
+
+def gc_collect() -> int
+    return gc_collect()
+end
+
+def gc_stats() -> tuple[int, int]
+    return gc_stats()
+end

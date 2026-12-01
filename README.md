@@ -22,8 +22,11 @@ A statically typed, type-inferred programming language implemented in **C++20** 
   - Polymorphic monomorphization for unannotated functions (`def add(a, b) return a + b end` works statically for `int`, `float`, and `str`, including unannotated recursive functions like `def fib(n)`).
   - Strict compile-time type checks with Rust/Clang-style source diagnostics (`--> file:line:col` + `^` caret).
 - **Classes & Methods**: Fields with annotations or inferred defaults, automatic positional constructors, methods with `self`, and object mutation.
-- **C / MSVC Interop**: Declare external C/Win32 functions directly with `extern def puts(s: str) -> int`.
-- **LLVM IR -> MSVC `.exe` Pipeline**:
+- **Built-in Standard Library (`std`)**: Built-in modules `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, and `random` shipped in `std/` (keeping core Python-like globals `print`, `len`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `assert`, `range`, `enumerate`, `zip`, `map`, `filter`, `sort`, `input`, plus backwards-compatible `sqrt`, `args`, `exit`, `read_file`, `write_file`, `file_exists`, `gc_collect`, `gc_stats`).
+- **Package Imports & Native Module Ecosystem**: Directory packages (`pkg/init.np` / `pkg/__init__.np`), `-I <dir>` and `NEWPY_PATH` module search paths, automatic `-L` and local DLL staging next to compiled executables, and `--emit-stub` auto-generated `.np` bindings when building `--shared` DLLs.
+- **C / DLL Interop & Calling Conventions**: Consume both static import libraries (`extern "kernel32.lib"`) and dynamically loaded DLLs/shared libraries (`extern "kernel32.dll"`) with grouped `extern ... end` blocks, `as` symbol aliases, calling conventions (`"C"`/`"cdecl"`, `"stdcall"`/`"winapi"`, `"fastcall"`, `"vectorcall"`, `"win64"`, `"sysv64"`), and C FFI boundary types (`i8`–`u64`, `f32`, `f64`, `bool`, `str`, `ptr`, `void`, `null_ptr()`).
+- **Building Shared Libraries (`export def` + `--shared`)**: Export functions from NewPy with `export ["cc"] def name(...) [as alias]` and build native `.dll` + `.lib` (or `.so`/`.dylib`) with `--shared`/`--dll`, `-L`, and `-l`.
+- **LLVM IR -> MSVC `.exe` / `.dll` Pipeline**:
   1. `newpyc` lexes, parses, type-checks/monomorphizes, and emits clean LLVM 18 IR (`.ll`) targeting `x86_64-pc-windows-msvc`.
   2. `clang -c -O2 --target=x86_64-pc-windows-msvc` lowers `.ll` to a native x64 COFF `.obj`.
   3. MSVC `link.exe` links the `.obj` with `newpy_rt.lib` and the MSVC/Windows SDK CRT libraries into a standalone Windows `.exe`.
@@ -87,6 +90,13 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 
 # Cross-target LLVM IR generation (Linux ELF / macOS Mach-O)
 .\build\newpyc.exe examples\hello.np --emit-ll --target x86_64-unknown-linux-gnu -g -o build\hello_linux.ll
+
+# Standard library showcase (math, sys, os, path, fs, io, time, random)
+.\build\newpyc.exe examples\stdlib_showcase.np -o build\stdlib_showcase.exe --run
+
+# Build a native Windows DLL (+ import .lib) from NewPy and call it from a host executable
+.\build\newpyc.exe examples\dll_plugin.np --shared -o examples\dll_plugin.dll
+.\build\newpyc.exe examples\dll_host.np -o examples\dll_host.exe -L examples --run
 ```
 
 ## Running Tests

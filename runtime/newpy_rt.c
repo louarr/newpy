@@ -7,6 +7,21 @@
 #include <string.h>
 #include <math.h>
 #include <stdbool.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <direct.h>
+#include <process.h>
+#include <sys/stat.h>
+#else
+#include <dlfcn.h>
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 /* =========================================================================
  * Conservative Mark-and-Sweep Garbage Collector
@@ -1438,4 +1453,641 @@ void np_list_sort_default(NpList* list, int64_t elem_kind) {
     free(keys);
     free(tmp_vals);
     free(tmp_keys);
+}
+
+/* =========================================================================
+ * Dynamic DLL / Shared Library Loader
+ * ========================================================================= */
+
+typedef struct NpDllEntry {
+    char* name;
+    void* handle;
+} NpDllEntry;
+
+static NpDllEntry* g_dll_cache = NULL;
+static size_t g_dll_cache_len = 0;
+static size_t g_dll_cache_cap = 0;
+
+static void* np_dll_open(const char* lib_name) {
+    if (!lib_name || !lib_name[0]) {
+        fprintf(stderr, "NewPy Runtime Error: empty library name in dynamic load\n");
+        exit(1);
+    }
+    for (size_t i = 0; i < g_dll_cache_len; ++i) {
+        if (strcmp(g_dll_cache[i].name, lib_name) == 0) {
+            return g_dll_cache[i].handle;
+        }
+    }
+
+    void* handle = NULL;
+#ifdef _WIN32
+    HMODULE mod = LoadLibraryA(lib_name);
+    handle = (void*)mod;
+    if (!handle) {
+        DWORD err = GetLastError();
+        fprintf(stderr, "NewPy Runtime Error: failed to load DLL '%s' (Windows error %lu)\n",
+                lib_name, (unsigned long)err);
+        exit(1);
+    }
+#else
+    handle = dlopen(lib_name, RTLD_LAZY | RTLD_LOCAL);
+    if (!handle) {
+        const char* err = dlerror();
+        fprintf(stderr, "NewPy Runtime Error: failed to load shared library '%s': %s\n",
+                lib_name, err ? err : "unknown error");
+        exit(1);
+    }
+#endif
+
+    if (g_dll_cache_len == g_dll_cache_cap) {
+        size_t new_cap = g_dll_cache_cap == 0 ? 8 : g_dll_cache_cap * 2;
+        NpDllEntry* next = (NpDllEntry*)realloc(g_dll_cache, new_cap * sizeof(NpDllEntry));
+        if (!next) {
+            fprintf(stderr, "NewPy Runtime Error: out of memory caching DLL handle\n");
+            exit(1);
+        }
+        g_dll_cache = next;
+        g_dll_cache_cap = new_cap;
+    }
+    size_t nlen = strlen(lib_name);
+    char* copy = (char*)malloc(nlen + 1);
+    if (!copy) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory storing DLL name\n");
+        exit(1);
+    }
+    memcpy(copy, lib_name, nlen + 1);
+    g_dll_cache[g_dll_cache_len].name = copy;
+    g_dll_cache[g_dll_cache_len].handle = handle;
+    g_dll_cache_len++;
+    return handle;
+}
+
+void* np_dll_sym(const char* lib_name, const char* sym_name, const char* fallback_sym) {
+    void* handle = np_dll_open(lib_name);
+    if (!sym_name) sym_name = "";
+    void* sym = NULL;
+#ifdef _WIN32
+    HMODULE mod = (HMODULE)handle;
+    sym = (void*)GetProcAddress(mod, sym_name);
+    if (!sym && fallback_sym && fallback_sym[0]) {
+        sym = (void*)GetProcAddress(mod, fallback_sym);
+    }
+    if (!sym) {
+        DWORD err = GetLastError();
+        fprintf(stderr, "NewPy Runtime Error: symbol '%s' not found in '%s' (Windows error %lu)\n",
+                sym_name, lib_name, (unsigned long)err);
+        exit(1);
+    }
+#else
+    sym = dlsym(handle, sym_name);
+    if (!sym && fallback_sym && fallback_sym[0]) {
+        sym = dlsym(handle, fallback_sym);
+    }
+    if (!sym) {
+        const char* err = dlerror();
+        fprintf(stderr, "NewPy Runtime Error: symbol '%s' not found in '%s': %s\n",
+                sym_name, lib_name, err ? err : "unknown error");
+        exit(1);
+    }
+#endif
+    return sym;
+}
+
+/* =========================================================================
+ * Standard Library Support (math, sys, os, fs, io, time, random)
+ * ========================================================================= */
+
+static char* np_strdup_gc(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+static void np_normalize_stat_path(const char* raw, char* buf, size_t cap) {
+    if (!raw || cap == 0) {
+        if (cap > 0) buf[0] = '\0';
+        return;
+    }
+    size_t len = strlen(raw);
+    if (len >= cap) len = cap - 1;
+    memcpy(buf, raw, len);
+    buf[len] = '\0';
+#ifdef _WIN32
+    while (len > 1 && (buf[len - 1] == '/' || buf[len - 1] == '\\')) {
+        if (len == 3 && buf[1] == ':') break;
+        buf[--len] = '\0';
+    }
+#else
+    while (len > 1 && buf[len - 1] == '/') {
+        buf[--len] = '\0';
+    }
+#endif
+}
+
+/* --- math --- */
+double np_math_sin(double x) { return sin(x); }
+double np_math_cos(double x) { return cos(x); }
+double np_math_tan(double x) { return tan(x); }
+double np_math_asin(double x) { return asin(x); }
+double np_math_acos(double x) { return acos(x); }
+double np_math_atan(double x) { return atan(x); }
+double np_math_atan2(double y, double x) { return atan2(y, x); }
+double np_math_exp(double x) { return exp(x); }
+double np_math_log(double x) { return log(x); }
+double np_math_log2(double x) { return log2(x); }
+double np_math_log10(double x) { return log10(x); }
+double np_math_floor(double x) { return floor(x); }
+double np_math_ceil(double x) { return ceil(x); }
+double np_math_round(double x) { return round(x); }
+double np_math_trunc(double x) { return trunc(x); }
+double np_math_pow(double x, double y) { return pow(x, y); }
+double np_math_hypot(double x, double y) { return hypot(x, y); }
+double np_math_fabs(double x) { return fabs(x); }
+bool np_math_isnan(double x) { return isnan(x) != 0; }
+bool np_math_isinf(double x) { return isinf(x) != 0; }
+
+double np_math_inf(void) {
+#ifdef INFINITY
+    return (double)INFINITY;
+#else
+    return HUGE_VAL;
+#endif
+}
+
+double np_math_nan(void) {
+    volatile double z = 0.0;
+    return z / z;
+}
+
+/* --- sys --- */
+char* np_sys_platform(void) {
+#ifdef _WIN32
+    return np_strdup_gc("windows");
+#elif defined(__APPLE__)
+    return np_strdup_gc("macos");
+#else
+    return np_strdup_gc("linux");
+#endif
+}
+
+char* np_sys_arch(void) {
+#if defined(_M_X64) || defined(__x86_64__)
+    return np_strdup_gc("x86_64");
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    return np_strdup_gc("aarch64");
+#elif defined(__i386__) || defined(_M_IX86)
+    return np_strdup_gc("x86");
+#else
+    return np_strdup_gc("unknown");
+#endif
+}
+
+/* --- os --- */
+bool np_os_has_env(const char* name) {
+    if (!name || !name[0]) return false;
+    return getenv(name) != NULL;
+}
+
+char* np_os_getenv(const char* name) {
+    if (!name || !name[0]) return np_strdup_gc("");
+    const char* v = getenv(name);
+    return np_strdup_gc(v ? v : "");
+}
+
+bool np_os_setenv(const char* name, const char* value) {
+    if (!name || !name[0]) return false;
+    if (!value) value = "";
+#ifdef _WIN32
+    return _putenv_s(name, value) == 0;
+#else
+    return setenv(name, value, 1) == 0;
+#endif
+}
+
+char* np_os_getcwd(void) {
+    char buf[4096];
+#ifdef _WIN32
+    if (!_getcwd(buf, (int)sizeof(buf))) {
+        return np_strdup_gc("");
+    }
+#else
+    if (!getcwd(buf, sizeof(buf))) {
+        return np_strdup_gc("");
+    }
+#endif
+    return np_strdup_gc(buf);
+}
+
+bool np_os_chdir(const char* dir) {
+    if (!dir || !dir[0]) return false;
+#ifdef _WIN32
+    return _chdir(dir) == 0;
+#else
+    return chdir(dir) == 0;
+#endif
+}
+
+int64_t np_os_system(const char* cmd) {
+    if (!cmd) cmd = "";
+    return (int64_t)system(cmd);
+}
+
+int64_t np_os_pid(void) {
+#ifdef _WIN32
+    return (int64_t)_getpid();
+#else
+    return (int64_t)getpid();
+#endif
+}
+
+int64_t np_os_cpu_count(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 0 ? (int64_t)si.dwNumberOfProcessors : 1;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int64_t)n : 1;
+#endif
+}
+
+/* --- fs --- */
+void np_fs_append_file(const char* path, const char* content) {
+    if (!path) path = "";
+    if (!content) content = "";
+    FILE* f = fopen(path, "ab");
+    if (!f) {
+        fprintf(stderr, "IOError: cannot append file '%s'\n", path);
+        exit(1);
+    }
+    size_t len = strlen(content);
+    if (len > 0) {
+        size_t written = fwrite(content, 1, len, f);
+        if (written != len) {
+            fclose(f);
+            fprintf(stderr, "IOError: failed appending file '%s'\n", path);
+            exit(1);
+        }
+    }
+    fclose(f);
+}
+
+bool np_fs_exists(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+#ifdef _WIN32
+    struct _stat64 st;
+    return _stat64(buf, &st) == 0;
+#else
+    struct stat st;
+    return stat(buf, &st) == 0;
+#endif
+}
+
+bool np_fs_is_file(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(buf, &st) != 0) return false;
+    return (st.st_mode & _S_IFREG) != 0;
+#else
+    struct stat st;
+    if (stat(buf, &st) != 0) return false;
+    return S_ISREG(st.st_mode);
+#endif
+}
+
+bool np_fs_is_dir(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(buf, &st) != 0) return false;
+    return (st.st_mode & _S_IFDIR) != 0;
+#else
+    struct stat st;
+    if (stat(buf, &st) != 0) return false;
+    return S_ISDIR(st.st_mode);
+#endif
+}
+
+int64_t np_fs_file_size(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return -1;
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(buf, &st) != 0 || (st.st_mode & _S_IFREG) == 0) return -1;
+    return (int64_t)st.st_size;
+#else
+    struct stat st;
+    if (stat(buf, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    return (int64_t)st.st_size;
+#endif
+}
+
+bool np_fs_mkdir(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+#ifdef _WIN32
+    return _mkdir(buf) == 0;
+#else
+    return mkdir(buf, 0755) == 0;
+#endif
+}
+
+bool np_fs_mkdir_all(const char* path) {
+    if (!path || !path[0]) return false;
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+    if (np_fs_is_dir(buf)) return true;
+
+    size_t len = strlen(buf);
+    for (size_t i = 1; i < len; ++i) {
+        if (buf[i] == '/' || buf[i] == '\\') {
+#ifdef _WIN32
+            if (i == 2 && buf[1] == ':') continue;
+#endif
+            char saved = buf[i];
+            buf[i] = '\0';
+            if (buf[0] && !np_fs_is_dir(buf)) {
+#ifdef _WIN32
+                if (_mkdir(buf) != 0 && !np_fs_is_dir(buf)) return false;
+#else
+                if (mkdir(buf, 0755) != 0 && !np_fs_is_dir(buf)) return false;
+#endif
+            }
+            buf[i] = saved;
+        }
+    }
+    if (np_fs_is_dir(buf)) return true;
+#ifdef _WIN32
+    return _mkdir(buf) == 0 || np_fs_is_dir(buf);
+#else
+    return mkdir(buf, 0755) == 0 || np_fs_is_dir(buf);
+#endif
+}
+
+bool np_fs_remove(const char* path) {
+    if (!path || !path[0]) return false;
+    return remove(path) == 0;
+}
+
+bool np_fs_rmdir(const char* path) {
+    char buf[4096];
+    np_normalize_stat_path(path, buf, sizeof(buf));
+    if (!buf[0]) return false;
+#ifdef _WIN32
+    return _rmdir(buf) == 0;
+#else
+    return rmdir(buf) == 0;
+#endif
+}
+
+bool np_fs_rename(const char* src, const char* dst) {
+    if (!src || !dst) return false;
+    return rename(src, dst) == 0;
+}
+
+bool np_fs_copy_file(const char* src, const char* dst) {
+    if (!src || !dst) return false;
+    FILE* in = fopen(src, "rb");
+    if (!in) return false;
+    FILE* out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    char buf[8192];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+    }
+    if (ferror(in)) ok = false;
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    return ok;
+}
+
+typedef struct NpDirList {
+    char** items;
+    int64_t len;
+    int64_t cap;
+} NpDirList;
+
+static int np_cstr_cmp(const void* a, const void* b) {
+    const char* sa = *(const char* const*)a;
+    const char* sb = *(const char* const*)b;
+    return strcmp(sa, sb);
+}
+
+static void np_dirlist_push(NpDirList* dl, const char* name) {
+    if (dl->len == dl->cap) {
+        int64_t ncap = dl->cap == 0 ? 16 : dl->cap * 2;
+        char** next = (char**)realloc(dl->items, (size_t)ncap * sizeof(char*));
+        if (!next) return;
+        dl->items = next;
+        dl->cap = ncap;
+    }
+    size_t nlen = strlen(name);
+    char* copy = (char*)malloc(nlen + 1);
+    if (!copy) return;
+    memcpy(copy, name, nlen + 1);
+    dl->items[dl->len++] = copy;
+}
+
+void* np_fs_listdir_open(const char* path) {
+    if (!path || !path[0]) path = ".";
+    if (!np_fs_is_dir(path)) return NULL;
+
+    NpDirList* dl = (NpDirList*)calloc(1, sizeof(NpDirList));
+    if (!dl) return NULL;
+
+#ifdef _WIN32
+    char pattern[4096];
+    np_normalize_stat_path(path, pattern, sizeof(pattern) - 3);
+    size_t plen = strlen(pattern);
+    if (plen > 0 && pattern[plen - 1] != '\\' && pattern[plen - 1] != '/') {
+        pattern[plen++] = '\\';
+    }
+    pattern[plen++] = '*';
+    pattern[plen] = '\0';
+
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0) {
+                np_dirlist_push(dl, fd.cFileName);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR* d = opendir(path);
+    if (d) {
+        struct dirent* ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+                np_dirlist_push(dl, ent->d_name);
+            }
+        }
+        closedir(d);
+    }
+#endif
+
+    if (dl->len > 1) {
+        qsort(dl->items, (size_t)dl->len, sizeof(char*), np_cstr_cmp);
+    }
+    return dl;
+}
+
+int64_t np_fs_listdir_len(void* h) {
+    NpDirList* dl = (NpDirList*)h;
+    return dl ? dl->len : 0;
+}
+
+char* np_fs_listdir_get(void* h, int64_t idx) {
+    NpDirList* dl = (NpDirList*)h;
+    if (!dl || idx < 0 || idx >= dl->len) return np_strdup_gc("");
+    return np_strdup_gc(dl->items[idx]);
+}
+
+void np_fs_listdir_close(void* h) {
+    NpDirList* dl = (NpDirList*)h;
+    if (!dl) return;
+    for (int64_t i = 0; i < dl->len; ++i) {
+        free(dl->items[i]);
+    }
+    free(dl->items);
+    free(dl);
+}
+
+/* --- io --- */
+void np_io_write_stdout(const char* s) {
+    if (s) fputs(s, stdout);
+}
+
+void np_io_write_stderr(const char* s) {
+    if (s) fputs(s, stderr);
+}
+
+void np_io_flush_stdout(void) {
+    fflush(stdout);
+}
+
+void np_io_flush_stderr(void) {
+    fflush(stderr);
+}
+
+char* np_io_read_all_stdin(void) {
+    size_t cap = 256;
+    size_t len = 0;
+    char* buf = (char*)np_alloc((int64_t)cap);
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+        if (len + 2 >= cap) {
+            cap *= 2;
+            buf = (char*)np_realloc_tracked(buf, (int64_t)cap);
+        }
+        buf[len++] = (char)ch;
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
+/* --- time --- */
+int64_t np_time_now_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli;
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    uint64_t ticks = uli.QuadPart;
+    const uint64_t epoch_offset = 116444736000000000ULL;
+    if (ticks < epoch_offset) return 0;
+    return (int64_t)((ticks - epoch_offset) / 10000ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+int64_t np_time_monotonic_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+void np_time_sleep_ms(int64_t ms) {
+    if (ms <= 0) return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000);
+    req.tv_nsec = (long)((ms % 1000) * 1000000L);
+    nanosleep(&req, NULL);
+#endif
+}
+
+/* --- random (SplitMix64 + xorshift64*) --- */
+static uint64_t g_rand_state = 0x9E3779B97F4A7C15ULL;
+
+static uint64_t np_rand_splitmix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+static uint64_t np_rand_next_u64(void) {
+    uint64_t x = g_rand_state;
+    if (x == 0) x = 0x9E3779B97F4A7C15ULL;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    g_rand_state = x;
+    return x * 0x2545F4914F6CDD1DULL;
+}
+
+void np_rand_seed(int64_t seed) {
+    uint64_t s = np_rand_splitmix64((uint64_t)seed);
+    g_rand_state = (s == 0) ? 0x9E3779B97F4A7C15ULL : s;
+}
+
+int64_t np_rand_int(int64_t lo, int64_t hi) {
+    if (lo > hi) {
+        int64_t tmp = lo;
+        lo = hi;
+        hi = tmp;
+    }
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1ULL;
+    if (span == 0) return (int64_t)np_rand_next_u64();
+    uint64_t r = np_rand_next_u64() % span;
+    return (int64_t)((uint64_t)lo + r);
+}
+
+double np_rand_float(void) {
+    uint64_t r = np_rand_next_u64() >> 11; /* top 53 bits */
+    return (double)r * (1.0 / 9007199254740992.0);
 }

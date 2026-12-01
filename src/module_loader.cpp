@@ -1,6 +1,8 @@
 #include "module_loader.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "toolchain.hpp"
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
@@ -19,36 +21,69 @@ static std::string read_file_text(const fs::path& p, const SourceLoc& loc) {
     return ss.str();
 }
 
+static std::vector<fs::path> get_env_search_dirs() {
+    std::vector<fs::path> out;
+    const char* raw = std::getenv("NEWPY_PATH");
+    if (!raw || !raw[0]) return out;
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    std::string s(raw);
+    size_t start = 0;
+    while (start <= s.size()) {
+        size_t pos = s.find(sep, start);
+        std::string item = (pos == std::string::npos) ? s.substr(start) : s.substr(start, pos - start);
+        if (!item.empty()) {
+            out.emplace_back(item);
+        }
+        if (pos == std::string::npos) break;
+        start = pos + 1;
+    }
+    return out;
+}
+
+static fs::path try_resolve_in_dir(const fs::path& base_dir, const std::vector<std::string>& mod_path) {
+    if (base_dir.empty() || !fs::exists(base_dir)) return {};
+    fs::path rel;
+    for (const auto& seg : mod_path) {
+        rel /= seg;
+    }
+    fs::path cand_file = base_dir / rel;
+    cand_file += ".np";
+    if (fs::exists(cand_file) && fs::is_regular_file(cand_file)) {
+        return fs::weakly_canonical(cand_file);
+    }
+    fs::path cand_init = base_dir / rel / "init.np";
+    if (fs::exists(cand_init) && fs::is_regular_file(cand_init)) {
+        return fs::weakly_canonical(cand_init);
+    }
+    fs::path cand_dunder = base_dir / rel / "__init__.np";
+    if (fs::exists(cand_dunder) && fs::is_regular_file(cand_dunder)) {
+        return fs::weakly_canonical(cand_dunder);
+    }
+    return {};
+}
+
 static fs::path resolve_module_path(
     const std::vector<std::string>& mod_path,
-    const fs::path& importer_dir,
-    const fs::path& entry_dir,
+    const std::vector<fs::path>& search_dirs,
     const SourceLoc& loc
 ) {
-    fs::path rel;
-    for (size_t i = 0; i < mod_path.size(); ++i) {
-        if (i + 1 < mod_path.size()) {
-            rel /= mod_path[i];
-        } else {
-            rel /= (mod_path[i] + ".np");
-        }
-    }
-
-    fs::path cand1 = importer_dir / rel;
-    if (fs::exists(cand1) && fs::is_regular_file(cand1)) {
-        return fs::weakly_canonical(cand1);
-    }
-    fs::path cand2 = entry_dir / rel;
-    if (fs::exists(cand2) && fs::is_regular_file(cand2)) {
-        return fs::weakly_canonical(cand2);
+    for (const auto& dir : search_dirs) {
+        fs::path hit = try_resolve_in_dir(dir, mod_path);
+        if (!hit.empty()) return hit;
     }
 
     std::string dotted;
+    fs::path rel;
     for (size_t i = 0; i < mod_path.size(); ++i) {
         if (i > 0) dotted += ".";
         dotted += mod_path[i];
+        rel /= mod_path[i];
     }
-    throw CompileError(loc, "cannot find module '" + dotted + "' (looked for '" + rel.string() + "')");
+    throw CompileError(loc, "cannot find module '" + dotted + "' (looked for '" + rel.string() + ".np' or '" + (rel / "init.np").string() + "')");
 }
 
 static std::string join_mod_name(const std::vector<std::string>& path) {
@@ -60,10 +95,15 @@ static std::string join_mod_name(const std::vector<std::string>& path) {
     return out;
 }
 
-ModuleGraph load_module_graph(const fs::path& entry_path) {
+ModuleGraph load_module_graph(
+    const fs::path& entry_path,
+    const std::vector<fs::path>& extra_search_dirs
+) {
     ModuleGraph graph;
     fs::path entry_canon = fs::weakly_canonical(entry_path);
     fs::path entry_dir = entry_canon.parent_path();
+    std::vector<fs::path> env_dirs = get_env_search_dirs();
+    fs::path exe_dir = get_executable_dir();
 
     std::unordered_map<std::string, int> loaded_ids;
     std::unordered_set<std::string> visiting;
@@ -88,12 +128,22 @@ ModuleGraph load_module_graph(const fs::path& entry_path) {
         Program prog = parser.parse_program();
 
         fs::path mod_dir = file_canon.parent_path();
+        std::vector<fs::path> search_dirs;
+        search_dirs.push_back(mod_dir);
+        search_dirs.push_back(entry_dir);
+        for (const auto& d : extra_search_dirs) search_dirs.push_back(d);
+        for (const auto& d : env_dirs) search_dirs.push_back(d);
+        search_dirs.push_back(exe_dir / "std");
+        if (exe_dir.has_parent_path()) {
+            search_dirs.push_back(exe_dir.parent_path() / "std");
+        }
+
         for (auto& s : prog.statements) {
             if (auto* imp = std::get_if<ImportStmt>(&s->node)) {
-                fs::path target = resolve_module_path(imp->module_path, mod_dir, entry_dir, s->loc);
+                fs::path target = resolve_module_path(imp->module_path, search_dirs, s->loc);
                 imp->resolved_module_id = self(self, target, join_mod_name(imp->module_path), s->loc);
             } else if (auto* fimp = std::get_if<FromImportStmt>(&s->node)) {
-                fs::path target = resolve_module_path(fimp->module_path, mod_dir, entry_dir, s->loc);
+                fs::path target = resolve_module_path(fimp->module_path, search_dirs, s->loc);
                 fimp->resolved_module_id = self(self, target, join_mod_name(fimp->module_path), s->loc);
             }
         }

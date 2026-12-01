@@ -46,6 +46,17 @@
 - **LLVM `!dbg` & MSVC `/DEBUG` (`.pdb`)** (`src/codegen.cpp`, `src/toolchain.cpp`, `src/main.cpp`): `-g` / `--debug` emits `!DICompileUnit`, `!DIFile`, `!DISubprogram`, `!DILocation`, `CodeView` / `DWARF` module flags, and MSVC `.pdb` debug symbols.
 - **Cross-platform POSIX & Windows backend** (`src/toolchain.cpp`, `CMakeLists.txt`): `--target <triple>` IR & object emission plus Linux/macOS POSIX toolchain support (`clang` + `libnewpy_rt.a`).
 
+### Milestone 7: DLL Interop, Calling Conventions, FFI Types & Shared Libraries
+- **Dual DLL consumption modes** (`src/ast.hpp`, `src/parser.cpp`, `src/typechecker.cpp`, `src/codegen.cpp`): supports both import-library linking (`.lib`/`.a`/bare names via LLVM `dllimport` + linker forwarding) and runtime dynamic loading (`.dll`/`.so`/`.dylib` via cached `LoadLibraryA`/`GetProcAddress` or `dlopen`/`dlsym` in `runtime/newpy_rt.c`).
+- **Calling conventions & `extern ... end` blocks**: `"C"`/`"cdecl"`, `"stdcall"`/`"winapi"`, `"fastcall"`, `"vectorcall"`, `"win64"`, and `"sysv64"`, grouped `extern ... end` blocks, and `as <symbol>` aliasing (including first-class extern function values).
+- **FFI boundary types & opaque pointers**: `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `bool`, `str`, `ptr` (nullable with `None` and `null_ptr()`), and `void`, with automatic ABI width marshaling (`sext`/`zext`/`trunc`/`fpext`/`fptrunc`).
+- **Exporting NewPy DLLs / shared libraries**: `export ["cc"] def ... [as export_name]` with automatic one-time GC/module initialization on first exported call, plus CLI flags `--shared`/`--dll`, `-L`, and `-l`.
+
+### Milestone 8: Built-in Standard Library (`std`) & Native Module Ecosystem
+- **Built-in `std` modules** (`std/*.np` + C runtime helpers in `runtime/newpy_rt.c`): `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, and `random`, while preserving backwards-compatible global built-ins.
+- **Package & native module resolution** (`src/module_loader.cpp`, `src/main.cpp`): search path precedence (`importer_dir` -> `entry_dir` -> `-I <dir>` -> `NEWPY_PATH` -> `<exe_dir>/std`), package `init.np` / `__init__.np` imports, automatic `-L` forwarding from module directories, local dynamic DLL staging next to executables, and `--emit-stub` binding generation for `--shared` libraries.
+- **Entry `def main()` + module initializers fix** (`src/codegen.cpp`): ensures `def main()` runs even when imported modules contain top-level initializers (`PI`, `SEP`, etc.).
+
 ---
 
 ## Future Ideas
@@ -63,4 +74,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **79 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **97 passed, 0 failed** (`tests/run_tests.ps1`).

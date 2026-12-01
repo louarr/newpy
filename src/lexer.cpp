@@ -235,6 +235,7 @@ Token Lexer::lex_ident_or_keyword() {
         {"is", TokenKind::KwIs},
         {"fn", TokenKind::KwFn},
         {"lambda", TokenKind::KwLambda},
+        {"export", TokenKind::KwExport},
     };
 
     SourceLoc loc = current_loc();

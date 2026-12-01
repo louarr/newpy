@@ -12,6 +12,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_library(newpy_rt STATIC
     runtime/newpy_rt.c
 )
+set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 if(MSVC)
     target_compile_options(newpy_rt PRIVATE /W3 /O2 /MD)
@@ -45,5 +46,8 @@ add_custom_command(TARGET newpyc POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         $<TARGET_FILE:newpy_rt>
         $<TARGET_FILE_DIR:newpyc>/$<TARGET_FILE_NAME:newpy_rt>
-    COMMENT "Copying newpy_rt library next to newpyc"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/std
+        $<TARGET_FILE_DIR:newpyc>/std
+    COMMENT "Copying newpy_rt library and std modules next to newpyc"
 )

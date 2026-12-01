@@ -1,0 +1,45 @@
+# NewPy Standard Library: io (streams and console I/O)
+
+extern
+    def np_io_write_stdout(s: str) -> void
+    def np_io_write_stderr(s: str) -> void
+    def np_io_flush_stdout() -> void
+    def np_io_flush_stderr() -> void
+    def np_io_read_all_stdin() -> str
+end
+
+def read_line() -> str
+    return input()
+end
+
+def prompt(msg: str) -> str
+    return input(msg)
+end
+
+def read_all() -> str
+    return np_io_read_all_stdin()
+end
+
+def write(s: str) -> void
+    np_io_write_stdout(s)
+end
+
+def writeln(s: str) -> void
+    np_io_write_stdout(s + "\n")
+end
+
+def ewrite(s: str) -> void
+    np_io_write_stderr(s)
+end
+
+def ewriteln(s: str) -> void
+    np_io_write_stderr(s + "\n")
+end
+
+def flush() -> void
+    np_io_flush_stdout()
+end
+
+def eflush() -> void
+    np_io_flush_stderr()
+end

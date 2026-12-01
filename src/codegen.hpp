@@ -12,6 +12,7 @@ struct CodeGenOptions {
     bool debug_info = false;
     std::string source_file;
     std::string target_triple; // empty => host default
+    bool shared_lib = false;   // true => build DLL / shared library without @main
 };
 
 class CodeGen {
@@ -65,6 +66,7 @@ private:
 
     // Function & statement generation
     void emit_function(const TypedFunc& fn);
+    void emit_shared_init(const TypedProgram& prog);
     void emit_main(const TypedProgram& prog);
     void emit_stmts(const std::vector<StmtPtr>& stmts);
     void emit_stmt(const Stmt& stmt);
@@ -95,6 +97,11 @@ private:
     int reg_counter_ = 0;
     int label_counter_ = 0;
 
+    // FFI & calling convention helpers
+    std::string ffi_llvm_type(FfiType t) const;
+    std::string ffi_llvm_cc(CallingConv cc) const;
+    std::string ffi_cc_prefix(CallingConv cc) const;
+
     // Buffers
     std::ostringstream body_out_;
     std::vector<std::pair<std::string, std::string>> string_literals_; // (global_name, raw_bytes)
@@ -102,6 +109,7 @@ private:
 
     // Debug metadata & target configuration
     CodeGenOptions cg_opts_;
+    std::string target_triple_;
     bool is_windows_target_ = true;
     int next_md_id_ = 0;
     int cu_md_id_ = -1;
