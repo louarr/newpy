@@ -1,0 +1,48 @@
+# Milestone 21: Generics Demo (Generic Functions & Generic Classes)
+
+def identity[T](x: T) -> T
+    return x
+end
+
+def make_pair[A, B](a: A, b: B) -> tuple[A, B]
+    return (a, b)
+end
+
+class Box[T]
+    value: T
+
+    def get(self) -> T
+        return self.value
+    end
+
+    def set(self, v: T) -> void
+        self.value = v
+    end
+end
+
+class Pair[K, V]
+    key: K
+    val: V
+
+    def describe(self) -> str
+        return f"{self.key}={self.val}"
+    end
+end
+
+def unwrap_box(b: Box[int]) -> int
+    return b.get()
+end
+
+# 1. Generic functions
+print("id:", identity(42), identity("newpy"))
+p = make_pair("age", 99)
+print("pair:", p[0], p[1])
+
+# 2. Generic classes (inferred & explicit type annotations)
+bi = Box(10)
+bi.set(25)
+bs = Box("hello")
+print("boxes:", unwrap_box(bi), bs.get())
+
+kv: Pair[str, int] = Pair("score", 100)
+print("kv:", kv.describe())

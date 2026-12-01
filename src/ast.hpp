@@ -329,6 +329,7 @@ struct FromImportStmt {
 struct FuncDecl {
     SourceLoc loc;
     std::string name;
+    std::vector<std::string> type_params;
     std::vector<Param> params;
     std::optional<TypeAnnot> return_annot;
     std::vector<StmtPtr> body;
@@ -366,6 +367,7 @@ struct FieldDecl {
 struct ClassDecl {
     SourceLoc loc;
     std::string name;
+    std::vector<std::string> type_params;
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
 };
@@ -392,6 +394,7 @@ struct EnumVariantDecl {
 struct EnumDecl {
     SourceLoc loc;
     std::string name;
+    std::vector<std::string> type_params;
     std::vector<EnumVariantDecl> variants;
 };
 

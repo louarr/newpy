@@ -2777,6 +2777,43 @@ print("multiline_ok")
     "multiline_ok"
 )
 
+# Milestone 19: --check --json diagnostic mode (for VS Code / LSP)
+$chkOk = & $Compiler --check --json (Join-Path $Root "examples\hello.np") 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $chkOk.Trim() -eq "[]") {
+    Write-Host "[PASS] milestone19_check_json_ok" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] milestone19_check_json_ok" -ForegroundColor Red
+    $Failed++
+}
+
+# Milestone 20: Project & Test Tooling (init / build / run / test)
+$projDir = Join-Path $TmpDir "m20_proj"
+if (Test-Path $projDir) { Remove-Item -Recurse -Force $projDir }
+& $Compiler init $projDir | Out-Null
+Push-Location $projDir
+$projBuild = & $Compiler build 2>&1 | Out-String
+$bRc = $LASTEXITCODE
+$projTest = & $Compiler test 2>&1 | Out-String
+$tRc = $LASTEXITCODE
+Pop-Location
+if ($bRc -eq 0 -and $tRc -eq 0 -and $projTest -like "*1 passed, 0 failed*") {
+    Write-Host "[PASS] milestone20_project_init_build_test" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] milestone20_project_init_build_test" -ForegroundColor Red
+    Write-Host "  build($bRc): $projBuild`n  test($tRc): $projTest"
+    $Failed++
+}
+
+# Milestone 21: Generics
+Run-NewPyFile (Join-Path $Root "examples\generics_demo.np") "example: generics_demo.np" @(
+    "id: 42 newpy",
+    "pair: age 99",
+    "boxes: 25 hello",
+    "kv: score=100"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

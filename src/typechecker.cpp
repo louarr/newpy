@@ -94,6 +94,16 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         throw CompileError(annot.loc, "module '" + target.name + "' has no class, struct, or enum '" + annot.name + "'");
     }
 
+    if (annot.module_qualifier.empty()) {
+        auto tpit = active_type_params_.find(annot.name);
+        if (tpit != active_type_params_.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "type parameter '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.resolve(tpit->second));
+        }
+    }
+
     if (annot.name == "int" || annot.name == "i8" || annot.name == "u8" || annot.name == "i16" ||
         annot.name == "u16" || annot.name == "i32" || annot.name == "u32" || annot.name == "i64" ||
         annot.name == "u64" || annot.name == "c_char" || annot.name == "c_uchar" || annot.name == "byte" ||
@@ -155,6 +165,36 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
     }
 
     const auto& cur = mod_states_[cur_mod_];
+    auto gcit = cur.generic_classes.find(annot.name);
+    if (gcit != cur.generic_classes.end()) {
+        const ClassDecl* gcls = gcit->second;
+        if (annot.type_args.size() != gcls->type_params.size()) {
+            throw CompileError(annot.loc, "generic class '" + annot.name + "' expects " +
+                std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                std::to_string(annot.type_args.size()));
+        }
+        std::vector<TypePtr> targs;
+        targs.reserve(annot.type_args.size());
+        for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+        std::string key = instantiate_generic_class(cur_mod_, annot.name, targs, annot.loc);
+        return wrap_opt(te_.t_class(key));
+    }
+
+    auto geit = cur.generic_enums.find(annot.name);
+    if (geit != cur.generic_enums.end()) {
+        const EnumDecl* gen = geit->second;
+        if (annot.type_args.size() != gen->type_params.size()) {
+            throw CompileError(annot.loc, "generic enum '" + annot.name + "' expects " +
+                std::to_string(gen->type_params.size()) + " type argument(s), got " +
+                std::to_string(annot.type_args.size()));
+        }
+        std::vector<TypePtr> targs;
+        targs.reserve(annot.type_args.size());
+        for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+        std::string key = instantiate_generic_enum(cur_mod_, annot.name, targs, annot.loc);
+        return wrap_opt(te_.t_enum(key));
+    }
+
     auto cit = cur.class_keys.find(annot.name);
     if (cit != cur.class_keys.end()) {
         if (!annot.type_args.empty()) {
@@ -219,6 +259,7 @@ void TypeChecker::validate_dict_key_type(const TypePtr& key_ty, const SourceLoc&
 }
 
 bool TypeChecker::is_fully_annotated(const FuncDecl& decl) const {
+    if (!decl.type_params.empty()) return false;
     for (size_t i = 0; i < decl.params.size(); ++i) {
         if (decl.is_method && i == 0 && decl.params[i].name == "self") continue;
         if (!decl.params[i].type_annot.has_value()) return false;
@@ -815,19 +856,24 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
 
         for (const auto& stmt : lm.ast.statements) {
             if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
-                if (ms.class_decls.count(cls->name) || ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name)) {
+                if (ms.class_decls.count(cls->name) || ms.generic_classes.count(cls->name) ||
+                    ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name) || ms.generic_enums.count(cls->name)) {
                     throw CompileError(cls->loc, "duplicate type definition '" + cls->name + "'");
                 }
-                std::string ckey = ms.sym_prefix + cls->name;
-                ms.class_decls[cls->name] = cls;
-                ms.class_keys[cls->name] = ckey;
-                class_owner_mod_[ckey] = m;
-                class_order_.push_back(ckey);
-                for (const auto& meth : cls->methods) {
-                    if (class_methods_[ckey].count(meth.name)) {
-                        throw CompileError(meth.loc, "duplicate method '" + meth.name + "' in class '" + cls->name + "'");
+                if (!cls->type_params.empty()) {
+                    ms.generic_classes[cls->name] = cls;
+                } else {
+                    std::string ckey = ms.sym_prefix + cls->name;
+                    ms.class_decls[cls->name] = cls;
+                    ms.class_keys[cls->name] = ckey;
+                    class_owner_mod_[ckey] = m;
+                    class_order_.push_back(ckey);
+                    for (const auto& meth : cls->methods) {
+                        if (class_methods_[ckey].count(meth.name)) {
+                            throw CompileError(meth.loc, "duplicate method '" + meth.name + "' in class '" + cls->name + "'");
+                        }
+                        class_methods_[ckey][meth.name] = &meth;
                     }
-                    class_methods_[ckey][meth.name] = &meth;
                 }
             } else if (auto* st = std::get_if<StructDecl>(&stmt->node)) {
                 if (ms.struct_decls.count(st->name) || ms.class_decls.count(st->name) || ms.enum_decls.count(st->name)) {
@@ -838,14 +884,19 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 ms.struct_keys[st->name] = skey;
                 struct_owner_mod_[skey] = m;
             } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
-                if (ms.enum_decls.count(en->name) || ms.class_decls.count(en->name) || ms.struct_decls.count(en->name)) {
+                if (ms.enum_decls.count(en->name) || ms.generic_enums.count(en->name) ||
+                    ms.class_decls.count(en->name) || ms.generic_classes.count(en->name) || ms.struct_decls.count(en->name)) {
                     throw CompileError(en->loc, "duplicate type definition '" + en->name + "'");
                 }
-                std::string ekey = ms.sym_prefix + en->name;
-                ms.enum_decls[en->name] = en;
-                ms.enum_keys[en->name] = ekey;
-                enum_owner_mod_[ekey] = m;
-                enum_order_.push_back(ekey);
+                if (!en->type_params.empty()) {
+                    ms.generic_enums[en->name] = en;
+                } else {
+                    std::string ekey = ms.sym_prefix + en->name;
+                    ms.enum_decls[en->name] = en;
+                    ms.enum_keys[en->name] = ekey;
+                    enum_owner_mod_[ekey] = m;
+                    enum_order_.push_back(ekey);
+                }
             } else if (auto* fn = std::get_if<FuncDecl>(&stmt->node)) {
                 if (ms.func_decls.count(fn->name)) {
                     throw CompileError(fn->loc, "duplicate function definition '" + fn->name + "'");
@@ -1142,6 +1193,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     instantiate_function(*fn, m, ptypes, fn->loc);
                 }
             } else if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
+                if (!cls->type_params.empty()) continue;
                 const std::string& ckey = mod_states_[m].class_keys.at(cls->name);
                 for (const auto& meth : cls->methods) {
                     if (meth.name == "__str__") {
@@ -1268,6 +1320,146 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     return out;
 }
 
+struct TypeParamGuard {
+    std::unordered_map<std::string, TypePtr>& ref;
+    std::unordered_map<std::string, TypePtr> saved;
+    explicit TypeParamGuard(std::unordered_map<std::string, TypePtr>& r) : ref(r), saved(r) {}
+    ~TypeParamGuard() { ref = std::move(saved); }
+};
+
+std::string TypeChecker::instantiate_generic_class(
+    int owner_mod,
+    const std::string& name,
+    const std::vector<TypePtr>& type_args,
+    const SourceLoc& loc
+) {
+    ModGuard mguard(cur_mod_, owner_mod);
+    auto& ms = mod_states_[owner_mod];
+    const ClassDecl* gcls = ms.generic_classes.at(name);
+    if (type_args.size() != gcls->type_params.size()) {
+        throw CompileError(loc, "generic class '" + name + "' expects " +
+            std::to_string(gcls->type_params.size()) + " type argument(s)");
+    }
+    std::ostringstream key_ss;
+    key_ss << ms.sym_prefix << name;
+    for (const auto& ta : type_args) {
+        key_ss << "__" << te_.mangle(te_.resolve(ta));
+    }
+    std::string mangled = key_ss.str();
+    if (typed_classes_.count(mangled)) return mangled;
+
+    TypeParamGuard tpguard(active_type_params_);
+    std::unordered_map<std::string, TypePtr> bindings;
+    for (size_t i = 0; i < gcls->type_params.size(); ++i) {
+        TypePtr resolved = te_.resolve(type_args[i]);
+        active_type_params_[gcls->type_params[i]] = resolved;
+        bindings[gcls->type_params[i]] = resolved;
+    }
+    class_type_bindings_[mangled] = bindings;
+
+    auto cloned_cls = std::make_unique<ClassDecl>();
+    cloned_cls->loc = gcls->loc;
+    cloned_cls->name = mangled;
+    for (const auto& m : gcls->methods) {
+        FuncDecl cm;
+        cm.loc = m.loc;
+        cm.name = m.name;
+        cm.type_params = m.type_params;
+        cm.params = m.params;
+        cm.return_annot = m.return_annot;
+        cm.is_method = true;
+        cm.owner_class = mangled;
+        cm.is_export = m.is_export;
+        cm.export_name = m.export_name;
+        cm.cc = m.cc;
+        for (const auto& st : m.body) cm.body.push_back(clone_stmt(*st));
+        cloned_cls->methods.push_back(std::move(cm));
+    }
+
+    TypedClass tcls;
+    tcls.name = mangled;
+    tcls.display_name = name;
+    for (const auto& f : gcls->fields) {
+        TypedField tf;
+        tf.name = f.name;
+        if (f.type_annot.has_value()) {
+            tf.type = te_.resolve(resolve_annot(*f.type_annot));
+        } else if (f.default_value) {
+            ExprPtr dv = clone_expr(*f.default_value);
+            tf.type = te_.resolve(check_expr(*dv, ms.global_scope));
+            tf.default_value = std::move(dv);
+        } else {
+            throw CompileError(f.loc, "field '" + f.name + "' of generic class '" + name + "' requires a type annotation");
+        }
+        if (f.default_value && !tf.default_value) {
+            ExprPtr dv = clone_expr(*f.default_value);
+            check_expr_with_expected(*dv, ms.global_scope, tf.type);
+            unify_or_lift(tf.type, *dv, "default value of field '" + f.name + "'");
+            tf.default_value = std::move(dv);
+        }
+        tcls.fields.push_back(std::move(tf));
+    }
+
+    ms.class_decls[mangled] = cloned_cls.get();
+    ms.class_keys[mangled] = mangled;
+    class_owner_mod_[mangled] = owner_mod;
+    class_order_.push_back(mangled);
+    typed_classes_[mangled] = std::move(tcls);
+    class_methods_[mangled]; // ensure key exists even if class has no methods
+    for (const auto& meth : cloned_cls->methods) {
+        class_methods_[mangled][meth.name] = &meth;
+    }
+    instantiated_generic_classes_.push_back(std::move(cloned_cls));
+    return mangled;
+}
+
+std::string TypeChecker::instantiate_generic_enum(
+    int owner_mod,
+    const std::string& name,
+    const std::vector<TypePtr>& type_args,
+    const SourceLoc& loc
+) {
+    ModGuard mguard(cur_mod_, owner_mod);
+    auto& ms = mod_states_[owner_mod];
+    const EnumDecl* gen = ms.generic_enums.at(name);
+    if (type_args.size() != gen->type_params.size()) {
+        throw CompileError(loc, "generic enum '" + name + "' expects " +
+            std::to_string(gen->type_params.size()) + " type argument(s)");
+    }
+    std::ostringstream key_ss;
+    key_ss << ms.sym_prefix << name;
+    for (const auto& ta : type_args) {
+        key_ss << "__" << te_.mangle(te_.resolve(ta));
+    }
+    std::string mangled = key_ss.str();
+    if (typed_enums_.count(mangled)) return mangled;
+
+    TypeParamGuard tpguard(active_type_params_);
+    for (size_t i = 0; i < gen->type_params.size(); ++i) {
+        active_type_params_[gen->type_params[i]] = te_.resolve(type_args[i]);
+    }
+
+    TypedEnum ten;
+    ten.name = mangled;
+    ten.display_name = name;
+    int tag = 0;
+    for (const auto& v : gen->variants) {
+        TypedEnumVariant tv;
+        tv.name = v.name;
+        tv.tag = tag++;
+        for (const auto& pa : v.payload_annots) {
+            tv.payload_types.push_back(te_.resolve(resolve_annot(pa)));
+        }
+        ten.variants.push_back(std::move(tv));
+    }
+
+    ms.enum_keys[mangled] = mangled;
+    enum_owner_mod_[mangled] = owner_mod;
+    enum_order_.push_back(mangled);
+    typed_enums_[mangled] = std::move(ten);
+    return mangled;
+}
+
 TypeChecker::FuncSig TypeChecker::instantiate_function(
     const FuncDecl& decl,
     int owner_mod,
@@ -1277,6 +1469,16 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     bool has_self_prepended
 ) {
     ModGuard guard(cur_mod_, owner_mod);
+    TypeParamGuard tpguard(active_type_params_);
+    if (decl.is_method) {
+        auto bit = class_type_bindings_.find(decl.owner_class);
+        if (bit != class_type_bindings_.end()) {
+            for (const auto& [k, v] : bit->second) active_type_params_[k] = v;
+        }
+    }
+    for (const auto& tp : decl.type_params) {
+        active_type_params_[tp] = te_.fresh_var();
+    }
     const auto& ms = mod_states_[owner_mod];
 
     if (arg_types.size() != decl.params.size()) {
@@ -3023,6 +3225,16 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             }
             reorder_kwargs(call, pnames, hdef, "function '" + decl.name + "'", loc);
         }
+        TypeParamGuard arg_tpguard(active_type_params_);
+        if (decl.is_method) {
+            auto bit = class_type_bindings_.find(decl.owner_class);
+            if (bit != class_type_bindings_.end()) {
+                for (const auto& [k, v] : bit->second) active_type_params_[k] = v;
+            }
+        }
+        for (const auto& tp : decl.type_params) {
+            active_type_params_[tp] = te_.fresh_var();
+        }
         std::vector<TypePtr> arg_types;
         if (has_self_prepended) arg_types.push_back(self_ty);
         for (size_t i = 0; i < call.args.size(); ++i) {
@@ -3276,6 +3488,39 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     // 3. Local module class or struct constructor
     if (cur.class_keys.count(name)) {
         return check_class_constructor(call, cur.class_keys.at(name), name, loc, scope);
+    }
+    if (cur.generic_classes.count(name)) {
+        const ClassDecl* gcls = cur.generic_classes.at(name);
+        TypeParamGuard tpguard(active_type_params_);
+        std::vector<TypePtr> inferred_targs;
+        for (const auto& tp : gcls->type_params) {
+            TypePtr tv = te_.fresh_var();
+            active_type_params_[tp] = tv;
+            inferred_targs.push_back(tv);
+        }
+        // Infer type params from __init__ or field annotations
+        const FuncDecl* init_m = nullptr;
+        for (const auto& m : gcls->methods) {
+            if (m.name == "__init__") { init_m = &m; break; }
+        }
+        for (size_t i = 0; i < call.args.size(); ++i) {
+            TypePtr at = te_.resolve(check_expr(*call.args[i], scope));
+            if (init_m && i + 1 < init_m->params.size() && init_m->params[i + 1].type_annot.has_value()) {
+                TypePtr pt = resolve_annot(*init_m->params[i + 1].type_annot);
+                te_.unify(pt, at, call.args[i]->loc, "generic constructor '" + name + "'");
+            } else if (!init_m && i < gcls->fields.size() && gcls->fields[i].type_annot.has_value()) {
+                TypePtr ft = resolve_annot(*gcls->fields[i].type_annot);
+                te_.unify(ft, at, call.args[i]->loc, "generic constructor '" + name + "'");
+            }
+        }
+        for (auto& ta : inferred_targs) {
+            ta = te_.resolve(ta);
+            if (te_.contains_typevar(ta)) {
+                throw CompileError(loc, "cannot infer type argument for generic class '" + name + "'");
+            }
+        }
+        std::string key = instantiate_generic_class(cur_mod_, name, inferred_targs, loc);
+        return check_class_constructor(call, key, name, loc, scope);
     }
     if (cur.struct_keys.count(name)) {
         return check_struct_constructor(call, cur.struct_keys.at(name), name, loc, scope);

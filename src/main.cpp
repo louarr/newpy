@@ -16,6 +16,20 @@
 
 namespace fs = std::filesystem;
 
+static std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 static void print_usage() {
     std::cout
         << "NewPy Compiler (newpyc) - Python-like static language with 'end' blocks -> LLVM IR -> MSVC .exe/.dll\n\n"
@@ -39,6 +53,147 @@ static void print_usage() {
         << "  -h, --help        Show this help message\n";
 }
 
+static std::string trim_str(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+    return s.substr(a, b - a);
+}
+
+static std::string unquote_toml_str(const std::string& s) {
+    std::string t = trim_str(s);
+    if (t.size() >= 2 && ((t.front() == '"' && t.back() == '"') || (t.front() == '\'' && t.back() == '\''))) {
+        return t.substr(1, t.size() - 2);
+    }
+    return t;
+}
+
+struct ProjectManifest {
+    std::string name = "app";
+    std::string entry = "src/main.np";
+    int opt = 2;
+};
+
+static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
+    std::ifstream in(path);
+    if (!in) return false;
+    std::string line;
+    while (std::getline(in, line)) {
+        auto hash = line.find('#');
+        if (hash != std::string::npos) line = line.substr(0, hash);
+        line = trim_str(line);
+        if (line.empty() || line[0] == '[') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = trim_str(line.substr(0, eq));
+        std::string val = unquote_toml_str(line.substr(eq + 1));
+        if (key == "name" && !val.empty()) out.name = val;
+        else if (key == "entry" && !val.empty()) out.entry = val;
+        else if (key == "opt" && !val.empty()) out.opt = std::atoi(val.c_str());
+    }
+    return true;
+}
+
+static int run_subcommand(const std::string& self_exe, const std::string& cmd, int argc, char** argv) {
+    if (cmd == "init") {
+        fs::path root = (argc >= 3) ? fs::path(argv[2]) : fs::current_path();
+        std::string proj_name = root.filename().string();
+        if (proj_name.empty()) proj_name = "newpy_app";
+        fs::create_directories(root / "src");
+        fs::create_directories(root / "tests");
+
+        std::ofstream mf(root / "newpy.toml");
+        mf << "[package]\n"
+           << "name = \"" << proj_name << "\"\n"
+           << "version = \"0.1.0\"\n"
+           << "entry = \"src/main.np\"\n"
+           << "opt = 2\n";
+
+        std::ofstream main_f(root / "src" / "main.np");
+        main_f << "# " << proj_name << " entry point\n\n"
+               << "def greet(who: str) -> str\n"
+               << "    return f\"Hello from {who}!\"\n"
+               << "end\n\n"
+               << "print(greet(\"" << proj_name << "\"))\n";
+
+        std::ofstream test_f(root / "tests" / "basic_test.np");
+        test_f << "# Basic unit test\n"
+               << "assert(2 + 2 == 4)\n"
+               << "print(\"basic_test ok\")\n";
+
+        std::cout << "Initialized NewPy project '" << proj_name << "' in " << root.string() << "\n";
+        return 0;
+    }
+
+    fs::path manifest_path = fs::current_path() / "newpy.toml";
+    if (!fs::exists(manifest_path)) {
+        std::cerr << "error: 'newpy.toml' not found in current directory (run 'newpyc init' first)\n";
+        return 1;
+    }
+    ProjectManifest pm;
+    load_project_manifest(manifest_path, pm);
+
+    if (cmd == "build" || cmd == "run") {
+        fs::path target_dir = fs::current_path() / "target";
+        fs::create_directories(target_dir);
+#ifdef _WIN32
+        fs::path out_exe = target_dir / (pm.name + ".exe");
+#else
+        fs::path out_exe = target_dir / pm.name;
+#endif
+        std::string quoted_self = "\"" + self_exe + "\"";
+        std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(pm.opt) +
+                         " -o \"" + out_exe.string() + "\"";
+        if (cmd == "run") cl += " --run";
+#ifdef _WIN32
+        int rc = std::system(("\"" + cl + "\"").c_str());
+#else
+        int rc = std::system(cl.c_str());
+#endif
+        return rc == 0 ? 0 : 1;
+    }
+
+    if (cmd == "test") {
+        fs::path tests_dir = fs::current_path() / "tests";
+        if (!fs::exists(tests_dir)) {
+            std::cout << "No tests/ directory found.\n";
+            return 0;
+        }
+        std::vector<fs::path> test_files;
+        for (const auto& entry : fs::directory_iterator(tests_dir)) {
+            if (!entry.is_regular_file()) continue;
+            std::string fn = entry.path().filename().string();
+            if (fn.size() > 8 && fn.substr(fn.size() - 8) == "_test.np") {
+                test_files.push_back(entry.path());
+            }
+        }
+        std::sort(test_files.begin(), test_files.end());
+        int passed = 0, failed = 0;
+        fs::path target_tests = fs::current_path() / "target" / "tests";
+        fs::create_directories(target_tests);
+        for (const auto& tf : test_files) {
+            std::string stem = tf.stem().string();
+            fs::path out_exe = target_tests / (stem + ".exe");
+            std::string cl = "\"" + self_exe + "\" \"" + tf.string() + "\" -I src -o \"" + out_exe.string() + "\" --run";
+#ifdef _WIN32
+            int rc = std::system(("\"" + cl + "\"").c_str());
+#else
+            int rc = std::system(cl.c_str());
+#endif
+            if (rc == 0) {
+                std::cout << "[PASS] " << tf.filename().string() << "\n";
+                passed++;
+            } else {
+                std::cout << "[FAIL] " << tf.filename().string() << "\n";
+                failed++;
+            }
+        }
+        std::cout << "Test summary: " << passed << " passed, " << failed << " failed\n";
+        return failed == 0 ? 0 : 1;
+    }
+    return 1;
+}
+
 int main(int argc, char** argv) {
     using namespace newpy;
 
@@ -47,9 +202,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::string first_arg = argv[1];
+    if (first_arg == "init" || first_arg == "build" || first_arg == "run" || first_arg == "test") {
+        return run_subcommand(fs::absolute(argv[0]).string(), first_arg, argc, argv);
+    }
+
     BuildOptions opts;
     bool output_specified = false;
     bool opt_specified = false;
+    bool check_only = false;
+    bool json_diagnostics = false;
     fs::path output_arg;
 
     for (int i = 1; i < argc; ++i) {
@@ -59,6 +221,10 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--emit-ll" || arg == "-S") {
             opts.emit_ll_only = true;
+        } else if (arg == "--check") {
+            check_only = true;
+        } else if (arg == "--json") {
+            json_diagnostics = true;
         } else if (arg == "--shared" || arg == "--dll") {
             opts.shared_lib = true;
         } else if (arg == "--emit-stub") {
@@ -235,6 +401,13 @@ int main(int argc, char** argv) {
         }
         for (const auto& lib : typed.link_libraries) {
             add_unique(opts.link_libs, lib);
+        }
+
+        if (check_only) {
+            if (json_diagnostics) {
+                std::cout << "[]\n";
+            }
+            return 0;
         }
 
         // 5. Generate LLVM IR
@@ -429,6 +602,13 @@ int main(int argc, char** argv) {
         }
         return 0;
     } catch (const CompileError& err) {
+        if (json_diagnostics) {
+            std::cout << "[{\"file\":\"" << json_escape(err.loc.file)
+                      << "\",\"line\":" << err.loc.line
+                      << ",\"col\":" << err.loc.col
+                      << ",\"message\":\"" << json_escape(err.what()) << "\"}]\n";
+            return 1;
+        }
         std::string src;
         auto it = graph.sources.find(err.loc.file);
         if (it != graph.sources.end()) {
@@ -437,6 +617,11 @@ int main(int argc, char** argv) {
         std::cerr << format_compile_error(err, src) << "\n";
         return 1;
     } catch (const std::exception& err) {
+        if (json_diagnostics) {
+            std::cout << "[{\"file\":\"\",\"line\":1,\"col\":1,\"message\":\""
+                      << json_escape(err.what()) << "\"}]\n";
+            return 1;
+        }
         std::cerr << "error: " << err.what() << "\n";
         return 1;
     }

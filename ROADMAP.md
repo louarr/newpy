@@ -101,14 +101,22 @@
 - **Thread-safe GC & runtime**: Mutex-protected GC heap allocation (`CRITICAL_SECTION` / `pthread_mutex_t`) with deferred auto-collection while worker threads are active.
 - **`std/thread`**: OS threads (`spawn(fn_ptr(worker), arg)`, `Thread.join()`, `current_id()`, `cpu_count()`, `sleep_ms()`), `Mutex`, and unbounded thread-safe `IntChannel` / `StrChannel` (`send`, `recv`, `len`, `close`, `is_closed`, `free`, `ChannelError`).
 
-### Milestone 18: Native Desktop GUI (`std/webview`)
+### Milestone 18: Native Desktop GUI (`std/webview`, `std/ui`) & Multiline Strings
 - **Zero-dependency Edge WebView2 runtime** (`runtime/newpy_webview.c`): Minimal COM ABI bindings that dynamically load `WebView2Loader.dll` or Windows' pre-installed `EmbeddedBrowserWebView.dll` with zero external SDK or DLL bundling.
 - **`std/webview`**: `Window` (`set_title`, `set_size`, `set_html`, `navigate`, `eval_js`, `bind(name, fn_ptr(handler))`, `close`, `run`), `is_available()`, and native OS dialogs (`alert`, `confirm`, `open_file_dialog`, `save_file_dialog`).
+- **`std/ui`**: Pure-NewPy desktop widget layer (`heading`, `label`, `button`, `input`, `textarea`, `checkbox`, `select`, `slider`, `progress`, `badge`, `divider`, `card`, `row`/`col`, collapsible `TreeView`, sortable `Table`).
+- **Multiline strings**: Triple-quoted `"""..."""`, `'''...'''`, raw `r"""..."""`, and f-string `f"""..."""`.
 
----
+### Milestone 19: VS Code Extension & LSP (`editors/vscode/` + `newpyc --check --json`)
+- **`newpyc --check --json`**: Fast typecheck-only mode emitting machine-readable JSON diagnostics without LLVM/linker overhead.
+- **Zero-dependency VS Code extension** (`editors/vscode/`): TextMate grammar, language configuration, live diagnostics on open/save, hover signatures, completions, go-to-definition, "NewPy: Run Current File" command, plus standalone stdio LSP server (`lsp/server.js`).
 
-## Future Ideas
-- Generics (`class Box[T]`, `def id[T](x: T) -> T`), traits/interfaces, and async/await.
+### Milestone 20: Project & Test Tooling (`newpy.toml` + `newpyc init / build / run / test`)
+- **`newpyc init [name]`**: Scaffolds `newpy.toml`, `src/main.np`, and `tests/basic_test.np`.
+- **`newpyc build` / `newpyc run` / `newpyc test`**: Reads `newpy.toml`, compiles to `target/<name>.exe`, and discovers/runs `tests/*_test.np` with pass/fail summary.
+
+### Milestone 21: Generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`)
+- **Monomorphized generics**: Explicit `[T, U, ...]` type parameter lists on functions, classes, and enums with constructor type inference (`Box(10)`) and concrete type annotations (`Box[int]`, `Pair[str, int]`).
 
 ---
 
@@ -122,4 +130,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **133 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **137 passed, 0 failed** (`tests/run_tests.ps1`).

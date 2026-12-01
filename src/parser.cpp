@@ -249,6 +249,15 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
                                 bool is_export, CallingConv cc) {
     SourceLoc loc = expect(TokenKind::KwDef, "expected 'def'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected function name after 'def'");
+    std::vector<std::string> type_params;
+    if (match(TokenKind::LBracket)) {
+        while (true) {
+            Token tp = expect(TokenKind::Ident, "expected type parameter name");
+            type_params.push_back(tp.text);
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::RBracket, "expected ']' after type parameters");
+    }
     expect(TokenKind::LParen, "expected '(' after function name");
 
     std::vector<Param> params;
@@ -298,6 +307,7 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
     FuncDecl fn;
     fn.loc = loc;
     fn.name = name_tok.text;
+    fn.type_params = std::move(type_params);
     fn.params = std::move(params);
     fn.return_annot = std::move(ret_annot);
     fn.is_method = is_method;
@@ -422,6 +432,15 @@ StmtPtr Parser::parse_extern_decl() {
 StmtPtr Parser::parse_class_decl() {
     SourceLoc loc = expect(TokenKind::KwClass, "expected 'class'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected class name after 'class'");
+    std::vector<std::string> type_params;
+    if (match(TokenKind::LBracket)) {
+        while (true) {
+            Token tp = expect(TokenKind::Ident, "expected type parameter name");
+            type_params.push_back(tp.text);
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::RBracket, "expected ']' after type parameters");
+    }
     if (check(TokenKind::Colon)) {
         throw CompileError(peek().loc, "NewPy class headers do not use ':' (close with 'end')");
     }
@@ -430,6 +449,7 @@ StmtPtr Parser::parse_class_decl() {
     ClassDecl cls;
     cls.loc = loc;
     cls.name = name_tok.text;
+    cls.type_params = std::move(type_params);
 
     while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
         if (check(TokenKind::KwDef)) {
@@ -507,6 +527,15 @@ StmtPtr Parser::parse_struct_decl() {
 StmtPtr Parser::parse_enum_decl() {
     SourceLoc loc = expect(TokenKind::KwEnum, "expected 'enum'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected enum name after 'enum'");
+    std::vector<std::string> type_params;
+    if (match(TokenKind::LBracket)) {
+        while (true) {
+            Token tp = expect(TokenKind::Ident, "expected type parameter name");
+            type_params.push_back(tp.text);
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::RBracket, "expected ']' after type parameters");
+    }
     if (check(TokenKind::Colon)) {
         throw CompileError(peek().loc, "NewPy enum headers do not use ':' (close with 'end')");
     }
@@ -515,6 +544,7 @@ StmtPtr Parser::parse_enum_decl() {
     EnumDecl ed;
     ed.loc = loc;
     ed.name = name_tok.text;
+    ed.type_params = std::move(type_params);
 
     while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
         if (check(TokenKind::KwPass)) {

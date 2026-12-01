@@ -1,0 +1,71 @@
+{
+  "scopeName": "source.newpy",
+  "name": "NewPy",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#constants" },
+    { "include": "#builtins" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.number-sign.newpy", "match": "#.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.triple.newpy", "begin": "[fFrRbB]?\"\"\"", "end": "\"\"\"" },
+        { "name": "string.quoted.triple.newpy", "begin": "[fFrRbB]?'''", "end": "'''" },
+        { "name": "string.quoted.double.newpy", "begin": "[fFrRbB]?\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.newpy", "match": "\\\\." }] },
+        { "name": "string.quoted.single.newpy", "begin": "[fFrRbB]?'", "end": "'", "patterns": [{ "name": "constant.character.escape.newpy", "match": "\\\\." }] }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.hex.newpy", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.float.newpy", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b" },
+        { "name": "constant.numeric.integer.newpy", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.newpy",
+          "match": "\\b(def|class|struct|enum|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|fn)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.newpy",
+          "match": "\\b(int|float|bool|str|bytes|void|ptr|list|dict|tuple|i8|u8|i16|u16|i32|u32|i64|u64|f32|f64)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        { "name": "constant.language.newpy", "match": "\\b(True|False|None|self)\\b" }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.newpy",
+          "match": "\\b(print|len|range|int|float|str|bool|bytes|bytes_from_hex|chr|ord|abs|min|max|assert|input|read_file|write_file|file_exists|exit|map|filter|sort|sizeof|addr_of|fn_ptr|gc_collect|gc_live_objects|gc_live_bytes)\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        { "name": "entity.name.function.newpy", "match": "(?<=\\bdef\\s)[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "entity.name.type.class.newpy", "match": "(?<=\\b(?:class|struct|enum)\\s)[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    }
+  }
+}

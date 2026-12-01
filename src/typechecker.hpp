@@ -170,10 +170,12 @@ private:
         std::string sym_prefix; // "" for entry module, "m<id>_" for imported modules
         std::unordered_map<std::string, const FuncDecl*> func_decls;
         std::unordered_map<std::string, const ClassDecl*> class_decls;
+        std::unordered_map<std::string, const ClassDecl*> generic_classes;
         std::unordered_map<std::string, std::string> class_keys; // local class name -> unique key
         std::unordered_map<std::string, const StructDecl*> struct_decls;
         std::unordered_map<std::string, std::string> struct_keys; // local struct name -> unique key
         std::unordered_map<std::string, const EnumDecl*> enum_decls;
+        std::unordered_map<std::string, const EnumDecl*> generic_enums;
         std::unordered_map<std::string, std::string> enum_keys; // local enum name -> unique key
         std::unordered_map<std::string, TypedExternFunc> extern_funcs;
         std::vector<std::string> extern_order;
@@ -186,6 +188,22 @@ private:
     };
 
     // Resolve syntactic TypeAnnot to TypePtr in current module
+    std::unordered_map<std::string, TypePtr> active_type_params_;
+    std::unordered_map<std::string, std::unordered_map<std::string, TypePtr>> class_type_bindings_;
+    std::vector<std::unique_ptr<ClassDecl>> instantiated_generic_classes_;
+    std::string instantiate_generic_class(
+        int owner_mod,
+        const std::string& name,
+        const std::vector<TypePtr>& type_args,
+        const SourceLoc& loc
+    );
+    std::string instantiate_generic_enum(
+        int owner_mod,
+        const std::string& name,
+        const std::vector<TypePtr>& type_args,
+        const SourceLoc& loc
+    );
+
     TypePtr resolve_annot(const TypeAnnot& annot);
     std::pair<FfiTypeSpec, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
     void resolve_struct_type_by_key(

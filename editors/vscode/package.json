@@ -1,0 +1,50 @@
+{
+  "name": "newpy-lang",
+  "displayName": "NewPy Language Support",
+  "description": "Syntax highlighting, live diagnostics, hover info, completions, and go-to-definition for NewPy (.np).",
+  "version": "0.1.0",
+  "publisher": "newpy",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:newpy"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "newpy",
+        "aliases": ["NewPy", "newpy"],
+        "extensions": [".np"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "newpy",
+        "scopeName": "source.newpy",
+        "path": "./syntaxes/newpy.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "newpy.runFile",
+        "title": "NewPy: Run Current File"
+      }
+    ],
+    "configuration": {
+      "title": "NewPy",
+      "properties": {
+        "newpy.compilerPath": {
+          "type": "string",
+          "default": "newpyc",
+          "description": "Path to the newpyc compiler executable (or leave as 'newpyc' if in PATH / workspace build/)."
+        }
+      }
+    }
+  }
+}
