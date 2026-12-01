@@ -26,6 +26,15 @@ extern
     def np_gui_tree_add_root(tv: ptr, text: str) -> ptr
     def np_gui_tree_add_node(tv: ptr, parent: ptr, text: str) -> ptr
     def np_gui_tree_expand(tv: ptr, item: ptr) -> void
+    def np_gui_tree_on_select(win: ptr, tv: ptr, cb: ptr) -> void
+    def np_gui_table_on_select(win: ptr, tbl: ptr, cb: ptr) -> void
+    def np_gui_table_selected(tbl: ptr) -> int
+    def np_gui_textarea(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_select(win: ptr, x: int, y: int, w: int, h: int, opts_pipe: str) -> ptr
+    def np_gui_slider(win: ptr, x: int, y: int, w: int, h: int, min_v: int, max_v: int, val: int, cb: ptr) -> ptr
+    def np_gui_slider_get(ctrl: ptr) -> int
+    def np_gui_set_enabled(ctrl: ptr, en: int) -> void
+    def np_gui_set_visible(ctrl: ptr, vis: int) -> void
 
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
@@ -109,7 +118,16 @@ class Progress
     end
 end
 
+class Slider
+    handle: ptr
+
+    def value(self) -> int
+        return np_gui_slider_get(self.handle)
+    end
+end
+
 class Table
+    win_handle: ptr
     handle: ptr
 
     def add_row(self, cells: list[str]) -> void
@@ -119,9 +137,18 @@ class Table
     def clear(self) -> void
         np_gui_table_clear(self.handle)
     end
+
+    def selected_row(self) -> int
+        return np_gui_table_selected(self.handle)
+    end
+
+    def on_select(self, cb: ptr) -> void
+        np_gui_table_on_select(self.win_handle, self.handle, cb)
+    end
 end
 
 class TreeView
+    win_handle: ptr
     handle: ptr
 
     def add_root(self, text: str) -> ptr
@@ -134,6 +161,10 @@ class TreeView
 
     def expand(self, item: ptr) -> void
         np_gui_tree_expand(self.handle, item)
+    end
+
+    def on_select(self, cb: ptr) -> void
+        np_gui_tree_on_select(self.win_handle, self.handle, cb)
     end
 end
 
@@ -172,12 +203,24 @@ class Window
         return Progress(np_gui_progress(self.handle, x, y, w, h, pct))
     end
 
+    def textarea(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 72) -> Input
+        return Input(np_gui_textarea(self.handle, text, x, y, w, h))
+    end
+
+    def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
+        return Input(np_gui_select(self.handle, x, y, w, h, "|".join(options)))
+    end
+
+    def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, on_change))
+    end
+
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
-        return Table(np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
+        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
     end
 
     def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
-        return TreeView(np_gui_treeview(self.handle, x, y, w, h))
+        return TreeView(self.handle, np_gui_treeview(self.handle, x, y, w, h))
     end
 
     def close(self) -> void

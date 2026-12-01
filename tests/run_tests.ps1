@@ -2814,6 +2814,58 @@ Run-NewPyFile (Join-Path $Root "examples\generics_demo.np") "example: generics_d
     "kv: score=100"
 )
 
+# Milestone 23: Language Polish (ternary, ??, short-circuit narrowing, sequence builtins)
+Run-Inline "milestone23_language_polish" @"
+# 1. Ternary conditional expression
+def proto(secure: bool) -> str
+    return "https" if secure else "http"
+end
+assert(proto(True) == "https" and proto(False) == "http")
+v = 10 if 2 > 1 else 20
+assert(v == 10)
+
+# 2. Null-coalescing operator ??
+a: str? = None
+b: str? = "custom"
+assert((a ?? "default") == "default")
+assert((b ?? "default") == "custom")
+n1: int? = None
+n2: int? = 42
+assert((n1 ?? 7) == 7 and (n2 ?? 7) == 42)
+
+# 3. Short-circuit optional narrowing inside 'and'
+def is_nonempty(s: str?) -> bool
+    if s != None and len(s.strip()) > 0
+        return True
+    end
+    return False
+end
+assert(is_nonempty("hi") and not is_nonempty("   ") and not is_nonempty(None))
+
+# 4. Sequence built-ins: sum, any, all, reversed, enumerate, zip
+assert(sum([1, 2, 3, 4]) == 10)
+assert(sum([1.5, 2.5]) == 4.0)
+assert(any([False, True, False]) and not any([False, False]))
+assert(all([True, True]) and not all([True, False]))
+assert(reversed([1, 2, 3]) == [3, 2, 1])
+
+enum_out: list[str] = []
+for i, w in enumerate(["a", "b", "c"])
+    enum_out.append(f"{i}:{w}")
+end
+assert(enum_out == ["0:a", "1:b", "2:c"])
+
+zip_out: list[str] = []
+for k, val in zip(["x", "y"], [10, 20, 30])
+    zip_out.append(f"{k}={val}")
+end
+assert(zip_out == ["x=10", "y=20"])
+
+print("m23_polish_ok")
+"@ @(
+    "m23_polish_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

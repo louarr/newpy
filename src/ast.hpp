@@ -113,7 +113,14 @@ enum class BinOp {
     Add, Sub, Mul, Div, FloorDiv, Mod, Pow,
     Eq, Neq, Lt, Le, Gt, Ge,
     In, NotIn,
-    And, Or
+    And, Or,
+    Coalesce
+};
+
+struct TernaryExpr {
+    ExprPtr then_expr;
+    ExprPtr cond;
+    ExprPtr else_expr;
 };
 
 struct BinaryExpr {
@@ -230,6 +237,7 @@ struct Expr {
         FStringExpr,
         UnaryExpr,
         BinaryExpr,
+        TernaryExpr,
         CallExpr,
         IndexExpr,
         SliceExpr,

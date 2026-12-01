@@ -2691,7 +2691,35 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             return op_ty;
         } else if constexpr (std::is_same_v<T, BinaryExpr>) {
             TypePtr lt = te_.resolve(check_expr(*n.lhs, scope));
-            TypePtr rt = te_.resolve(check_expr(*n.rhs, scope));
+            if (n.op == BinOp::Coalesce) {
+                if (lt->kind != TypeKind::Optional) {
+                    throw CompileError(n.lhs->loc, "'??' left operand must be an optional type 'T?', got '" + te_.to_string(lt) + "'");
+                }
+                TypePtr inner = te_.resolve(lt->elem);
+                TypePtr rt = te_.resolve(check_expr_with_expected(*n.rhs, scope, inner));
+                te_.unify(inner, rt, n.rhs->loc, "'??' fallback operand");
+                return te_.resolve(inner);
+            }
+            TypePtr rt;
+            if (n.op == BinOp::And) {
+                std::vector<std::string> non_null_vars;
+                extract_all_non_null_checks(*n.lhs, non_null_vars);
+                if (!non_null_vars.empty()) {
+                    auto saved = scope.narrowed_vars;
+                    for (const auto& vname : non_null_vars) {
+                        auto vres = lookup_var_recursive(vname, scope);
+                        if (vres.type && vres.type->kind == TypeKind::Optional) {
+                            scope.narrowed_vars[vname] = te_.resolve(vres.type->elem);
+                        }
+                    }
+                    rt = te_.resolve(check_expr(*n.rhs, scope));
+                    scope.narrowed_vars = std::move(saved);
+                } else {
+                    rt = te_.resolve(check_expr(*n.rhs, scope));
+                }
+            } else {
+                rt = te_.resolve(check_expr(*n.rhs, scope));
+            }
 
             switch (n.op) {
                 case BinOp::And:
@@ -2999,6 +3027,21 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 }
             }
             throw CompileError(expr.loc, "class '" + tcls.display_name + "' has no field '" + n.member + "'");
+        } else if constexpr (std::is_same_v<T, TernaryExpr>) {
+            TypePtr cty = te_.resolve(check_expr(*n.cond, scope));
+            te_.unify(te_.t_bool(), cty, n.cond->loc, "conditional expression condition must be 'bool'");
+            TypePtr tt = te_.resolve(check_expr(*n.then_expr, scope));
+            TypePtr et = te_.resolve(check_expr(*n.else_expr, scope));
+            if (tt->kind == TypeKind::Optional && et->kind != TypeKind::Optional) {
+                unify_or_lift(tt, *n.else_expr, "conditional expression 'else' branch");
+                return te_.resolve(tt);
+            }
+            if (et->kind == TypeKind::Optional && tt->kind != TypeKind::Optional) {
+                unify_or_lift(et, *n.then_expr, "conditional expression 'then' branch");
+                return te_.resolve(et);
+            }
+            te_.unify(tt, et, expr.loc, "conditional expression branches must have matching types");
+            return te_.resolve(tt);
         } else {
             static_assert(std::is_same_v<T, CallExpr>);
             return check_call(n, expr.loc, scope);
@@ -3465,7 +3508,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     // 1. Built-in functions
     static const std::vector<std::string> builtins = {
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
-        "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
+        "sum", "any", "all", "reversed", "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
         "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr",
         "bytes", "bytes_from_hex", "chr", "ord", "sizeof", "addr_of", "fn_ptr"
     };
@@ -4171,6 +4214,43 @@ TypePtr TypeChecker::check_builtin_call(
         return te_.t_list(elem_ty);
     }
 
+    if (name == "sum" || name == "any" || name == "all" || name == "reversed" || name == "enumerate") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'" + name + "()' expects exactly 1 list argument");
+        }
+        TypePtr lt = te_.resolve(check_expr(*call.args[0], scope));
+        if (lt->kind != TypeKind::List) {
+            throw CompileError(call.args[0]->loc, "'" + name + "()' expects a 'list', got '" + te_.to_string(lt) + "'");
+        }
+        TypePtr et = te_.resolve(lt->elem);
+        if (name == "sum") {
+            if (et->kind != TypeKind::Int && et->kind != TypeKind::Float) {
+                throw CompileError(call.args[0]->loc, "'sum()' expects 'list[int]' or 'list[float]', got 'list[" + te_.to_string(et) + "]'");
+            }
+            return et;
+        }
+        if (name == "any" || name == "all") {
+            te_.unify(te_.t_bool(), et, call.args[0]->loc, "'" + name + "()' expects 'list[bool]'");
+            return te_.t_bool();
+        }
+        if (name == "reversed") {
+            return te_.t_list(et);
+        }
+        return te_.t_list(te_.t_tuple({te_.t_int(), et}));
+    }
+
+    if (name == "zip") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'zip()' expects exactly 2 list arguments");
+        }
+        TypePtr l1 = te_.resolve(check_expr(*call.args[0], scope));
+        TypePtr l2 = te_.resolve(check_expr(*call.args[1], scope));
+        if (l1->kind != TypeKind::List || l2->kind != TypeKind::List) {
+            throw CompileError(loc, "'zip()' expects two 'list' arguments");
+        }
+        return te_.t_list(te_.t_tuple({te_.resolve(l1->elem), te_.resolve(l2->elem)}));
+    }
+
     if (name == "sort") {
         if (call.args.size() < 1 || call.args.size() > 2) {
             throw CompileError(loc, "'sort()' expects 1 or 2 arguments: sort(list[, key_fn])");
@@ -4528,6 +4608,10 @@ void TypeChecker::finalize_expr(Expr& expr) {
         } else if constexpr (std::is_same_v<T, BinaryExpr>) {
             finalize_expr(*n.lhs);
             finalize_expr(*n.rhs);
+        } else if constexpr (std::is_same_v<T, TernaryExpr>) {
+            finalize_expr(*n.cond);
+            finalize_expr(*n.then_expr);
+            finalize_expr(*n.else_expr);
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             if (n.is_indirect_call) {
                 finalize_expr(*n.callee);

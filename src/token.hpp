@@ -93,6 +93,7 @@ enum class TokenKind {
     Dot,         // .
     Semicolon,   // ;
     Question,    // ?
+    QuestionQuestion, // ??
 };
 
 struct Token {

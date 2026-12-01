@@ -118,6 +118,15 @@
 ### Milestone 21: Generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`)
 - **Monomorphized generics**: Explicit `[T, U, ...]` type parameter lists on functions, classes, and enums with constructor type inference (`Box(10)`) and concrete type annotations (`Box[int]`, `Pair[str, int]`).
 
+### Milestone 22: Pure Native Win32 GUI (`std/gui`)
+- **Zero-WebView2 Win32 GUI** (`runtime/newpy_gui.c`, `std/gui.np`): Native Win32 `Window`, `label`, `button`, `input`, `checkbox`, `progress`, ListView `table`, `treeview`, and OS dialogs with embedded ComCtl32 v6 visual-styles manifest.
+
+### Milestone 23: Language Polish
+- **Ternary expressions**: `a if cond else b` with short-circuit evaluation and optional lifting.
+- **Null-coalescing (`??`)**: `opt ?? fallback` with short-circuit evaluation.
+- **Short-circuit optional narrowing inside `and`**: `if s != None and len(s.strip()) > 0` narrows `s` on the RHS of `and`.
+- **Sequence built-ins**: `sum(xs)`, `any(xs)`, `all(xs)`, `reversed(xs)`, `enumerate(xs)`, and `zip(a, b)`.
+
 ---
 
 ## Build & Test Quick Reference
@@ -130,4 +139,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **137 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **138 passed, 0 failed** (`tests/run_tests.ps1`).

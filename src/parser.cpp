@@ -906,7 +906,20 @@ TypeAnnot Parser::parse_type_annot() {
 // =========================================================================
 
 ExprPtr Parser::parse_expr() {
-    return parse_or();
+    ExprPtr lhs = parse_or();
+    while (match(TokenKind::QuestionQuestion)) {
+        SourceLoc loc = lhs->loc;
+        ExprPtr rhs = parse_or();
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::Coalesce, std::move(lhs), std::move(rhs), ""});
+    }
+    if (match(TokenKind::KwIf)) {
+        SourceLoc loc = lhs->loc;
+        ExprPtr cond = parse_or();
+        expect(TokenKind::KwElse, "expected 'else' in conditional expression");
+        ExprPtr else_e = parse_expr();
+        return std::make_unique<Expr>(loc, TernaryExpr{std::move(lhs), std::move(cond), std::move(else_e)});
+    }
+    return lhs;
 }
 
 ExprPtr Parser::parse_or() {
@@ -1178,7 +1191,7 @@ ExprPtr Parser::parse_primary() {
                 }
                 if (has_paren) expect(TokenKind::RParen, "expected ')' after comprehension variables");
                 expect(TokenKind::KwIn, "expected 'in' in list comprehension");
-                comp.iterable = parse_expr();
+                comp.iterable = parse_or();
                 if (match(TokenKind::KwIf)) {
                     comp.filter_cond = parse_expr();
                 }
@@ -1214,7 +1227,7 @@ ExprPtr Parser::parse_primary() {
                 }
                 if (has_paren) expect(TokenKind::RParen, "expected ')' after comprehension variables");
                 expect(TokenKind::KwIn, "expected 'in' in dict comprehension");
-                comp.iterable = parse_expr();
+                comp.iterable = parse_or();
                 if (match(TokenKind::KwIf)) {
                     comp.filter_cond = parse_expr();
                 }
@@ -1489,6 +1502,8 @@ ExprPtr clone_expr(const Expr& e) {
             return std::make_unique<Expr>(e.loc, UnaryExpr{n.op, clone_expr(*n.operand)});
         } else if constexpr (std::is_same_v<T, BinaryExpr>) {
             return std::make_unique<Expr>(e.loc, BinaryExpr{n.op, clone_expr(*n.lhs), clone_expr(*n.rhs)});
+        } else if constexpr (std::is_same_v<T, TernaryExpr>) {
+            return std::make_unique<Expr>(e.loc, TernaryExpr{clone_expr(*n.then_expr), clone_expr(*n.cond), clone_expr(*n.else_expr)});
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             CallExpr out;
             out.callee = clone_expr(*n.callee);

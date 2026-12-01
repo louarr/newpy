@@ -574,7 +574,10 @@ std::vector<Token> Lexer::tokenize() {
             case ':': emit(TokenKind::Colon, ":", 1); break;
             case '.': emit(TokenKind::Dot, ".", 1); break;
             case ';': emit(TokenKind::Semicolon, ";", 1); break;
-            case '?': emit(TokenKind::Question, "?", 1); break;
+            case '?':
+                if (peek(1) == '?') emit(TokenKind::QuestionQuestion, "??", 2);
+                else emit(TokenKind::Question, "?", 1);
+                break;
             default:
                 throw CompileError(loc, std::string("unexpected character '") + c + "'");
         }

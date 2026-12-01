@@ -51,10 +51,14 @@ static char* np_gui_w_to_u8_gc(const wchar_t* w) {
 }
 
 typedef void (*NpGuiClickFn)(int64_t);
+typedef void (*NpGuiStrFn)(const char*);
 
 typedef struct NpGuiCmdEntry {
     int id;
+    HWND hwnd;
+    int kind; /* 1=button, 2=table_sel, 3=tree_sel, 4=slider */
     NpGuiClickFn fn;
+    NpGuiStrFn sfn;
     struct NpGuiCmdEntry* next;
 } NpGuiCmdEntry;
 
@@ -69,6 +73,13 @@ static void np_gui_init_once(void) {
     static int inited = 0;
     if (inited) return;
     inited = 1;
+    /* Enable Per-Monitor DPI Awareness v2 if available (Windows 10 1703+) */
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (u32) {
+        typedef BOOL (WINAPI *SetDpiCtxFn)(void*);
+        SetDpiCtxFn fn = (SetDpiCtxFn)GetProcAddress(u32, "SetProcessDpiAwarenessContext");
+        if (fn) fn((void*)(intptr_t)-4 /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */);
+    }
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
@@ -82,9 +93,54 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (w && HIWORD(wp) == BN_CLICKED) {
                 int id = LOWORD(wp);
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
-                    if (e->id == id && e->fn) {
+                    if (e->kind == 1 && e->id == id && e->fn) {
                         e->fn((int64_t)id);
                         return 0;
+                    }
+                }
+            }
+            return 0;
+        case WM_HSCROLL:
+            if (w && lp) {
+                HWND src = (HWND)lp;
+                for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                    if (e->kind == 4 && e->hwnd == src && e->fn) {
+                        int64_t pos = (int64_t)SendMessageW(src, TBM_GETPOS, 0, 0);
+                        e->fn(pos);
+                        return 0;
+                    }
+                }
+            }
+            return 0;
+        case WM_NOTIFY:
+            if (w && lp) {
+                NMHDR* hdr = (NMHDR*)lp;
+                if (hdr->code == LVN_ITEMCHANGED) {
+                    NMLISTVIEW* nlv = (NMLISTVIEW*)lp;
+                    if ((nlv->uChanged & LVIF_STATE) && (nlv->uNewState & LVIS_SELECTED)) {
+                        for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                            if (e->kind == 2 && e->hwnd == hdr->hwndFrom && e->fn) {
+                                e->fn((int64_t)nlv->iItem);
+                                return 0;
+                            }
+                        }
+                    }
+                } else if (hdr->code == TVN_SELCHANGEDW) {
+                    NMTREEVIEWW* ntv = (NMTREEVIEWW*)lp;
+                    for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                        if (e->kind == 3 && e->hwnd == hdr->hwndFrom && e->sfn) {
+                            wchar_t buf[256];
+                            buf[0] = L'\0';
+                            TVITEMW tvi;
+                            memset(&tvi, 0, sizeof(tvi));
+                            tvi.mask = TVIF_TEXT;
+                            tvi.hItem = ntv->itemNew.hItem;
+                            tvi.pszText = buf;
+                            tvi.cchTextMax = 255;
+                            SendMessageW(hdr->hwndFrom, TVM_GETITEMW, 0, (LPARAM)&tvi);
+                            e->sfn(np_gui_w_to_u8_gc(buf));
+                            return 0;
+                        }
                     }
                 }
             }
@@ -185,6 +241,7 @@ void* np_gui_button(void* wh, const char* text, int64_t x, int64_t y, int64_t wi
     if (fn_ptr) {
         NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
         e->id = id;
+        e->kind = 1;
         e->fn = (NpGuiClickFn)fn_ptr;
         e->next = w->cmds;
         w->cmds = e;
@@ -374,6 +431,103 @@ void np_gui_tree_expand(void* tvh, void* item) {
     TreeView_Expand((HWND)tvh, (HTREEITEM)item, TVE_EXPAND);
 }
 
+void np_gui_tree_on_select(void* wh, void* tvh, void* fn_ptr) {
+    if (!wh || !tvh || !fn_ptr) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 3;
+    e->hwnd = (HWND)tvh;
+    e->sfn = (NpGuiStrFn)fn_ptr;
+    e->next = w->cmds;
+    w->cmds = e;
+}
+
+void np_gui_table_on_select(void* wh, void* th, void* fn_ptr) {
+    if (!wh || !th || !fn_ptr) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 2;
+    e->hwnd = (HWND)th;
+    e->fn = (NpGuiClickFn)fn_ptr;
+    e->next = w->cmds;
+    w->cmds = e;
+}
+
+int64_t np_gui_table_selected(void* th) {
+    if (!th) return -1;
+    return (int64_t)SendMessageW((HWND)th, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+}
+
+void* np_gui_textarea(void* wh, const char* text, int64_t x, int64_t y, int64_t width, int64_t height) {
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    wchar_t* wt = np_gui_u8_to_w(text ? text : "");
+    HWND h = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", wt,
+                             WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+                             (int)x, (int)y, (int)width, (int)height,
+                             w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    free(wt);
+    np_gui_apply_font(w, h);
+    return (void*)h;
+}
+
+void* np_gui_select(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, const char* opts_pipe) {
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND h = CreateWindowExW(0, L"COMBOBOX", L"",
+                             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                             (int)x, (int)y, (int)width, (int)(height < 160 ? 160 : height),
+                             w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    np_gui_apply_font(w, h);
+    if (opts_pipe && opts_pipe[0]) {
+        char* copy = _strdup(opts_pipe);
+        char* tok = copy;
+        while (tok) {
+            char* bar = strchr(tok, '|');
+            if (bar) *bar = '\0';
+            wchar_t* wo = np_gui_u8_to_w(tok);
+            SendMessageW(h, CB_ADDSTRING, 0, (LPARAM)wo);
+            free(wo);
+            tok = bar ? (bar + 1) : NULL;
+        }
+        free(copy);
+        SendMessageW(h, CB_SETCURSEL, 0, 0);
+    }
+    return (void*)h;
+}
+
+void* np_gui_slider(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, int64_t min_v, int64_t max_v, int64_t val, void* fn_ptr) {
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND h = CreateWindowExW(0, TRACKBAR_CLASSW, L"",
+                             WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_AUTOTICKS,
+                             (int)x, (int)y, (int)width, (int)height,
+                             w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SendMessageW(h, TBM_SETRANGE, TRUE, MAKELONG((WORD)min_v, (WORD)max_v));
+    SendMessageW(h, TBM_SETPOS, TRUE, (LPARAM)val);
+    if (fn_ptr) {
+        NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+        e->kind = 4;
+        e->hwnd = h;
+        e->fn = (NpGuiClickFn)fn_ptr;
+        e->next = w->cmds;
+        w->cmds = e;
+    }
+    return (void*)h;
+}
+
+int64_t np_gui_slider_get(void* ch) {
+    if (!ch) return 0;
+    return (int64_t)SendMessageW((HWND)ch, TBM_GETPOS, 0, 0);
+}
+
+void np_gui_set_enabled(void* ch, int64_t en) {
+    if (!ch) return;
+    EnableWindow((HWND)ch, en ? TRUE : FALSE);
+}
+
+void np_gui_set_visible(void* ch, int64_t vis) {
+    if (!ch) return;
+    ShowWindow((HWND)ch, vis ? SW_SHOW : SW_HIDE);
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -395,4 +549,14 @@ void np_gui_table_clear(void* t) { (void)t; }
 void* np_gui_treeview(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
 void* np_gui_tree_add_node(void* tv, void* p, const char* t) { (void)tv;(void)p;(void)t; return NULL; }
 void np_gui_tree_expand(void* tv, void* i) { (void)tv;(void)i; }
+void* np_gui_tree_add_root(void* tv, const char* t) { (void)tv;(void)t; return NULL; }
+void np_gui_tree_on_select(void* w, void* tv, void* f) { (void)w;(void)tv;(void)f; }
+void np_gui_table_on_select(void* w, void* t, void* f) { (void)w;(void)t;(void)f; }
+int64_t np_gui_table_selected(void* t) { (void)t; return -1; }
+void* np_gui_textarea(void* w, const char* t, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)t;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
+void* np_gui_select(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, const char* o) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)o; return NULL; }
+void* np_gui_slider(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t a, int64_t b, int64_t v, void* f) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)a;(void)b;(void)v;(void)f; return NULL; }
+int64_t np_gui_slider_get(void* c) { (void)c; return 0; }
+void np_gui_set_enabled(void* c, int64_t e) { (void)c;(void)e; }
+void np_gui_set_visible(void* c, int64_t v) { (void)c;(void)v; }
 #endif
