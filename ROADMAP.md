@@ -73,6 +73,19 @@
 - **`std/http`**: Native HTTP/HTTPS client backed by WinHTTP (`winhttp.lib`) on Windows (zero external OpenSSL dependencies, full TLS) with POSIX HTTP/1.1 fallback: `Response` (`status`, `headers`, `content`, `body`, `ok`, `.text()`, `.header()`, `.json()`), `get`, `post`, `put`, `patch`, `delete`, `head`, `post_bytes`, `post_json`, `get_json`, `url_encode`, `build_query`, and `HttpError` exceptions.
 - **CMake `sync_std` target**: Automatically syncs `std/*.np` into `build/std/` on every build.
 
+### Milestone 12: C-Layout FFI Structs, Typed Buffers (`std/ffi`) & Callbacks (`fn_ptr`)
+- **C-layout `struct ... end` & fixed arrays (`T[N]`)**: Exact C ABI alignment, padding, cycle checking, `.from_ptr(p)`, `.write_to(p)`, `.copy()`, `==`/`!=`, `str()`, `sizeof()`, `addr_of()`, and `--emit-stub` struct export generation.
+- **Win64 / SysV64 C Struct ABI**: By-value integer/float struct passing & returning (`i8`/`i16`/`i32`/`i64` for 1/2/4/8-byte structs; caller-copied `ptr` + `sret` for all other struct sizes) across `extern`, `export def`, first-class extern wrappers, and `fn_ptr` callbacks.
+- **`std/ffi` & `fn_ptr()`**: Typed `Buffer` class (`out_ptr`, `out_i32`, `out_i64`, `out_f64`), raw pointer/memory/C-string/`dlopen`/`dlsym` helpers, and C-callable ABI trampoline generation via `fn_ptr(func[, cc])`.
+
+### Milestone 13: Regular Expressions (`std/re`)
+- **Zero-dependency bytecode regex engine** (`runtime/newpy_rt.c`): GC-managed `NpRegex` / `NpReMatch` supporting literals, escapes, character classes `[a-z]`/`[^...]`, shorthands (`\d`/`\D`/`\w`/`\W`/`\s`/`\S`), `.`, anchors (`^`/`$`/`\b`/`\B`), greedy & lazy quantifiers (`*`, `+`, `?`, `{m,n}`, `*?`, `+?`, `??`, `{m,n}?`), capturing `(...)` & non-capturing `(?:...)` groups, alternation `|`, flags (`IGNORECASE`, `MULTILINE`, `DOTALL`), and `RegexError` diagnostics.
+- **`std/re`**: `compile`, `match_start`, `full_match`, `search`, `find_all`, `sub` (with `\0`–`\9` backreferences), `split`, `escape`, `Match` (`group`, `groups`, `start`, `stop`, `span`), and `Regex`.
+
+### Milestone 14: Dynamic SQLite3 Database (`std/db`)
+- **Dynamic SQLite3 loader** (`runtime/newpy_rt.c`): Dynamically loads `sqlite3.dll` (or Windows' built-in `winsqlite3.dll`, or `libsqlite3.so`/`libsqlite3.dylib` on POSIX, or a custom `lib_path`) with zero static SQLite dependency.
+- **`std/db`**: `db.open(path, lib_path)`, `Connection` (`execute`, `query`, `query_one`, `begin`, `commit`, `rollback`, `last_insert_id`, `changes`, `is_open`, `close`), parameterized `enum Value` (`Null`, `Int`, `Float`, `Str`, `Bytes`), `Row` (`get`, `at`, `is_null`, `get_int`, `get_float`, `get_str`, `get_bytes`, `as_dict`), and `DbError` exceptions.
+
 ---
 
 ## Future Ideas
@@ -90,4 +103,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **113 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **124 passed, 0 failed** (`tests/run_tests.ps1`).

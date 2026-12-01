@@ -1,0 +1,250 @@
+# NewPy Standard Library: re (Regular Expressions)
+
+extern
+    def np_re_compile(pattern: str, flags: int) -> ptr
+    def np_re_exec(re_h: ptr, text: str, start_pos: int, anchored: int) -> ptr
+    def np_re_group_count(m_h: ptr) -> int
+    def np_re_group_start(m_h: ptr, idx: int) -> int
+    def np_re_group_end(m_h: ptr, idx: int) -> int
+    def np_re_escape(s: str) -> str
+end
+
+IGNORECASE = 1
+MULTILINE = 2
+DOTALL = 4
+
+class Match
+    _text: str
+    _starts: list[int]
+    _ends: list[int]
+
+    def group(self, idx: int = 0) -> str
+        if idx < 0 or idx >= len(self._starts)
+            raise f"IndexError: regex group {idx} out of range"
+        end
+        s = self._starts[idx]
+        e = self._ends[idx]
+        if s < 0 or e < 0
+            return ""
+        end
+        return self._text[s:e]
+    end
+
+    def groups(self) -> list[str]
+        out: list[str] = []
+        for i in range(1, len(self._starts))
+            out.append(self.group(i))
+        end
+        return out
+    end
+
+    def start(self, idx: int = 0) -> int
+        if idx < 0 or idx >= len(self._starts)
+            raise f"IndexError: regex group {idx} out of range"
+        end
+        return self._starts[idx]
+    end
+
+    def stop(self, idx: int = 0) -> int
+        if idx < 0 or idx >= len(self._ends)
+            raise f"IndexError: regex group {idx} out of range"
+        end
+        return self._ends[idx]
+    end
+
+    def span(self, idx: int = 0) -> tuple[int, int]
+        return (self.start(idx), self.stop(idx))
+    end
+end
+
+def _build_match(text: str, mh: ptr) -> Match
+    cnt = np_re_group_count(mh)
+    starts: list[int] = []
+    ends: list[int] = []
+    for i in range(cnt)
+        starts.append(np_re_group_start(mh, i))
+        ends.append(np_re_group_end(mh, i))
+    end
+    return Match(text, starts, ends)
+end
+
+def _expand_repl(repl: str, m: Match) -> str
+    out = ""
+    i = 0
+    n = len(repl)
+    while i < n
+        ch = repl[i]
+        if ch == "\\" and i + 1 < n
+            nxt = repl[i + 1]
+            if nxt == "\\"
+                out += "\\"
+                i += 2
+                continue
+            elif nxt >= "0" and nxt <= "9"
+                gidx = int(nxt)
+                out += m.group(gidx)
+                i += 2
+                continue
+            end
+        end
+        out += ch
+        i += 1
+    end
+    return out
+end
+
+class Regex
+    _handle: ptr
+    pattern: str
+    flags: int
+
+    def match_start(self, text: str, pos: int = 0) -> Match?
+        mh = np_re_exec(self._handle, text, pos, 1)
+        if mh == None
+            return None
+        end
+        return _build_match(text, mh)
+    end
+
+    def full_match(self, text: str) -> Match?
+        mh = np_re_exec(self._handle, text, 0, 1)
+        if mh == None
+            return None
+        end
+        m = _build_match(text, mh)
+        if m.stop(0) != len(text)
+            return None
+        end
+        return m
+    end
+
+    def search(self, text: str, pos: int = 0) -> Match?
+        mh = np_re_exec(self._handle, text, pos, 0)
+        if mh == None
+            return None
+        end
+        return _build_match(text, mh)
+    end
+
+    def find_all(self, text: str) -> list[Match]
+        out: list[Match] = []
+        pos = 0
+        tlen = len(text)
+        while pos <= tlen
+            mh = np_re_exec(self._handle, text, pos, 0)
+            if mh == None
+                break
+            end
+            m = _build_match(text, mh)
+            out.append(m)
+            ms = m.start(0)
+            me = m.stop(0)
+            if me == ms
+                pos = me + 1
+            else
+                pos = me
+            end
+        end
+        return out
+    end
+
+    def sub(self, repl: str, text: str, count: int = 0) -> str
+        out = ""
+        pos = 0
+        last_copy = 0
+        done = 0
+        tlen = len(text)
+        while pos <= tlen
+            if count > 0 and done >= count
+                break
+            end
+            mh = np_re_exec(self._handle, text, pos, 0)
+            if mh == None
+                break
+            end
+            m = _build_match(text, mh)
+            ms = m.start(0)
+            me = m.stop(0)
+            out += text[last_copy:ms]
+            out += _expand_repl(repl, m)
+            done += 1
+            last_copy = me
+            if me == ms
+                if me < tlen
+                    out += text[me:me + 1]
+                    last_copy = me + 1
+                end
+                pos = me + 1
+            else
+                pos = me
+            end
+        end
+        if last_copy <= tlen
+            out += text[last_copy:]
+        end
+        return out
+    end
+
+    def split(self, text: str, maxsplit: int = 0) -> list[str]
+        out: list[str] = []
+        pos = 0
+        last = 0
+        splits = 0
+        tlen = len(text)
+        while pos <= tlen
+            if maxsplit > 0 and splits >= maxsplit
+                break
+            end
+            mh = np_re_exec(self._handle, text, pos, 0)
+            if mh == None
+                break
+            end
+            m = _build_match(text, mh)
+            ms = m.start(0)
+            me = m.stop(0)
+            if me == ms
+                pos = me + 1
+                continue
+            end
+            out.append(text[last:ms])
+            splits += 1
+            last = me
+            pos = me
+        end
+        out.append(text[last:])
+        return out
+    end
+end
+
+def compile(pattern: str, flags: int = 0) -> Regex
+    h = np_re_compile(pattern, flags)
+    return Regex(h, pattern, flags)
+end
+
+def match_start(pattern: str, text: str, flags: int = 0) -> Match?
+    return compile(pattern, flags).match_start(text, 0)
+end
+
+def full_match(pattern: str, text: str, flags: int = 0) -> Match?
+    return compile(pattern, flags).full_match(text)
+end
+
+def search(pattern: str, text: str, flags: int = 0) -> Match?
+    return compile(pattern, flags).search(text, 0)
+end
+
+def find_all(pattern: str, text: str, flags: int = 0) -> list[Match]
+    return compile(pattern, flags).find_all(text)
+end
+
+def sub(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> str
+    return compile(pattern, flags).sub(repl, text, count)
+end
+
+def split(pattern: str, text: str, maxsplit: int = 0, flags: int = 0) -> list[str]
+    return compile(pattern, flags).split(text, maxsplit)
+end
+
+def escape(text: str) -> str
+    return np_re_escape(text)
+end

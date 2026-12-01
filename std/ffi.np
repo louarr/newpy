@@ -1,0 +1,345 @@
+# NewPy Standard Library: ffi (Raw pointers, typed buffers, C strings, and dynamic libs)
+
+extern
+    def np_ffi_alloc(nbytes: int) -> ptr
+    def np_ffi_realloc(p: ptr, nbytes: int) -> ptr
+    def np_ffi_free(p: ptr) -> void
+    def np_ffi_ptr_add(p: ptr, offset: int) -> ptr
+    def np_ffi_ptr_diff(a: ptr, b: ptr) -> int
+    def np_ffi_copy(dst: ptr, src: ptr, nbytes: int) -> void
+    def np_ffi_zero(dst: ptr, nbytes: int) -> void
+    def np_ffi_read_i8(p: ptr, offset: int) -> int
+    def np_ffi_read_u8(p: ptr, offset: int) -> int
+    def np_ffi_read_i16(p: ptr, offset: int) -> int
+    def np_ffi_read_u16(p: ptr, offset: int) -> int
+    def np_ffi_read_i32(p: ptr, offset: int) -> int
+    def np_ffi_read_u32(p: ptr, offset: int) -> int
+    def np_ffi_read_i64(p: ptr, offset: int) -> int
+    def np_ffi_read_u64(p: ptr, offset: int) -> int
+    def np_ffi_read_f32(p: ptr, offset: int) -> float
+    def np_ffi_read_f64(p: ptr, offset: int) -> float
+    def np_ffi_read_ptr(p: ptr, offset: int) -> ptr
+    def np_ffi_write_i8(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_u8(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_i16(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_u16(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_i32(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_u32(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_i64(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_u64(p: ptr, offset: int, val: int) -> void
+    def np_ffi_write_f32(p: ptr, offset: int, val: float) -> void
+    def np_ffi_write_f64(p: ptr, offset: int, val: float) -> void
+    def np_ffi_write_ptr(p: ptr, offset: int, val: ptr) -> void
+    def np_ffi_read_cstr(p: ptr) -> str
+    def np_ffi_read_cstr_n(p: ptr, max_len: int) -> str
+    def np_ffi_write_cstr(p: ptr, s: str, cap: int) -> void
+    def np_ffi_cstr_ptr(s: str) -> ptr
+    def np_ffi_dlopen(path: str) -> ptr
+    def np_ffi_dlsym(lib: ptr, name: str) -> ptr
+    def np_ffi_dlclose(lib: ptr) -> void
+end
+
+def alloc(nbytes: int) -> ptr
+    return np_ffi_alloc(nbytes)
+end
+
+def realloc(p: ptr, nbytes: int) -> ptr
+    return np_ffi_realloc(p, nbytes)
+end
+
+def free(p: ptr) -> void
+    np_ffi_free(p)
+end
+
+def ptr_add(p: ptr, offset: int) -> ptr
+    return np_ffi_ptr_add(p, offset)
+end
+
+def ptr_diff(a: ptr, b: ptr) -> int
+    return np_ffi_ptr_diff(a, b)
+end
+
+def copy(dst: ptr, src: ptr, nbytes: int) -> void
+    np_ffi_copy(dst, src, nbytes)
+end
+
+def zero(dst: ptr, nbytes: int) -> void
+    np_ffi_zero(dst, nbytes)
+end
+
+def read_i8(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_i8(p, offset)
+end
+
+def read_u8(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_u8(p, offset)
+end
+
+def read_i16(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_i16(p, offset)
+end
+
+def read_u16(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_u16(p, offset)
+end
+
+def read_i32(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_i32(p, offset)
+end
+
+def read_u32(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_u32(p, offset)
+end
+
+def read_i64(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_i64(p, offset)
+end
+
+def read_u64(p: ptr, offset: int = 0) -> int
+    return np_ffi_read_u64(p, offset)
+end
+
+def read_f32(p: ptr, offset: int = 0) -> float
+    return np_ffi_read_f32(p, offset)
+end
+
+def read_f64(p: ptr, offset: int = 0) -> float
+    return np_ffi_read_f64(p, offset)
+end
+
+def read_ptr(p: ptr, offset: int = 0) -> ptr
+    return np_ffi_read_ptr(p, offset)
+end
+
+def write_i8(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_i8(p, offset, val)
+end
+
+def write_u8(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_u8(p, offset, val)
+end
+
+def write_i16(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_i16(p, offset, val)
+end
+
+def write_u16(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_u16(p, offset, val)
+end
+
+def write_i32(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_i32(p, offset, val)
+end
+
+def write_u32(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_u32(p, offset, val)
+end
+
+def write_i64(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_i64(p, offset, val)
+end
+
+def write_u64(p: ptr, val: int, offset: int = 0) -> void
+    np_ffi_write_u64(p, offset, val)
+end
+
+def write_f32(p: ptr, val: float, offset: int = 0) -> void
+    np_ffi_write_f32(p, offset, val)
+end
+
+def write_f64(p: ptr, val: float, offset: int = 0) -> void
+    np_ffi_write_f64(p, offset, val)
+end
+
+def write_ptr(p: ptr, val: ptr, offset: int = 0) -> void
+    np_ffi_write_ptr(p, offset, val)
+end
+
+def read_cstr(p: ptr, max_len: int = -1) -> str
+    if max_len >= 0
+        return np_ffi_read_cstr_n(p, max_len)
+    end
+    return np_ffi_read_cstr(p)
+end
+
+def write_cstr(p: ptr, s: str, cap: int) -> void
+    np_ffi_write_cstr(p, s, cap)
+end
+
+def cstr_ptr(s: str) -> ptr
+    return np_ffi_cstr_ptr(s)
+end
+
+def read_bytes(p: ptr, nbytes: int) -> bytes
+    if nbytes <= 0
+        return b""
+    end
+    out = bytes(nbytes)
+    np_ffi_copy(out.ptr(), p, nbytes)
+    return out
+end
+
+def write_bytes(p: ptr, data: bytes) -> void
+    if len(data) > 0
+        np_ffi_copy(p, data.ptr(), len(data))
+    end
+end
+
+def dlopen(path: str) -> ptr
+    return np_ffi_dlopen(path)
+end
+
+def dlsym(lib: ptr, name: str) -> ptr
+    return np_ffi_dlsym(lib, name)
+end
+
+def dlclose(lib: ptr) -> void
+    np_ffi_dlclose(lib)
+end
+
+class Buffer
+    _data: bytes
+
+    def __init__(self, size: int)
+        self._data = bytes(size)
+    end
+
+    def ptr(self, offset: int = 0) -> ptr
+        if offset == 0
+            return self._data.ptr()
+        end
+        return np_ffi_ptr_add(self._data.ptr(), offset)
+    end
+
+    def len(self) -> int
+        return len(self._data)
+    end
+
+    def bytes(self) -> bytes
+        return self._data
+    end
+
+    def read_i8(self, offset: int = 0) -> int
+        return np_ffi_read_i8(self.ptr(offset), 0)
+    end
+
+    def read_u8(self, offset: int = 0) -> int
+        return np_ffi_read_u8(self.ptr(offset), 0)
+    end
+
+    def read_i16(self, offset: int = 0) -> int
+        return np_ffi_read_i16(self.ptr(offset), 0)
+    end
+
+    def read_u16(self, offset: int = 0) -> int
+        return np_ffi_read_u16(self.ptr(offset), 0)
+    end
+
+    def read_i32(self, offset: int = 0) -> int
+        return np_ffi_read_i32(self.ptr(offset), 0)
+    end
+
+    def read_u32(self, offset: int = 0) -> int
+        return np_ffi_read_u32(self.ptr(offset), 0)
+    end
+
+    def read_i64(self, offset: int = 0) -> int
+        return np_ffi_read_i64(self.ptr(offset), 0)
+    end
+
+    def read_u64(self, offset: int = 0) -> int
+        return np_ffi_read_u64(self.ptr(offset), 0)
+    end
+
+    def read_f32(self, offset: int = 0) -> float
+        return np_ffi_read_f32(self.ptr(offset), 0)
+    end
+
+    def read_f64(self, offset: int = 0) -> float
+        return np_ffi_read_f64(self.ptr(offset), 0)
+    end
+
+    def read_ptr(self, offset: int = 0) -> ptr
+        return np_ffi_read_ptr(self.ptr(offset), 0)
+    end
+
+    def write_i8(self, val: int, offset: int = 0) -> void
+        np_ffi_write_i8(self.ptr(offset), 0, val)
+    end
+
+    def write_u8(self, val: int, offset: int = 0) -> void
+        np_ffi_write_u8(self.ptr(offset), 0, val)
+    end
+
+    def write_i16(self, val: int, offset: int = 0) -> void
+        np_ffi_write_i16(self.ptr(offset), 0, val)
+    end
+
+    def write_u16(self, val: int, offset: int = 0) -> void
+        np_ffi_write_u16(self.ptr(offset), 0, val)
+    end
+
+    def write_i32(self, val: int, offset: int = 0) -> void
+        np_ffi_write_i32(self.ptr(offset), 0, val)
+    end
+
+    def write_u32(self, val: int, offset: int = 0) -> void
+        np_ffi_write_u32(self.ptr(offset), 0, val)
+    end
+
+    def write_i64(self, val: int, offset: int = 0) -> void
+        np_ffi_write_i64(self.ptr(offset), 0, val)
+    end
+
+    def write_u64(self, val: int, offset: int = 0) -> void
+        np_ffi_write_u64(self.ptr(offset), 0, val)
+    end
+
+    def write_f32(self, val: float, offset: int = 0) -> void
+        np_ffi_write_f32(self.ptr(offset), 0, val)
+    end
+
+    def write_f64(self, val: float, offset: int = 0) -> void
+        np_ffi_write_f64(self.ptr(offset), 0, val)
+    end
+
+    def write_ptr(self, val: ptr, offset: int = 0) -> void
+        np_ffi_write_ptr(self.ptr(offset), 0, val)
+    end
+
+    def read_cstr(self, offset: int = 0) -> str
+        return np_ffi_read_cstr_n(self.ptr(offset), len(self._data) - offset)
+    end
+
+    def write_cstr(self, text: str, offset: int = 0) -> void
+        np_ffi_write_cstr(self.ptr(offset), text, len(self._data) - offset)
+    end
+end
+
+def buffer(size: int) -> Buffer
+    return Buffer(size)
+end
+
+def from_bytes(data: bytes) -> Buffer
+    b = Buffer(len(data))
+    if len(data) > 0
+        np_ffi_copy(b.ptr(), data.ptr(), len(data))
+    end
+    return b
+end
+
+def out_ptr() -> Buffer
+    return Buffer(8)
+end
+
+def out_i32() -> Buffer
+    return Buffer(4)
+end
+
+def out_i64() -> Buffer
+    return Buffer(8)
+end
+
+def out_f64() -> Buffer
+    return Buffer(8)
+end

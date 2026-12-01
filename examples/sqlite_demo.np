@@ -1,0 +1,29 @@
+import db
+
+conn = db.open(":memory:")
+conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, raw BLOB, note TEXT);")
+
+conn.execute(
+    "INSERT INTO users (name, score, raw, note) VALUES (?, ?, ?, ?);",
+    [db.Str("Ada"), db.Float(98.5), db.Bytes(b"\x01\x00\xff"), db.Null()]
+)
+assert(conn.last_insert_id() == 1)
+
+conn.begin()
+conn.execute("INSERT INTO users (name, score, raw, note) VALUES (?, ?, ?, ?);",
+             [db.Str("Temp"), db.Float(1.0), db.Bytes(b""), db.Str("rollback me")])
+conn.rollback()
+
+conn.begin()
+conn.execute("INSERT INTO users (name, score, raw, note) VALUES (?, ?, ?, ?);",
+             [db.Str("Grace"), db.Float(99.5), db.Bytes(b"ok"), db.Str("pioneer")])
+conn.commit()
+
+rows = conn.query("SELECT id, name, score, raw, note FROM users ORDER BY id;")
+assert(len(rows) == 2)
+assert(rows[0].get_str("name") == "Ada" and rows[0].get_float("score") == 98.5)
+assert(rows[0].get_bytes("raw") == b"\x01\x00\xff" and rows[0].is_null("note"))
+assert(rows[1].get_str("name") == "Grace" and rows[1].get_str("note") == "pioneer")
+
+conn.close()
+print(f"sqlite_demo ok: {rows[0].get_str('name')} {rows[1].get_str('name')}")

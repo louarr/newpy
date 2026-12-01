@@ -53,6 +53,16 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         return wrap_opt(te_.t_func(std::move(ptypes), std::move(rt)));
     }
 
+    if (annot.array_size >= 0) {
+        if (annot.is_optional) {
+            throw CompileError(annot.loc, "fixed-size C array type cannot be optional");
+        }
+        TypeAnnot base_annot = annot;
+        base_annot.array_size = -1;
+        auto [ffi_spec, np_el] = resolve_ffi_annot(base_annot, false);
+        return te_.t_fixed_array(np_el, annot.array_size, ffi_spec.kind, ffi_spec.struct_key);
+    }
+
     if (!annot.module_qualifier.empty()) {
         const auto& mod = mod_states_[cur_mod_];
         auto mit = mod.module_aliases.find(annot.module_qualifier);
@@ -67,6 +77,13 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             }
             return wrap_opt(te_.t_class(cit->second));
         }
+        auto sit = target.struct_keys.find(annot.name);
+        if (sit != target.struct_keys.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "struct '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.t_struct(sit->second));
+        }
         auto eit = target.enum_keys.find(annot.name);
         if (eit != target.enum_keys.end()) {
             if (!annot.type_args.empty()) {
@@ -74,22 +91,27 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             }
             return wrap_opt(te_.t_enum(eit->second));
         }
-        throw CompileError(annot.loc, "module '" + target.name + "' has no class or enum '" + annot.name + "'");
+        throw CompileError(annot.loc, "module '" + target.name + "' has no class, struct, or enum '" + annot.name + "'");
     }
 
-    if (annot.name == "int") {
-        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'int' does not take type arguments");
+    if (annot.name == "int" || annot.name == "i8" || annot.name == "u8" || annot.name == "i16" ||
+        annot.name == "u16" || annot.name == "i32" || annot.name == "u32" || annot.name == "i64" ||
+        annot.name == "u64" || annot.name == "c_char" || annot.name == "c_uchar" || annot.name == "byte" ||
+        annot.name == "c_short" || annot.name == "c_ushort" || annot.name == "c_int" || annot.name == "c_uint" ||
+        annot.name == "c_longlong" || annot.name == "c_ulonglong") {
+        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'" + annot.name + "' does not take type arguments");
         return wrap_opt(te_.t_int());
     }
-    if (annot.name == "float") {
-        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'float' does not take type arguments");
+    if (annot.name == "float" || annot.name == "f32" || annot.name == "f64" ||
+        annot.name == "c_float" || annot.name == "c_double") {
+        if (!annot.type_args.empty()) throw CompileError(annot.loc, "'" + annot.name + "' does not take type arguments");
         return wrap_opt(te_.t_float());
     }
-    if (annot.name == "bool") {
+    if (annot.name == "bool" || annot.name == "c_bool") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'bool' does not take type arguments");
         return wrap_opt(te_.t_bool());
     }
-    if (annot.name == "str") {
+    if (annot.name == "str" || annot.name == "c_str") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'str' does not take type arguments");
         return wrap_opt(te_.t_str());
     }
@@ -97,7 +119,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'void' does not take type arguments");
         return wrap_opt(te_.t_void());
     }
-    if (annot.name == "ptr") {
+    if (annot.name == "ptr" || annot.name == "c_ptr" || annot.name == "void_ptr") {
         if (!annot.type_args.empty()) throw CompileError(annot.loc, "'ptr' does not take type arguments");
         return wrap_opt(te_.t_ptr());
     }
@@ -141,6 +163,14 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         return wrap_opt(te_.t_class(cit->second));
     }
 
+    auto sit = cur.struct_keys.find(annot.name);
+    if (sit != cur.struct_keys.end()) {
+        if (!annot.type_args.empty()) {
+            throw CompileError(annot.loc, "struct '" + annot.name + "' does not take type arguments");
+        }
+        return wrap_opt(te_.t_struct(sit->second));
+    }
+
     auto eit = cur.enum_keys.find(annot.name);
     if (eit != cur.enum_keys.end()) {
         if (!annot.type_args.empty()) {
@@ -158,6 +188,13 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
                 throw CompileError(annot.loc, "class '" + annot.name + "' does not take type arguments");
             }
             return wrap_opt(te_.t_class(tcit->second));
+        }
+        auto tsit = target.struct_keys.find(iit->second.second);
+        if (tsit != target.struct_keys.end()) {
+            if (!annot.type_args.empty()) {
+                throw CompileError(annot.loc, "struct '" + annot.name + "' does not take type arguments");
+            }
+            return wrap_opt(te_.t_struct(tsit->second));
         }
         auto teit = target.enum_keys.find(iit->second.second);
         if (teit != target.enum_keys.end()) {
@@ -254,32 +291,196 @@ ExternLinkMode TypeChecker::classify_extern_library(const std::string& library) 
     return ExternLinkMode::ImportLib;
 }
 
-std::pair<FfiType, TypePtr> TypeChecker::resolve_ffi_annot(const TypeAnnot& annot, bool is_return) {
-    if (annot.is_func || !annot.module_qualifier.empty() || !annot.type_args.empty() || annot.is_optional) {
-        throw CompileError(annot.loc, "FFI boundary type must be a non-optional primitive, 'str', 'ptr', or 'void'");
+std::pair<size_t, size_t> TypeChecker::scalar_ffi_size_align(FfiType t) {
+    switch (t) {
+        case FfiType::I8:
+        case FfiType::U8:
+        case FfiType::Bool:
+            return {1, 1};
+        case FfiType::I16:
+        case FfiType::U16:
+            return {2, 2};
+        case FfiType::I32:
+        case FfiType::U32:
+        case FfiType::F32:
+            return {4, 4};
+        case FfiType::I64:
+        case FfiType::U64:
+        case FfiType::F64:
+        case FfiType::Str:
+        case FfiType::Ptr:
+        case FfiType::None:
+            return {8, 8};
+        case FfiType::Struct:
+        case FfiType::Void:
+            return {0, 1};
+    }
+    return {8, 8};
+}
+
+std::pair<FfiTypeSpec, TypePtr> TypeChecker::resolve_ffi_annot(const TypeAnnot& annot, bool is_return) {
+    if (annot.is_func || annot.array_size >= 0 || !annot.type_args.empty() || annot.is_optional) {
+        throw CompileError(annot.loc, "FFI boundary type must be a non-optional scalar, 'str', 'ptr', struct, or 'void'");
     }
     const std::string& n = annot.name;
-    if (n == "i8" || n == "c_char") return {FfiType::I8, te_.t_int()};
-    if (n == "u8" || n == "c_uchar" || n == "byte") return {FfiType::U8, te_.t_int()};
-    if (n == "i16" || n == "c_short") return {FfiType::I16, te_.t_int()};
-    if (n == "u16" || n == "c_ushort") return {FfiType::U16, te_.t_int()};
-    if (n == "i32" || n == "c_int") return {FfiType::I32, te_.t_int()};
-    if (n == "u32" || n == "c_uint") return {FfiType::U32, te_.t_int()};
-    if (n == "i64" || n == "int" || n == "c_longlong") return {FfiType::I64, te_.t_int()};
-    if (n == "u64" || n == "c_ulonglong") return {FfiType::U64, te_.t_int()};
-    if (n == "f32" || n == "c_float") return {FfiType::F32, te_.t_float()};
-    if (n == "f64" || n == "float" || n == "c_double") return {FfiType::F64, te_.t_float()};
-    if (n == "bool" || n == "c_bool") return {FfiType::Bool, te_.t_bool()};
-    if (n == "str" || n == "c_str") return {FfiType::Str, te_.t_str()};
-    if (n == "ptr" || n == "c_ptr" || n == "void_ptr") return {FfiType::Ptr, te_.t_ptr()};
+    auto scalar = [](FfiType k) -> FfiTypeSpec { return FfiTypeSpec{k, ""}; };
+
+    if (!annot.module_qualifier.empty()) {
+        const auto& cur = mod_states_[cur_mod_];
+        auto mit = cur.module_aliases.find(annot.module_qualifier);
+        if (mit == cur.module_aliases.end()) {
+            throw CompileError(annot.loc, "unknown module '" + annot.module_qualifier + "' in FFI type annotation");
+        }
+        const auto& target = mod_states_[mit->second];
+        auto sit = target.struct_keys.find(n);
+        if (sit != target.struct_keys.end()) {
+            return {FfiTypeSpec{FfiType::Struct, sit->second}, te_.t_struct(sit->second)};
+        }
+        throw CompileError(annot.loc, "module '" + target.name + "' has no FFI struct '" + n + "'");
+    }
+
+    if (n == "i8" || n == "c_char") return {scalar(FfiType::I8), te_.t_int()};
+    if (n == "u8" || n == "c_uchar" || n == "byte") return {scalar(FfiType::U8), te_.t_int()};
+    if (n == "i16" || n == "c_short") return {scalar(FfiType::I16), te_.t_int()};
+    if (n == "u16" || n == "c_ushort") return {scalar(FfiType::U16), te_.t_int()};
+    if (n == "i32" || n == "c_int") return {scalar(FfiType::I32), te_.t_int()};
+    if (n == "u32" || n == "c_uint") return {scalar(FfiType::U32), te_.t_int()};
+    if (n == "i64" || n == "int" || n == "c_longlong") return {scalar(FfiType::I64), te_.t_int()};
+    if (n == "u64" || n == "c_ulonglong") return {scalar(FfiType::U64), te_.t_int()};
+    if (n == "f32" || n == "c_float") return {scalar(FfiType::F32), te_.t_float()};
+    if (n == "f64" || n == "float" || n == "c_double") return {scalar(FfiType::F64), te_.t_float()};
+    if (n == "bool" || n == "c_bool") return {scalar(FfiType::Bool), te_.t_bool()};
+    if (n == "str" || n == "c_str") return {scalar(FfiType::Str), te_.t_str()};
+    if (n == "ptr" || n == "c_ptr" || n == "void_ptr") return {scalar(FfiType::Ptr), te_.t_ptr()};
     if (n == "void" || n == "None") {
         if (!is_return) {
             throw CompileError(annot.loc, "FFI parameter type cannot be 'void'");
         }
-        return {FfiType::Void, te_.t_void()};
+        return {scalar(FfiType::Void), te_.t_void()};
     }
+
+    const auto& cur = mod_states_[cur_mod_];
+    auto sit = cur.struct_keys.find(n);
+    if (sit != cur.struct_keys.end()) {
+        return {FfiTypeSpec{FfiType::Struct, sit->second}, te_.t_struct(sit->second)};
+    }
+    auto iit = cur.imported_symbols.find(n);
+    if (iit != cur.imported_symbols.end()) {
+        const auto& target = mod_states_[iit->second.first];
+        auto tsit = target.struct_keys.find(iit->second.second);
+        if (tsit != target.struct_keys.end()) {
+            return {FfiTypeSpec{FfiType::Struct, tsit->second}, te_.t_struct(tsit->second)};
+        }
+    }
+
     throw CompileError(annot.loc, "unsupported FFI type '" + n +
-        "' (supported: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, int, float, bool, str, ptr, void)");
+        "' (supported: i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, int, float, bool, str, ptr, structs, void)");
+}
+
+void TypeChecker::resolve_struct_type_by_key(
+    const std::string& skey,
+    std::unordered_set<std::string>& visiting,
+    std::unordered_set<std::string>& visited
+) {
+    if (visited.count(skey)) return;
+    int owner_m = struct_owner_mod_.at(skey);
+    const auto& ms = mod_states_[owner_m];
+    const StructDecl* st = nullptr;
+    for (const auto& [sname, k] : ms.struct_keys) {
+        if (k == skey) {
+            st = ms.struct_decls.at(sname);
+            break;
+        }
+    }
+    if (visiting.count(skey)) {
+        throw CompileError(st->loc, "recursive struct '" + st->name + "' has infinite size");
+    }
+    visiting.insert(skey);
+
+    ModGuard guard(cur_mod_, owner_m);
+    TypedStruct ts;
+    ts.name = skey;
+    ts.display_name = st->name;
+
+    std::unordered_set<std::string> seen_fields;
+    size_t cur_off = 0;
+    size_t max_align = 1;
+
+    for (const auto& f : st->fields) {
+        if (!seen_fields.insert(f.name).second) {
+            throw CompileError(f.loc, "duplicate field '" + f.name + "' in struct '" + st->name + "'");
+        }
+        TypedStructField tf;
+        tf.name = f.name;
+        tf.array_size = f.type_annot.array_size;
+
+        size_t f_size = 0;
+        size_t f_align = 1;
+        if (f.type_annot.array_size >= 0) {
+            TypeAnnot base_annot = f.type_annot;
+            base_annot.array_size = -1;
+            auto [elem_spec, elem_np] = resolve_ffi_annot(base_annot, false);
+            tf.ffi_kind = elem_spec.kind;
+            tf.sub_struct_key = elem_spec.struct_key;
+            tf.type = te_.t_fixed_array(elem_np, f.type_annot.array_size, elem_spec.kind, elem_spec.struct_key);
+
+            size_t elem_sz = 0;
+            size_t elem_al = 1;
+            if (elem_spec.kind == FfiType::Struct) {
+                resolve_struct_type_by_key(elem_spec.struct_key, visiting, visited);
+                const TypedStruct& sub = typed_structs_.at(elem_spec.struct_key);
+                elem_sz = sub.byte_size;
+                elem_al = sub.align;
+            } else {
+                auto sa = scalar_ffi_size_align(elem_spec.kind);
+                elem_sz = sa.first;
+                elem_al = sa.second;
+            }
+            f_size = elem_sz * static_cast<size_t>(f.type_annot.array_size);
+            f_align = elem_al;
+        } else {
+            auto [fspec, np_ty] = resolve_ffi_annot(f.type_annot, false);
+            tf.ffi_kind = fspec.kind;
+            tf.sub_struct_key = fspec.struct_key;
+            tf.type = np_ty;
+            if (fspec.kind == FfiType::Struct) {
+                resolve_struct_type_by_key(fspec.struct_key, visiting, visited);
+                const TypedStruct& sub = typed_structs_.at(fspec.struct_key);
+                f_size = sub.byte_size;
+                f_align = sub.align;
+            } else {
+                auto sa = scalar_ffi_size_align(fspec.kind);
+                f_size = sa.first;
+                f_align = sa.second;
+            }
+        }
+
+        cur_off = (cur_off + f_align - 1) & ~(f_align - 1);
+        tf.byte_offset = cur_off;
+        tf.byte_size = f_size;
+        tf.align = f_align;
+        cur_off += f_size;
+        if (f_align > max_align) max_align = f_align;
+
+        if (f.default_value) {
+            tf.default_value = clone_expr(*f.default_value);
+            TypePtr def_ty = te_.resolve(check_expr_with_expected(*tf.default_value, mod_states_[owner_m].global_scope, tf.type));
+            if (tf.array_size > 0 && (tf.ffi_kind == FfiType::U8 || tf.ffi_kind == FfiType::I8) &&
+                def_ty->kind == TypeKind::Bytes) {
+                // Allowed: copy bytes into fixed u8/i8 buffer field
+            } else {
+                te_.unify(tf.type, def_ty, f.loc, "default value for struct field '" + f.name + "'");
+            }
+        }
+        ts.fields.push_back(std::move(tf));
+    }
+
+    ts.align = max_align;
+    ts.byte_size = (cur_off == 0) ? 1 : ((cur_off + max_align - 1) & ~(max_align - 1));
+    typed_structs_[skey] = std::move(ts);
+    visiting.erase(skey);
+    visited.insert(skey);
+    struct_order_.push_back(skey);
 }
 
 bool TypeChecker::unify_or_lift(TypePtr expected, Expr& rhs_expr, const std::string& context) {
@@ -546,7 +747,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
 
         for (const auto& stmt : lm.ast.statements) {
             if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
-                if (ms.class_decls.count(cls->name) || ms.enum_decls.count(cls->name)) {
+                if (ms.class_decls.count(cls->name) || ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name)) {
                     throw CompileError(cls->loc, "duplicate type definition '" + cls->name + "'");
                 }
                 std::string ckey = ms.sym_prefix + cls->name;
@@ -560,8 +761,16 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     }
                     class_methods_[ckey][meth.name] = &meth;
                 }
+            } else if (auto* st = std::get_if<StructDecl>(&stmt->node)) {
+                if (ms.struct_decls.count(st->name) || ms.class_decls.count(st->name) || ms.enum_decls.count(st->name)) {
+                    throw CompileError(st->loc, "duplicate type definition '" + st->name + "'");
+                }
+                std::string skey = ms.sym_prefix + st->name;
+                ms.struct_decls[st->name] = st;
+                ms.struct_keys[st->name] = skey;
+                struct_owner_mod_[skey] = m;
             } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
-                if (ms.enum_decls.count(en->name) || ms.class_decls.count(en->name)) {
+                if (ms.enum_decls.count(en->name) || ms.class_decls.count(en->name) || ms.struct_decls.count(en->name)) {
                     throw CompileError(en->loc, "duplicate type definition '" + en->name + "'");
                 }
                 std::string ekey = ms.sym_prefix + en->name;
@@ -634,7 +843,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
             tf.ffi_return_type = ffi_r;
             tf.return_type = std::move(np_r);
         } else {
-            tf.ffi_return_type = FfiType::Void;
+            tf.ffi_return_type = FfiTypeSpec{FfiType::Void, ""};
             tf.return_type = te_.t_void();
         }
 
@@ -677,6 +886,15 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     register_extern(ms, d);
                 }
             }
+        }
+    }
+
+    // Pass 3a: Resolve C-layout structs (topological order, cycle detection, layout)
+    {
+        std::unordered_set<std::string> visiting;
+        std::unordered_set<std::string> visited;
+        for (const auto& [skey, _] : struct_owner_mod_) {
+            resolve_struct_type_by_key(skey, visiting, visited);
         }
     }
 
@@ -771,6 +989,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 for (const auto& item : fimp->items) {
                     bool exists = target.func_decls.count(item.name) > 0 ||
                                   target.class_decls.count(item.name) > 0 ||
+                                  target.struct_decls.count(item.name) > 0 ||
                                   target.enum_decls.count(item.name) > 0 ||
                                   target.extern_funcs.count(item.name) > 0 ||
                                   target.global_scope.vars.count(item.name) > 0;
@@ -788,6 +1007,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 std::holds_alternative<ExternFuncDecl>(stmt->node) ||
                 std::holds_alternative<ExternBlockDecl>(stmt->node) ||
                 std::holds_alternative<ClassDecl>(stmt->node) ||
+                std::holds_alternative<StructDecl>(stmt->node) ||
                 std::holds_alternative<EnumDecl>(stmt->node) ||
                 std::holds_alternative<ImportStmt>(stmt->node) ||
                 std::holds_alternative<FromImportStmt>(stmt->node)) {
@@ -821,7 +1041,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                         }
                     }
                     std::vector<TypePtr> ptypes;
-                    std::vector<FfiType> ffi_ptypes;
+                    std::vector<FfiTypeSpec> ffi_ptypes;
                     for (const auto& p : fn->params) {
                         if (!p.type_annot) {
                             throw CompileError(p.loc, "exported function parameter '" + p.name + "' must have an explicit type annotation");
@@ -830,7 +1050,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                         ffi_ptypes.push_back(ffi_p);
                         ptypes.push_back(std::move(np_p));
                     }
-                    FfiType ffi_ret = FfiType::Void;
+                    FfiTypeSpec ffi_ret{FfiType::Void, ""};
                     TypePtr expected_rt = te_.t_void();
                     if (fn->return_annot) {
                         auto [fr, nr] = resolve_ffi_annot(*fn->return_annot, true);
@@ -943,6 +1163,9 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     for (const auto& ckey : class_order_) {
         out.classes.push_back(std::move(typed_classes_[ckey]));
     }
+    for (const auto& skey : struct_order_) {
+        out.structs.push_back(std::move(typed_structs_[skey]));
+    }
     for (const auto& ekey : enum_order_) {
         out.enums.push_back(std::move(typed_enums_[ekey]));
     }
@@ -951,6 +1174,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     }
     out.extern_map = all_externs_;
     out.exports = typed_exports_;
+    out.callbacks = callbacks_;
     out.link_libraries = link_libraries_;
     for (int m = 0; m < num_mods; ++m) {
         const auto& ms = mod_states_[m];
@@ -1296,43 +1520,95 @@ void TypeChecker::check_stmt(
                     }
                     n.target->inferred_type = te_.t_int();
                     n.var_type = te_.t_int();
+                } else if (obj_ty->kind == TypeKind::FixedArray) {
+                    te_.unify(te_.t_int(), idx_ty, idx->index->loc, "fixed array index");
+                    TypePtr elem_ty = te_.resolve(obj_ty->elem);
+                    TypePtr rhs_ty = te_.resolve(check_expr_with_expected(*n.value, scope, n.aug_op.has_value() ? nullptr : elem_ty));
+                    if (n.aug_op.has_value()) {
+                        if (!TypeEngine::is_numeric(elem_ty) || !TypeEngine::is_numeric(rhs_ty)) {
+                            throw CompileError(stmt.loc, "invalid augmented assignment on fixed array element");
+                        }
+                        if (elem_ty->kind == TypeKind::Int && (rhs_ty->kind == TypeKind::Float || *n.aug_op == BinOp::Div)) {
+                            throw CompileError(stmt.loc, "cannot store 'float' into integer fixed array");
+                        }
+                    } else {
+                        te_.unify(elem_ty, rhs_ty, n.value->loc, "fixed array element assignment");
+                    }
+                    n.target->inferred_type = elem_ty;
+                    n.var_type = elem_ty;
                 } else {
-                    throw CompileError(stmt.loc, "index assignment requires a list, dict, or bytes, got '" + te_.to_string(obj_ty) + "'");
+                    throw CompileError(stmt.loc, "index assignment requires a list, dict, bytes, or fixed array, got '" + te_.to_string(obj_ty) + "'");
                 }
             } else if (auto* mem = std::get_if<MemberExpr>(&n.target->node)) {
                 if (n.type_annot.has_value()) {
                     throw CompileError(stmt.loc, "type annotations are only allowed on variable assignments");
                 }
                 TypePtr obj_ty = te_.resolve(check_expr(*mem->object, scope));
-                if (obj_ty->kind != TypeKind::Class) {
-                    throw CompileError(stmt.loc, "cannot assign field '" + mem->member + "' on non-class type '" + te_.to_string(obj_ty) + "'");
-                }
-                const TypedClass& tcls = typed_classes_.at(obj_ty->class_name);
-                int fidx = -1;
-                for (size_t i = 0; i < tcls.fields.size(); ++i) {
-                    if (tcls.fields[i].name == mem->member) {
-                        fidx = static_cast<int>(i);
-                        break;
+                if (obj_ty->kind == TypeKind::Struct) {
+                    const TypedStruct& tst = typed_structs_.at(obj_ty->struct_name);
+                    int fidx = -1;
+                    for (size_t i = 0; i < tst.fields.size(); ++i) {
+                        if (tst.fields[i].name == mem->member) {
+                            fidx = static_cast<int>(i);
+                            break;
+                        }
                     }
-                }
-                if (fidx < 0) {
-                    throw CompileError(stmt.loc, "class '" + tcls.display_name + "' has no field '" + mem->member + "'");
-                }
-                mem->field_index = fidx;
-                TypePtr field_ty = tcls.fields[fidx].type;
-                TypePtr rhs_ty = te_.resolve(check_expr_with_expected(*n.value, scope, n.aug_op.has_value() ? nullptr : field_ty));
-                if (n.aug_op.has_value()) {
-                    if (!TypeEngine::is_numeric(field_ty) || !TypeEngine::is_numeric(rhs_ty)) {
-                        throw CompileError(stmt.loc, "invalid augmented assignment on field '" + mem->member + "'");
+                    if (fidx < 0) {
+                        throw CompileError(stmt.loc, "struct '" + tst.display_name + "' has no field '" + mem->member + "'");
                     }
-                    if (field_ty->kind == TypeKind::Int && (rhs_ty->kind == TypeKind::Float || *n.aug_op == BinOp::Div)) {
-                        throw CompileError(stmt.loc, "cannot assign 'float' to 'int' field '" + mem->member + "'");
+                    mem->field_index = fidx;
+                    const TypedStructField& sf = tst.fields[fidx];
+                    TypePtr field_ty = sf.type;
+                    TypePtr rhs_ty = te_.resolve(check_expr_with_expected(*n.value, scope, n.aug_op.has_value() ? nullptr : field_ty));
+                    if (n.aug_op.has_value()) {
+                        if (field_ty->kind == TypeKind::Struct || field_ty->kind == TypeKind::FixedArray ||
+                            !TypeEngine::is_numeric(field_ty) || !TypeEngine::is_numeric(rhs_ty)) {
+                            throw CompileError(stmt.loc, "invalid augmented assignment on struct field '" + mem->member + "'");
+                        }
+                        if (field_ty->kind == TypeKind::Int && (rhs_ty->kind == TypeKind::Float || *n.aug_op == BinOp::Div)) {
+                            throw CompileError(stmt.loc, "cannot assign 'float' to integer struct field '" + mem->member + "'");
+                        }
+                    } else if (sf.array_size > 0 && (sf.ffi_kind == FfiType::U8 || sf.ffi_kind == FfiType::I8) &&
+                               rhs_ty->kind == TypeKind::Bytes) {
+                        // Allowed: copy bytes into fixed u8/i8 buffer field
+                    } else if (field_ty->kind == TypeKind::FixedArray) {
+                        throw CompileError(stmt.loc, "cannot assign fixed array field '" + mem->member + "' directly; index elements with '[i]'");
+                    } else {
+                        te_.unify(field_ty, rhs_ty, n.value->loc, "struct field assignment '" + mem->member + "'");
                     }
+                    n.target->inferred_type = field_ty;
+                    n.var_type = field_ty;
                 } else {
-                    unify_or_lift(field_ty, *n.value, "field assignment '" + mem->member + "'");
+                    if (obj_ty->kind != TypeKind::Class) {
+                        throw CompileError(stmt.loc, "cannot assign field '" + mem->member + "' on non-class type '" + te_.to_string(obj_ty) + "'");
+                    }
+                    const TypedClass& tcls = typed_classes_.at(obj_ty->class_name);
+                    int fidx = -1;
+                    for (size_t i = 0; i < tcls.fields.size(); ++i) {
+                        if (tcls.fields[i].name == mem->member) {
+                            fidx = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (fidx < 0) {
+                        throw CompileError(stmt.loc, "class '" + tcls.display_name + "' has no field '" + mem->member + "'");
+                    }
+                    mem->field_index = fidx;
+                    TypePtr field_ty = tcls.fields[fidx].type;
+                    TypePtr rhs_ty = te_.resolve(check_expr_with_expected(*n.value, scope, n.aug_op.has_value() ? nullptr : field_ty));
+                    if (n.aug_op.has_value()) {
+                        if (!TypeEngine::is_numeric(field_ty) || !TypeEngine::is_numeric(rhs_ty)) {
+                            throw CompileError(stmt.loc, "invalid augmented assignment on field '" + mem->member + "'");
+                        }
+                        if (field_ty->kind == TypeKind::Int && (rhs_ty->kind == TypeKind::Float || *n.aug_op == BinOp::Div)) {
+                            throw CompileError(stmt.loc, "cannot assign 'float' to 'int' field '" + mem->member + "'");
+                        }
+                    } else {
+                        unify_or_lift(field_ty, *n.value, "field assignment '" + mem->member + "'");
+                    }
+                    n.target->inferred_type = field_ty;
+                    n.var_type = field_ty;
                 }
-                n.target->inferred_type = field_ty;
-                n.var_type = field_ty;
             } else {
                 throw CompileError(stmt.loc, "invalid assignment target");
             }
@@ -2203,6 +2479,10 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 te_.unify(te_.t_int(), idx_ty, n.index->loc, "bytes index");
                 return te_.t_int();
             }
+            if (obj_ty->kind == TypeKind::FixedArray) {
+                te_.unify(te_.t_int(), idx_ty, n.index->loc, "fixed array index");
+                return te_.resolve(obj_ty->elem);
+            }
             if (obj_ty->kind == TypeKind::Dict) {
                 te_.unify(obj_ty->key_type, idx_ty, n.index->loc, "dict key");
                 validate_dict_key_type(obj_ty->key_type, n.index->loc);
@@ -2325,6 +2605,16 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             }
 
             TypePtr obj_ty = te_.resolve(check_expr(*n.object, scope));
+            if (obj_ty->kind == TypeKind::Struct) {
+                const TypedStruct& tst = typed_structs_.at(obj_ty->struct_name);
+                for (size_t i = 0; i < tst.fields.size(); ++i) {
+                    if (tst.fields[i].name == n.member) {
+                        n.field_index = static_cast<int>(i);
+                        return tst.fields[i].type;
+                    }
+                }
+                throw CompileError(expr.loc, "struct '" + tst.display_name + "' has no field '" + n.member + "'");
+            }
             if (obj_ty->kind != TypeKind::Class) {
                 throw CompileError(expr.loc, "type '" + te_.to_string(obj_ty) + "' has no field '" + n.member + "'");
             }
@@ -2401,6 +2691,96 @@ TypePtr TypeChecker::check_class_constructor(
     return te_.t_class(class_key);
 }
 
+static CallingConv parse_callback_cc(const std::string& raw, const SourceLoc& loc) {
+    std::string low;
+    low.reserve(raw.size());
+    for (char c : raw) low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    if (low == "c" || low == "cdecl") return CallingConv::C;
+    if (low == "stdcall" || low == "winapi") return CallingConv::Stdcall;
+    if (low == "fastcall") return CallingConv::Fastcall;
+    if (low == "vectorcall") return CallingConv::Vectorcall;
+    if (low == "win64") return CallingConv::Win64;
+    if (low == "sysv64") return CallingConv::SysV64;
+    throw CompileError(loc, "unknown calling convention '" + raw +
+        "' (expected one of: C, cdecl, stdcall, winapi, fastcall, vectorcall, win64, sysv64)");
+}
+
+TypePtr TypeChecker::check_struct_constructor(
+    CallExpr& call,
+    const std::string& struct_key,
+    const std::string& display_name,
+    const SourceLoc& loc,
+    Scope& scope
+) {
+    const TypedStruct& tst = typed_structs_.at(struct_key);
+    if (call.args.size() > tst.fields.size()) {
+        throw CompileError(loc, "struct constructor '" + display_name + "' takes at most " +
+            std::to_string(tst.fields.size()) + " argument(s), got " + std::to_string(call.args.size()));
+    }
+    for (size_t i = 0; i < call.args.size(); ++i) {
+        const auto& sf = tst.fields[i];
+        TypePtr actual = te_.resolve(check_expr_with_expected(*call.args[i], scope, sf.type));
+        if (sf.array_size > 0 && (sf.ffi_kind == FfiType::U8 || sf.ffi_kind == FfiType::I8) &&
+            actual->kind == TypeKind::Bytes) {
+            // Allowed: copy bytes into fixed u8/i8 array field
+        } else {
+            te_.unify(sf.type, actual, call.args[i]->loc,
+                "field '" + sf.name + "' of struct '" + display_name + "'");
+        }
+    }
+    call.is_struct_constructor = true;
+    call.struct_name = struct_key;
+    return te_.t_struct(struct_key);
+}
+
+std::string TypeChecker::register_callback_trampoline(
+    const FuncDecl& decl,
+    int owner_mod,
+    CallingConv cc,
+    const SourceLoc& loc
+) {
+    if (!is_fully_annotated(decl)) {
+        throw CompileError(loc, "fn_ptr() requires '" + decl.name + "' to have explicit type annotations on all parameters");
+    }
+    ModGuard guard(cur_mod_, owner_mod);
+    std::vector<TypePtr> np_params;
+    std::vector<FfiTypeSpec> ffi_params;
+    for (const auto& p : decl.params) {
+        auto [fp, np] = resolve_ffi_annot(*p.type_annot, false);
+        ffi_params.push_back(fp);
+        np_params.push_back(std::move(np));
+    }
+    FfiTypeSpec ffi_ret{FfiType::Void, ""};
+    TypePtr exp_ret = te_.t_void();
+    if (decl.return_annot) {
+        auto [fr, nr] = resolve_ffi_annot(*decl.return_annot, true);
+        ffi_ret = fr;
+        exp_ret = std::move(nr);
+    }
+
+    FuncSig sig = instantiate_function(decl, owner_mod, np_params, loc);
+    te_.unify(exp_ret, sig.return_type, loc, "callback '" + decl.name + "' return type");
+
+    std::string cache_key = sig.symbol + "#" + std::to_string(static_cast<int>(cc));
+    auto it = callback_cache_.find(cache_key);
+    if (it != callback_cache_.end()) {
+        return it->second;
+    }
+
+    std::string cb_sym = "__np_cb_" + std::to_string(callbacks_.size()) + "_" + decl.name;
+    TypedCallbackTrampoline cb;
+    cb.symbol = cb_sym;
+    cb.target_symbol = sig.symbol;
+    cb.cc = cc;
+    cb.param_types = std::move(np_params);
+    cb.ffi_param_types = std::move(ffi_params);
+    cb.return_type = te_.resolve(sig.return_type);
+    cb.ffi_return_type = ffi_ret;
+    callbacks_.push_back(std::move(cb));
+    callback_cache_[cache_key] = cb_sym;
+    return cb_sym;
+}
+
 TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& scope) {
     auto finish_indirect_call = [&](TypePtr callee_ty) -> TypePtr {
         callee_ty = te_.resolve(callee_ty);
@@ -2471,7 +2851,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         };
 
         std::string ekey = resolve_enum_key_for_call(*mem->object);
-        if (!ekey.empty()) {
+        if (ekey.empty() == false) {
             const TypedEnum& ten = typed_enums_.at(ekey);
             auto vit = ten.variant_tags.find(mem->member);
             if (vit == ten.variant_tags.end()) {
@@ -2493,6 +2873,51 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             return te_.t_enum(ekey);
         }
 
+        // Check Struct.from_ptr(p) and mod.Struct.from_ptr(p)
+        auto resolve_struct_key_for_call = [&](const Expr& obj) -> std::string {
+            const auto& cur = mod_states_[cur_mod_];
+            if (auto* v = std::get_if<VarExpr>(&obj.node)) {
+                auto [var_ty, _] = lookup_var_with_global(v->name, scope);
+                if (!var_ty && !scope.var_aliases.count(v->name)) {
+                    auto sit = cur.struct_keys.find(v->name);
+                    if (sit != cur.struct_keys.end()) return sit->second;
+                    auto iit = cur.imported_symbols.find(v->name);
+                    if (iit != cur.imported_symbols.end()) {
+                        const auto& target = mod_states_[iit->second.first];
+                        auto tsit = target.struct_keys.find(iit->second.second);
+                        if (tsit != target.struct_keys.end()) return tsit->second;
+                    }
+                }
+            } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
+                if (auto* mod_var = std::get_if<VarExpr>(&inner_mem->object->node)) {
+                    auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
+                    auto ait = cur.module_aliases.find(mod_var->name);
+                    if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                        const auto& target = mod_states_[ait->second];
+                        auto tsit = target.struct_keys.find(inner_mem->member);
+                        if (tsit != target.struct_keys.end()) return tsit->second;
+                    }
+                }
+            }
+            return "";
+        };
+
+        std::string skey = resolve_struct_key_for_call(*mem->object);
+        if (!skey.empty()) {
+            const TypedStruct& tst = typed_structs_.at(skey);
+            if (mem->member == "from_ptr") {
+                if (call.args.size() != 1) {
+                    throw CompileError(loc, "'" + tst.display_name + ".from_ptr()' expects 1 'ptr' argument");
+                }
+                TypePtr pt = te_.resolve(check_expr_with_expected(*call.args[0], scope, te_.t_ptr()));
+                unify_or_lift(te_.t_ptr(), *call.args[0], tst.display_name + ".from_ptr");
+                call.is_struct_from_ptr = true;
+                call.struct_name = skey;
+                return te_.t_struct(skey);
+            }
+            throw CompileError(loc, "struct '" + tst.display_name + "' has no static method '" + mem->member + "'");
+        }
+
         if (auto* v = std::get_if<VarExpr>(&mem->object->node)) {
             auto [var_ty, _] = lookup_var_with_global(v->name, scope);
             const auto& cur = mod_states_[cur_mod_];
@@ -2504,6 +2929,9 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
                 if (target.class_keys.count(sym_name)) {
                     return check_class_constructor(call, target.class_keys.at(sym_name), sym_name, loc, scope);
+                }
+                if (target.struct_keys.count(sym_name)) {
+                    return check_struct_constructor(call, target.struct_keys.at(sym_name), sym_name, loc, scope);
                 }
                 if (target.extern_funcs.count(sym_name)) {
                     return check_extern_call(call, target.extern_funcs.at(sym_name), loc, scope);
@@ -2535,6 +2963,29 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
         if (obj_ty->kind == TypeKind::Bytes) {
             return check_bytes_method(call, *mem, loc, scope);
+        }
+
+        if (obj_ty->kind == TypeKind::Struct) {
+            call.is_builtin = true;
+            call.is_method_call = true;
+            call.struct_name = obj_ty->struct_name;
+            if (mem->member == "copy") {
+                if (!call.args.empty()) {
+                    throw CompileError(loc, "'" + typed_structs_.at(obj_ty->struct_name).display_name + ".copy()' takes 0 arguments");
+                }
+                call.builtin_name = "struct_copy";
+                return obj_ty;
+            }
+            if (mem->member == "write_to") {
+                if (call.args.size() != 1) {
+                    throw CompileError(loc, "'" + typed_structs_.at(obj_ty->struct_name).display_name + ".write_to()' expects 1 'ptr' argument");
+                }
+                check_expr_with_expected(*call.args[0], scope, te_.t_ptr());
+                unify_or_lift(te_.t_ptr(), *call.args[0], "struct.write_to");
+                call.builtin_name = "struct_write_to";
+                return te_.t_void();
+            }
+            throw CompileError(loc, "struct '" + typed_structs_.at(obj_ty->struct_name).display_name + "' has no method '" + mem->member + "'");
         }
 
         if (obj_ty->kind == TypeKind::Class) {
@@ -2576,7 +3027,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
         "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
         "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr",
-        "bytes", "bytes_from_hex", "chr", "ord"
+        "bytes", "bytes_from_hex", "chr", "ord", "sizeof", "addr_of", "fn_ptr"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
@@ -2594,9 +3045,12 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
     const auto& cur = mod_states_[cur_mod_];
 
-    // 3. Local module class constructor
+    // 3. Local module class or struct constructor
     if (cur.class_keys.count(name)) {
         return check_class_constructor(call, cur.class_keys.at(name), name, loc, scope);
+    }
+    if (cur.struct_keys.count(name)) {
+        return check_struct_constructor(call, cur.struct_keys.at(name), name, loc, scope);
     }
 
     // 4. Local module extern C / DLL function
@@ -2622,6 +3076,9 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
         if (target.class_keys.count(orig)) {
             return check_class_constructor(call, target.class_keys.at(orig), orig, loc, scope);
+        }
+        if (target.struct_keys.count(orig)) {
+            return check_struct_constructor(call, target.struct_keys.at(orig), orig, loc, scope);
         }
         if (target.extern_funcs.count(orig)) {
             return check_extern_call(call, target.extern_funcs.at(orig), loc, scope);
@@ -2981,10 +3438,33 @@ void TypeChecker::bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceL
             target.inferred_type = te_.resolve(obj_ty->val_type);
             return;
         }
-        throw CompileError(loc, "index assignment requires a list or dict");
+        if (obj_ty->kind == TypeKind::FixedArray) {
+            te_.unify(te_.t_int(), idx_ty, idx->index->loc, "fixed array index");
+            te_.unify(obj_ty->elem, rhs_ty, loc, "unpacking fixed array element assignment");
+            target.inferred_type = te_.resolve(obj_ty->elem);
+            return;
+        }
+        throw CompileError(loc, "index assignment requires a list, dict, or fixed array");
     }
     if (auto* mem = std::get_if<MemberExpr>(&target.node)) {
         TypePtr obj_ty = te_.resolve(check_expr(*mem->object, scope));
+        if (obj_ty->kind == TypeKind::Struct) {
+            const TypedStruct& tst = typed_structs_.at(obj_ty->struct_name);
+            int fidx = -1;
+            for (size_t i = 0; i < tst.fields.size(); ++i) {
+                if (tst.fields[i].name == mem->member) {
+                    fidx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (fidx < 0) {
+                throw CompileError(loc, "struct '" + tst.display_name + "' has no field '" + mem->member + "'");
+            }
+            mem->field_index = fidx;
+            te_.unify(tst.fields[fidx].type, rhs_ty, loc, "unpacking struct field assignment '" + mem->member + "'");
+            target.inferred_type = tst.fields[fidx].type;
+            return;
+        }
         if (obj_ty->kind != TypeKind::Class) {
             throw CompileError(loc, "cannot assign field '" + mem->member + "' on non-class type");
         }
@@ -3015,6 +3495,154 @@ TypePtr TypeChecker::check_builtin_call(
 ) {
     call.is_builtin = true;
     call.builtin_name = name;
+
+    if (name == "sizeof") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'sizeof()' expects 1 argument (a type name or struct/array expression)");
+        }
+        const Expr& arg = *call.args[0];
+        auto scalar_name_size = [](const std::string& tname) -> int64_t {
+            if (tname == "i8" || tname == "u8" || tname == "c_char" || tname == "c_uchar" ||
+                tname == "byte" || tname == "bool" || tname == "c_bool") return 1;
+            if (tname == "i16" || tname == "u16" || tname == "c_short" || tname == "c_ushort") return 2;
+            if (tname == "i32" || tname == "u32" || tname == "c_int" || tname == "c_uint" ||
+                tname == "f32" || tname == "c_float") return 4;
+            if (tname == "i64" || tname == "u64" || tname == "int" || tname == "c_longlong" ||
+                tname == "c_ulonglong" || tname == "f64" || tname == "float" || tname == "c_double" ||
+                tname == "str" || tname == "c_str" || tname == "ptr" || tname == "c_ptr" ||
+                tname == "void_ptr") return 8;
+            return -1;
+        };
+
+        int64_t sz = -1;
+        if (auto* v = std::get_if<VarExpr>(&arg.node)) {
+            int64_t s_sz = scalar_name_size(v->name);
+            if (s_sz > 0) {
+                sz = s_sz;
+            } else {
+                auto [var_ty, _] = lookup_var_with_global(v->name, scope);
+                if (!var_ty && !lookup_var_recursive(v->name, scope).type) {
+                    const auto& cur = mod_states_[cur_mod_];
+                    auto sit = cur.struct_keys.find(v->name);
+                    if (sit != cur.struct_keys.end()) {
+                        sz = static_cast<int64_t>(typed_structs_.at(sit->second).byte_size);
+                    } else {
+                        auto iit = cur.imported_symbols.find(v->name);
+                        if (iit != cur.imported_symbols.end()) {
+                            const auto& target = mod_states_[iit->second.first];
+                            auto tsit = target.struct_keys.find(iit->second.second);
+                            if (tsit != target.struct_keys.end()) {
+                                sz = static_cast<int64_t>(typed_structs_.at(tsit->second).byte_size);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (auto* mem = std::get_if<MemberExpr>(&arg.node)) {
+            if (auto* mv = std::get_if<VarExpr>(&mem->object->node)) {
+                auto [var_ty, _] = lookup_var_with_global(mv->name, scope);
+                const auto& cur = mod_states_[cur_mod_];
+                auto ait = cur.module_aliases.find(mv->name);
+                if (!var_ty && !lookup_var_recursive(mv->name, scope).type && ait != cur.module_aliases.end()) {
+                    const auto& target = mod_states_[ait->second];
+                    auto tsit = target.struct_keys.find(mem->member);
+                    if (tsit != target.struct_keys.end()) {
+                        sz = static_cast<int64_t>(typed_structs_.at(tsit->second).byte_size);
+                    }
+                }
+            }
+        }
+
+        if (sz < 0) {
+            TypePtr ty = te_.resolve(check_expr(*call.args[0], scope));
+            if (ty->kind == TypeKind::Struct) {
+                sz = static_cast<int64_t>(typed_structs_.at(ty->struct_name).byte_size);
+            } else if (ty->kind == TypeKind::FixedArray) {
+                size_t el_sz = (ty->ffi_elem == FfiType::Struct)
+                    ? typed_structs_.at(ty->elem_struct_key).byte_size
+                    : scalar_ffi_size_align(ty->ffi_elem).first;
+                sz = static_cast<int64_t>(el_sz) * ty->array_size;
+            } else if (ty->kind == TypeKind::Bool) {
+                sz = 1;
+            } else if (ty->kind == TypeKind::Int || ty->kind == TypeKind::Float ||
+                       ty->kind == TypeKind::Ptr || ty->kind == TypeKind::Str) {
+                sz = 8;
+            } else {
+                throw CompileError(arg.loc, "'sizeof()' does not support type '" + te_.to_string(ty) + "'");
+            }
+        }
+        call.resolved_sizeof_bytes = sz;
+        return te_.t_int();
+    }
+
+    if (name == "addr_of") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'addr_of()' expects 1 argument (a struct, fixed array, or bytes value)");
+        }
+        TypePtr ty = te_.resolve(check_expr(*call.args[0], scope));
+        if (ty->kind != TypeKind::Struct && ty->kind != TypeKind::FixedArray && ty->kind != TypeKind::Bytes) {
+            throw CompileError(call.args[0]->loc, "'addr_of()' requires a struct, fixed array, or bytes value, got '" +
+                te_.to_string(ty) + "'");
+        }
+        return te_.t_ptr();
+    }
+
+    if (name == "fn_ptr") {
+        if (call.args.size() < 1 || call.args.size() > 2) {
+            throw CompileError(loc, "'fn_ptr()' expects 1 or 2 arguments: fn_ptr(func[, calling_conv])");
+        }
+        CallingConv cc = CallingConv::C;
+        if (call.args.size() == 2) {
+            auto* slit = std::get_if<StringLitExpr>(&call.args[1]->node);
+            if (!slit) {
+                throw CompileError(call.args[1]->loc, "'fn_ptr()' calling convention must be a string literal");
+            }
+            cc = parse_callback_cc(slit->value, call.args[1]->loc);
+        }
+
+        const FuncDecl* target_fn = nullptr;
+        int owner_mod = cur_mod_;
+        const auto& cur = mod_states_[cur_mod_];
+
+        if (auto* v = std::get_if<VarExpr>(&call.args[0]->node)) {
+            if (lookup_var_recursive(v->name, scope).type) {
+                throw CompileError(call.args[0]->loc, "'fn_ptr()' requires a top-level 'def' function, not a variable or closure");
+            }
+            auto fit = cur.func_decls.find(v->name);
+            if (fit != cur.func_decls.end()) {
+                target_fn = fit->second;
+                owner_mod = cur_mod_;
+            } else {
+                auto iit = cur.imported_symbols.find(v->name);
+                if (iit != cur.imported_symbols.end()) {
+                    owner_mod = iit->second.first;
+                    const auto& tmod = mod_states_[owner_mod];
+                    auto tfit = tmod.func_decls.find(iit->second.second);
+                    if (tfit != tmod.func_decls.end()) {
+                        target_fn = tfit->second;
+                    }
+                }
+            }
+        } else if (auto* mem = std::get_if<MemberExpr>(&call.args[0]->node)) {
+            if (auto* mv = std::get_if<VarExpr>(&mem->object->node)) {
+                auto ait = cur.module_aliases.find(mv->name);
+                if (!lookup_var_recursive(mv->name, scope).type && ait != cur.module_aliases.end()) {
+                    owner_mod = ait->second;
+                    const auto& tmod = mod_states_[owner_mod];
+                    auto tfit = tmod.func_decls.find(mem->member);
+                    if (tfit != tmod.func_decls.end()) {
+                        target_fn = tfit->second;
+                    }
+                }
+            }
+        }
+        if (!target_fn) {
+            throw CompileError(call.args[0]->loc, "'fn_ptr()' requires a top-level 'def' function");
+        }
+        call.is_fn_ptr = true;
+        call.callback_symbol = register_callback_trampoline(*target_fn, owner_mod, cc, loc);
+        return te_.t_ptr();
+    }
 
     if (name == "map") {
         if (call.args.size() != 2) {
@@ -3121,8 +3749,8 @@ TypePtr TypeChecker::check_builtin_call(
         TypePtr t = arg_types[0];
         if (t->kind != TypeKind::Str && t->kind != TypeKind::List &&
             t->kind != TypeKind::Dict && t->kind != TypeKind::Tuple &&
-            t->kind != TypeKind::Bytes) {
-            throw CompileError(loc, "'len()' expects 'str', 'list', 'dict', 'tuple', or 'bytes', got '" + te_.to_string(t) + "'");
+            t->kind != TypeKind::Bytes && t->kind != TypeKind::FixedArray) {
+            throw CompileError(loc, "'len()' expects 'str', 'list', 'dict', 'tuple', 'bytes', or fixed array, got '" + te_.to_string(t) + "'");
         }
         return te_.t_int();
     }

@@ -101,6 +101,8 @@ StmtPtr Parser::parse_stmt() {
             return parse_extern_decl();
         case TokenKind::KwClass:
             return parse_class_decl();
+        case TokenKind::KwStruct:
+            return parse_struct_decl();
         case TokenKind::KwEnum:
             return parse_enum_decl();
         case TokenKind::KwMatch:
@@ -463,6 +465,45 @@ StmtPtr Parser::parse_class_decl() {
     return std::make_unique<Stmt>(loc, std::move(cls));
 }
 
+StmtPtr Parser::parse_struct_decl() {
+    SourceLoc loc = expect(TokenKind::KwStruct, "expected 'struct'").loc;
+    Token name_tok = expect(TokenKind::Ident, "expected struct name after 'struct'");
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close with 'end')");
+    }
+    skip_separators();
+
+    StructDecl st;
+    st.loc = loc;
+    st.name = name_tok.text;
+
+    while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
+        if (check(TokenKind::KwPass)) {
+            advance();
+            expect_stmt_end();
+        } else if (check(TokenKind::Ident)) {
+            Token ftok = advance();
+            StructFieldDecl f;
+            f.loc = ftok.loc;
+            f.name = ftok.text;
+            expect(TokenKind::Colon, "struct field '" + f.name + "' requires an explicit FFI type annotation (e.g. ': i32')");
+            f.type_annot = parse_type_annot();
+            if (match(TokenKind::Equal)) {
+                f.default_value = parse_expr();
+            }
+            expect_stmt_end();
+            st.fields.push_back(std::move(f));
+        } else {
+            throw CompileError(peek().loc, "unexpected token inside struct '" + st.name + "' body");
+        }
+        skip_separators();
+    }
+
+    expect(TokenKind::KwEnd, "expected 'end' to close 'struct " + st.name + "'");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(st));
+}
+
 StmtPtr Parser::parse_enum_decl() {
     SourceLoc loc = expect(TokenKind::KwEnum, "expected 'enum'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected enum name after 'enum'");
@@ -807,13 +848,22 @@ TypeAnnot Parser::parse_type_annot() {
     }
 
     if (match(TokenKind::LBracket)) {
-        if (!check(TokenKind::RBracket)) {
-            while (true) {
-                annot.type_args.push_back(parse_type_annot());
-                if (!match(TokenKind::Comma)) break;
+        if (check(TokenKind::IntLit)) {
+            Token sz_tok = advance();
+            if (sz_tok.int_val <= 0) {
+                throw CompileError(sz_tok.loc, "fixed array size must be a positive integer");
             }
+            annot.array_size = sz_tok.int_val;
+            expect(TokenKind::RBracket, "expected ']' after fixed array size");
+        } else {
+            if (!check(TokenKind::RBracket)) {
+                while (true) {
+                    annot.type_args.push_back(parse_type_annot());
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RBracket, "expected ']' after generic type arguments");
         }
-        expect(TokenKind::RBracket, "expected ']' after generic type arguments");
     }
     if (match(TokenKind::Question)) {
         annot.is_optional = true;
@@ -1461,6 +1511,19 @@ StmtPtr clone_stmt(const Stmt& s) {
                 cm.is_method = m.is_method;
                 cm.owner_class = m.owner_class;
                 out.methods.push_back(std::move(cm));
+            }
+            return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, StructDecl>) {
+            StructDecl out;
+            out.loc = n.loc;
+            out.name = n.name;
+            for (const auto& f : n.fields) {
+                StructFieldDecl cf;
+                cf.loc = f.loc;
+                cf.name = f.name;
+                cf.type_annot = f.type_annot;
+                cf.default_value = f.default_value ? clone_expr(*f.default_value) : nullptr;
+                out.fields.push_back(std::move(cf));
             }
             return std::make_unique<Stmt>(s.loc, std::move(out));
         } else if constexpr (std::is_same_v<T, EnumDecl>) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "types.hpp"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -20,8 +21,9 @@ using TypePtr = std::shared_ptr<Type>;
 struct TypeAnnot {
     SourceLoc loc;
     std::string module_qualifier;            // optional module alias, e.g. "geom" in geom.Vec2
-    std::string name;                        // "int", "float", "bool", "str", "void", "list", or class name
+    std::string name;                        // "int", "float", "bool", "str", "void", "list", or class/struct name
     std::vector<TypeAnnot> type_args;        // e.g. list[int] -> type_args = {int}
+    int64_t array_size = -1;                 // >= 0 for fixed C array e.g. u8[16]
     bool is_optional = false;                // e.g. int? -> is_optional = true
     bool is_func = false;                    // e.g. (int, int) -> int
     std::vector<TypeAnnot> param_annots;
@@ -111,24 +113,6 @@ enum class ExternLinkMode {
     Dynamic    // Runtime dynamic load (.dll / .so / .dylib)
 };
 
-enum class FfiType {
-    None,
-    I8,
-    U8,
-    I16,
-    U16,
-    I32,
-    U32,
-    I64,
-    U64,
-    F32,
-    F64,
-    Bool,
-    Str,
-    Ptr,
-    Void
-};
-
 struct CallExpr {
     ExprPtr callee;
     std::vector<ExprPtr> args;
@@ -143,6 +127,12 @@ struct CallExpr {
     bool is_enum_constructor = false;     // set when constructing a payload enum variant
     std::string enum_name;
     int enum_tag = -1;
+    bool is_struct_constructor = false;   // set when constructing a C-layout struct
+    std::string struct_name;
+    bool is_struct_from_ptr = false;      // set when calling Struct.from_ptr(p)
+    int64_t resolved_sizeof_bytes = -1;   // set for sizeof(...)
+    bool is_fn_ptr = false;               // set for fn_ptr(...)
+    std::string callback_symbol;          // generated C ABI trampoline symbol for fn_ptr
     bool is_indirect_call = false;        // set when calling a first-class closure value
     bool is_extern_call = false;          // set when calling an extern C/DLL function directly
     std::string extern_key;               // key in TypedProgram::extern_map
@@ -352,6 +342,19 @@ struct ClassDecl {
     std::vector<FuncDecl> methods;
 };
 
+struct StructFieldDecl {
+    SourceLoc loc;
+    std::string name;
+    TypeAnnot type_annot;
+    ExprPtr default_value; // optional
+};
+
+struct StructDecl {
+    SourceLoc loc;
+    std::string name;
+    std::vector<StructFieldDecl> fields;
+};
+
 struct EnumVariantDecl {
     SourceLoc loc;
     std::string name;
@@ -431,6 +434,7 @@ struct Stmt {
         ExternFuncDecl,
         ExternBlockDecl,
         ClassDecl,
+        StructDecl,
         EnumDecl,
         MatchStmt,
         RaiseStmt,

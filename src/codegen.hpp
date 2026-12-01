@@ -68,6 +68,13 @@ private:
     // Function & statement generation
     void emit_function(const TypedFunc& fn);
     void emit_enum_helpers(const TypedEnum& ten);
+    void emit_struct_helpers(const TypedStruct& ts);
+    std::string emit_struct_field_load(const std::string& fptr, const TypedStructField& sf);
+    void emit_struct_field_store(const std::string& fptr, const TypedStructField& sf,
+                                 const std::string& val, const TypePtr& val_ty);
+    std::string emit_fixed_elem_load(const std::string& eptr, FfiType ffi_el, const std::string& sub_key);
+    void emit_fixed_elem_store(const std::string& eptr, FfiType ffi_el, const std::string& sub_key,
+                               const std::string& val);
     void emit_shared_init(const TypedProgram& prog);
     void emit_main(const TypedProgram& prog);
     void emit_stmts(const std::vector<StmtPtr>& stmts);
@@ -86,6 +93,7 @@ private:
     // Program metadata
     const TypedProgram* prog_ = nullptr;
     std::unordered_map<std::string, const TypedClass*> class_map_;
+    std::unordered_map<std::string, const TypedStruct*> struct_map_;
     std::unordered_map<std::string, const TypedEnum*> enum_map_;
     std::unordered_map<std::string, TypePtr> global_types_;
 
@@ -102,6 +110,11 @@ private:
 
     // FFI & calling convention helpers
     std::string ffi_llvm_type(FfiType t) const;
+    std::string ffi_struct_field_llvm_type(const TypedStructField& sf) const;
+    std::string ffi_struct_reg_type(size_t sz) const;
+    bool ffi_needs_sret(const FfiTypeSpec& spec) const;
+    std::string ffi_param_llvm_type(const FfiTypeSpec& spec) const;
+    std::string ffi_ret_llvm_type(const FfiTypeSpec& spec) const;
     std::string ffi_llvm_cc(CallingConv cc) const;
     std::string ffi_cc_prefix(CallingConv cc) const;
 

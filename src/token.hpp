@@ -53,6 +53,7 @@ enum class TokenKind {
     KwTry,
     KwCatch,
     KwRaise,
+    KwStruct,
 
     // Operators
     Plus,        // +
@@ -145,6 +146,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwTry: return "'try'";
         case TokenKind::KwCatch: return "'catch'";
         case TokenKind::KwRaise: return "'raise'";
+        case TokenKind::KwStruct: return "'struct'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";

@@ -35,6 +35,8 @@ std::string CodeGen::llvm_type(const TypePtr& t) const {
         case TypeKind::Dict: return "ptr";
         case TypeKind::Tuple: return "ptr";
         case TypeKind::Class: return "ptr";
+        case TypeKind::Struct: return "ptr";
+        case TypeKind::FixedArray: return "ptr";
         case TypeKind::Optional: return "ptr";
         case TypeKind::Enum: return "ptr";
         case TypeKind::Func: return "ptr";
@@ -56,6 +58,8 @@ std::string CodeGen::llvm_zero(const TypePtr& t) const {
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
+        case TypeKind::Struct:
+        case TypeKind::FixedArray:
         case TypeKind::Optional:
         case TypeKind::Enum:
         case TypeKind::Func:
@@ -79,10 +83,58 @@ std::string CodeGen::ffi_llvm_type(FfiType t) const {
         case FfiType::F64: return "double";
         case FfiType::Bool: return "i1";
         case FfiType::Str:
+        case FfiType::Struct:
         case FfiType::Ptr: return "ptr";
         case FfiType::Void: return "void";
     }
     return "i64";
+}
+
+std::string CodeGen::ffi_struct_field_llvm_type(const TypedStructField& sf) const {
+    std::string elem_ty;
+    if (sf.ffi_kind == FfiType::Struct) {
+        elem_ty = "%struct." + sf.sub_struct_key;
+    } else if (sf.ffi_kind == FfiType::Bool) {
+        elem_ty = "i8";
+    } else {
+        elem_ty = ffi_llvm_type(sf.ffi_kind);
+    }
+    if (sf.array_size > 0) {
+        return "[" + std::to_string(sf.array_size) + " x " + elem_ty + "]";
+    }
+    return elem_ty;
+}
+
+std::string CodeGen::ffi_struct_reg_type(size_t sz) const {
+    if (sz == 1) return "i8";
+    if (sz == 2) return "i16";
+    if (sz == 4) return "i32";
+    if (sz == 8) return "i64";
+    return "";
+}
+
+bool CodeGen::ffi_needs_sret(const FfiTypeSpec& spec) const {
+    if (spec.kind != FfiType::Struct) return false;
+    const TypedStruct* ts = struct_map_.at(spec.struct_key);
+    return ffi_struct_reg_type(ts->byte_size).empty();
+}
+
+std::string CodeGen::ffi_param_llvm_type(const FfiTypeSpec& spec) const {
+    if (spec.kind == FfiType::Struct) {
+        const TypedStruct* ts = struct_map_.at(spec.struct_key);
+        std::string reg = ffi_struct_reg_type(ts->byte_size);
+        return reg.empty() ? "ptr" : reg;
+    }
+    return ffi_llvm_type(spec.kind);
+}
+
+std::string CodeGen::ffi_ret_llvm_type(const FfiTypeSpec& spec) const {
+    if (spec.kind == FfiType::Struct) {
+        const TypedStruct* ts = struct_map_.at(spec.struct_key);
+        std::string reg = ffi_struct_reg_type(ts->byte_size);
+        return reg.empty() ? "void" : reg;
+    }
+    return ffi_llvm_type(spec.kind);
 }
 
 std::string CodeGen::ffi_llvm_cc(CallingConv cc) const {
@@ -325,6 +377,8 @@ std::string CodeGen::pack_to_i64(const std::string& val, const TypePtr& ty) {
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
+        case TypeKind::Struct:
+        case TypeKind::FixedArray:
         case TypeKind::Optional:
         case TypeKind::Enum:
         case TypeKind::Func: {
@@ -358,6 +412,8 @@ std::string CodeGen::unpack_from_i64(const std::string& raw, const TypePtr& ty) 
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
+        case TypeKind::Struct:
+        case TypeKind::FixedArray:
         case TypeKind::Optional:
         case TypeKind::Enum:
         case TypeKind::Func: {
@@ -633,6 +689,36 @@ std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
             std::string r = next_reg("estr");
             emit(r + " = call ptr @__np_enum_str_" + ty->enum_name + "(ptr " + val + ")");
             return r;
+        }
+        case TypeKind::Struct: {
+            std::string r = next_reg("sstr");
+            emit(r + " = call ptr @__np_struct_str_" + ty->struct_name + "(ptr " + val + ")");
+            return r;
+        }
+        case TypeKind::FixedArray: {
+            std::string elem_llvm;
+            if (ty->ffi_elem == FfiType::Struct) elem_llvm = "%struct." + ty->elem_struct_key;
+            else if (ty->ffi_elem == FfiType::Bool) elem_llvm = "i8";
+            else elem_llvm = ffi_llvm_type(ty->ffi_elem);
+            std::string acc = intern_string("[");
+            for (int64_t i = 0; i < ty->array_size; ++i) {
+                if (i > 0) {
+                    std::string c = next_reg("fcomma");
+                    emit(c + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(", ") + ")");
+                    acc = c;
+                }
+                std::string ep = next_reg("fa_sp");
+                emit(ep + " = getelementptr inbounds [" + std::to_string(ty->array_size) + " x " + elem_llvm +
+                     "], ptr " + val + ", i64 0, i64 " + std::to_string(i));
+                std::string ev = emit_fixed_elem_load(ep, ty->ffi_elem, ty->elem_struct_key);
+                std::string es = emit_to_string(ev, ty->elem);
+                std::string nxt = next_reg("fcat");
+                emit(nxt + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + es + ")");
+                acc = nxt;
+            }
+            std::string fin = next_reg("fend");
+            emit(fin + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string("]") + ")");
+            return fin;
         }
         case TypeKind::Func:
             return intern_string("<function>");
@@ -911,6 +997,38 @@ std::string CodeGen::emit_value_eq(const std::string& lhs, const std::string& rh
             return r;
         }
     }
+    if (ty->kind == TypeKind::Struct) {
+        std::string r = next_reg("seq");
+        emit(r + " = call i1 @__np_struct_eq_" + ty->struct_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        return r;
+    }
+    if (ty->kind == TypeKind::FixedArray) {
+        if (ty->array_size <= 0) return "1";
+        std::string elem_llvm;
+        if (ty->ffi_elem == FfiType::Struct) elem_llvm = "%struct." + ty->elem_struct_key;
+        else if (ty->ffi_elem == FfiType::Bool) elem_llvm = "i8";
+        else elem_llvm = ffi_llvm_type(ty->ffi_elem);
+        std::string acc = "1";
+        for (int64_t i = 0; i < ty->array_size; ++i) {
+            std::string lp = next_reg("falp");
+            std::string rp = next_reg("farp");
+            emit(lp + " = getelementptr inbounds [" + std::to_string(ty->array_size) + " x " + elem_llvm +
+                 "], ptr " + lhs + ", i64 0, i64 " + std::to_string(i));
+            emit(rp + " = getelementptr inbounds [" + std::to_string(ty->array_size) + " x " + elem_llvm +
+                 "], ptr " + rhs + ", i64 0, i64 " + std::to_string(i));
+            std::string lv = emit_fixed_elem_load(lp, ty->ffi_elem, ty->elem_struct_key);
+            std::string rv = emit_fixed_elem_load(rp, ty->ffi_elem, ty->elem_struct_key);
+            std::string eeq = emit_value_eq(lv, rv, ty->elem);
+            if (i == 0) {
+                acc = eeq;
+            } else {
+                std::string nxt = next_reg("faeq");
+                emit(nxt + " = and i1 " + acc + ", " + eeq);
+                acc = nxt;
+            }
+        }
+        return acc;
+    }
     std::string r = next_reg("veq");
     emit(r + " = icmp eq " + llvm_type(ty) + " " + lhs + ", " + rhs);
     return r;
@@ -929,12 +1047,33 @@ void CodeGen::emit_store_target(const Expr& target, const std::string& val, cons
             emit("call void @np_dict_set(ptr " + obj_ptr + ", i64 " + pk + ", i64 " + pv + ")");
         } else if (idx->object->inferred_type->kind == TypeKind::Bytes) {
             emit("call void @np_bytes_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + val + ")");
+        } else if (idx->object->inferred_type->kind == TypeKind::FixedArray) {
+            TypePtr obj_ty = idx->object->inferred_type;
+            std::string elem_llvm;
+            if (obj_ty->ffi_elem == FfiType::Struct) elem_llvm = "%struct." + obj_ty->elem_struct_key;
+            else if (obj_ty->ffi_elem == FfiType::Bool) elem_llvm = "i8";
+            else elem_llvm = ffi_llvm_type(obj_ty->ffi_elem);
+            std::string ni = next_reg("faidx");
+            emit(ni + " = call i64 @np_fixed_index_check(i64 " + idx_val + ", i64 " + std::to_string(obj_ty->array_size) + ")");
+            std::string ep = next_reg("faep");
+            emit(ep + " = getelementptr inbounds [" + std::to_string(obj_ty->array_size) + " x " + elem_llvm +
+                 "], ptr " + obj_ptr + ", i64 0, i64 " + ni);
+            emit_fixed_elem_store(ep, obj_ty->ffi_elem, obj_ty->elem_struct_key, val);
         } else {
             std::string pv = pack_to_i64(val, val_ty);
             emit("call void @np_list_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + pv + ")");
         }
     } else if (auto* mem = std::get_if<MemberExpr>(&target.node)) {
         std::string obj_ptr = emit_expr(*mem->object);
+        if (mem->object->inferred_type->kind == TypeKind::Struct) {
+            const TypedStruct* ts = struct_map_.at(mem->object->inferred_type->struct_name);
+            const TypedStructField& sf = ts->fields[mem->field_index];
+            std::string fptr = next_reg("sfptr");
+            emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj_ptr +
+                 ", i32 0, i32 " + std::to_string(mem->field_index));
+            emit_struct_field_store(fptr, sf, val, val_ty);
+            return;
+        }
         const std::string& cname = mem->object->inferred_type->class_name;
         std::string fptr = next_reg("fptr");
         emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj_ptr +
@@ -962,6 +1101,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     prog_ = &prog;
     cg_opts_ = opts;
     class_map_.clear();
+    struct_map_.clear();
     enum_map_.clear();
     global_types_.clear();
     string_literals_.clear();
@@ -1011,6 +1151,9 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     for (const auto& cls : prog.classes) {
         class_map_[cls.name] = &cls;
     }
+    for (const auto& st : prog.structs) {
+        struct_map_[st.name] = &st;
+    }
     for (const auto& en : prog.enums) {
         enum_map_[en.name] = &en;
     }
@@ -1018,9 +1161,12 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
         global_types_[g.llvm_name] = g.type;
     }
 
-    // Generate all enum helpers and functions first (so string literals are collected before emitting header)
+    // Generate all enum/struct helpers and functions first (so string literals are collected before emitting header)
     for (const auto& en : prog.enums) {
         emit_enum_helpers(en);
+    }
+    for (const auto& st : prog.structs) {
+        emit_struct_helpers(st);
     }
     for (const auto& fn : prog.functions) {
         emit_function(fn);
@@ -1072,6 +1218,24 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
                 for (size_t i = 0; i < cls.fields.size(); ++i) {
                     if (i > 0) mod << ", ";
                     mod << llvm_type(cls.fields[i].type);
+                }
+            }
+            mod << " }\n";
+        }
+        mod << "\n";
+    }
+
+    // C-layout FFI struct definitions (topological order)
+    if (!prog.structs.empty()) {
+        mod << "; C FFI struct definitions\n";
+        for (const auto& st : prog.structs) {
+            mod << "%struct." << st.name << " = type { ";
+            if (st.fields.empty()) {
+                mod << "i8";
+            } else {
+                for (size_t i = 0; i < st.fields.size(); ++i) {
+                    if (i > 0) mod << ", ";
+                    mod << ffi_struct_field_llvm_type(st.fields[i]);
                 }
             }
             mod << " }\n";
@@ -1178,6 +1342,10 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare ptr @np_bytes_ptr(ptr)\n";
     mod << "declare ptr @np_chr(i64)\n";
     mod << "declare i64 @np_ord(ptr)\n";
+    mod << "declare ptr @np_cstr_safe(ptr)\n";
+    mod << "declare void @np_checked_memcpy(ptr, ptr, i64)\n";
+    mod << "declare i64 @np_fixed_index_check(i64, i64)\n";
+    mod << "declare void @np_copy_bytes_into_fixed(ptr, i64, ptr)\n";
     if (is_windows_target_) {
         mod << "declare ptr @llvm.frameaddress.p0(i32 immarg)\n";
         mod << "declare i32 @_setjmp(ptr, ptr) #0\n";
@@ -1186,8 +1354,9 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     }
     mod << "\n";
 
-    // LLVM math intrinsics
+    // LLVM intrinsics
     mod << "; LLVM intrinsics\n";
+    mod << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
     mod << "declare double @llvm.sqrt.f64(double)\n";
     mod << "declare double @llvm.pow.f64(double, double)\n";
     mod << "declare double @llvm.fabs.f64(double)\n";
@@ -1197,20 +1366,27 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     if (!prog.externs.empty()) {
         mod << "; Extern C / DLL declarations\n";
         for (const auto& ext : prog.externs) {
-            std::string rty = ffi_llvm_type(ext.ffi_return_type);
+            bool sret = ffi_needs_sret(ext.ffi_return_type);
+            std::string rty = ffi_ret_llvm_type(ext.ffi_return_type);
             std::string cc_pref = ffi_cc_prefix(ext.cc);
             std::ostringstream ptypes;
+            if (sret) {
+                ptypes << "ptr sret(%struct." << ext.ffi_return_type.struct_key << ")";
+            }
             for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
-                if (i > 0) ptypes << ", ";
-                ptypes << ffi_llvm_type(ext.ffi_param_types[i]);
+                if (sret || i > 0) ptypes << ", ";
+                ptypes << ffi_param_llvm_type(ext.ffi_param_types[i]);
             }
             if (ext.link_mode == ExternLinkMode::Dynamic) {
                 std::string fp_glob = "@__np_fp_" + ext.thunk_symbol;
                 mod << fp_glob << " = internal global ptr null\n";
                 mod << "define internal " << rty << " @" << ext.thunk_symbol << "(";
+                if (sret) {
+                    mod << "ptr sret(%struct." << ext.ffi_return_type.struct_key << ") %__sret";
+                }
                 for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
-                    if (i > 0) mod << ", ";
-                    mod << ffi_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
+                    if (sret || i > 0) mod << ", ";
+                    mod << ffi_param_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
                 }
                 mod << ") {\nentry:\n";
                 mod << "  %fp0 = load ptr, ptr " << fp_glob << "\n";
@@ -1225,9 +1401,12 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
                 mod << "call_sym:\n";
                 mod << "  %fp = phi ptr [ %fp0, %entry ], [ %fp1, %load_sym ]\n";
                 std::ostringstream cargs;
+                if (sret) {
+                    cargs << "ptr sret(%struct." << ext.ffi_return_type.struct_key << ") %__sret";
+                }
                 for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
-                    if (i > 0) cargs << ", ";
-                    cargs << ffi_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
+                    if (sret || i > 0) cargs << ", ";
+                    cargs << ffi_param_llvm_type(ext.ffi_param_types[i]) << " %p" << i;
                 }
                 if (rty == "void") {
                     mod << "  call " << cc_pref << "void %fp(" << cargs.str() << ")\n";
@@ -1287,20 +1466,55 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
                 int wreg = 0;
                 auto w_emit = [&](const std::string& line) { mod << "  " << line << "\n"; };
                 auto w_reg = [&](const std::string& hint) { return "%" + hint + "." + std::to_string(wreg++); };
+                bool sret = ffi_needs_sret(ext.ffi_return_type);
+                std::string sret_buf;
                 std::ostringstream call_args;
+                if (sret) {
+                    const TypedStruct* rts = struct_map_.at(ext.ffi_return_type.struct_key);
+                    sret_buf = w_reg("wsret");
+                    w_emit(sret_buf + " = call ptr @np_alloc(i64 " + std::to_string(rts->byte_size) + ")");
+                    call_args << "ptr sret(%struct." << rts->name << ") " << sret_buf;
+                }
                 for (size_t i = 0; i < ext.ffi_param_types.size(); ++i) {
-                    if (i > 0) call_args << ", ";
-                    std::string mv = marshal_to_ffi("%a" + std::to_string(i), ext.ffi_param_types[i], w_emit, w_reg);
-                    call_args << ffi_llvm_type(ext.ffi_param_types[i]) << " " << mv;
+                    if (sret || i > 0) call_args << ", ";
+                    const FfiTypeSpec& ps = ext.ffi_param_types[i];
+                    std::string arg_val = "%a" + std::to_string(i);
+                    if (ps.kind == FfiType::Struct) {
+                        const TypedStruct* pts = struct_map_.at(ps.struct_key);
+                        std::string reg_ty = ffi_struct_reg_type(pts->byte_size);
+                        if (!reg_ty.empty()) {
+                            std::string lv = w_reg("wsreg");
+                            w_emit(lv + " = load " + reg_ty + ", ptr " + arg_val);
+                            call_args << reg_ty << " " << lv;
+                        } else {
+                            std::string cp = w_reg("wscp");
+                            w_emit(cp + " = call ptr @np_alloc(i64 " + std::to_string(pts->byte_size) + ")");
+                            w_emit("call void @llvm.memcpy.p0.p0.i64(ptr " + cp + ", ptr " + arg_val +
+                                   ", i64 " + std::to_string(pts->byte_size) + ", i1 false)");
+                            call_args << "ptr " << cp;
+                        }
+                    } else {
+                        std::string mv = marshal_to_ffi(arg_val, ps.kind, w_emit, w_reg);
+                        call_args << ffi_llvm_type(ps.kind) << " " << mv;
+                    }
                 }
                 std::string cc_pref = (ext.link_mode == ExternLinkMode::Dynamic) ? "" : ffi_cc_prefix(ext.cc);
-                std::string ffi_rty = ffi_llvm_type(ext.ffi_return_type);
-                if (ffi_rty == "void") {
+                std::string ffi_rty = ffi_ret_llvm_type(ext.ffi_return_type);
+                if (sret) {
+                    w_emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + call_args.str() + ")");
+                    w_emit("ret ptr " + sret_buf);
+                } else if (ffi_rty == "void") {
                     w_emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + call_args.str() + ")");
                     w_emit("ret void");
+                } else if (ext.ffi_return_type.kind == FfiType::Struct) {
+                    const TypedStruct* rts = struct_map_.at(ext.ffi_return_type.struct_key);
+                    w_emit("%raw = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + call_args.str() + ")");
+                    w_emit("%rbuf = call ptr @np_alloc(i64 " + std::to_string(rts->byte_size) + ")");
+                    w_emit("store " + ffi_rty + " %raw, ptr %rbuf");
+                    w_emit("ret ptr %rbuf");
                 } else {
                     w_emit("%raw = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + call_args.str() + ")");
-                    std::string res = marshal_from_ffi("%raw", ext.ffi_return_type, w_emit, w_reg);
+                    std::string res = marshal_from_ffi("%raw", ext.ffi_return_type.kind, w_emit, w_reg);
                     w_emit("ret " + rty + " " + res);
                 }
             } else {
@@ -1321,43 +1535,104 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
         }
     }
 
+    auto emit_ffi_callee_trampoline = [&](
+        const std::string& linkage_prefix,
+        const std::string& sym_name,
+        CallingConv cc,
+        const std::vector<TypePtr>& param_types,
+        const std::vector<FfiTypeSpec>& ffi_params,
+        const TypePtr& ret_type,
+        const FfiTypeSpec& ffi_ret,
+        const std::string& target_symbol,
+        bool call_module_init
+    ) {
+        std::string cc_pref = ffi_cc_prefix(cc);
+        bool sret = ffi_needs_sret(ffi_ret);
+        std::string ffi_rty = ffi_ret_llvm_type(ffi_ret);
+        mod << "define " << linkage_prefix << cc_pref << ffi_rty << " @" << sym_name << "(";
+        if (sret) {
+            mod << "ptr sret(%struct." << ffi_ret.struct_key << ") %__sret";
+        }
+        for (size_t i = 0; i < ffi_params.size(); ++i) {
+            if (sret || i > 0) mod << ", ";
+            mod << ffi_param_llvm_type(ffi_params[i]) << " %arg" << i;
+        }
+        mod << ") {\nentry:\n";
+        int ereg = 0;
+        auto e_emit = [&](const std::string& line) { mod << "  " << line << "\n"; };
+        auto e_reg = [&](const std::string& hint) { return "%" + hint + "." + std::to_string(ereg++); };
+        if (call_module_init) {
+            e_emit("call void @__np_module_init()");
+        }
+        std::ostringstream np_args;
+        for (size_t i = 0; i < ffi_params.size(); ++i) {
+            if (i > 0) np_args << ", ";
+            const FfiTypeSpec& ps = ffi_params[i];
+            std::string arg_name = "%arg" + std::to_string(i);
+            std::string npv;
+            if (ps.kind == FfiType::Struct) {
+                const TypedStruct* pts = struct_map_.at(ps.struct_key);
+                std::string reg_ty = ffi_struct_reg_type(pts->byte_size);
+                npv = e_reg("sp");
+                e_emit(npv + " = call ptr @np_alloc(i64 " + std::to_string(pts->byte_size) + ")");
+                if (!reg_ty.empty()) {
+                    e_emit("store " + reg_ty + " " + arg_name + ", ptr " + npv);
+                } else {
+                    e_emit("call void @llvm.memcpy.p0.p0.i64(ptr " + npv + ", ptr " + arg_name +
+                           ", i64 " + std::to_string(pts->byte_size) + ", i1 false)");
+                }
+            } else {
+                npv = marshal_from_ffi(arg_name, ps.kind, e_emit, e_reg);
+            }
+            np_args << llvm_type(param_types[i]) << " " << npv;
+        }
+        std::string np_rty = llvm_type(ret_type);
+        if (sret) {
+            const TypedStruct* rts = struct_map_.at(ffi_ret.struct_key);
+            e_emit("%npres = call ptr @" + target_symbol + "(" + np_args.str() + ")");
+            e_emit("call void @llvm.memcpy.p0.p0.i64(ptr %__sret, ptr %npres, i64 " +
+                   std::to_string(rts->byte_size) + ", i1 false)");
+            e_emit("ret void");
+        } else if (ffi_rty == "void") {
+            if (np_rty == "void") {
+                e_emit("call void @" + target_symbol + "(" + np_args.str() + ")");
+            } else {
+                e_emit("%ignored = call " + np_rty + " @" + target_symbol + "(" + np_args.str() + ")");
+            }
+            e_emit("ret void");
+        } else if (ffi_ret.kind == FfiType::Struct) {
+            e_emit("%npres = call ptr @" + target_symbol + "(" + np_args.str() + ")");
+            std::string sret_v = e_reg("srreg");
+            e_emit(sret_v + " = load " + ffi_rty + ", ptr %npres");
+            e_emit("ret " + ffi_rty + " " + sret_v);
+        } else {
+            e_emit("%npres = call " + np_rty + " @" + target_symbol + "(" + np_args.str() + ")");
+            std::string ffires = marshal_to_ffi("%npres", ffi_ret.kind, e_emit, e_reg);
+            e_emit("ret " + ffi_rty + " " + ffires);
+        }
+        mod << "}\n\n";
+    };
+
     // Exported DLL / shared-library entry points
     if (!prog.exports.empty()) {
         mod << "; Exported DLL / shared-library functions\n";
+        std::string dll_attr = is_windows_target_ ? "dllexport " : "";
         for (const auto& ex : prog.exports) {
-            std::string dll_attr = is_windows_target_ ? "dllexport " : "";
-            std::string cc_pref = ffi_cc_prefix(ex.cc);
-            std::string ffi_rty = ffi_llvm_type(ex.ffi_return_type);
-            mod << "define " << dll_attr << cc_pref << ffi_rty << " @" << ex.export_name << "(";
-            for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
-                if (i > 0) mod << ", ";
-                mod << ffi_llvm_type(ex.ffi_param_types[i]) << " %arg" << i;
-            }
-            mod << ") {\nentry:\n";
-            int ereg = 0;
-            auto e_emit = [&](const std::string& line) { mod << "  " << line << "\n"; };
-            auto e_reg = [&](const std::string& hint) { return "%" + hint + "." + std::to_string(ereg++); };
-            e_emit("call void @__np_module_init()");
-            std::ostringstream np_args;
-            for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
-                if (i > 0) np_args << ", ";
-                std::string npv = marshal_from_ffi("%arg" + std::to_string(i), ex.ffi_param_types[i], e_emit, e_reg);
-                np_args << llvm_type(ex.param_types[i]) << " " << npv;
-            }
-            std::string np_rty = llvm_type(ex.return_type);
-            if (ffi_rty == "void") {
-                if (np_rty == "void") {
-                    e_emit("call void @" + ex.target_symbol + "(" + np_args.str() + ")");
-                } else {
-                    e_emit("%ignored = call " + np_rty + " @" + ex.target_symbol + "(" + np_args.str() + ")");
-                }
-                e_emit("ret void");
-            } else {
-                e_emit("%npres = call " + np_rty + " @" + ex.target_symbol + "(" + np_args.str() + ")");
-                std::string ffires = marshal_to_ffi("%npres", ex.ffi_return_type, e_emit, e_reg);
-                e_emit("ret " + ffi_rty + " " + ffires);
-            }
-            mod << "}\n\n";
+            emit_ffi_callee_trampoline(
+                dll_attr, ex.export_name, ex.cc, ex.param_types, ex.ffi_param_types,
+                ex.return_type, ex.ffi_return_type, ex.target_symbol, true
+            );
+        }
+    }
+
+    // C-ABI callback trampolines (`fn_ptr(...)`)
+    if (!prog.callbacks.empty()) {
+        mod << "; C callback trampolines (fn_ptr)\n";
+        for (const auto& cb : prog.callbacks) {
+            emit_ffi_callee_trampoline(
+                "internal ", cb.symbol, cb.cc, cb.param_types, cb.ffi_param_types,
+                cb.return_type, cb.ffi_return_type, cb.target_symbol, need_shared_init
+            );
         }
     }
 
@@ -1545,6 +1820,185 @@ void CodeGen::emit_enum_helpers(const TypedEnum& ten) {
     std::string eres = next_reg("eeq");
     emit(eres + " = load i1, ptr " + eq_slot);
     emit("ret i1 " + eres);
+    body_out_ << "}\n\n";
+}
+
+std::string CodeGen::emit_fixed_elem_load(const std::string& eptr, FfiType ffi_el, const std::string& sub_key) {
+    (void)sub_key;
+    if (ffi_el == FfiType::Struct) {
+        return eptr;
+    }
+    if (ffi_el == FfiType::Bool) {
+        std::string raw = next_reg("fb8");
+        std::string r = next_reg("fb1");
+        emit(raw + " = load i8, ptr " + eptr);
+        emit(r + " = icmp ne i8 " + raw + ", 0");
+        return r;
+    }
+    std::string el_ty = ffi_llvm_type(ffi_el);
+    std::string raw = next_reg("fal");
+    emit(raw + " = load " + el_ty + ", ptr " + eptr);
+    if (ffi_el == FfiType::Str) {
+        std::string safe = next_reg("fsafe");
+        emit(safe + " = call ptr @np_cstr_safe(ptr " + raw + ")");
+        return safe;
+    }
+    return marshal_from_ffi(raw, ffi_el,
+        [&](const std::string& line) { emit(line); },
+        [&](const std::string& hint) { return next_reg(hint); });
+}
+
+void CodeGen::emit_fixed_elem_store(
+    const std::string& eptr,
+    FfiType ffi_el,
+    const std::string& sub_key,
+    const std::string& val
+) {
+    if (ffi_el == FfiType::Struct) {
+        const TypedStruct* sub = struct_map_.at(sub_key);
+        emit("call void @llvm.memcpy.p0.p0.i64(ptr " + eptr + ", ptr " + val + ", i64 " +
+             std::to_string(sub->byte_size) + ", i1 false)");
+        return;
+    }
+    if (ffi_el == FfiType::Bool) {
+        std::string b8 = next_reg("fb8w");
+        emit(b8 + " = zext i1 " + val + " to i8");
+        emit("store i8 " + b8 + ", ptr " + eptr);
+        return;
+    }
+    std::string mv = marshal_to_ffi(val, ffi_el,
+        [&](const std::string& line) { emit(line); },
+        [&](const std::string& hint) { return next_reg(hint); });
+    emit("store " + ffi_llvm_type(ffi_el) + " " + mv + ", ptr " + eptr);
+}
+
+std::string CodeGen::emit_struct_field_load(const std::string& fptr, const TypedStructField& sf) {
+    if (sf.array_size >= 0 || sf.ffi_kind == FfiType::Struct) {
+        return fptr;
+    }
+    return emit_fixed_elem_load(fptr, sf.ffi_kind, sf.sub_struct_key);
+}
+
+void CodeGen::emit_struct_field_store(
+    const std::string& fptr,
+    const TypedStructField& sf,
+    const std::string& val,
+    const TypePtr& val_ty
+) {
+    if (sf.array_size >= 0) {
+        if (val_ty && val_ty->kind == TypeKind::Bytes) {
+            emit("call void @np_copy_bytes_into_fixed(ptr " + fptr + ", i64 " +
+                 std::to_string(sf.array_size) + ", ptr " + val + ")");
+        } else {
+            emit("call void @llvm.memcpy.p0.p0.i64(ptr " + fptr + ", ptr " + val + ", i64 " +
+                 std::to_string(sf.byte_size) + ", i1 false)");
+        }
+        return;
+    }
+    emit_fixed_elem_store(fptr, sf.ffi_kind, sf.sub_struct_key, val);
+}
+
+void CodeGen::emit_struct_helpers(const TypedStruct& ts) {
+    // 1. @__np_struct_str_<name>(ptr %val) -> ptr
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    try_depth_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Str);
+    block_terminated_ = false;
+    current_sp_md_id_ = -1;
+    current_dbg_loc_id_ = -1;
+
+    body_out_ << "define internal ptr @__np_struct_str_" << ts.name << "(ptr %val) {\n";
+    emit_label("entry");
+    std::string is_null = next_reg("snull");
+    std::string null_lbl = next_label("sstr.null");
+    std::string ok_lbl = next_label("sstr.ok");
+    emit(is_null + " = icmp eq ptr %val, null");
+    emit("br i1 " + is_null + ", label %" + null_lbl + ", label %" + ok_lbl);
+
+    emit_label(null_lbl);
+    emit("ret ptr " + intern_string(ts.display_name + "(null)"));
+
+    emit_label(ok_lbl);
+    std::string acc = intern_string(ts.display_name + "(");
+    for (size_t i = 0; i < ts.fields.size(); ++i) {
+        const auto& sf = ts.fields[i];
+        std::string prefix = (i == 0 ? "" : ", ") + sf.name + "=";
+        std::string p1 = next_reg("ssp");
+        emit(p1 + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(prefix) + ")");
+        std::string fptr = next_reg("sfp");
+        emit(fptr + " = getelementptr inbounds %struct." + ts.name + ", ptr %val, i32 0, i32 " + std::to_string(i));
+        std::string fv = emit_struct_field_load(fptr, sf);
+        std::string fs = emit_to_string(fv, sf.type);
+        std::string p2 = next_reg("ssc");
+        emit(p2 + " = call ptr @np_str_concat(ptr " + p1 + ", ptr " + fs + ")");
+        acc = p2;
+    }
+    std::string fin = next_reg("ssfin");
+    emit(fin + " = call ptr @np_str_concat(ptr " + acc + ", ptr " + intern_string(")") + ")");
+    emit("ret ptr " + fin);
+    body_out_ << "}\n\n";
+
+    // 2. @__np_struct_eq_<name>(ptr %lhs, ptr %rhs) -> i1
+    local_ptrs_.clear();
+    local_types_.clear();
+    loop_stack_.clear();
+    reg_counter_ = 0;
+    label_counter_ = 0;
+    try_depth_ = 0;
+    current_ret_type_ = Type::make_prim(TypeKind::Bool);
+    block_terminated_ = false;
+    current_sp_md_id_ = -1;
+    current_dbg_loc_id_ = -1;
+
+    body_out_ << "define internal i1 @__np_struct_eq_" << ts.name << "(ptr %lhs, ptr %rhs) {\n";
+    emit_label("entry");
+    std::string same = next_reg("same");
+    std::string ret_true_lbl = next_label("seq.true");
+    std::string chk_null_lbl = next_label("seq.chknull");
+    std::string ret_false_lbl = next_label("seq.false");
+    std::string cmp_lbl = next_label("seq.cmp");
+    emit(same + " = icmp eq ptr %lhs, %rhs");
+    emit("br i1 " + same + ", label %" + ret_true_lbl + ", label %" + chk_null_lbl);
+
+    emit_label(ret_true_lbl);
+    emit("ret i1 true");
+
+    emit_label(chk_null_lbl);
+    std::string lnull = next_reg("lnull");
+    std::string rnull = next_reg("rnull");
+    std::string any_null = next_reg("anull");
+    emit(lnull + " = icmp eq ptr %lhs, null");
+    emit(rnull + " = icmp eq ptr %rhs, null");
+    emit(any_null + " = or i1 " + lnull + ", " + rnull);
+    emit("br i1 " + any_null + ", label %" + ret_false_lbl + ", label %" + cmp_lbl);
+
+    emit_label(ret_false_lbl);
+    emit("ret i1 false");
+
+    emit_label(cmp_lbl);
+    std::string eq_acc = "true";
+    for (size_t i = 0; i < ts.fields.size(); ++i) {
+        const auto& sf = ts.fields[i];
+        std::string lp = next_reg("slp");
+        std::string rp = next_reg("srp");
+        emit(lp + " = getelementptr inbounds %struct." + ts.name + ", ptr %lhs, i32 0, i32 " + std::to_string(i));
+        emit(rp + " = getelementptr inbounds %struct." + ts.name + ", ptr %rhs, i32 0, i32 " + std::to_string(i));
+        std::string lv = emit_struct_field_load(lp, sf);
+        std::string rv = emit_struct_field_load(rp, sf);
+        std::string eq_i = emit_value_eq(lv, rv, sf.type);
+        if (i == 0) {
+            eq_acc = eq_i;
+        } else {
+            std::string nxt = next_reg("sand");
+            emit(nxt + " = and i1 " + eq_acc + ", " + eq_i);
+            eq_acc = nxt;
+        }
+    }
+    emit("ret i1 " + eq_acc);
     body_out_ << "}\n\n";
 }
 
@@ -1851,6 +2305,24 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     } else {
                         emit("call void @np_bytes_set(ptr " + obj_ptr + ", i64 " + idx_val + ", i64 " + rhs + ")");
                     }
+                } else if (idx->object->inferred_type->kind == TypeKind::FixedArray) {
+                    TypePtr obj_ty = idx->object->inferred_type;
+                    std::string elem_llvm;
+                    if (obj_ty->ffi_elem == FfiType::Struct) elem_llvm = "%struct." + obj_ty->elem_struct_key;
+                    else if (obj_ty->ffi_elem == FfiType::Bool) elem_llvm = "i8";
+                    else elem_llvm = ffi_llvm_type(obj_ty->ffi_elem);
+                    std::string ni = next_reg("faidx");
+                    emit(ni + " = call i64 @np_fixed_index_check(i64 " + idx_val + ", i64 " + std::to_string(obj_ty->array_size) + ")");
+                    std::string ep = next_reg("faep");
+                    emit(ep + " = getelementptr inbounds [" + std::to_string(obj_ty->array_size) + " x " + elem_llvm +
+                         "], ptr " + obj_ptr + ", i64 0, i64 " + ni);
+                    if (n.aug_op.has_value()) {
+                        std::string cur = emit_fixed_elem_load(ep, obj_ty->ffi_elem, obj_ty->elem_struct_key);
+                        std::string res = emit_aug_op(*n.aug_op, cur, obj_ty->elem, rhs, n.value->inferred_type);
+                        emit_fixed_elem_store(ep, obj_ty->ffi_elem, obj_ty->elem_struct_key, res);
+                    } else {
+                        emit_fixed_elem_store(ep, obj_ty->ffi_elem, obj_ty->elem_struct_key, rhs);
+                    }
                 } else {
                     TypePtr elem_ty = idx->object->inferred_type->elem;
                     if (n.aug_op.has_value()) {
@@ -1867,6 +2339,22 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 }
             } else if (auto* mem = std::get_if<MemberExpr>(&n.target->node)) {
                 std::string obj_ptr = emit_expr(*mem->object);
+                if (mem->object->inferred_type->kind == TypeKind::Struct) {
+                    const TypedStruct* ts = struct_map_.at(mem->object->inferred_type->struct_name);
+                    const TypedStructField& sf = ts->fields[mem->field_index];
+                    std::string fptr = next_reg("sfptr");
+                    emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj_ptr +
+                         ", i32 0, i32 " + std::to_string(mem->field_index));
+                    std::string rhs = emit_expr(*n.value);
+                    if (n.aug_op.has_value()) {
+                        std::string cur = emit_struct_field_load(fptr, sf);
+                        std::string res = emit_aug_op(*n.aug_op, cur, sf.type, rhs, n.value->inferred_type);
+                        emit_struct_field_store(fptr, sf, res, sf.type);
+                    } else {
+                        emit_struct_field_store(fptr, sf, rhs, n.value->inferred_type);
+                    }
+                    return;
+                }
                 const std::string& cname = mem->object->inferred_type->class_name;
                 const TypedClass* tcls = class_map_.at(cname);
                 TypePtr fty = tcls->fields[mem->field_index].type;
@@ -2443,6 +2931,19 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 emit(r + " = call i64 @np_bytes_get(ptr " + obj + ", i64 " + idx + ")");
                 return r;
             }
+            if (n.object->inferred_type->kind == TypeKind::FixedArray) {
+                TypePtr obj_ty = n.object->inferred_type;
+                std::string elem_llvm;
+                if (obj_ty->ffi_elem == FfiType::Struct) elem_llvm = "%struct." + obj_ty->elem_struct_key;
+                else if (obj_ty->ffi_elem == FfiType::Bool) elem_llvm = "i8";
+                else elem_llvm = ffi_llvm_type(obj_ty->ffi_elem);
+                std::string ni = next_reg("faidx");
+                emit(ni + " = call i64 @np_fixed_index_check(i64 " + idx + ", i64 " + std::to_string(obj_ty->array_size) + ")");
+                std::string ep = next_reg("faep");
+                emit(ep + " = getelementptr inbounds [" + std::to_string(obj_ty->array_size) + " x " + elem_llvm +
+                     "], ptr " + obj + ", i64 0, i64 " + ni);
+                return emit_fixed_elem_load(ep, obj_ty->ffi_elem, obj_ty->elem_struct_key);
+            }
             if (n.object->inferred_type->kind == TypeKind::Dict) {
                 std::string pkey = pack_to_i64(idx, n.index->inferred_type);
                 std::string raw = next_reg("dget");
@@ -2493,6 +2994,14 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 return val;
             }
             std::string obj = emit_expr(*n.object);
+            if (n.object->inferred_type->kind == TypeKind::Struct) {
+                const TypedStruct* ts = struct_map_.at(n.object->inferred_type->struct_name);
+                const TypedStructField& sf = ts->fields[n.field_index];
+                std::string fptr = next_reg("sfptr");
+                emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj +
+                     ", i32 0, i32 " + std::to_string(n.field_index));
+                return emit_struct_field_load(fptr, sf);
+            }
             const std::string& cname = n.object->inferred_type->class_name;
             std::string fptr = next_reg("fptr");
             emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj +
@@ -2671,6 +3180,8 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
             lt->kind == TypeKind::Bytes ||
             lt->kind == TypeKind::Optional ||
             lt->kind == TypeKind::Enum ||
+            lt->kind == TypeKind::Struct ||
+            lt->kind == TypeKind::FixedArray ||
             (lt->kind == TypeKind::Class && !class_map_.at(lt->class_name)->eq_symbol.empty())) {
             std::string eq = emit_value_eq(lhs, rhs, lt);
             if (bin.op == BinOp::Eq) return eq;
@@ -2815,6 +3326,8 @@ void CodeGen::emit_print_value(const std::string& val, const TypePtr& ty) {
         }
         case TypeKind::Optional:
         case TypeKind::Enum:
+        case TypeKind::Struct:
+        case TypeKind::FixedArray:
         case TypeKind::Func:
         case TypeKind::Ptr:
         case TypeKind::Bytes: {
@@ -2829,6 +3342,45 @@ void CodeGen::emit_print_value(const std::string& val, const TypePtr& ty) {
 
 std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc) {
     const std::string& b = call.builtin_name;
+
+    if (b == "sizeof") {
+        return std::to_string(call.resolved_sizeof_bytes);
+    }
+
+    if (b == "addr_of") {
+        std::string v = emit_expr(*call.args[0]);
+        if (call.args[0]->inferred_type->kind == TypeKind::Bytes) {
+            std::string r = next_reg("bp");
+            emit(r + " = call ptr @np_bytes_ptr(ptr " + v + ")");
+            return r;
+        }
+        return v;
+    }
+
+    if (b == "fn_ptr") {
+        return "@" + call.callback_symbol;
+    }
+
+    if (b == "struct_copy") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string src = emit_expr(*mem.object);
+        const TypedStruct* ts = struct_map_.at(call.struct_name);
+        std::string dst = next_reg("scopy");
+        emit(dst + " = call ptr @np_alloc(i64 " + std::to_string(ts->byte_size) + ")");
+        emit("call void @llvm.memcpy.p0.p0.i64(ptr " + dst + ", ptr " + src + ", i64 " +
+             std::to_string(ts->byte_size) + ", i1 false)");
+        return dst;
+    }
+
+    if (b == "struct_write_to") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string src = emit_expr(*mem.object);
+        std::string dst = emit_expr(*call.args[0]);
+        const TypedStruct* ts = struct_map_.at(call.struct_name);
+        emit("call void @np_checked_memcpy(ptr " + dst + ", ptr " + src + ", i64 " +
+             std::to_string(ts->byte_size) + ")");
+        return "0";
+    }
 
     if (b == "print") {
         for (size_t i = 0; i < call.args.size(); ++i) {
@@ -2845,6 +3397,9 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         TypeKind k = call.args[0]->inferred_type->kind;
         if (k == TypeKind::Tuple) {
             return std::to_string(call.args[0]->inferred_type->tuple_elems.size());
+        }
+        if (k == TypeKind::FixedArray) {
+            return std::to_string(call.args[0]->inferred_type->array_size);
         }
         std::string r = next_reg("len");
         if (k == TypeKind::Str) {
@@ -3526,6 +4081,37 @@ std::string CodeGen::emit_call(const CallExpr& call, const TypePtr& res_ty, cons
     if (call.is_constructor) {
         return emit_constructor(call);
     }
+    if (call.is_struct_constructor) {
+        const TypedStruct* ts = struct_map_.at(call.struct_name);
+        std::string obj = next_reg("st");
+        emit(obj + " = call ptr @np_alloc(i64 " + std::to_string(ts->byte_size) + ")");
+        for (size_t i = 0; i < ts->fields.size(); ++i) {
+            const auto& sf = ts->fields[i];
+            if (i < call.args.size()) {
+                std::string av = emit_expr(*call.args[i]);
+                std::string fptr = next_reg("sfp");
+                emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj +
+                     ", i32 0, i32 " + std::to_string(i));
+                emit_struct_field_store(fptr, sf, av, call.args[i]->inferred_type);
+            } else if (sf.default_value) {
+                std::string dv = emit_expr(*sf.default_value);
+                std::string fptr = next_reg("sfp");
+                emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj +
+                     ", i32 0, i32 " + std::to_string(i));
+                emit_struct_field_store(fptr, sf, dv, sf.default_value->inferred_type);
+            }
+        }
+        return obj;
+    }
+    if (call.is_struct_from_ptr) {
+        const TypedStruct* ts = struct_map_.at(call.struct_name);
+        std::string src = emit_expr(*call.args[0]);
+        std::string dst = next_reg("sfp");
+        emit(dst + " = call ptr @np_alloc(i64 " + std::to_string(ts->byte_size) + ")");
+        emit("call void @np_checked_memcpy(ptr " + dst + ", ptr " + src + ", i64 " +
+             std::to_string(ts->byte_size) + ")");
+        return dst;
+    }
     if (call.is_enum_constructor) {
         int64_t bytes = static_cast<int64_t>(1 + call.args.size()) * 8;
         std::string eptr = next_reg("enum");
@@ -3562,22 +4148,60 @@ std::string CodeGen::emit_call(const CallExpr& call, const TypePtr& res_ty, cons
         const TypedExternFunc& ext = prog_->extern_map.at(call.extern_key);
         auto c_emit = [&](const std::string& line) { emit(line); };
         auto c_reg = [&](const std::string& hint) { return next_reg(hint); };
+        bool sret = ffi_needs_sret(ext.ffi_return_type);
+        std::string sret_buf;
         std::ostringstream args_str;
+        if (sret) {
+            const TypedStruct* rts = struct_map_.at(ext.ffi_return_type.struct_key);
+            sret_buf = next_reg("esret");
+            emit(sret_buf + " = call ptr @np_alloc(i64 " + std::to_string(rts->byte_size) + ")");
+            args_str << "ptr sret(%struct." << rts->name << ") " << sret_buf;
+        }
         for (size_t i = 0; i < call.args.size(); ++i) {
-            if (i > 0) args_str << ", ";
+            if (sret || i > 0) args_str << ", ";
             std::string av = emit_expr(*call.args[i]);
-            std::string mv = marshal_to_ffi(av, ext.ffi_param_types[i], c_emit, c_reg);
-            args_str << ffi_llvm_type(ext.ffi_param_types[i]) << " " << mv;
+            const FfiTypeSpec& ps = ext.ffi_param_types[i];
+            if (ps.kind == FfiType::Struct) {
+                const TypedStruct* pts = struct_map_.at(ps.struct_key);
+                std::string reg_ty = ffi_struct_reg_type(pts->byte_size);
+                if (!reg_ty.empty()) {
+                    std::string lv = next_reg("esreg");
+                    emit(lv + " = load " + reg_ty + ", ptr " + av);
+                    args_str << reg_ty << " " << lv;
+                } else {
+                    std::string cp = next_reg("escp");
+                    emit(cp + " = call ptr @np_alloc(i64 " + std::to_string(pts->byte_size) + ")");
+                    emit("call void @llvm.memcpy.p0.p0.i64(ptr " + cp + ", ptr " + av +
+                         ", i64 " + std::to_string(pts->byte_size) + ", i1 false)");
+                    args_str << "ptr " << cp;
+                }
+            } else {
+                std::string mv = marshal_to_ffi(av, ps.kind, c_emit, c_reg);
+                args_str << ffi_llvm_type(ps.kind) << " " << mv;
+            }
         }
         std::string cc_pref = (ext.link_mode == ExternLinkMode::Dynamic) ? "" : ffi_cc_prefix(ext.cc);
-        std::string ffi_rty = ffi_llvm_type(ext.ffi_return_type);
+        std::string ffi_rty = ffi_ret_llvm_type(ext.ffi_return_type);
+        if (sret) {
+            emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + args_str.str() + ")");
+            return sret_buf;
+        }
         if (ffi_rty == "void") {
             emit("call " + cc_pref + "void @" + ext.thunk_symbol + "(" + args_str.str() + ")");
             return "0";
         }
+        if (ext.ffi_return_type.kind == FfiType::Struct) {
+            const TypedStruct* rts = struct_map_.at(ext.ffi_return_type.struct_key);
+            std::string raw = next_reg("extc");
+            emit(raw + " = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + args_str.str() + ")");
+            std::string rbuf = next_reg("esrbuf");
+            emit(rbuf + " = call ptr @np_alloc(i64 " + std::to_string(rts->byte_size) + ")");
+            emit("store " + ffi_rty + " " + raw + ", ptr " + rbuf);
+            return rbuf;
+        }
         std::string raw = next_reg("extc");
         emit(raw + " = call " + cc_pref + ffi_rty + " @" + ext.thunk_symbol + "(" + args_str.str() + ")");
-        return marshal_from_ffi(raw, ext.ffi_return_type, c_emit, c_reg);
+        return marshal_from_ffi(raw, ext.ffi_return_type.kind, c_emit, c_reg);
     }
 
     std::vector<std::pair<std::string, std::string>> lowered_args;

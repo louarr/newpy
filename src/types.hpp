@@ -1,10 +1,36 @@
 #pragma once
 
 #include "common.hpp"
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace newpy {
+
+enum class FfiType {
+    None,
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+    Bool,
+    Str,
+    Ptr,
+    Struct,
+    Void
+};
+
+struct FfiTypeSpec {
+    FfiType kind = FfiType::None;
+    std::string struct_key;
+};
 
 enum class TypeKind {
     Int,
@@ -18,6 +44,8 @@ enum class TypeKind {
     Dict,
     Tuple,
     Class,
+    Struct,
+    FixedArray,
     Optional,
     Enum,
     Func,
@@ -26,13 +54,17 @@ enum class TypeKind {
 
 struct Type {
     TypeKind kind;
-    std::shared_ptr<Type> elem;      // for List and Optional
+    std::shared_ptr<Type> elem;      // for List, Optional, and FixedArray
     std::shared_ptr<Type> key_type;  // for Dict
     std::shared_ptr<Type> val_type;  // for Dict
     std::vector<std::shared_ptr<Type>> tuple_elems; // for Tuple
     std::vector<std::shared_ptr<Type>> param_types; // for Func
     std::shared_ptr<Type> return_type;              // for Func
     std::string class_name;          // for Class
+    std::string struct_name;         // for Struct
+    int64_t array_size = 0;          // for FixedArray
+    FfiType ffi_elem = FfiType::None;// for FixedArray
+    std::string elem_struct_key;     // for FixedArray of Struct
     std::string enum_name;           // for Enum
     int var_id = -1;                 // for TypeVar
     std::shared_ptr<Type> link;      // for Union-Find resolution of TypeVar
@@ -69,6 +101,28 @@ struct Type {
         auto t = std::make_shared<Type>();
         t->kind = TypeKind::Class;
         t->class_name = std::move(name);
+        return t;
+    }
+
+    static std::shared_ptr<Type> make_struct(std::string name) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::Struct;
+        t->struct_name = std::move(name);
+        return t;
+    }
+
+    static std::shared_ptr<Type> make_fixed_array(
+        std::shared_ptr<Type> el,
+        int64_t sz,
+        FfiType ffi_el,
+        std::string el_struct_key = ""
+    ) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::FixedArray;
+        t->elem = std::move(el);
+        t->array_size = sz;
+        t->ffi_elem = ffi_el;
+        t->elem_struct_key = std::move(el_struct_key);
         return t;
     }
 
@@ -126,6 +180,10 @@ public:
     TypePtr t_dict(TypePtr k, TypePtr v) const { return Type::make_dict(std::move(k), std::move(v)); }
     TypePtr t_tuple(std::vector<TypePtr> elems) const { return Type::make_tuple(std::move(elems)); }
     TypePtr t_class(const std::string& name) const { return Type::make_class(name); }
+    TypePtr t_struct(const std::string& name) const { return Type::make_struct(name); }
+    TypePtr t_fixed_array(TypePtr el, int64_t sz, FfiType ffi_el, const std::string& el_struct = "") const {
+        return Type::make_fixed_array(std::move(el), sz, ffi_el, el_struct);
+    }
     TypePtr t_optional(TypePtr inner) const { return Type::make_optional(std::move(inner)); }
     TypePtr t_enum(const std::string& name) const { return Type::make_enum(name); }
     TypePtr t_func(std::vector<TypePtr> params, TypePtr ret) const {
@@ -138,7 +196,7 @@ public:
         while (t->kind == TypeKind::TypeVar && t->link) {
             t = t->link;
         }
-        if ((t->kind == TypeKind::List || t->kind == TypeKind::Optional) && t->elem) {
+        if ((t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) && t->elem) {
             TypePtr r = resolve(t->elem);
             if (r != t->elem) {
                 t->elem = r;
@@ -171,7 +229,9 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return t->var_id == var_id;
-        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional) return occurs(var_id, t->elem);
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
+            return occurs(var_id, t->elem);
+        }
         if (t->kind == TypeKind::Dict) return occurs(var_id, t->key_type) || occurs(var_id, t->val_type);
         if (t->kind == TypeKind::Tuple) {
             for (const auto& el : t->tuple_elems) {
@@ -191,7 +251,9 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return true;
-        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional) return contains_typevar(t->elem);
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
+            return contains_typevar(t->elem);
+        }
         if (t->kind == TypeKind::Dict) return contains_typevar(t->key_type) || contains_typevar(t->val_type);
         if (t->kind == TypeKind::Tuple) {
             for (const auto& el : t->tuple_elems) {
@@ -229,6 +291,12 @@ public:
                 }
                 return equals(a->return_type, b->return_type);
             case TypeKind::Class: return a->class_name == b->class_name;
+            case TypeKind::Struct: return a->struct_name == b->struct_name;
+            case TypeKind::FixedArray:
+                return a->array_size == b->array_size &&
+                       a->ffi_elem == b->ffi_elem &&
+                       a->elem_struct_key == b->elem_struct_key &&
+                       equals(a->elem, b->elem);
             case TypeKind::Enum: return a->enum_name == b->enum_name;
             case TypeKind::TypeVar: return a->var_id == b->var_id;
             default: return true;
@@ -284,6 +352,19 @@ public:
             return;
         }
 
+        if (a->kind == TypeKind::Struct && b->kind == TypeKind::Struct &&
+            a->struct_name == b->struct_name) {
+            return;
+        }
+
+        if (a->kind == TypeKind::FixedArray && b->kind == TypeKind::FixedArray &&
+            a->array_size == b->array_size &&
+            a->ffi_elem == b->ffi_elem &&
+            a->elem_struct_key == b->elem_struct_key) {
+            unify(a->elem, b->elem, loc, context);
+            return;
+        }
+
         if (a->kind == TypeKind::Enum && b->kind == TypeKind::Enum &&
             a->enum_name == b->enum_name) {
             return;
@@ -304,6 +385,8 @@ public:
             a->kind != TypeKind::Dict &&
             a->kind != TypeKind::Tuple &&
             a->kind != TypeKind::Class &&
+            a->kind != TypeKind::Struct &&
+            a->kind != TypeKind::FixedArray &&
             a->kind != TypeKind::Enum &&
             a->kind != TypeKind::Func) {
             return;
@@ -337,6 +420,8 @@ public:
                 return s;
             }
             case TypeKind::Class: return t->class_name;
+            case TypeKind::Struct: return t->struct_name;
+            case TypeKind::FixedArray: return to_string(t->elem) + "[" + std::to_string(t->array_size) + "]";
             case TypeKind::Optional: return to_string(t->elem) + "?";
             case TypeKind::Enum: return t->enum_name;
             case TypeKind::Func: {
@@ -374,6 +459,8 @@ public:
                 return s;
             }
             case TypeKind::Class: return "cls_" + t->class_name;
+            case TypeKind::Struct: return "struct_" + t->struct_name;
+            case TypeKind::FixedArray: return "arr_" + std::to_string(t->array_size) + "_" + mangle(t->elem);
             case TypeKind::Enum: return "enum_" + t->enum_name;
             case TypeKind::Func: {
                 std::string s = "fn_" + std::to_string(t->param_types.size());

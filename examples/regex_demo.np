@@ -1,0 +1,39 @@
+import re
+
+# 1. Search with capture groups
+m = re.search("(\\w+)@([a-z0-9.-]+\\.[a-z]{2,})", "Contact: ada@newpy.dev today!")
+assert(m != None)
+if m != None
+    assert(m.group(0) == "ada@newpy.dev")
+    assert(m.group(1) == "ada" and m.group(2) == "newpy.dev")
+end
+
+# 2. find_all numbers
+nums: list[str] = []
+for hit in re.find_all("[0-9]+", "v1.20 build 305")
+    nums.append(hit.group(0))
+end
+assert(nums == ["1", "20", "305"])
+
+# 3. sub with group backreferences
+swapped = re.sub("([a-z]+)=([0-9]+)", "\\2:\\1", "x=10 y=20")
+assert(swapped == "10:x 20:y")
+
+# 4. split + flags
+parts = re.split("[,;\\s]+", "alpha, beta;  gamma")
+assert(parts == ["alpha", "beta", "gamma"])
+
+ci = re.compile("^hello", re.IGNORECASE + re.MULTILINE)
+assert(ci.search("first\nHELLO world") != None)
+
+# 5. Invalid pattern raises RegexError
+caught = False
+try
+    bad = re.compile("[unclosed")
+catch err
+    assert("RegexError" in err)
+    caught = True
+end
+assert(caught)
+
+print(f"regex_demo ok: {swapped}")

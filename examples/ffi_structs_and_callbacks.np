@@ -1,0 +1,58 @@
+import ffi
+
+struct SYSTEMTIME
+    wYear: u16
+    wMonth: u16
+    wDayOfWeek: u16
+    wDay: u16
+    wHour: u16
+    wMinute: u16
+    wSecond: u16
+    wMilliseconds: u16
+end
+
+struct Header
+    magic: u8[4]
+    count: i32
+end
+
+extern "kernel32.dll" "winapi" def GetSystemTime(lpSystemTime: ptr) -> void
+extern def qsort(base: ptr, num: u64, width: u64, cmp: ptr) -> void
+
+def cmp_i32_desc(a: ptr, b: ptr) -> i32
+    va = ffi.read_i32(a)
+    vb = ffi.read_i32(b)
+    if vb < va
+        return -1
+    end
+    if vb > va
+        return 1
+    end
+    return 0
+end
+
+# 1. C-layout Win32 struct filled by kernel32.dll via addr_of
+st = SYSTEMTIME()
+GetSystemTime(addr_of(st))
+assert(sizeof(SYSTEMTIME) == 16 and st.wYear >= 2024 and st.wMonth >= 1 and st.wMonth <= 12)
+
+# 2. Fixed-size array fields in C structs
+hdr = Header(b"NPFF", 4)
+assert(sizeof(Header) == 8 and hdr.magic[0] == 78 and hdr.magic[3] == 70 and hdr.count == 4)
+
+# 3. Raw typed buffer + UCRT qsort with C callback via fn_ptr
+buf = ffi.buffer(4 * sizeof(i32))
+buf.write_i32(10, 0)
+buf.write_i32(42, 4)
+buf.write_i32(-5, 8)
+buf.write_i32(17, 12)
+
+qsort(buf.ptr(), 4, sizeof(i32), fn_ptr(cmp_i32_desc))
+
+sorted: list[int] = []
+for i in range(4)
+    sorted.append(buf.read_i32(i * 4))
+end
+assert(sorted == [42, 17, 10, -5])
+
+print(f"ffi_structs_and_callbacks ok: {sorted}")

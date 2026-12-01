@@ -10,6 +10,8 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -305,7 +307,10 @@ int main(int argc, char** argv) {
 
         // Optionally emit an importable .np FFI stub for shared libraries
         if (opts.emit_stub) {
-            auto ffi_name = [](FfiType t) -> std::string {
+            std::unordered_map<std::string, const TypedStruct*> st_map;
+            for (const auto& st : typed.structs) st_map[st.name] = &st;
+
+            auto ffi_scalar_name = [](FfiType t) -> std::string {
                 switch (t) {
                     case FfiType::I8: return "i8";
                     case FfiType::U8: return "u8";
@@ -321,9 +326,17 @@ int main(int argc, char** argv) {
                     case FfiType::Bool: return "bool";
                     case FfiType::Str: return "str";
                     case FfiType::Ptr: return "ptr";
+                    case FfiType::Struct: return "ptr";
                     case FfiType::Void: return "void";
                 }
                 return "i64";
+            };
+            auto ffi_spec_name = [&](const FfiTypeSpec& spec) -> std::string {
+                if (spec.kind == FfiType::Struct) {
+                    auto it = st_map.find(spec.struct_key);
+                    if (it != st_map.end()) return it->second->display_name;
+                }
+                return ffi_scalar_name(spec.kind);
             };
             auto cc_name = [](CallingConv cc) -> std::string {
                 switch (cc) {
@@ -336,6 +349,29 @@ int main(int argc, char** argv) {
                 }
                 return "C";
             };
+
+            std::vector<const TypedStruct*> stub_structs;
+            std::unordered_set<std::string> seen_stub_structs;
+            auto collect_struct = [&](auto& self, const std::string& skey) -> void {
+                if (skey.empty() || seen_stub_structs.count(skey)) return;
+                auto it = st_map.find(skey);
+                if (it == st_map.end()) return;
+                seen_stub_structs.insert(skey);
+                for (const auto& f : it->second->fields) {
+                    if (!f.sub_struct_key.empty()) {
+                        self(self, f.sub_struct_key);
+                    }
+                }
+                stub_structs.push_back(it->second);
+            };
+            for (const auto& ex : typed.exports) {
+                for (const auto& ps : ex.ffi_param_types) {
+                    if (ps.kind == FfiType::Struct) collect_struct(collect_struct, ps.struct_key);
+                }
+                if (ex.ffi_return_type.kind == FfiType::Struct) {
+                    collect_struct(collect_struct, ex.ffi_return_type.struct_key);
+                }
+            }
 
             fs::path stub_out = opts.stub_path;
             if (stub_out.empty()) {
@@ -357,6 +393,19 @@ int main(int argc, char** argv) {
             }
             std::string dll_name = opts.output_exe_path.filename().string();
             stub_f << "# Auto-generated NewPy native module stub for " << dll_name << "\n\n";
+            for (const auto* st : stub_structs) {
+                stub_f << "struct " << st->display_name << "\n";
+                for (const auto& f : st->fields) {
+                    std::string fty = !f.sub_struct_key.empty()
+                        ? st_map.at(f.sub_struct_key)->display_name
+                        : ffi_scalar_name(f.ffi_kind);
+                    if (f.array_size > 0) {
+                        fty += "[" + std::to_string(f.array_size) + "]";
+                    }
+                    stub_f << "    " << f.name << ": " << fty << "\n";
+                }
+                stub_f << "end\n\n";
+            }
             for (const auto& ex : typed.exports) {
                 stub_f << "extern \"" << dll_name << "\"";
                 if (ex.cc != CallingConv::C) {
@@ -365,9 +414,9 @@ int main(int argc, char** argv) {
                 stub_f << " def " << ex.export_name << "(";
                 for (size_t i = 0; i < ex.ffi_param_types.size(); ++i) {
                     if (i > 0) stub_f << ", ";
-                    stub_f << "p" << i << ": " << ffi_name(ex.ffi_param_types[i]);
+                    stub_f << "p" << i << ": " << ffi_spec_name(ex.ffi_param_types[i]);
                 }
-                stub_f << ") -> " << ffi_name(ex.ffi_return_type) << "\n";
+                stub_f << ") -> " << ffi_spec_name(ex.ffi_return_type) << "\n";
             }
             if (opts.verbose) {
                 std::cout << "Emitted native stub: " << stub_out.string() << "\n";

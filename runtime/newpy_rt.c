@@ -3923,3 +3923,1304 @@ void np_http_resp_close(void* h) {
     free(r->body);
     free(r);
 }
+
+
+/* =========================================================================
+ * Milestone 12: Struct Runtime Helpers, Raw FFI Buffers, and C-ABI Checks
+ * ========================================================================= */
+
+const char* np_cstr_safe(const char* s) {
+    return s ? s : "";
+}
+
+void np_checked_memcpy(void* dst, const void* src, int64_t nbytes) {
+    if (nbytes <= 0) return;
+    if (!dst || !src) {
+        np_throw("RuntimeError: null pointer dereference in struct/buffer copy");
+    }
+    memmove(dst, src, (size_t)nbytes);
+}
+
+int64_t np_fixed_index_check(int64_t idx, int64_t len) {
+    if (idx < 0) idx += len;
+    if (idx < 0 || idx >= len) {
+        np_throwf("IndexError: fixed array index %lld out of range (len=%lld)",
+                  (long long)idx, (long long)len);
+    }
+    return idx;
+}
+
+void np_copy_bytes_into_fixed(void* dst, int64_t cap, NpBytes* src) {
+    if (!dst || cap <= 0) return;
+    memset(dst, 0, (size_t)cap);
+    if (!src || !src->data || src->len <= 0) return;
+    int64_t take = src->len < cap ? src->len : cap;
+    memcpy(dst, src->data, (size_t)take);
+}
+
+void* np_ffi_alloc(int64_t nbytes) {
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.alloc size cannot be negative (%lld)", (long long)nbytes);
+    }
+    size_t sz = (nbytes == 0) ? 1 : (size_t)nbytes;
+    void* p = calloc(1, sz);
+    if (!p) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory in ffi.alloc(%lld)\n", (long long)nbytes);
+        exit(1);
+    }
+    return p;
+}
+
+void* np_ffi_realloc(void* p, int64_t nbytes) {
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.realloc size cannot be negative (%lld)", (long long)nbytes);
+    }
+    size_t sz = (nbytes == 0) ? 1 : (size_t)nbytes;
+    void* np = realloc(p, sz);
+    if (!np) {
+        fprintf(stderr, "NewPy Runtime Error: out of memory in ffi.realloc(%lld)\n", (long long)nbytes);
+        exit(1);
+    }
+    return np;
+}
+
+void np_ffi_free(void* p) {
+    free(p);
+}
+
+void* np_ffi_ptr_add(void* p, int64_t offset) {
+    if (!p) {
+        if (offset == 0) return NULL;
+        np_throw("RuntimeError: null pointer arithmetic in ffi.ptr_add");
+    }
+    return (void*)((uint8_t*)p + offset);
+}
+
+int64_t np_ffi_ptr_diff(const void* a, const void* b) {
+    return (int64_t)((const uint8_t*)a - (const uint8_t*)b);
+}
+
+void np_ffi_copy(void* dst, const void* src, int64_t nbytes) {
+    if (nbytes <= 0) return;
+    if (!dst || !src) {
+        np_throw("RuntimeError: null pointer in ffi.copy");
+    }
+    memmove(dst, src, (size_t)nbytes);
+}
+
+void np_ffi_zero(void* dst, int64_t nbytes) {
+    if (nbytes <= 0) return;
+    if (!dst) {
+        np_throw("RuntimeError: null pointer in ffi.zero");
+    }
+    memset(dst, 0, (size_t)nbytes);
+}
+
+static const uint8_t* np_ffi_check_ptr_r(const void* p, int64_t offset) {
+    if (!p) np_throw("RuntimeError: null pointer read in ffi");
+    return (const uint8_t*)p + offset;
+}
+
+static uint8_t* np_ffi_check_ptr_w(void* p, int64_t offset) {
+    if (!p) np_throw("RuntimeError: null pointer write in ffi");
+    return (uint8_t*)p + offset;
+}
+
+int64_t np_ffi_read_i8(const void* p, int64_t off) {
+    int8_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_u8(const void* p, int64_t off) {
+    uint8_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_i16(const void* p, int64_t off) {
+    int16_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_u16(const void* p, int64_t off) {
+    uint16_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_i32(const void* p, int64_t off) {
+    int32_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_u32(const void* p, int64_t off) {
+    uint32_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+int64_t np_ffi_read_i64(const void* p, int64_t off) {
+    int64_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return v;
+}
+int64_t np_ffi_read_u64(const void* p, int64_t off) {
+    uint64_t v = 0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (int64_t)v;
+}
+double np_ffi_read_f32(const void* p, int64_t off) {
+    float v = 0.0f; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return (double)v;
+}
+double np_ffi_read_f64(const void* p, int64_t off) {
+    double v = 0.0; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return v;
+}
+void* np_ffi_read_ptr(const void* p, int64_t off) {
+    void* v = NULL; memcpy(&v, np_ffi_check_ptr_r(p, off), sizeof(v)); return v;
+}
+
+void np_ffi_write_i8(void* p, int64_t off, int64_t val) {
+    int8_t v = (int8_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_u8(void* p, int64_t off, int64_t val) {
+    uint8_t v = (uint8_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_i16(void* p, int64_t off, int64_t val) {
+    int16_t v = (int16_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_u16(void* p, int64_t off, int64_t val) {
+    uint16_t v = (uint16_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_i32(void* p, int64_t off, int64_t val) {
+    int32_t v = (int32_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_u32(void* p, int64_t off, int64_t val) {
+    uint32_t v = (uint32_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_i64(void* p, int64_t off, int64_t val) {
+    int64_t v = val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_u64(void* p, int64_t off, int64_t val) {
+    uint64_t v = (uint64_t)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_f32(void* p, int64_t off, double val) {
+    float v = (float)val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_f64(void* p, int64_t off, double val) {
+    double v = val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+void np_ffi_write_ptr(void* p, int64_t off, void* val) {
+    void* v = val; memcpy(np_ffi_check_ptr_w(p, off), &v, sizeof(v));
+}
+
+char* np_ffi_read_cstr(const void* p) {
+    if (!p) return np_strdup_gc("");
+    return np_strdup_gc((const char*)p);
+}
+
+char* np_ffi_read_cstr_n(const void* p, int64_t max_len) {
+    if (!p || max_len <= 0) return np_strdup_gc("");
+    const char* s = (const char*)p;
+    int64_t n = 0;
+    while (n < max_len && s[n] != '\0') n++;
+    char* out = (char*)np_alloc(n + 1);
+    if (n > 0) memcpy(out, s, (size_t)n);
+    out[n] = '\0';
+    return out;
+}
+
+void np_ffi_write_cstr(void* p, const char* s, int64_t cap) {
+    if (!p) np_throw("RuntimeError: null pointer in ffi.write_cstr");
+    if (cap <= 0) return;
+    if (!s) s = "";
+    size_t slen = strlen(s);
+    size_t take = (slen < (size_t)(cap - 1)) ? slen : (size_t)(cap - 1);
+    if (take > 0) memcpy(p, s, take);
+    ((char*)p)[take] = '\0';
+}
+
+void* np_ffi_cstr_ptr(const char* s) {
+    return (void*)(s ? s : "");
+}
+
+void* np_ffi_dlopen(const char* path) {
+    if (!path || path[0] == '\0') return NULL;
+#ifdef _WIN32
+    return (void*)LoadLibraryA(path);
+#else
+    return dlopen(path, RTLD_LAZY);
+#endif
+}
+
+void* np_ffi_dlsym(void* lib, const char* name) {
+    if (!lib || !name || name[0] == '\0') return NULL;
+#ifdef _WIN32
+    return (void*)GetProcAddress((HMODULE)lib, name);
+#else
+    return dlsym(lib, name);
+#endif
+}
+
+void np_ffi_dlclose(void* lib) {
+    if (!lib) return;
+#ifdef _WIN32
+    FreeLibrary((HMODULE)lib);
+#else
+    dlclose(lib);
+#endif
+}
+
+/* --- C ABI Struct & Callback Self-Test Functions (compiled by MSVC/clang) --- */
+
+typedef struct NpAbiPoint {
+    int32_t x;
+    int32_t y;
+} NpAbiPoint;
+
+typedef struct NpAbiRect {
+    int32_t l;
+    int32_t t;
+    int32_t r;
+    int32_t b;
+} NpAbiRect;
+
+typedef struct NpAbiVec3 {
+    float x;
+    float y;
+    float z;
+} NpAbiVec3;
+
+typedef struct NpAbiMixed {
+    uint8_t a;
+    int32_t b;
+    uint8_t c;
+    int64_t d;
+} NpAbiMixed;
+
+NpAbiPoint np_abi_add_point(NpAbiPoint a, NpAbiPoint b) {
+    NpAbiPoint out;
+    out.x = a.x + b.x;
+    out.y = a.y + b.y;
+    return out;
+}
+
+NpAbiRect np_abi_expand_rect(NpAbiRect r, int32_t pad) {
+    NpAbiRect out;
+    out.l = r.l - pad;
+    out.t = r.t - pad;
+    out.r = r.r + pad;
+    out.b = r.b + pad;
+    return out;
+}
+
+NpAbiVec3 np_abi_scale_vec3(NpAbiVec3 v, float s) {
+    NpAbiVec3 out;
+    out.x = v.x * s;
+    out.y = v.y * s;
+    out.z = v.z * s;
+    return out;
+}
+
+int64_t np_abi_check_mixed(NpAbiMixed* m) {
+    if (!m || sizeof(NpAbiMixed) != 24) return -1;
+    int64_t sum = (int64_t)m->a * 1 + (int64_t)m->b * 10 + (int64_t)m->c * 100 + m->d * 1000;
+    m->a = 9;
+    m->b = -42;
+    m->c = 77;
+    m->d = 123456789LL;
+    return sum;
+}
+
+int32_t np_abi_invoke_point_cb(NpAbiPoint p, NpAbiPoint (*cb)(NpAbiPoint)) {
+    if (!cb) return -1;
+    NpAbiPoint r = cb(p);
+    return r.x * 100 + r.y;
+}
+
+
+/* =========================================================================
+ * Milestone 13: Zero-Dependency Bytecode Regular Expression Engine
+ * ========================================================================= */
+
+#define NP_RE_IGNORECASE 1
+#define NP_RE_MULTILINE  2
+#define NP_RE_DOTALL     4
+#define NP_RE_MAX_GROUPS 32
+#define NP_RE_MAX_SLOTS  (NP_RE_MAX_GROUPS * 2)
+#define NP_RE_MAX_STEPS  2000000
+
+enum {
+    NP_RE_OP_LIT = 0,
+    NP_RE_OP_ANY,
+    NP_RE_OP_CLASS,
+    NP_RE_OP_BOL,
+    NP_RE_OP_EOL,
+    NP_RE_OP_WBOUND,
+    NP_RE_OP_NWBOUND,
+    NP_RE_OP_SPLIT,
+    NP_RE_OP_JMP,
+    NP_RE_OP_SAVE,
+    NP_RE_OP_MATCH
+};
+
+typedef struct NpReClass {
+    uint8_t bits[32];
+    uint8_t negated;
+} NpReClass;
+
+typedef struct NpReInst {
+    uint8_t op;
+    uint8_t ch;
+    int32_t x;
+    int32_t y;
+} NpReInst;
+
+typedef struct NpRegex {
+    NpReInst* insts;
+    int32_t inst_len;
+    NpReClass* classes;
+    int32_t class_len;
+    int32_t num_groups;
+    int64_t flags;
+} NpRegex;
+
+typedef struct NpReMatch {
+    int32_t num_groups;
+    int64_t starts[NP_RE_MAX_GROUPS];
+    int64_t ends[NP_RE_MAX_GROUPS];
+} NpReMatch;
+
+typedef struct NpReCompiler {
+    const char* pat;
+    size_t len;
+    size_t pos;
+    int64_t flags;
+    NpReInst* insts;
+    int32_t inst_len;
+    int32_t inst_cap;
+    NpReClass* classes;
+    int32_t class_len;
+    int32_t class_cap;
+    int32_t num_groups;
+} NpReCompiler;
+
+static bool np_re_is_word_byte(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+static bool np_re_is_space_byte(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static void np_re_class_set(NpReClass* cls, unsigned char c) {
+    cls->bits[c >> 3] |= (uint8_t)(1u << (c & 7u));
+}
+
+static bool np_re_class_test(const NpReClass* cls, unsigned char c, bool icase) {
+    bool hit = (cls->bits[c >> 3] & (uint8_t)(1u << (c & 7u))) != 0;
+    if (!hit && icase) {
+        if (c >= 'a' && c <= 'z') {
+            unsigned char u = (unsigned char)(c - 32);
+            hit = (cls->bits[u >> 3] & (uint8_t)(1u << (u & 7u))) != 0;
+        } else if (c >= 'A' && c <= 'Z') {
+            unsigned char l = (unsigned char)(c + 32);
+            hit = (cls->bits[l >> 3] & (uint8_t)(1u << (l & 7u))) != 0;
+        }
+    }
+    return cls->negated ? !hit : hit;
+}
+
+static int32_t np_re_emit(NpReCompiler* c, uint8_t op, uint8_t ch, int32_t x, int32_t y) {
+    if (c->inst_len >= c->inst_cap) {
+        int32_t ncap = c->inst_cap == 0 ? 64 : c->inst_cap * 2;
+        NpReInst* ni = (NpReInst*)np_alloc((int64_t)ncap * (int64_t)sizeof(NpReInst));
+        if (c->inst_len > 0) memcpy(ni, c->insts, (size_t)c->inst_len * sizeof(NpReInst));
+        c->insts = ni;
+        c->inst_cap = ncap;
+    }
+    int32_t idx = c->inst_len++;
+    c->insts[idx].op = op;
+    c->insts[idx].ch = ch;
+    c->insts[idx].x = x;
+    c->insts[idx].y = y;
+    return idx;
+}
+
+static int32_t np_re_add_class(NpReCompiler* c, const NpReClass* cls) {
+    if (c->class_len >= c->class_cap) {
+        int32_t ncap = c->class_cap == 0 ? 16 : c->class_cap * 2;
+        NpReClass* nc = (NpReClass*)np_alloc((int64_t)ncap * (int64_t)sizeof(NpReClass));
+        if (c->class_len > 0) memcpy(nc, c->classes, (size_t)c->class_len * sizeof(NpReClass));
+        c->classes = nc;
+        c->class_cap = ncap;
+    }
+    int32_t idx = c->class_len++;
+    c->classes[idx] = *cls;
+    return idx;
+}
+
+static void np_re_fill_shorthand(NpReClass* cls, char code) {
+    for (int i = 0; i < 256; ++i) {
+        unsigned char b = (unsigned char)i;
+        bool m = false;
+        if (code == 'd') m = (b >= '0' && b <= '9');
+        else if (code == 'D') m = !(b >= '0' && b <= '9');
+        else if (code == 'w') m = np_re_is_word_byte(b);
+        else if (code == 'W') m = !np_re_is_word_byte(b);
+        else if (code == 's') m = np_re_is_space_byte(b);
+        else if (code == 'S') m = !np_re_is_space_byte(b);
+        if (m) np_re_class_set(cls, b);
+    }
+}
+
+static int np_re_parse_escape_byte(NpReCompiler* c) {
+    if (c->pos >= c->len) {
+        np_throw("RegexError: trailing backslash in pattern");
+    }
+    char ch = c->pat[c->pos++];
+    if (ch == 'n') return '\n';
+    if (ch == 'r') return '\r';
+    if (ch == 't') return '\t';
+    if (ch == 'f') return '\f';
+    if (ch == 'v') return '\v';
+    return (unsigned char)ch;
+}
+
+static void np_re_parse_class(NpReCompiler* c) {
+    NpReClass cls;
+    memset(&cls, 0, sizeof(cls));
+    if (c->pos < c->len && c->pat[c->pos] == '^') {
+        cls.negated = 1;
+        c->pos++;
+    }
+    bool first = true;
+    while (c->pos < c->len) {
+        if (c->pat[c->pos] == ']' && !first) {
+            c->pos++;
+            int32_t cid = np_re_add_class(c, &cls);
+            np_re_emit(c, NP_RE_OP_CLASS, 0, cid, 0);
+            return;
+        }
+        first = false;
+        int start_b = -1;
+        if (c->pat[c->pos] == '\\') {
+            c->pos++;
+            if (c->pos >= c->len) np_throw("RegexError: unterminated character class");
+            char esc = c->pat[c->pos];
+            if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
+                c->pos++;
+                np_re_fill_shorthand(&cls, esc);
+                continue;
+            }
+            start_b = np_re_parse_escape_byte(c);
+        } else {
+            start_b = (unsigned char)c->pat[c->pos++];
+        }
+
+        if (c->pos + 1 < c->len && c->pat[c->pos] == '-' && c->pat[c->pos + 1] != ']') {
+            c->pos++; /* skip '-' */
+            int end_b = -1;
+            if (c->pat[c->pos] == '\\') {
+                c->pos++;
+                end_b = np_re_parse_escape_byte(c);
+            } else {
+                end_b = (unsigned char)c->pat[c->pos++];
+            }
+            if (end_b < start_b) {
+                np_throw("RegexError: invalid character range in [...]");
+            }
+            for (int b = start_b; b <= end_b; ++b) {
+                np_re_class_set(&cls, (unsigned char)b);
+            }
+        } else {
+            np_re_class_set(&cls, (unsigned char)start_b);
+        }
+    }
+    np_throw("RegexError: unterminated '[' character class");
+}
+
+static void np_re_parse_alt(NpReCompiler* c);
+
+static void np_re_clone_range(NpReCompiler* c, int32_t start, int32_t end) {
+    int32_t base = c->inst_len;
+    int32_t delta = base - start;
+    for (int32_t i = start; i < end; ++i) {
+        NpReInst ins = c->insts[i];
+        if (ins.op == NP_RE_OP_JMP) {
+            ins.x += delta;
+        } else if (ins.op == NP_RE_OP_SPLIT) {
+            ins.x += delta;
+            ins.y += delta;
+        }
+        np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
+    }
+}
+
+static void np_re_parse_atom(NpReCompiler* c) {
+    if (c->pos >= c->len) return;
+    char ch = c->pat[c->pos];
+    if (ch == '(') {
+        c->pos++;
+        bool non_cap = false;
+        if (c->pos + 1 < c->len && c->pat[c->pos] == '?' && c->pat[c->pos + 1] == ':') {
+            non_cap = true;
+            c->pos += 2;
+        }
+        int32_t gid = -1;
+        if (!non_cap) {
+            gid = c->num_groups++;
+            if (gid >= NP_RE_MAX_GROUPS) {
+                np_throw("RegexError: too many capture groups (max 31)");
+            }
+            np_re_emit(c, NP_RE_OP_SAVE, 0, gid * 2, 0);
+        }
+        np_re_parse_alt(c);
+        if (c->pos >= c->len || c->pat[c->pos] != ')') {
+            np_throw("RegexError: unmatched '(' in pattern");
+        }
+        c->pos++;
+        if (!non_cap) {
+            np_re_emit(c, NP_RE_OP_SAVE, 0, gid * 2 + 1, 0);
+        }
+    } else if (ch == '[') {
+        c->pos++;
+        np_re_parse_class(c);
+    } else if (ch == '.') {
+        c->pos++;
+        np_re_emit(c, NP_RE_OP_ANY, 0, 0, 0);
+    } else if (ch == '^') {
+        c->pos++;
+        np_re_emit(c, NP_RE_OP_BOL, 0, 0, 0);
+    } else if (ch == '$') {
+        c->pos++;
+        np_re_emit(c, NP_RE_OP_EOL, 0, 0, 0);
+    } else if (ch == '\\') {
+        c->pos++;
+        if (c->pos >= c->len) np_throw("RegexError: trailing backslash in pattern");
+        char esc = c->pat[c->pos];
+        if (esc == 'b') {
+            c->pos++;
+            np_re_emit(c, NP_RE_OP_WBOUND, 0, 0, 0);
+        } else if (esc == 'B') {
+            c->pos++;
+            np_re_emit(c, NP_RE_OP_NWBOUND, 0, 0, 0);
+        } else if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
+            c->pos++;
+            NpReClass cls;
+            memset(&cls, 0, sizeof(cls));
+            np_re_fill_shorthand(&cls, esc);
+            int32_t cid = np_re_add_class(c, &cls);
+            np_re_emit(c, NP_RE_OP_CLASS, 0, cid, 0);
+        } else {
+            int b = np_re_parse_escape_byte(c);
+            np_re_emit(c, NP_RE_OP_LIT, (uint8_t)b, 0, 0);
+        }
+    } else if (ch == '*' || ch == '+' || ch == '?') {
+        np_throwf("RegexError: nothing to repeat before '%c'", ch);
+    } else {
+        c->pos++;
+        np_re_emit(c, NP_RE_OP_LIT, (uint8_t)ch, 0, 0);
+    }
+}
+
+static bool np_re_parse_braced_quant(NpReCompiler* c, int32_t* out_min, int32_t* out_max) {
+    size_t save = c->pos;
+    if (c->pos >= c->len || c->pat[c->pos] != '{') return false;
+    c->pos++;
+    if (c->pos >= c->len || !isdigit((unsigned char)c->pat[c->pos])) {
+        c->pos = save;
+        return false;
+    }
+    int32_t min_v = 0;
+    while (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
+        min_v = min_v * 10 + (c->pat[c->pos++] - '0');
+        if (min_v > 1000) np_throw("RegexError: quantifier repetition count too large");
+    }
+    int32_t max_v = min_v;
+    if (c->pos < c->len && c->pat[c->pos] == ',') {
+        c->pos++;
+        if (c->pos < c->len && c->pat[c->pos] == '}') {
+            max_v = -1; /* unbounded */
+        } else if (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
+            max_v = 0;
+            while (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
+                max_v = max_v * 10 + (c->pat[c->pos++] - '0');
+                if (max_v > 1000) np_throw("RegexError: quantifier repetition count too large");
+            }
+            if (max_v < min_v) np_throw("RegexError: invalid quantifier range {m,n} with n < m");
+        } else {
+            np_throw("RegexError: invalid '{...}' quantifier");
+        }
+    }
+    if (c->pos >= c->len || c->pat[c->pos] != '}') {
+        np_throw("RegexError: unterminated '{...}' quantifier");
+    }
+    c->pos++;
+    *out_min = min_v;
+    *out_max = max_v;
+    return true;
+}
+
+static void np_re_parse_quant(NpReCompiler* c) {
+    int32_t atom_start = c->inst_len;
+    np_re_parse_atom(c);
+    int32_t atom_end = c->inst_len;
+    if (atom_end == atom_start) return;
+
+    while (c->pos < c->len) {
+        char q = c->pat[c->pos];
+        if (q == '*' || q == '+' || q == '?') {
+            c->pos++;
+            bool lazy = false;
+            if (c->pos < c->len && c->pat[c->pos] == '?') {
+                lazy = true;
+                c->pos++;
+            }
+            int32_t len = atom_end - atom_start;
+            if (q == '*') {
+                /* Shift atom right by 1 to insert SPLIT at atom_start */
+                np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
+                for (int32_t i = atom_end - 1; i >= atom_start; --i) {
+                    NpReInst ins = c->insts[i];
+                    if (ins.op == NP_RE_OP_JMP) ins.x += 1;
+                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
+                    c->insts[i + 1] = ins;
+                }
+                int32_t jmp_idx = np_re_emit(c, NP_RE_OP_JMP, 0, atom_start, 0);
+                int32_t after = jmp_idx + 1;
+                c->insts[atom_start].op = NP_RE_OP_SPLIT;
+                c->insts[atom_start].x = lazy ? after : (atom_start + 1);
+                c->insts[atom_start].y = lazy ? (atom_start + 1) : after;
+                atom_end = after;
+            } else if (q == '+') {
+                int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
+                int32_t after = sp + 1;
+                c->insts[sp].x = lazy ? after : atom_start;
+                c->insts[sp].y = lazy ? atom_start : after;
+                atom_end = after;
+            } else { /* '?' */
+                np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
+                for (int32_t i = atom_end - 1; i >= atom_start; --i) {
+                    NpReInst ins = c->insts[i];
+                    if (ins.op == NP_RE_OP_JMP) ins.x += 1;
+                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
+                    c->insts[i + 1] = ins;
+                }
+                int32_t after = atom_start + 1 + len;
+                c->insts[atom_start].op = NP_RE_OP_SPLIT;
+                c->insts[atom_start].x = lazy ? after : (atom_start + 1);
+                c->insts[atom_start].y = lazy ? (atom_start + 1) : after;
+                atom_end = after;
+            }
+        } else if (q == '{') {
+            int32_t min_v = 0, max_v = 0;
+            if (!np_re_parse_braced_quant(c, &min_v, &max_v)) break;
+            bool lazy = false;
+            if (c->pos < c->len && c->pat[c->pos] == '?') {
+                lazy = true;
+                c->pos++;
+            }
+            /* Save a snapshot of the atom instructions */
+            int32_t alen = atom_end - atom_start;
+            NpReInst* saved = (NpReInst*)malloc((size_t)alen * sizeof(NpReInst));
+            memcpy(saved, c->insts + atom_start, (size_t)alen * sizeof(NpReInst));
+            c->inst_len = atom_start;
+
+            /* Emit min_v mandatory copies */
+            for (int32_t k = 0; k < min_v; ++k) {
+                int32_t base = c->inst_len;
+                int32_t delta = base - atom_start;
+                for (int32_t i = 0; i < alen; ++i) {
+                    NpReInst ins = saved[i];
+                    if (ins.op == NP_RE_OP_JMP) ins.x += delta;
+                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
+                    np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
+                }
+            }
+            if (max_v < 0) {
+                /* Unbounded tail: atom* */
+                int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
+                int32_t body_start = c->inst_len;
+                int32_t delta = body_start - atom_start;
+                for (int32_t i = 0; i < alen; ++i) {
+                    NpReInst ins = saved[i];
+                    if (ins.op == NP_RE_OP_JMP) ins.x += delta;
+                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
+                    np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
+                }
+                int32_t jmp = np_re_emit(c, NP_RE_OP_JMP, 0, sp, 0);
+                int32_t after = jmp + 1;
+                c->insts[sp].x = lazy ? after : body_start;
+                c->insts[sp].y = lazy ? body_start : after;
+            } else {
+                /* Emit (max_v - min_v) optional copies */
+                for (int32_t k = min_v; k < max_v; ++k) {
+                    int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
+                    int32_t body_start = c->inst_len;
+                    int32_t delta = body_start - atom_start;
+                    for (int32_t i = 0; i < alen; ++i) {
+                        NpReInst ins = saved[i];
+                        if (ins.op == NP_RE_OP_JMP) ins.x += delta;
+                        else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
+                        np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
+                    }
+                    int32_t after = c->inst_len;
+                    c->insts[sp].x = lazy ? after : body_start;
+                    c->insts[sp].y = lazy ? body_start : after;
+                }
+            }
+            free(saved);
+            atom_end = c->inst_len;
+        } else {
+            break;
+        }
+    }
+    (void)np_re_clone_range;
+}
+
+static void np_re_parse_concat(NpReCompiler* c) {
+    while (c->pos < c->len && c->pat[c->pos] != '|' && c->pat[c->pos] != ')') {
+        np_re_parse_quant(c);
+    }
+}
+
+static void np_re_parse_alt(NpReCompiler* c) {
+    int32_t left_start = c->inst_len;
+    np_re_parse_concat(c);
+    if (c->pos >= c->len || c->pat[c->pos] != '|') return;
+
+    int32_t left_end = c->inst_len;
+    /* Shift left branch right by 1 for SPLIT */
+    np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
+    for (int32_t i = left_end - 1; i >= left_start; --i) {
+        NpReInst ins = c->insts[i];
+        if (ins.op == NP_RE_OP_JMP) ins.x += 1;
+        else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
+        c->insts[i + 1] = ins;
+    }
+    int32_t jmp_idx = np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
+    c->pos++; /* skip '|' */
+    int32_t right_start = c->inst_len;
+    np_re_parse_alt(c);
+    int32_t after = c->inst_len;
+
+    c->insts[left_start].op = NP_RE_OP_SPLIT;
+    c->insts[left_start].x = left_start + 1;
+    c->insts[left_start].y = right_start;
+    c->insts[jmp_idx].x = after;
+}
+
+void* np_re_compile(const char* pattern, int64_t flags) {
+    if (!pattern) pattern = "";
+    NpReCompiler c;
+    memset(&c, 0, sizeof(c));
+    c.pat = pattern;
+    c.len = strlen(pattern);
+    c.flags = flags;
+    c.num_groups = 1; /* group 0 = full match */
+
+    np_re_emit(&c, NP_RE_OP_SAVE, 0, 0, 0);
+    np_re_parse_alt(&c);
+    if (c.pos < c.len) {
+        np_throwf("RegexError: unexpected '%c' in pattern", c.pat[c.pos]);
+    }
+    np_re_emit(&c, NP_RE_OP_SAVE, 0, 1, 0);
+    np_re_emit(&c, NP_RE_OP_MATCH, 0, 0, 0);
+
+    NpRegex* re = (NpRegex*)np_alloc((int64_t)sizeof(NpRegex));
+    re->insts = c.insts;
+    re->inst_len = c.inst_len;
+    re->classes = c.classes;
+    re->class_len = c.class_len;
+    re->num_groups = c.num_groups;
+    re->flags = flags;
+    return re;
+}
+
+typedef struct NpReState {
+    int32_t pc;
+    int64_t sp;
+    int64_t saved[NP_RE_MAX_SLOTS];
+} NpReState;
+
+static bool np_re_vm_run(
+    const NpRegex* re,
+    const char* text,
+    int64_t tlen,
+    int64_t start_pos,
+    int64_t out_saved[NP_RE_MAX_SLOTS]
+) {
+    bool icase = (re->flags & NP_RE_IGNORECASE) != 0;
+    bool mline = (re->flags & NP_RE_MULTILINE) != 0;
+    bool dotall = (re->flags & NP_RE_DOTALL) != 0;
+
+    int32_t cap = 64;
+    int32_t top = 0;
+    NpReState* stack = (NpReState*)malloc((size_t)cap * sizeof(NpReState));
+    if (!stack) return false;
+
+    stack[0].pc = 0;
+    stack[0].sp = start_pos;
+    for (int i = 0; i < NP_RE_MAX_SLOTS; ++i) stack[0].saved[i] = -1;
+    top = 1;
+
+    int steps = 0;
+    bool matched = false;
+    while (top > 0) {
+        if (++steps > NP_RE_MAX_STEPS) {
+            free(stack);
+            np_throw("RegexError: regex execution step limit exceeded");
+        }
+        NpReState st = stack[--top];
+        while (st.pc >= 0 && st.pc < re->inst_len) {
+            const NpReInst* ins = &re->insts[st.pc];
+            switch (ins->op) {
+                case NP_RE_OP_LIT: {
+                    if (st.sp >= tlen) goto fail_state;
+                    unsigned char tc = (unsigned char)text[st.sp];
+                    unsigned char pc_ch = ins->ch;
+                    if (icase) {
+                        if (tc >= 'A' && tc <= 'Z') tc = (unsigned char)(tc + 32);
+                        if (pc_ch >= 'A' && pc_ch <= 'Z') pc_ch = (unsigned char)(pc_ch + 32);
+                    }
+                    if (tc != pc_ch) goto fail_state;
+                    st.sp++;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_ANY: {
+                    if (st.sp >= tlen) goto fail_state;
+                    if (!dotall && text[st.sp] == '\n') goto fail_state;
+                    st.sp++;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_CLASS: {
+                    if (st.sp >= tlen) goto fail_state;
+                    if (!np_re_class_test(&re->classes[ins->x], (unsigned char)text[st.sp], icase)) {
+                        goto fail_state;
+                    }
+                    st.sp++;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_BOL: {
+                    bool ok = (st.sp == 0) || (mline && st.sp > 0 && text[st.sp - 1] == '\n');
+                    if (!ok) goto fail_state;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_EOL: {
+                    bool ok = (st.sp == tlen) || (mline && st.sp < tlen && text[st.sp] == '\n');
+                    if (!ok) goto fail_state;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_WBOUND:
+                case NP_RE_OP_NWBOUND: {
+                    bool left_w = (st.sp > 0) && np_re_is_word_byte((unsigned char)text[st.sp - 1]);
+                    bool right_w = (st.sp < tlen) && np_re_is_word_byte((unsigned char)text[st.sp]);
+                    bool is_b = (left_w != right_w);
+                    if (ins->op == NP_RE_OP_WBOUND ? !is_b : is_b) goto fail_state;
+                    st.pc++;
+                    break;
+                }
+                case NP_RE_OP_JMP:
+                    st.pc = ins->x;
+                    break;
+                case NP_RE_OP_SPLIT: {
+                    if (top >= cap) {
+                        cap *= 2;
+                        NpReState* ns = (NpReState*)realloc(stack, (size_t)cap * sizeof(NpReState));
+                        if (!ns) {
+                            free(stack);
+                            np_throw("RegexError: out of memory in regex VM");
+                        }
+                        stack = ns;
+                    }
+                    stack[top] = st;
+                    stack[top].pc = ins->y;
+                    top++;
+                    st.pc = ins->x;
+                    break;
+                }
+                case NP_RE_OP_SAVE:
+                    if (ins->x >= 0 && ins->x < NP_RE_MAX_SLOTS) {
+                        st.saved[ins->x] = st.sp;
+                    }
+                    st.pc++;
+                    break;
+                case NP_RE_OP_MATCH:
+                    memcpy(out_saved, st.saved, sizeof(st.saved));
+                    matched = true;
+                    goto done_vm;
+                default:
+                    goto fail_state;
+            }
+        }
+    fail_state:
+        continue;
+    }
+
+done_vm:
+    free(stack);
+    return matched;
+}
+
+void* np_re_exec(void* re_h, const char* text, int64_t start_pos, int64_t anchored) {
+    NpRegex* re = (NpRegex*)re_h;
+    if (!re) np_throw("RegexError: null regex handle");
+    if (!text) text = "";
+    int64_t tlen = (int64_t)strlen(text);
+    if (start_pos < 0) start_pos = 0;
+    if (start_pos > tlen) return NULL;
+
+    int64_t saved[NP_RE_MAX_SLOTS];
+    if (anchored) {
+        if (!np_re_vm_run(re, text, tlen, start_pos, saved)) return NULL;
+    } else {
+        bool ok = false;
+        for (int64_t p = start_pos; p <= tlen; ++p) {
+            if (np_re_vm_run(re, text, tlen, p, saved)) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) return NULL;
+    }
+
+    NpReMatch* m = (NpReMatch*)np_alloc((int64_t)sizeof(NpReMatch));
+    m->num_groups = re->num_groups;
+    for (int i = 0; i < re->num_groups && i < NP_RE_MAX_GROUPS; ++i) {
+        m->starts[i] = saved[i * 2];
+        m->ends[i] = saved[i * 2 + 1];
+    }
+    return m;
+}
+
+int64_t np_re_group_count(void* m_h) {
+    NpReMatch* m = (NpReMatch*)m_h;
+    return m ? (int64_t)m->num_groups : 0;
+}
+
+int64_t np_re_group_start(void* m_h, int64_t idx) {
+    NpReMatch* m = (NpReMatch*)m_h;
+    if (!m || idx < 0 || idx >= m->num_groups) return -1;
+    return m->starts[idx];
+}
+
+int64_t np_re_group_end(void* m_h, int64_t idx) {
+    NpReMatch* m = (NpReMatch*)m_h;
+    if (!m || idx < 0 || idx >= m->num_groups) return -1;
+    return m->ends[idx];
+}
+
+char* np_re_escape(const char* s) {
+    if (!s) return np_strdup_gc("");
+    size_t len = strlen(s);
+    char* out = (char*)np_alloc((int64_t)(len * 2 + 1));
+    size_t j = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        if (strchr("\\.^$*+?()[]{}|", c) != NULL) {
+            out[j++] = '\\';
+        }
+        out[j++] = c;
+    }
+    out[j] = '\0';
+    return out;
+}
+
+
+/* =========================================================================
+ * Milestone 14: Dynamic SQLite3 Database Runtime (std/db)
+ * ========================================================================= */
+
+#define NP_SQLITE_OK         0
+#define NP_SQLITE_ROW        100
+#define NP_SQLITE_DONE       101
+#define NP_SQLITE_TRANSIENT  ((void (*)(void*))-1)
+
+typedef int (*np_sq_open_fn)(const char*, void**);
+typedef int (*np_sq_close_fn)(void*);
+typedef const char* (*np_sq_errmsg_fn)(void*);
+typedef int (*np_sq_exec_fn)(void*, const char*, void*, void*, char**);
+typedef void (*np_sq_free_fn)(void*);
+typedef int (*np_sq_prepare_v2_fn)(void*, const char*, int, void**, const char**);
+typedef int (*np_sq_finalize_fn)(void*);
+typedef int (*np_sq_step_fn)(void*);
+typedef int (*np_sq_bind_null_fn)(void*, int);
+typedef int (*np_sq_bind_int64_fn)(void*, int, int64_t);
+typedef int (*np_sq_bind_double_fn)(void*, int, double);
+typedef int (*np_sq_bind_text_fn)(void*, int, const char*, int, void (*)(void*));
+typedef int (*np_sq_bind_blob_fn)(void*, int, const void*, int, void (*)(void*));
+typedef int (*np_sq_col_count_fn)(void*);
+typedef const char* (*np_sq_col_name_fn)(void*, int);
+typedef int (*np_sq_col_type_fn)(void*, int);
+typedef int64_t (*np_sq_col_int64_fn)(void*, int);
+typedef double (*np_sq_col_double_fn)(void*, int);
+typedef const unsigned char* (*np_sq_col_text_fn)(void*, int);
+typedef const void* (*np_sq_col_blob_fn)(void*, int);
+typedef int (*np_sq_col_bytes_fn)(void*, int);
+typedef int64_t (*np_sq_last_rowid_fn)(void*);
+typedef int (*np_sq_changes_fn)(void*);
+
+typedef struct NpSqliteApi {
+    void* lib;
+    np_sq_open_fn open;
+    np_sq_close_fn close;
+    np_sq_errmsg_fn errmsg;
+    np_sq_exec_fn exec;
+    np_sq_free_fn sq_free;
+    np_sq_prepare_v2_fn prepare_v2;
+    np_sq_finalize_fn finalize;
+    np_sq_step_fn step;
+    np_sq_bind_null_fn bind_null;
+    np_sq_bind_int64_fn bind_int64;
+    np_sq_bind_double_fn bind_double;
+    np_sq_bind_text_fn bind_text;
+    np_sq_bind_blob_fn bind_blob;
+    np_sq_col_count_fn col_count;
+    np_sq_col_name_fn col_name;
+    np_sq_col_type_fn col_type;
+    np_sq_col_int64_fn col_int64;
+    np_sq_col_double_fn col_double;
+    np_sq_col_text_fn col_text;
+    np_sq_col_blob_fn col_blob;
+    np_sq_col_bytes_fn col_bytes;
+    np_sq_last_rowid_fn last_rowid;
+    np_sq_changes_fn changes;
+} NpSqliteApi;
+
+typedef struct NpDbConn {
+    NpSqliteApi api;
+    void* db;
+} NpDbConn;
+
+static void* np_db_sym_req(void* lib, const char* name) {
+    void* p = np_ffi_dlsym(lib, name);
+    if (!p) {
+        np_throwf("DbError: SQLite library missing symbol '%s'", name);
+    }
+    return p;
+}
+
+static bool np_db_load_api(NpSqliteApi* api, const char* lib_path) {
+    memset(api, 0, sizeof(*api));
+    void* lib = NULL;
+    if (lib_path && lib_path[0] != '\0') {
+        lib = np_ffi_dlopen(lib_path);
+        if (!lib) {
+            np_throwf("DbError: failed to load SQLite library '%s'", lib_path);
+        }
+    } else {
+#ifdef _WIN32
+        const char* cands[] = {"sqlite3.dll", "winsqlite3.dll", NULL};
+#elif defined(__APPLE__)
+        const char* cands[] = {"libsqlite3.dylib", "/usr/lib/libsqlite3.dylib", NULL};
+#else
+        const char* cands[] = {"libsqlite3.so.0", "libsqlite3.so", NULL};
+#endif
+        for (int i = 0; cands[i] != NULL; ++i) {
+            lib = np_ffi_dlopen(cands[i]);
+            if (lib) break;
+        }
+        if (!lib) {
+            np_throw("DbError: could not load SQLite library (tried sqlite3.dll / winsqlite3.dll / libsqlite3.so)");
+        }
+    }
+
+    api->lib = lib;
+    {
+        typedef int (*np_sq_init_fn)(void);
+        np_sq_init_fn init_fn = (np_sq_init_fn)np_ffi_dlsym(lib, "sqlite3_initialize");
+        if (init_fn) {
+            int irc = init_fn();
+            if (irc != NP_SQLITE_OK) {
+                np_throwf("DbError: sqlite3_initialize failed (%d)", irc);
+            }
+        }
+    }
+    api->open = (np_sq_open_fn)np_db_sym_req(lib, "sqlite3_open");
+    api->close = (np_sq_close_fn)np_ffi_dlsym(lib, "sqlite3_close_v2");
+    if (!api->close) api->close = (np_sq_close_fn)np_db_sym_req(lib, "sqlite3_close");
+    api->errmsg = (np_sq_errmsg_fn)np_db_sym_req(lib, "sqlite3_errmsg");
+    api->exec = (np_sq_exec_fn)np_db_sym_req(lib, "sqlite3_exec");
+    api->sq_free = (np_sq_free_fn)np_db_sym_req(lib, "sqlite3_free");
+    api->prepare_v2 = (np_sq_prepare_v2_fn)np_db_sym_req(lib, "sqlite3_prepare_v2");
+    api->finalize = (np_sq_finalize_fn)np_db_sym_req(lib, "sqlite3_finalize");
+    api->step = (np_sq_step_fn)np_db_sym_req(lib, "sqlite3_step");
+    api->bind_null = (np_sq_bind_null_fn)np_db_sym_req(lib, "sqlite3_bind_null");
+    api->bind_int64 = (np_sq_bind_int64_fn)np_db_sym_req(lib, "sqlite3_bind_int64");
+    api->bind_double = (np_sq_bind_double_fn)np_db_sym_req(lib, "sqlite3_bind_double");
+    api->bind_text = (np_sq_bind_text_fn)np_db_sym_req(lib, "sqlite3_bind_text");
+    api->bind_blob = (np_sq_bind_blob_fn)np_db_sym_req(lib, "sqlite3_bind_blob");
+    api->col_count = (np_sq_col_count_fn)np_db_sym_req(lib, "sqlite3_column_count");
+    api->col_name = (np_sq_col_name_fn)np_db_sym_req(lib, "sqlite3_column_name");
+    api->col_type = (np_sq_col_type_fn)np_db_sym_req(lib, "sqlite3_column_type");
+    api->col_int64 = (np_sq_col_int64_fn)np_db_sym_req(lib, "sqlite3_column_int64");
+    api->col_double = (np_sq_col_double_fn)np_db_sym_req(lib, "sqlite3_column_double");
+    api->col_text = (np_sq_col_text_fn)np_db_sym_req(lib, "sqlite3_column_text");
+    api->col_blob = (np_sq_col_blob_fn)np_db_sym_req(lib, "sqlite3_column_blob");
+    api->col_bytes = (np_sq_col_bytes_fn)np_db_sym_req(lib, "sqlite3_column_bytes");
+    api->last_rowid = (np_sq_last_rowid_fn)np_db_sym_req(lib, "sqlite3_last_insert_rowid");
+    api->changes = (np_sq_changes_fn)np_db_sym_req(lib, "sqlite3_changes");
+    return true;
+}
+
+static NpDbConn* np_db_req_conn(void* h) {
+    NpDbConn* c = (NpDbConn*)h;
+    if (!c || !c->db) {
+        np_throw("DbError: database connection is closed");
+    }
+    return c;
+}
+
+void* np_db_open(const char* path, const char* lib_path) {
+    if (!path || path[0] == '\0') path = ":memory:";
+    NpSqliteApi api;
+    np_db_load_api(&api, lib_path);
+    void* db = NULL;
+    int rc = api.open(path, &db);
+    if (rc != NP_SQLITE_OK) {
+        const char* msg = db ? api.errmsg(db) : "failed opening database";
+        char buf[512];
+        snprintf(buf, sizeof(buf), "DbError: %s", msg ? msg : "open failed");
+        if (db) api.close(db);
+        np_throwf("%s", buf);
+    }
+    NpDbConn* conn = (NpDbConn*)malloc(sizeof(NpDbConn));
+    if (!conn) {
+        api.close(db);
+        fprintf(stderr, "NewPy Runtime Error: out of memory allocating DbConn\n");
+        exit(1);
+    }
+    conn->api = api;
+    conn->db = db;
+    return conn;
+}
+
+void np_db_close(void* h) {
+    NpDbConn* c = (NpDbConn*)h;
+    if (!c) return;
+    if (c->db) {
+        c->api.close(c->db);
+        c->db = NULL;
+    }
+    free(c);
+}
+
+void np_db_exec(void* h, const char* sql) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (!sql) sql = "";
+    char* errmsg = NULL;
+    int rc = c->api.exec(c->db, sql, NULL, NULL, &errmsg);
+    if (rc != NP_SQLITE_OK) {
+        char buf[512];
+        snprintf(buf, sizeof(buf), "DbError: %s", errmsg ? errmsg : c->api.errmsg(c->db));
+        if (errmsg) c->api.sq_free(errmsg);
+        np_throwf("%s", buf);
+    }
+}
+
+int64_t np_db_last_insert_id(void* h) {
+    NpDbConn* c = np_db_req_conn(h);
+    return c->api.last_rowid(c->db);
+}
+
+int64_t np_db_changes(void* h) {
+    NpDbConn* c = np_db_req_conn(h);
+    return (int64_t)c->api.changes(c->db);
+}
+
+void* np_db_prepare(void* h, const char* sql) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (!sql) sql = "";
+    void* stmt = NULL;
+    int rc = c->api.prepare_v2(c->db, sql, -1, &stmt, NULL);
+    if (rc != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+    return stmt;
+}
+
+void np_db_finalize(void* h, void* stmt) {
+    NpDbConn* c = (NpDbConn*)h;
+    if (!c || !stmt) return;
+    c->api.finalize(stmt);
+}
+
+void np_db_bind_null(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (c->api.bind_null(stmt, (int)idx) != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+}
+
+void np_db_bind_int(void* h, void* stmt, int64_t idx, int64_t val) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (c->api.bind_int64(stmt, (int)idx, val) != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+}
+
+void np_db_bind_float(void* h, void* stmt, int64_t idx, double val) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (c->api.bind_double(stmt, (int)idx, val) != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+}
+
+void np_db_bind_str(void* h, void* stmt, int64_t idx, const char* val) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (!val) val = "";
+    if (c->api.bind_text(stmt, (int)idx, val, -1, NP_SQLITE_TRANSIENT) != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+}
+
+void np_db_bind_bytes(void* h, void* stmt, int64_t idx, const void* data, int64_t len) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (len < 0) len = 0;
+    const void* src = (len > 0 && data) ? data : "";
+    if (c->api.bind_blob(stmt, (int)idx, src, (int)len, NP_SQLITE_TRANSIENT) != NP_SQLITE_OK) {
+        np_throwf("DbError: %s", c->api.errmsg(c->db));
+    }
+}
+
+int64_t np_db_step(void* h, void* stmt) {
+    NpDbConn* c = np_db_req_conn(h);
+    int rc = c->api.step(stmt);
+    if (rc == NP_SQLITE_ROW) return 1;
+    if (rc == NP_SQLITE_DONE) return 0;
+    np_throwf("DbError: %s", c->api.errmsg(c->db));
+    return 0;
+}
+
+int64_t np_db_col_count(void* h, void* stmt) {
+    NpDbConn* c = np_db_req_conn(h);
+    return (int64_t)c->api.col_count(stmt);
+}
+
+char* np_db_col_name(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    const char* n = c->api.col_name(stmt, (int)idx);
+    return np_strdup_gc(n ? n : "");
+}
+
+int64_t np_db_col_type(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    return (int64_t)c->api.col_type(stmt, (int)idx);
+}
+
+int64_t np_db_col_int(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    return c->api.col_int64(stmt, (int)idx);
+}
+
+double np_db_col_float(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    return c->api.col_double(stmt, (int)idx);
+}
+
+char* np_db_col_str(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    const unsigned char* s = c->api.col_text(stmt, (int)idx);
+    return np_strdup_gc(s ? (const char*)s : "");
+}
+
+int64_t np_db_col_bytes_len(void* h, void* stmt, int64_t idx) {
+    NpDbConn* c = np_db_req_conn(h);
+    return (int64_t)c->api.col_bytes(stmt, (int)idx);
+}
+
+void np_db_col_bytes_copy(void* h, void* stmt, int64_t idx, void* dst, int64_t len) {
+    NpDbConn* c = np_db_req_conn(h);
+    if (!dst || len <= 0) return;
+    const void* blob = c->api.col_blob(stmt, (int)idx);
+    if (blob) {
+        memcpy(dst, blob, (size_t)len);
+    }
+}

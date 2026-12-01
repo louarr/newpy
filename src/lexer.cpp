@@ -344,6 +344,7 @@ Token Lexer::lex_ident_or_keyword() {
         {"try", TokenKind::KwTry},
         {"catch", TokenKind::KwCatch},
         {"raise", TokenKind::KwRaise},
+        {"struct", TokenKind::KwStruct},
     };
 
     SourceLoc loc = current_loc();

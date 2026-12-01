@@ -32,6 +32,7 @@ private:
     ExternFuncDecl parse_extern_sig(const std::string& library, CallingConv cc);
     StmtPtr parse_extern_decl();
     StmtPtr parse_class_decl();
+    StmtPtr parse_struct_decl();
     StmtPtr parse_enum_decl();
     StmtPtr parse_match_stmt();
     StmtPtr parse_try_stmt();

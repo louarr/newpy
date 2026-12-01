@@ -2093,6 +2093,451 @@ if ($srvCompileExit -ne 0 -or $cliCompileExit -ne 0) {
     }
 }
 
+# =========================================================================
+# Milestone 12: Extern FFI Structs, Fixed Arrays, Buffers & C Callbacks
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\ffi_structs_and_callbacks.np") "example: ffi_structs_and_callbacks.np" @(
+    "ffi_structs_and_callbacks ok: [42, 17, 10, -5]"
+)
+
+Run-Inline "ffi_struct_layout_and_msvc_c_abi" @"
+import ffi
+
+struct AbiPoint
+    x: i32
+    y: i32
+end
+
+struct AbiRect
+    l: i32
+    t: i32
+    r: i32
+    b: i32
+end
+
+struct AbiVec3
+    x: f32
+    y: f32
+    z: f32
+end
+
+struct AbiMixed
+    a: u8
+    b: i32
+    c: u8
+    d: i64
+end
+
+struct Packet
+    hdr: AbiPoint
+    tag: u8[8]
+    scores: i32[3]
+end
+
+struct WithDefaults
+    a: i32 = 7
+    ok: bool = True
+    label: str = "init"
+end
+
+extern
+    def np_abi_add_point(a: AbiPoint, b: AbiPoint) -> AbiPoint
+    def np_abi_expand_rect(r: AbiRect, pad: i32) -> AbiRect
+    def np_abi_scale_vec3(v: AbiVec3, s: f32) -> AbiVec3
+    def np_abi_check_mixed(m: ptr) -> i64
+    def np_abi_invoke_point_cb(p: AbiPoint, cb: ptr) -> i32
+end
+
+def cb_transform_point(p: AbiPoint) -> AbiPoint
+    return AbiPoint(p.x * 2 + 1, p.y - 3)
+end
+
+# 1. Exact MSVC struct sizes & padding
+assert(sizeof(AbiPoint) == 8)
+assert(sizeof(AbiRect) == 16)
+assert(sizeof(AbiVec3) == 12)
+assert(sizeof(AbiMixed) == 24)
+assert(sizeof(Packet) == 28)
+
+# 2. 8-byte struct pass/return by value against real MSVC C function
+p1 = AbiPoint(10, 20)
+p2 = AbiPoint(5, -3)
+psum = np_abi_add_point(p1, p2)
+assert(psum.x == 15 and psum.y == 17 and psum == AbiPoint(15, 17))
+assert(str(psum) == "AbiPoint(x=15, y=17)")
+
+# 3. 16-byte struct param + sret return against MSVC C function
+r0 = AbiRect(10, 20, 100, 200)
+r1 = np_abi_expand_rect(r0, 5)
+assert(r1 == AbiRect(5, 15, 105, 205))
+assert(r0 == AbiRect(10, 20, 100, 200))
+
+# 4. 12-byte float struct param + sret return against MSVC C function
+v0 = AbiVec3(1.5, -2.0, 4.0)
+v1 = np_abi_scale_vec3(v0, 2.0)
+assert(v1.x == 3.0 and v1.y == -4.0 and v1.z == 8.0)
+
+# 5. Pointer mutation & C alignment offsets
+mx = AbiMixed(3, -10, 5, 42)
+chk = np_abi_check_mixed(addr_of(mx))
+assert(chk == 3 + (-10) * 10 + 5 * 100 + 42 * 1000)
+assert(mx.a == 9 and mx.b == -42 and mx.c == 77 and mx.d == 123456789)
+
+# 6. C callback receiving and returning 8-byte struct by value
+cb_res = np_abi_invoke_point_cb(AbiPoint(4, 10), fn_ptr(cb_transform_point))
+assert(cb_res == 907)
+
+# 7. Nested structs, fixed arrays, negative index, OOB catch, copy/write_to/from_ptr, defaults
+pkt = Packet(AbiPoint(1, 2), b"ABC")
+pkt.scores[0] = 11
+pkt.scores[1] = 22
+pkt.scores[-1] = 33
+assert(pkt.hdr == AbiPoint(1, 2) and pkt.tag[0] == 65 and pkt.tag[2] == 67 and pkt.tag[3] == 0)
+assert(len(pkt.scores) == 3 and pkt.scores[2] == 33)
+pkt.hdr.x += 9
+assert(pkt.hdr.x == 10)
+
+caught_oob = False
+try
+    bad = pkt.scores[9]
+catch err
+    assert("IndexError" in err)
+    caught_oob = True
+end
+assert(caught_oob)
+
+raw_buf = ffi.buffer(sizeof(Packet))
+pkt.write_to(raw_buf.ptr())
+pkt_clone = Packet.from_ptr(raw_buf.ptr())
+assert(pkt_clone == pkt and pkt.copy() == pkt)
+
+wd = WithDefaults()
+assert(wd.a == 7 and wd.ok and wd.label == "init")
+wd2 = WithDefaults(99, False, "custom")
+assert(wd2.a == 99 and not wd2.ok and wd2.label == "custom")
+
+print("ffi_struct_abi_ok")
+"@ @(
+    "ffi_struct_abi_ok"
+)
+
+Run-Inline "ffi_buffers_and_qsort_callback" @"
+import ffi
+
+extern def qsort(base: ptr, num: u64, width: u64, cmp: ptr) -> void
+
+def cmp_i64_asc(a: ptr, b: ptr) -> i32
+    va = ffi.read_i64(a)
+    vb = ffi.read_i64(b)
+    if va < vb
+        return -1
+    end
+    if va > vb
+        return 1
+    end
+    return 0
+end
+
+# 1. Buffer all widths + C strings
+b = ffi.buffer(64)
+b.write_i8(-12, 0)
+b.write_u8(250, 1)
+b.write_i16(-3200, 2)
+b.write_u16(60000, 4)
+b.write_i32(-123456, 8)
+b.write_u32(4000000000, 12)
+b.write_i64(-9000000000000, 16)
+b.write_f32(1.5, 24)
+b.write_f64(3.125, 32)
+b.write_cstr("NewPy!", 40)
+
+assert(b.read_i8(0) == -12 and b.read_u8(1) == 250)
+assert(b.read_i16(2) == -3200 and b.read_u16(4) == 60000)
+assert(b.read_i32(8) == -123456 and b.read_u32(12) == 4000000000)
+assert(b.read_i64(16) == -9000000000000)
+assert(b.read_f32(24) == 1.5 and b.read_f64(32) == 3.125)
+assert(b.read_cstr(40) == "NewPy!")
+
+# 2. Manual alloc / realloc / copy / ptr_add / ptr_diff / read_bytes / free
+raw = ffi.alloc(16)
+ffi.write_cstr(raw, "hello", 16)
+raw = ffi.realloc(raw, 32)
+p2 = ffi.ptr_add(raw, 5)
+assert(ffi.ptr_diff(p2, raw) == 5)
+ffi.write_bytes(p2, b" world\x00")
+assert(ffi.read_cstr(raw) == "hello world")
+chunk = ffi.read_bytes(raw, 5)
+assert(chunk == b"hello")
+ffi.free(raw)
+
+# 3. out_ptr + cstr_ptr
+op = ffi.out_ptr()
+cs = "ptr-check"
+op.write_ptr(ffi.cstr_ptr(cs))
+assert(ffi.read_cstr(op.read_ptr()) == "ptr-check")
+
+# 4. Non-fatal dlopen + dlsym
+k32 = ffi.dlopen("kernel32.dll")
+assert(k32 != None)
+assert(ffi.dlsym(k32, "GetTickCount64") != None)
+ffi.dlclose(k32)
+assert(ffi.dlopen("does_not_exist_99999.dll") == None)
+
+# 5. qsort i64 array via fn_ptr callback
+arr = ffi.buffer(5 * sizeof(i64))
+vals = [50, -10, 999, 0, 7]
+for i in range(len(vals))
+    arr.write_i64(vals[i], i * 8)
+end
+qsort(arr.ptr(), 5, sizeof(i64), fn_ptr(cmp_i64_asc))
+assert(arr.read_i64(0) == -10 and arr.read_i64(8) == 0 and arr.read_i64(32) == 999)
+
+print("ffi_buffers_ok")
+"@ @(
+    "ffi_buffers_ok"
+)
+
+# Shared DLL + --emit-stub with FFI Structs (both 8B value & >8B sret)
+$stubStDir = Join-Path $TmpDir "stub_struct_pkg"
+$stubHostDir = Join-Path $TmpDir "stub_struct_host"
+New-Item -ItemType Directory -Force -Path $stubStDir | Out-Null
+New-Item -ItemType Directory -Force -Path $stubHostDir | Out-Null
+
+$stubDllSrc = Join-Path $stubStDir "geom_src.np"
+$stubDllOut = Join-Path $stubStDir "geom_mod.dll"
+$stubHostSrc = Join-Path $stubHostDir "host.np"
+$stubHostExe = Join-Path $stubHostDir "host.exe"
+
+Set-Content -Path $stubDllSrc -Encoding UTF8 -Value @"
+struct Box2
+    w: i32
+    h: i32
+end
+
+struct Big4
+    a: i64
+    b: i64
+    c: i32
+    d: i32
+end
+
+export def box_area(b: Box2) -> i32
+    return b.w * b.h
+end
+
+export def make_big4(base: i32) -> Big4
+    return Big4(base, base * 2, base + 3, base + 4)
+end
+"@
+
+& $Compiler $stubDllSrc --shared --emit-stub -o $stubDllOut | Out-Null
+$stubEc = $LASTEXITCODE
+Set-Content -Path $stubHostSrc -Encoding UTF8 -Value @"
+import geom_mod
+
+b = geom_mod.Box2(6, 7)
+assert(geom_mod.box_area(b) == 42)
+big = geom_mod.make_big4(10)
+assert(big.a == 10 and big.b == 20 and big.c == 13 and big.d == 14)
+print("stub_struct_ok")
+"@
+
+if ($stubEc -ne 0 -or -not (Test-Path (Join-Path $stubStDir "geom_mod.np"))) {
+    Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (DLL/stub compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    & $Compiler $stubHostSrc -I $stubStDir -o $stubHostExe
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (host compile failed)" -ForegroundColor Red
+        $Failed++
+    } else {
+        $hostOut = & $stubHostExe
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (host exit $LASTEXITCODE)" -ForegroundColor Red
+            $Failed++
+        } else {
+            Assert-Eq $hostOut @("stub_struct_ok") "ffi_struct_shared_dll_and_stub"
+        }
+    }
+}
+
+Expect-CompileError "struct_colon_rejected" @"
+struct Bad:
+    x: i32
+end
+"@ "do not use ':'"
+
+Expect-CompileError "recursive_struct_rejected" @"
+struct Node
+    val: i32
+    next: Node
+end
+"@ "recursive struct 'Node' has infinite size"
+
+Expect-CompileError "fn_ptr_unannotated_rejected" @"
+def f(x)
+    return x
+end
+p = fn_ptr(f)
+"@ "explicit type annotations"
+
+# =========================================================================
+# Milestone 13: Regular Expressions (std/re)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\regex_demo.np") "example: regex_demo.np" @(
+    "regex_demo ok: 10:x 20:y"
+)
+
+Run-Inline "stdlib_re_full" @"
+import re
+
+# 1. Anchored match_start / full_match vs search + span/groups
+m1 = re.match_start("foo", "foobar")
+assert(m1 != None)
+if m1 != None
+    assert(m1.group(0) == "foo" and m1.span() == (0, 3))
+end
+assert(re.match_start("bar", "foobar") == None)
+assert(re.full_match("\\d+", "12345") != None)
+assert(re.full_match("\\d+", "123a") == None)
+
+m2 = re.search("(\\w+):(\\d{2,4})", "id=ab:1234;")
+assert(m2 != None)
+if m2 != None
+    assert(m2.group(0) == "ab:1234" and m2.groups() == ["ab", "1234"])
+    assert(m2.start(1) == 3 and m2.stop(1) == 5)
+end
+
+# 2. Character classes, negation, shorthands, word boundaries
+assert(re.search("[^0-9]+", "123abc456") != None)
+mw = re.search("\\bcat\\b", "scatter cat dog")
+assert(mw != None)
+if mw != None
+    assert(mw.start() == 8 and mw.stop() == 11)
+end
+assert(re.search("\\bcat\\b", "scatter") == None)
+
+# 3. Greedy vs lazy quantifiers + alternation + non-capturing groups
+mg = re.search("<.*>", "<a><b>")
+ml = re.search("<.*?>", "<a><b>")
+assert(mg != None and ml != None)
+if mg != None
+    assert(mg.group(0) == "<a><b>")
+end
+if ml != None
+    assert(ml.group(0) == "<a>")
+end
+
+ma = re.search("(?:http|https)://([a-z.]+)", "url=https://example.org/x")
+assert(ma != None)
+if ma != None
+    assert(ma.groups() == ["example.org"])
+end
+
+# 4. Flags: IGNORECASE, MULTILINE, DOTALL
+assert(re.search("hello", "HeLLo", re.IGNORECASE) != None)
+assert(re.search("a.b", "a\nb") == None)
+assert(re.search("a.b", "a\nb", re.DOTALL) != None)
+ml_hits = re.find_all("^\\w+", "one\ntwo\nthree", re.MULTILINE)
+assert(len(ml_hits) == 3 and ml_hits[1].group(0) == "two")
+
+# 5. sub (with count & backrefs), split (with maxsplit), escape, zero-length guard
+assert(re.sub("\\d+", "#", "a1 b22 c333", 2) == "a# b# c333")
+assert(re.split(":+", "a:b::c:::d", 2) == ["a", "b", "c:::d"])
+esc = re.escape("a.b+c(d)?")
+assert(re.search(esc, "x a.b+c(d)? y") != None)
+zl = re.find_all("a*", "bb")
+assert(len(zl) == 3)
+
+# 6. Invalid patterns raise RegexError
+bad_pats = ["(unclosed", "[z-a]", "*bad", "trailing\\"]
+caught = 0
+for p in bad_pats
+    try
+        ignored = re.compile(p)
+    catch err
+        assert("RegexError" in err)
+        caught += 1
+    end
+end
+assert(caught == len(bad_pats))
+
+print("re_ok")
+"@ @(
+    "re_ok"
+)
+
+# =========================================================================
+# Milestone 14: Dynamic SQLite3 Database (std/db)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\sqlite_demo.np") "example: sqlite_demo.np" @(
+    "sqlite_demo ok: Ada Grace"
+)
+
+Run-Inline "stdlib_db_sqlite_full" @"
+import db
+import fs
+
+db_path = "$TmpForward/m14_test.sqlite"
+if fs.exists(db_path)
+    fs.remove(db_path)
+end
+
+# 1. File-backed persistence across close & reopen
+c1 = db.open(db_path)
+assert(c1.is_open())
+c1.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER, price REAL, data BLOB, opt TEXT);")
+c1.execute(
+    "INSERT INTO items (name, qty, price, data, opt) VALUES (?, ?, ?, ?, ?);",
+    [db.Str("widget"), db.Int(5), db.Float(12.25), db.Bytes(b"\x00\x01\xfe\xff"), db.Null()]
+)
+assert(c1.last_insert_id() == 1 and c1.changes() == 1)
+c1.close()
+assert(not c1.is_open())
+
+c2 = db.open(db_path)
+r = c2.query_one("SELECT id, name, qty, price, data, opt FROM items WHERE name = ?;", [db.Str("widget")])
+assert(r != None)
+if r != None
+    assert(r.get_int("id") == 1 and r.get_int("qty") == 5)
+    assert(r.get_float("price") == 12.25)
+    assert(r.get_bytes("data") == b"\x00\x01\xfe\xff")
+    assert(r.is_null("opt"))
+    d = r.as_dict()
+    assert(d["name"] == db.Str("widget") and d["qty"] == db.Int(5))
+end
+assert(c2.query_one("SELECT * FROM items WHERE name = ?;", [db.Str("missing")]) == None)
+
+# 2. Invalid SQL raises DbError cleanly
+caught_sql = False
+try
+    c2.execute("SELECT * FROM no_such_table;")
+catch err
+    assert("DbError" in err)
+    caught_sql = True
+end
+assert(caught_sql)
+c2.close()
+
+# 3. Missing custom SQLite library raises DbError
+caught_lib = False
+try
+    bad = db.open(":memory:", "nonexistent_sqlite_99999.dll")
+catch err
+    assert("DbError" in err)
+    caught_lib = True
+end
+assert(caught_lib)
+
+fs.remove(db_path)
+print("db_ok")
+"@ @(
+    "db_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

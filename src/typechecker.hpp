@@ -25,6 +25,36 @@ struct TypedClass {
     std::string eq_symbol;    // mangled __eq__ symbol (empty if none)
 };
 
+struct TypedStructField {
+    std::string name;
+    TypePtr type;                     // NewPy type (int, float, bool, str, ptr, Struct, FixedArray)
+    FfiType ffi_kind = FfiType::None; // Scalar FFI kind (or Struct, or element kind if array)
+    std::string sub_struct_key;       // Non-empty if field (or array element) is a struct
+    int64_t array_size = -1;          // > 0 if fixed C array
+    size_t byte_offset = 0;
+    size_t byte_size = 0;
+    size_t align = 1;
+    ExprPtr default_value;            // may be null
+};
+
+struct TypedStruct {
+    std::string name;         // unique internal/LLVM key (e.g. "Point" or "m0_Point")
+    std::string display_name; // user-facing struct name (e.g. "Point")
+    std::vector<TypedStructField> fields;
+    size_t byte_size = 1;
+    size_t align = 1;
+};
+
+struct TypedCallbackTrampoline {
+    std::string symbol;       // e.g. "__np_cb_0"
+    std::string target_symbol;
+    CallingConv cc = CallingConv::C;
+    std::vector<TypePtr> param_types;
+    std::vector<FfiTypeSpec> ffi_param_types;
+    TypePtr return_type;
+    FfiTypeSpec ffi_return_type;
+};
+
 struct TypedEnumVariant {
     std::string name;
     int tag = 0;
@@ -47,9 +77,9 @@ struct TypedExternFunc {
     ExternLinkMode link_mode = ExternLinkMode::CRT;
     CallingConv cc = CallingConv::C;
     std::vector<TypePtr> param_types;
-    std::vector<FfiType> ffi_param_types;
+    std::vector<FfiTypeSpec> ffi_param_types;
     TypePtr return_type;
-    FfiType ffi_return_type = FfiType::Void;
+    FfiTypeSpec ffi_return_type;
 };
 
 struct TypedExportFunc {
@@ -57,9 +87,9 @@ struct TypedExportFunc {
     std::string target_symbol;
     CallingConv cc = CallingConv::C;
     std::vector<TypePtr> param_types;
-    std::vector<FfiType> ffi_param_types;
+    std::vector<FfiTypeSpec> ffi_param_types;
     TypePtr return_type;
-    FfiType ffi_return_type = FfiType::Void;
+    FfiTypeSpec ffi_return_type;
 };
 
 struct TypedVar {
@@ -91,10 +121,12 @@ struct TypedFunc {
 
 struct TypedProgram {
     std::vector<TypedClass> classes;
+    std::vector<TypedStruct> structs;
     std::vector<TypedEnum> enums;
     std::vector<TypedExternFunc> externs;
     std::unordered_map<std::string, TypedExternFunc> extern_map;
     std::vector<TypedExportFunc> exports;
+    std::vector<TypedCallbackTrampoline> callbacks;
     std::vector<std::string> link_libraries;
     std::vector<TypedVar> globals;
     std::vector<TypedFuncWrapper> func_wrappers;
@@ -139,6 +171,8 @@ private:
         std::unordered_map<std::string, const FuncDecl*> func_decls;
         std::unordered_map<std::string, const ClassDecl*> class_decls;
         std::unordered_map<std::string, std::string> class_keys; // local class name -> unique key
+        std::unordered_map<std::string, const StructDecl*> struct_decls;
+        std::unordered_map<std::string, std::string> struct_keys; // local struct name -> unique key
         std::unordered_map<std::string, const EnumDecl*> enum_decls;
         std::unordered_map<std::string, std::string> enum_keys; // local enum name -> unique key
         std::unordered_map<std::string, TypedExternFunc> extern_funcs;
@@ -153,7 +187,13 @@ private:
 
     // Resolve syntactic TypeAnnot to TypePtr in current module
     TypePtr resolve_annot(const TypeAnnot& annot);
-    std::pair<FfiType, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
+    std::pair<FfiTypeSpec, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
+    void resolve_struct_type_by_key(
+        const std::string& skey,
+        std::unordered_set<std::string>& visiting,
+        std::unordered_set<std::string>& visited
+    );
+    static std::pair<size_t, size_t> scalar_ffi_size_align(FfiType t);
     static ExternLinkMode classify_extern_library(const std::string& library);
     void validate_dict_key_type(const TypePtr& key_ty, const SourceLoc& loc) const;
 
@@ -179,6 +219,10 @@ private:
     TypePtr check_call(CallExpr& call, const SourceLoc& loc, Scope& scope);
     TypePtr check_class_constructor(CallExpr& call, const std::string& class_key, const std::string& display_name,
                                     const SourceLoc& loc, Scope& scope);
+    TypePtr check_struct_constructor(CallExpr& call, const std::string& struct_key, const std::string& display_name,
+                                     const SourceLoc& loc, Scope& scope);
+    std::string register_callback_trampoline(const FuncDecl& decl, int owner_mod, CallingConv cc,
+                                             const SourceLoc& loc);
     TypePtr check_builtin_call(CallExpr& call, const std::string& name, const SourceLoc& loc, Scope& scope);
     TypePtr check_list_method(CallExpr& call, MemberExpr& mem, TypePtr list_ty, const SourceLoc& loc, Scope& scope);
     TypePtr check_dict_method(CallExpr& call, MemberExpr& mem, TypePtr dict_ty, const SourceLoc& loc, Scope& scope);
@@ -225,15 +269,21 @@ private:
     std::unordered_map<std::string, TypedClass> typed_classes_;
     std::vector<std::string> class_order_;
 
+    std::unordered_map<std::string, int> struct_owner_mod_;
+    std::unordered_map<std::string, TypedStruct> typed_structs_;
+    std::vector<std::string> struct_order_;
+
     std::unordered_map<std::string, int> enum_owner_mod_;
     std::unordered_map<std::string, TypedEnum> typed_enums_;
     std::vector<std::string> enum_order_;
     int match_bind_counter_ = 0;
 
-    // Deduplicated global extern declarations, exports, and link libraries
+    // Deduplicated global extern declarations, exports, callbacks, and link libraries
     std::unordered_map<std::string, TypedExternFunc> all_externs_;
     std::vector<std::string> all_extern_order_;
     std::vector<TypedExportFunc> typed_exports_;
+    std::vector<TypedCallbackTrampoline> callbacks_;
+    std::unordered_map<std::string, std::string> callback_cache_;
     std::vector<std::string> link_libraries_;
 
     // Cache of instantiated / checked functions by mangled symbol
