@@ -38,6 +38,8 @@ static void print_usage() {
         << "Options:\n"
         << "  -o <path>          Output path (.exe/.dll on Windows, or .ll when --emit-ll is set)\n"
         << "  --shared, --dll    Build a shared library (.dll + import .lib on Windows, .so/.dylib on POSIX)\n"
+        << "  --windows, --gui   Build a Windows GUI executable (/SUBSYSTEM:WINDOWS, no console window)\n"
+        << "  --subsystem=<kind> Set Windows subsystem ('windows' or 'console', default: console)\n"
         << "  --emit-stub[=path] Emit an importable .np FFI stub alongside a --shared library\n"
         << "  -I <dir>           Add a module search directory (checked before NEWPY_PATH and stdlib)\n"
         << "  -L <dir>           Add a library search directory for linking\n"
@@ -71,6 +73,7 @@ static std::string unquote_toml_str(const std::string& s) {
 struct ProjectManifest {
     std::string name = "app";
     std::string entry = "src/main.np";
+    std::string subsystem = "console";
     int opt = 2;
 };
 
@@ -89,6 +92,7 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         std::string val = unquote_toml_str(line.substr(eq + 1));
         if (key == "name" && !val.empty()) out.name = val;
         else if (key == "entry" && !val.empty()) out.entry = val;
+        else if (key == "subsystem" && !val.empty()) out.subsystem = val;
         else if (key == "opt" && !val.empty()) out.opt = std::atoi(val.c_str());
     }
     return true;
@@ -144,6 +148,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         std::string quoted_self = "\"" + self_exe + "\"";
         std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(pm.opt) +
                          " -o \"" + out_exe.string() + "\"";
+        if (pm.subsystem == "windows" || pm.subsystem == "gui") cl += " --windows";
         if (cmd == "run") cl += " --run";
 #ifdef _WIN32
         int rc = std::system(("\"" + cl + "\"").c_str());
@@ -227,6 +232,13 @@ int main(int argc, char** argv) {
             json_diagnostics = true;
         } else if (arg == "--shared" || arg == "--dll") {
             opts.shared_lib = true;
+        } else if (arg == "--windows" || arg == "--gui" || arg == "--subsystem=windows") {
+            opts.windows_subsystem = true;
+        } else if (arg == "--subsystem=console") {
+            opts.windows_subsystem = false;
+        } else if (arg.rfind("--subsystem=", 0) == 0) {
+            std::cerr << "error: unknown subsystem '" << arg.substr(12) << "' (expected 'windows' or 'console')\n";
+            return 1;
         } else if (arg == "--emit-stub") {
             opts.emit_stub = true;
         } else if (arg.rfind("--emit-stub=", 0) == 0) {
@@ -315,6 +327,10 @@ int main(int argc, char** argv) {
 
     if (opts.shared_lib && opts.run_after_build) {
         std::cerr << "error: cannot use '--run' when building a shared library ('--shared' / '--dll')\n";
+        return 1;
+    }
+    if (opts.shared_lib && opts.windows_subsystem) {
+        std::cerr << "error: cannot combine '--windows' with '--shared' / '--dll'\n";
         return 1;
     }
     if (opts.emit_stub && !opts.shared_lib) {

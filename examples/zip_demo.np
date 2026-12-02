@@ -1,0 +1,29 @@
+# NewPy std/zip Demo (Zero-Dependency Native PKZIP + RFC 1951 DEFLATE)
+# Run with: .\build\newpyc.exe examples\zip_demo.np --run
+
+import zip
+import fs
+
+archive_path = "build\\demo_archive.zip"
+
+# 1. Create a compressed ZIP archive
+zw = zip.create(archive_path)
+repeated = "NewPy compiles to native LLVM IR and standalone Windows executables!\n" * 20
+zw.add_text("readme.txt", repeated, compress=True)
+zw.add_text("docs/hello.txt", "Hello from inside a subfolder!", compress=True)
+zw.add_bytes("raw.bin", bytes([0, 1, 2, 3, 255, 254, 128]), compress=False)
+zw.close()
+
+# 2. Inspect & read back
+zr = zip.open(archive_path)
+print("Archive entries:", zr.names())
+inf = zr.info("readme.txt")
+print(f"readme.txt: raw={inf.size} bytes, compressed={inf.compressed_size} bytes, method={inf.method}")
+print("docs/hello.txt ->", zr.read_text("docs/hello.txt"))
+raw = zr.read_bytes("raw.bin")
+print("raw.bin len =", len(raw), "first/last =", raw[0], raw[6])
+zr.close()
+
+# 3. Clean up
+fs.remove(archive_path)
+print("zip_demo_ok")

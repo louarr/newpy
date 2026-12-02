@@ -1,0 +1,95 @@
+# NewPy std/tui Interactive Terminal Dashboard Demo
+# Controls: Up/Down select service, Left/Right adjust load, Space toggle pause, q/Esc quit
+# Run with: .\build\newpyc.exe examples\tui_dashboard_demo.np --run
+
+import tui
+
+services = [
+    "newpyc-lsp   (Language Server)",
+    "worker-pool  (GC Thread Pool)",
+    "http-gateway (API Proxy)",
+    "sqlite-cache (Embedded DB)",
+    "zip-archiver (DEFLATE Engine)"
+]
+loads = [34, 62, 48, 21, 79]
+statuses = ["RUNNING", "RUNNING", "RUNNING", "IDLE", "RUNNING"]
+
+sel = 0
+paused = False
+tick = 0
+
+tui.enter()
+try
+    scr = tui.Screen()
+    while True
+        scr.sync_size()
+        w = scr.width
+        h = scr.height
+        scr.clear()
+
+        # Header banner
+        scr.status_bar(0, " NewPy Native TUI Dashboard", f"{w}x{h}  |  q / Esc: Quit ", tui.BRIGHT_WHITE, tui.BG_BLUE)
+
+        # Left panel: Services list
+        left_w = w // 2 - 1
+        if left_w < 26
+            left_w = 26
+        end
+        body_h = h - 3
+        if body_h < 10
+            body_h = 10
+        end
+        scr.list_view(1, 2, left_w, body_h, services, sel, "Services (Up/Down)", tui.CYAN)
+
+        # Right panel: Metrics & Table
+        rx = left_w + 2
+        rw = w - rx - 1
+        if rw > 20
+            scr.box(rx, 2, rw, 8, "Selected Service Load", tui.BRIGHT_MAGENTA, "", double_border=True)
+            scr.put(rx + 2, 4, f"Name:   {services[sel]}", tui.BRIGHT_WHITE, "", bold=True)
+            scr.put(rx + 2, 5, f"Status: {statuses[sel]}", tui.BRIGHT_GREEN if statuses[sel] == "RUNNING" else tui.YELLOW, "", bold=True)
+            scr.progress_bar(rx + 2, 7, rw - 4, loads[sel], tui.BRIGHT_CYAN, "", "CPU")
+
+            tbl_y = 10
+            tbl_h = body_h - 8
+            if tbl_h >= 6
+                rows: list[list[str]] = []
+                for i in range(len(services))
+                    rows.append([services[i][:12], statuses[i], f"{loads[i]}%"])
+                end
+                scr.table(rx, tbl_y, rw, tbl_h, ["Service", "State", "Load"], rows, sel, "Cluster Overview", tui.YELLOW)
+            end
+        end
+
+        # Footer status bar
+        mode_str = "PAUSED" if paused else f"LIVE (tick {tick})"
+        scr.status_bar(h - 1, f" [Up/Down] Select  [Left/Right] Adjust Load  [Space] {mode_str}", "std/tui ", tui.BLACK, tui.BG_WHITE)
+        scr.render()
+
+        key = tui.poll_key(120)
+        if key == "q" or key == "Q" or key == "esc" or key == "ctrl+c"
+            break
+        elif key == "up" and sel > 0
+            sel -= 1
+        elif key == "down" and sel + 1 < len(services)
+            sel += 1
+        elif key == "left" and loads[sel] >= 5
+            loads[sel] = loads[sel] - 5
+        elif key == "right" and loads[sel] <= 95
+            loads[sel] = loads[sel] + 5
+        elif key == " "
+            paused = not paused
+        end
+
+        if not paused
+            tick += 1
+            if tick % 4 == 0
+                loads[sel] = (loads[sel] + 3) % 101
+            end
+        end
+    end
+catch err
+    tui.exit()
+    raise err
+end
+tui.exit()

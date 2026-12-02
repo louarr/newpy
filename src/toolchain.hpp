@@ -18,6 +18,7 @@ struct BuildOptions {
     bool run_after_build = false;
     bool debug_info = false;
     bool shared_lib = false;
+    bool windows_subsystem = false;
     bool emit_stub = false;
     std::string target_triple; // empty => host default
     std::vector<std::filesystem::path> include_dirs;

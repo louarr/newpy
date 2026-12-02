@@ -3078,6 +3078,152 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $HelpExe)) {
     $Failed++
 }
 
+# Milestone 28: Windows GUI Subsystem (--windows / /SUBSYSTEM:WINDOWS), std/zip, and std/tui
+$WinSubSrc = Join-Path $TmpDir "win_sub_test.np"
+$WinSubExe = Join-Path $TmpDir "win_sub_test.exe"
+$WinSubOut = Join-Path $TmpDir "win_sub_out.txt"
+Set-Content -Path $WinSubSrc -Value @"
+import fs
+import sys
+argv = sys.args()
+tag = argv[1] if len(argv) >= 2 else "noarg"
+fs.write_text("$($WinSubOut -replace '\\', '\\\\')", "gui_subsystem_ok:" + tag)
+"@ -Encoding UTF8
+& $Compiler $WinSubSrc --windows -o $WinSubExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $WinSubExe)) {
+    Write-Host "[FAIL] windows_subsystem_build (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    # Inspect PE Optional Header Subsystem field (offset: e_lfanew + 4(PE) + 20(COFF) + 68(Subsystem))
+    $peBytes = [System.IO.File]::ReadAllBytes($WinSubExe)
+    $peOff = [BitConverter]::ToInt32($peBytes, 0x3C)
+    $subsys = [BitConverter]::ToUInt16($peBytes, $peOff + 4 + 20 + 68)
+    if (Test-Path $WinSubOut) { Remove-Item -Force $WinSubOut }
+    $proc = Start-Process -FilePath $WinSubExe -ArgumentList "arg42" -Wait -PassThru
+    $runCode = $proc.ExitCode
+    $written = if (Test-Path $WinSubOut) { (Get-Content $WinSubOut -Raw).Trim() } else { "" }
+    if ($subsys -eq 2 -and $runCode -eq 0 -and $written -eq "gui_subsystem_ok:arg42") {
+        Write-Host "[PASS] windows_subsystem_pe_and_exec (Subsystem=2 WINDOWS_GUI)" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] windows_subsystem_pe_and_exec (subsys=$subsys rc=$runCode out='$written')" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Reject --windows combined with --shared
+$WinBadOut = & $Compiler $WinSubSrc --windows --shared -o (Join-Path $TmpDir "bad_win.dll") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $WinBadOut -like "*cannot combine '--windows' with '--shared'*") {
+    Write-Host "[PASS] windows_with_shared_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] windows_with_shared_rejected" -ForegroundColor Red
+    $Failed++
+}
+
+# std/zip full test (CRC-32, DEFLATE, STORE, zip_dir, unzip)
+Run-Inline "stdlib_zip_full" @"
+import zip
+import fs
+
+# Standard IEEE 802.3 CRC-32 test vector: crc32(b"123456789") == 0xCBF43926 (3421780262)
+assert(zip.crc32(bytes("123456789")) == 3421780262)
+
+zpath = "build\\test_out\\m28_test.zip"
+zw = zip.create(zpath)
+big = "The quick brown fox jumps over the lazy dog! 1234567890\n" * 40
+zw.add_text("big.txt", big, compress=True)
+zw.add_text("sub/note.txt", "nested entry", compress=True)
+zw.add_bytes("raw.bin", bytes([10, 20, 30, 0, 255, 128]), compress=False)
+zw.close()
+
+zr = zip.open(zpath)
+assert(zr.count() == 3)
+assert(zr.has("big.txt") and zr.has("sub/note.txt") and not zr.has("missing.txt"))
+inf = zr.info("big.txt")
+assert(inf.method == 8 and inf.compressed_size < inf.size)
+assert(zr.read_text("big.txt") == big)
+assert(zr.read_text("sub/note.txt") == "nested entry")
+rb = zr.read_bytes("raw.bin")
+assert(len(rb) == 6 and rb[0] == 10 and rb[4] == 255)
+zr.close()
+
+# Test zip_dir & unzip round-trip on examples/help_docs
+dir_zip = "build\\test_out\\m28_docs.zip"
+out_dir = "build\\test_out\\m28_unzipped"
+zip.zip_dir("examples\\help_docs", dir_zip)
+zip.unzip(dir_zip, out_dir)
+assert(fs.is_file(out_dir + "\\index.html"))
+assert(fs.is_file(out_dir + "\\05_markdown_guide.md"))
+assert("NewPy Developer Handbook" in fs.read_text(out_dir + "\\index.html"))
+
+print("zip_ok")
+"@ @(
+    "zip_ok"
+)
+
+# Cross-verify our generated zip with PowerShell Expand-Archive AND read a PowerShell-created zip (dynamic Huffman)!
+$PsExpandDir = Join-Path $TmpDir "m28_ps_expand"
+if (Test-Path $PsExpandDir) { Remove-Item -Recurse -Force $PsExpandDir }
+Expand-Archive -Path (Join-Path $TmpDir "m28_docs.zip") -DestinationPath $PsExpandDir -Force
+$PsMadeZip = Join-Path $TmpDir "m28_ps_made.zip"
+if (Test-Path $PsMadeZip) { Remove-Item -Force $PsMadeZip }
+Compress-Archive -Path (Join-Path $Root "examples\help_docs\*") -DestinationPath $PsMadeZip -Force
+if (Test-Path (Join-Path $PsExpandDir "index.html")) {
+    Run-Inline "stdlib_zip_powershell_interop" @"
+import zip
+zr = zip.open("build\\test_out\\m28_ps_made.zip")
+assert(zr.has("index.html") and zr.has("03_gui.html"))
+assert("Native Win32 GUI" in zr.read_text("03_gui.html"))
+zr.close()
+print("zip_interop_ok")
+"@ @(
+        "zip_interop_ok"
+    )
+} else {
+    Write-Host "[FAIL] stdlib_zip_powershell_interop (Expand-Archive failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# std/tui headless Screen & widgets test
+Run-Inline "stdlib_tui_screen_and_widgets" @"
+import tui
+
+scr = tui.Screen(60, 16)
+scr.box(0, 0, 60, 16, "NewPy TUI", tui.CYAN, "", double_border=True)
+scr.progress_bar(2, 2, 40, 50, tui.BRIGHT_GREEN, "", "OK")
+scr.list_view(2, 4, 24, 6, ["Alpha", "Beta", "Gamma"], 1, "Items")
+scr.table(28, 4, 30, 8, ["Key", "Val"], [["A", "1"], ["B", "2"]], 0, "Data")
+scr.status_bar(15, "Ready", "v1")
+txt = scr.to_plain_text()
+assert("NewPy TUI" in txt)
+assert("50% OK" in txt)
+assert("> Beta" in txt)
+assert("Data" in txt)
+assert("Ready" in txt)
+assert(tui.fg_rgb(10, 20, 30) == "38;2;10;20;30")
+assert(tui.bg_rgb(1, 2, 3) == "48;2;1;2;3")
+w, h = tui.size()
+assert(w > 0 and h > 0)
+print("tui_ok")
+"@ @(
+    "tui_ok"
+)
+
+# Compile-check zip_demo.np and tui_dashboard_demo.np
+Run-NewPyFile (Join-Path $Root "examples\zip_demo.np") "example: zip_demo.np" $null
+
+$TuiDemo = Join-Path $Root "examples\tui_dashboard_demo.np"
+$TuiExe  = Join-Path $TmpDir "tui_dashboard_demo.exe"
+& $Compiler $TuiDemo -o $TuiExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $TuiExe)) {
+    Write-Host "[PASS] example: tui_dashboard_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: tui_dashboard_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

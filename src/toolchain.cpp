@@ -450,6 +450,9 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         implib_path.replace_extension(".lib");
         link_args.insert(link_args.begin() + 1, "/DLL");
         link_args.push_back("/IMPLIB:" + implib_path.string());
+    } else if (opts.windows_subsystem) {
+        link_args.insert(link_args.begin() + 1, "/SUBSYSTEM:WINDOWS");
+        link_args.insert(link_args.begin() + 2, "/ENTRY:mainCRTStartup");
     } else {
         link_args.insert(link_args.begin() + 1, "/SUBSYSTEM:CONSOLE");
     }

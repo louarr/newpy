@@ -1,0 +1,391 @@
+# NewPy Standard Library: tui (Native Terminal UI with Double-Buffered Screen & Widgets)
+
+extern
+    def np_tui_is_tty() -> int
+    def np_tui_enter() -> void
+    def np_tui_exit() -> void
+    def np_tui_cols() -> int
+    def np_tui_rows() -> int
+    def np_tui_write(s: str) -> void
+    def np_tui_poll_key(timeout_ms: int) -> str
+end
+
+# ANSI Foreground & Background color codes (SGR strings)
+DEFAULT        = ""
+BLACK          = "30"
+RED            = "31"
+GREEN          = "32"
+YELLOW         = "33"
+BLUE           = "34"
+MAGENTA        = "35"
+CYAN           = "36"
+WHITE          = "37"
+GRAY           = "90"
+BRIGHT_RED     = "91"
+BRIGHT_GREEN   = "92"
+BRIGHT_YELLOW  = "93"
+BRIGHT_BLUE    = "94"
+BRIGHT_MAGENTA = "95"
+BRIGHT_CYAN    = "96"
+BRIGHT_WHITE   = "97"
+
+BG_BLACK       = "40"
+BG_RED         = "41"
+BG_GREEN       = "42"
+BG_YELLOW      = "43"
+BG_BLUE        = "44"
+BG_MAGENTA     = "45"
+BG_CYAN        = "46"
+BG_WHITE       = "47"
+BG_GRAY        = "100"
+
+def fg_rgb(r: int, g: int, b: int) -> str
+    return f"38;2;{r};{g};{b}"
+end
+
+def bg_rgb(r: int, g: int, b: int) -> str
+    return f"48;2;{r};{g};{b}"
+end
+
+def is_tty() -> bool
+    return np_tui_is_tty() != 0
+end
+
+def enter() -> void
+    np_tui_enter()
+end
+
+def exit() -> void
+    np_tui_exit()
+end
+
+def size() -> tuple[int, int]
+    return (np_tui_cols(), np_tui_rows())
+end
+
+def poll_key(timeout_ms: int = 50) -> str
+    return np_tui_poll_key(timeout_ms)
+end
+
+def write_raw(s: str) -> void
+    np_tui_write(s)
+end
+
+def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool) -> str
+    parts: list[str] = []
+    if bold
+        parts.append("1")
+    end
+    if underline
+        parts.append("4")
+    end
+    if reverse
+        parts.append("7")
+    end
+    if fg != ""
+        parts.append(fg)
+    end
+    if bg != ""
+        parts.append(bg)
+    end
+    return ";".join(parts)
+end
+
+def _fit_text(s: str, max_w: int) -> str
+    if max_w <= 0
+        return ""
+    end
+    if len(s) <= max_w
+        return s
+    end
+    if max_w <= 1
+        return s[:max_w]
+    end
+    return s[:max_w - 1] + "~"
+end
+
+class Screen
+    width: int
+    height: int
+    chars: list[str]
+    styles: list[str]
+
+    def __init__(self, width: int = 0, height: int = 0)
+        w = width if width > 0 else np_tui_cols()
+        h = height if height > 0 else np_tui_rows()
+        if w < 1
+            w = 80
+        end
+        if h < 1
+            h = 24
+        end
+        self.width = w
+        self.height = h
+        self.chars = []
+        self.styles = []
+        self.clear()
+    end
+
+    def resize(self, width: int, height: int) -> void
+        if width < 1 or height < 1
+            return
+        end
+        self.width = width
+        self.height = height
+        self.clear()
+    end
+
+    def sync_size(self) -> bool
+        w = np_tui_cols()
+        h = np_tui_rows()
+        if w != self.width or h != self.height
+            self.resize(w, h)
+            return True
+        end
+        return False
+    end
+
+    def clear(self, fg: str = "", bg: str = "") -> void
+        st = _style_key(fg, bg, False, False, False)
+        total = self.width * self.height
+        self.chars = [" " for _ in range(total)]
+        self.styles = [st for _ in range(total)]
+    end
+
+    def set_cell(self, x: int, y: int, ch: str, style: str) -> void
+        if x < 0 or x >= self.width or y < 0 or y >= self.height
+            return
+        end
+        idx = y * self.width + x
+        self.chars[idx] = ch
+        self.styles[idx] = style
+    end
+
+    def put(self, x: int, y: int, text: str, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False) -> void
+        if y < 0 or y >= self.height
+            return
+        end
+        st = _style_key(fg, bg, bold, underline, reverse)
+        cx = x
+        for i in range(len(text))
+            if cx >= self.width
+                break
+            end
+            if cx >= 0
+                idx = y * self.width + cx
+                self.chars[idx] = text[i]
+                self.styles[idx] = st
+            end
+            cx += 1
+        end
+    end
+
+    def fill_rect(self, x: int, y: int, w: int, h: int, ch: str = " ", fg: str = "", bg: str = "") -> void
+        st = _style_key(fg, bg, False, False, False)
+        for dy in range(h)
+            py = y + dy
+            if py < 0 or py >= self.height
+                continue
+            end
+            for dx in range(w)
+                px = x + dx
+                if px >= 0 and px < self.width
+                    idx = py * self.width + px
+                    self.chars[idx] = ch
+                    self.styles[idx] = st
+                end
+            end
+        end
+    end
+
+    def hline(self, x: int, y: int, w: int, fg: str = "", bg: str = "", ch: str = "─") -> void
+        st = _style_key(fg, bg, False, False, False)
+        for dx in range(w)
+            self.set_cell(x + dx, y, ch, st)
+        end
+    end
+
+    def vline(self, x: int, y: int, h: int, fg: str = "", bg: str = "", ch: str = "│") -> void
+        st = _style_key(fg, bg, False, False, False)
+        for dy in range(h)
+            self.set_cell(x, y + dy, ch, st)
+        end
+    end
+
+    def box(self, x: int, y: int, w: int, h: int, title: str = "", fg: str = CYAN, bg: str = "", double_border: bool = False) -> void
+        if w < 2 or h < 2
+            return
+        end
+        tl = "╔" if double_border else "┌"
+        tr = "╗" if double_border else "┐"
+        bl = "╚" if double_border else "└"
+        br = "╝" if double_border else "┘"
+        hz = "═" if double_border else "─"
+        vt = "║" if double_border else "│"
+
+        st = _style_key(fg, bg, False, False, False)
+        self.set_cell(x, y, tl, st)
+        self.set_cell(x + w - 1, y, tr, st)
+        self.set_cell(x, y + h - 1, bl, st)
+        self.set_cell(x + w - 1, y + h - 1, br, st)
+        for dx in range(1, w - 1)
+            self.set_cell(x + dx, y, hz, st)
+            self.set_cell(x + dx, y + h - 1, hz, st)
+        end
+        for dy in range(1, h - 1)
+            self.set_cell(x, y + dy, vt, st)
+            self.set_cell(x + w - 1, y + dy, vt, st)
+        end
+        if title != "" and w > 4
+            t = _fit_text(f" {title} ", w - 4)
+            self.put(x + 2, y, t, fg, bg, bold=True)
+        end
+    end
+
+    def progress_bar(self, x: int, y: int, w: int, pct: int, fg: str = BRIGHT_GREEN, bg: str = "", label: str = "") -> void
+        p = 0 if pct < 0 else (100 if pct > 100 else pct)
+        suffix = f" {p}%" if label == "" else f" {p}% {label}"
+        bar_w = w - len(suffix)
+        if bar_w < 4
+            bar_w = 4
+        end
+        filled = (bar_w * p) // 100
+        st_fill = _style_key(fg, bg, False, False, False)
+        st_empty = _style_key(GRAY, bg, False, False, False)
+        for i in range(bar_w)
+            if i < filled
+                self.set_cell(x + i, y, "█", st_fill)
+            else
+                self.set_cell(x + i, y, "░", st_empty)
+            end
+        end
+        self.put(x + bar_w, y, suffix, BRIGHT_WHITE, bg, bold=True)
+    end
+
+    def list_view(self, x: int, y: int, w: int, h: int, items: list[str], selected: int = 0, title: str = "", border_fg: str = CYAN) -> void
+        self.box(x, y, w, h, title, border_fg)
+        inner_h = h - 2
+        inner_w = w - 2
+        if inner_h <= 0 or inner_w <= 0
+            return
+        end
+        scroll = 0
+        if selected >= inner_h
+            scroll = selected - inner_h + 1
+        end
+        for row in range(inner_h)
+            idx = scroll + row
+            if idx >= len(items)
+                break
+            end
+            is_sel = (idx == selected)
+            prefix = "> " if is_sel else "  "
+            line = _fit_text(prefix + items[idx], inner_w)
+            # Pad to full width when selected
+            if is_sel
+                while len(line) < inner_w
+                    line = line + " "
+                end
+                self.put(x + 1, y + 1 + row, line, BRIGHT_WHITE, BG_BLUE, bold=True)
+            else
+                self.put(x + 1, y + 1 + row, line, WHITE)
+            end
+        end
+    end
+
+    def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN) -> void
+        self.box(x, y, w, h, title, border_fg)
+        inner_w = w - 2
+        inner_h = h - 2
+        if inner_w <= 2 or inner_h <= 2 or len(headers) == 0
+            return
+        end
+        ncols = len(headers)
+        col_w = inner_w // ncols
+        if col_w < 3
+            col_w = 3
+        end
+        # Header row
+        for c in range(ncols)
+            cx = x + 1 + c * col_w
+            cell = _fit_text(headers[c], col_w - 1)
+            self.put(cx, y + 1, cell, BRIGHT_YELLOW, "", bold=True)
+        end
+        self.hline(x + 1, y + 2, inner_w, GRAY)
+        # Data rows
+        vis_rows = inner_h - 2
+        for r in range(vis_rows)
+            if r >= len(rows)
+                break
+            end
+            is_sel = (r == selected)
+            if is_sel
+                self.fill_rect(x + 1, y + 3 + r, inner_w, 1, " ", BRIGHT_WHITE, BG_BLUE)
+            end
+            row_cells = rows[r]
+            for c in range(ncols)
+                if c >= len(row_cells)
+                    break
+                end
+                cx = x + 1 + c * col_w
+                cell = _fit_text(row_cells[c], col_w - 1)
+                if is_sel
+                    self.put(cx, y + 3 + r, cell, BRIGHT_WHITE, BG_BLUE, bold=True)
+                else
+                    self.put(cx, y + 3 + r, cell, WHITE)
+                end
+            end
+        end
+    end
+
+    def status_bar(self, y: int, left_text: str, right_text: str = "", fg: str = BRIGHT_WHITE, bg: str = BG_BLUE) -> void
+        self.fill_rect(0, y, self.width, 1, " ", fg, bg)
+        self.put(1, y, _fit_text(left_text, self.width - 2), fg, bg, bold=True)
+        if right_text != ""
+            rx = self.width - len(right_text) - 1
+            if rx > len(left_text) + 2
+                self.put(rx, y, right_text, fg, bg)
+            end
+        end
+    end
+
+    def render(self) -> void
+        esc = chr(27)
+        out: list[str] = [esc + "[H"]
+        cur_style = "__INIT__"
+        for y in range(self.height)
+            row_off = y * self.width
+            for x in range(self.width)
+                idx = row_off + x
+                st = self.styles[idx]
+                if st != cur_style
+                    if st == ""
+                        out.append(esc + "[0m")
+                    else
+                        out.append(esc + f"[0;{st}m")
+                    end
+                    cur_style = st
+                end
+                out.append(self.chars[idx])
+            end
+            if y + 1 < self.height
+                out.append("\r\n")
+            end
+        end
+        out.append(esc + "[0m")
+        np_tui_write("".join(out))
+    end
+
+    def to_plain_text(self) -> str
+        lines: list[str] = []
+        for y in range(self.height)
+            row_off = y * self.width
+            row_chars: list[str] = []
+            for x in range(self.width)
+                row_chars.append(self.chars[row_off + x])
+            end
+            lines.append("".join(row_chars))
+        end
+        return "\n".join(lines)
+    end
+end

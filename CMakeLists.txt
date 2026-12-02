@@ -19,6 +19,8 @@ add_library(newpy_rt STATIC
     runtime/newpy_scintilla.c
     runtime/newpy_subprocess.c
     runtime/newpy_py.c
+    runtime/newpy_zip.c
+    runtime/newpy_tui.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 
