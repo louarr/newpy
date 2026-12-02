@@ -659,29 +659,61 @@ static size_t hl_encode_utf8(unsigned int cp, char* out) {
     return 4;
 }
 
+typedef struct {
+    const char* name;
+    unsigned int cp;
+} HlEntity;
+
+static const HlEntity HL_ENTITIES[] = {
+    /* Core XML/HTML */
+    {"amp",    '&'},    {"lt",     '<'},    {"gt",     '>'},
+    {"quot",   '"'},    {"apos",   '\''},   {"nbsp",   ' '},
+    /* Spaces & dashes */
+    {"ensp",   0x2002}, {"emsp",   0x2003}, {"thinsp", 0x2009},
+    {"ndash",  0x2013}, {"mdash",  0x2014}, {"hellip", 0x2026},
+    /* Quotes & punctuation */
+    {"lsquo",  0x2018}, {"rsquo",  0x2019}, {"sbquo",  0x201A},
+    {"ldquo",  0x201C}, {"rdquo",  0x201D}, {"bdquo",  0x201E},
+    {"laquo",  0x00AB}, {"raquo",  0x00BB}, {"lsaquo", 0x2039}, {"rsaquo", 0x203A},
+    {"bull",   0x2022}, {"middot", 0x00B7}, {"sdot",   0x22C5},
+    {"dagger", 0x2020}, {"Dagger", 0x2021}, {"sect",   0x00A7}, {"para",   0x00B6},
+    {"iexcl",  0x00A1}, {"iquest", 0x00BF}, {"prime",  0x2032}, {"Prime",  0x2033},
+    /* Symbols & currency */
+    {"copy",   0x00A9}, {"reg",    0x00AE}, {"trade",  0x2122}, {"deg",    0x00B0},
+    {"cent",   0x00A2}, {"pound",  0x00A3}, {"yen",    0x00A5}, {"euro",   0x20AC},
+    {"permil", 0x2030}, {"micro",  0x00B5},
+    /* Math & fractions */
+    {"minus",  0x2212}, {"times",  0x00D7}, {"divide", 0x00F7}, {"plusmn", 0x00B1},
+    {"le",     0x2264}, {"ge",     0x2265}, {"ne",     0x2260}, {"approx", 0x2248},
+    {"equiv",  0x2261}, {"infin",  0x221E}, {"radic",  0x221A}, {"sum",    0x2211},
+    {"prod",   0x220F}, {"int",    0x222B}, {"part",   0x2202}, {"nabla",  0x2207},
+    {"isin",   0x2208}, {"notin",  0x2209}, {"sub",    0x2282}, {"sup",    0x2283},
+    {"sube",   0x2286}, {"supe",   0x2287}, {"cap",    0x2229}, {"cup",    0x222A},
+    {"and",    0x2227}, {"or",     0x2228}, {"not",    0x00AC}, {"forall", 0x2200},
+    {"exist",  0x2203}, {"empty",  0x2205}, {"prop",   0x221D}, {"ang",    0x2220},
+    {"frac14", 0x00BC}, {"frac12", 0x00BD}, {"frac34", 0x00BE},
+    {"sup1",   0x00B9}, {"sup2",   0x00B2}, {"sup3",   0x00B3},
+    /* Arrows */
+    {"larr",   0x2190}, {"uarr",   0x2191}, {"rarr",   0x2192}, {"darr",   0x2193}, {"harr",   0x2194},
+    {"lArr",   0x21D0}, {"uArr",   0x21D1}, {"rArr",   0x21D2}, {"dArr",   0x21D3}, {"hArr",   0x21D4},
+    /* Common Greek letters */
+    {"alpha",  0x03B1}, {"beta",   0x03B2}, {"gamma",  0x03B3}, {"delta",  0x03B4},
+    {"epsilon",0x03B5}, {"zeta",   0x03B6}, {"eta",    0x03B7}, {"theta",  0x03B8},
+    {"iota",   0x03B9}, {"kappa",  0x03BA}, {"lambda", 0x03BB}, {"mu",     0x03BC},
+    {"nu",     0x03BD}, {"xi",     0x03BE}, {"pi",     0x03C0}, {"rho",    0x03C1},
+    {"sigma",  0x03C3}, {"tau",    0x03C4}, {"phi",    0x03C6}, {"chi",    0x03C7},
+    {"psi",    0x03C8}, {"omega",  0x03C9},
+    {"Alpha",  0x0391}, {"Beta",   0x0392}, {"Gamma",  0x0393}, {"Delta",  0x0394},
+    {"Theta",  0x0398}, {"Lambda", 0x039B}, {"Pi",     0x03A0}, {"Sigma",  0x03A3},
+    {"Phi",    0x03A6}, {"Psi",    0x03A8}, {"Omega",  0x03A9},
+    {NULL,     0}
+};
+
 static char* hl_decode_entities(const char* src, size_t len) {
     char* out = (char*)malloc(len * 4 + 1);
     size_t i = 0, j = 0;
     while (i < len) {
         if (src[i] == '&') {
-            if (i + 5 <= len && strncmp(src + i, "&amp;", 5) == 0) { out[j++] = '&'; i += 5; continue; }
-            if (i + 4 <= len && strncmp(src + i, "&lt;", 4) == 0) { out[j++] = '<'; i += 4; continue; }
-            if (i + 4 <= len && strncmp(src + i, "&gt;", 4) == 0) { out[j++] = '>'; i += 4; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&quot;", 6) == 0) { out[j++] = '"'; i += 6; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&apos;", 6) == 0) { out[j++] = '\''; i += 6; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&nbsp;", 6) == 0) { out[j++] = ' '; i += 6; continue; }
-            if (i + 7 <= len && strncmp(src + i, "&mdash;", 7) == 0) { j += hl_encode_utf8(0x2014, out + j); i += 7; continue; }
-            if (i + 7 <= len && strncmp(src + i, "&ndash;", 7) == 0) { j += hl_encode_utf8(0x2013, out + j); i += 7; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&copy;", 6) == 0) { j += hl_encode_utf8(0x00A9, out + j); i += 6; continue; }
-            if (i + 5 <= len && strncmp(src + i, "&reg;", 5) == 0) { j += hl_encode_utf8(0x00AE, out + j); i += 5; continue; }
-            if (i + 7 <= len && strncmp(src + i, "&trade;", 7) == 0) { j += hl_encode_utf8(0x2122, out + j); i += 7; continue; }
-            if (i + 5 <= len && strncmp(src + i, "&deg;", 5) == 0) { j += hl_encode_utf8(0x00B0, out + j); i += 5; continue; }
-            if (i + 7 <= len && strncmp(src + i, "&times;", 7) == 0) { j += hl_encode_utf8(0x00D7, out + j); i += 7; continue; }
-            if (i + 8 <= len && strncmp(src + i, "&divide;", 8) == 0) { j += hl_encode_utf8(0x00F7, out + j); i += 8; continue; }
-            if (i + 8 <= len && strncmp(src + i, "&plusmn;", 8) == 0) { j += hl_encode_utf8(0x00B1, out + j); i += 8; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&rarr;", 6) == 0) { j += hl_encode_utf8(0x2192, out + j); i += 6; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&larr;", 6) == 0) { j += hl_encode_utf8(0x2190, out + j); i += 6; continue; }
-            if (i + 6 <= len && strncmp(src + i, "&bull;", 6) == 0) { j += hl_encode_utf8(0x2022, out + j); i += 6; continue; }
             if (i + 3 < len && src[i + 1] == '#') {
                 size_t k = i + 2;
                 unsigned int cp = 0;
@@ -699,6 +731,23 @@ static char* hl_decode_entities(const char* src, size_t len) {
                     j += hl_encode_utf8(cp, out + j);
                     i = k + 1;
                     continue;
+                }
+            } else {
+                size_t semi = i + 1;
+                while (semi < len && semi - i <= 12 && isalnum((unsigned char)src[semi])) semi++;
+                if (semi < len && src[semi] == ';' && semi > i + 1) {
+                    size_t nlen = semi - (i + 1);
+                    int matched = 0;
+                    for (size_t e = 0; HL_ENTITIES[e].name != NULL; ++e) {
+                        if (strlen(HL_ENTITIES[e].name) == nlen &&
+                            strncmp(src + i + 1, HL_ENTITIES[e].name, nlen) == 0) {
+                            j += hl_encode_utf8(HL_ENTITIES[e].cp, out + j);
+                            i = semi + 1;
+                            matched = 1;
+                            break;
+                        }
+                    }
+                    if (matched) continue;
                 }
             }
         }
