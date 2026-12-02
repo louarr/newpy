@@ -155,6 +155,7 @@ private:
         std::vector<std::string>* capture_order_out = nullptr;
         std::unordered_map<std::string, TypePtr> narrowed_vars; // var -> unwrapped inner T when proven non-None
         std::unordered_map<std::string, std::pair<std::string, TypePtr>> var_aliases; // match bind name -> {unique local slot, T}
+        std::unordered_set<std::string> declared_globals; // names declared with 'global x' in this function
     };
 
     struct FuncSig {

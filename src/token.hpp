@@ -54,6 +54,9 @@ enum class TokenKind {
     KwCatch,
     KwRaise,
     KwStruct,
+    KwGlobal,
+    KwDefer,
+    KwWith,
 
     // Operators
     Plus,        // +
@@ -148,6 +151,9 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwCatch: return "'catch'";
         case TokenKind::KwRaise: return "'raise'";
         case TokenKind::KwStruct: return "'struct'";
+        case TokenKind::KwGlobal: return "'global'";
+        case TokenKind::KwDefer: return "'defer'";
+        case TokenKind::KwWith: return "'with'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";

@@ -3520,6 +3520,102 @@ print("pdf_api_ok")
     "pdf_api_ok"
 )
 
+# Language polish: defer, with, global, early-return narrowing (or/continue), str.rfind, dict.clear, list.extend/clear
+Run-Inline "language_defer_with_global_narrow_collections" @"
+# 1. str.rfind, list.extend, list.clear, dict.clear
+assert("a/b/c/d.txt".rfind("/") == 5)
+assert("hello".rfind("z") == -1)
+assert("abc".rfind("") == 3)
+
+nums = [1, 2]
+nums.extend([3, 4, 5])
+assert(len(nums) == 5 and nums[4] == 5)
+nums.clear()
+assert(len(nums) == 0)
+
+d = {"a": 1, "b": 2}
+d.clear()
+assert(len(d) == 0)
+
+# 2. global keyword
+counter = 0
+label = "init"
+def bump(n: int, tag: str) -> void
+    global counter, label
+    counter = counter + n
+    label = tag
+end
+bump(5, "updated")
+bump(3, "final")
+assert(counter == 8 and label == "final")
+
+# 3. Optional narrowing after early return (including compound 'or' and loop 'continue')
+def double_if_valid(x: int?, flag: bool) -> int
+    if x == None or not flag
+        return -1
+    end
+    return x * 2
+end
+assert(double_if_valid(None, True) == -1)
+assert(double_if_valid(10, False) == -1)
+assert(double_if_valid(21, True) == 42)
+
+items: list[int?] = [10, None, 20, None, 30]
+total = 0
+for it in items
+    if it == None
+        continue
+    end
+    total += it
+end
+assert(total == 60)
+
+# 4. defer (LIFO order, runs before return and implicit exit)
+log: list[str] = []
+def test_defer() -> int
+    defer log.append("first")
+    defer log.append("second")
+    log.append("body")
+    return 99
+end
+rv = test_defer()
+assert(rv == 99)
+assert(len(log) == 3 and log[0] == "body" and log[1] == "second" and log[2] == "first")
+
+# 5. with statement (calls close() automatically, including on early return)
+class Resource
+    name: str
+    closed: bool
+
+    def close(self) -> void
+        self.closed = True
+        log.append("closed:" + self.name)
+    end
+end
+
+r1 = Resource("r1", False)
+with r1 as res
+    assert(not res.closed)
+    log.append("use:" + res.name)
+end
+assert(r1.closed)
+
+r2 = Resource("r2", False)
+def use_early(r: Resource) -> int
+    with r as res
+        log.append("early:" + res.name)
+        return 7
+    end
+    return 0
+end
+assert(use_early(r2) == 7)
+assert(r2.closed)
+
+print("lang_polish_ok")
+"@ @(
+    "lang_polish_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

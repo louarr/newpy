@@ -864,6 +864,15 @@ int64_t np_dict_len(NpDict* d) {
     return d->count;
 }
 
+void np_dict_clear(NpDict* d) {
+    if (!d) return;
+    d->count = 0;
+    d->entries_len = 0;
+    if (d->buckets && d->bucket_cap > 0) {
+        for (int64_t i = 0; i < d->bucket_cap; ++i) d->buckets[i] = -1;
+    }
+}
+
 void np_dict_set(NpDict* d, int64_t key, int64_t val) {
     if (!d) {
         fprintf(stderr, "RuntimeError: null dict assignment\n");
@@ -1145,6 +1154,21 @@ int64_t np_str_find(const char* s, const char* sub) {
     const char* hit = strstr(s, sub);
     if (!hit) return -1;
     return (int64_t)(hit - s);
+}
+
+int64_t np_str_rfind(const char* s, const char* sub) {
+    if (!s) s = "";
+    if (!sub) sub = "";
+    size_t slen = strlen(s);
+    size_t sublen = strlen(sub);
+    if (sublen == 0) return (int64_t)slen;
+    if (sublen > slen) return -1;
+    for (size_t i = slen - sublen + 1; i > 0; --i) {
+        if (memcmp(s + (i - 1), sub, sublen) == 0) {
+            return (int64_t)(i - 1);
+        }
+    }
+    return -1;
 }
 
 char* np_str_replace(const char* s, const char* old_s, const char* new_s) {

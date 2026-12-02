@@ -111,6 +111,12 @@ StmtPtr Parser::parse_stmt() {
             return parse_try_stmt();
         case TokenKind::KwRaise:
             return parse_raise_stmt();
+        case TokenKind::KwGlobal:
+            return parse_global_stmt();
+        case TokenKind::KwDefer:
+            return parse_defer_stmt();
+        case TokenKind::KwWith:
+            return parse_with_stmt();
         case TokenKind::KwImport:
             return parse_import_stmt();
         case TokenKind::KwFrom:
@@ -1666,6 +1672,20 @@ StmtPtr clone_stmt(const Stmt& s) {
             out.catch_body = clone_stmts(n.catch_body);
             out.resolved_catch_local = n.resolved_catch_local;
             return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+            GlobalStmt out;
+            out.names = n.names;
+            return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, DeferStmt>) {
+            DeferStmt out;
+            out.stmt = n.stmt ? clone_stmt(*n.stmt) : nullptr;
+            return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, WithStmt>) {
+            WithStmt out;
+            out.expr = n.expr ? clone_expr(*n.expr) : nullptr;
+            out.var_name = n.var_name;
+            out.body = clone_stmts(n.body);
+            return std::make_unique<Stmt>(s.loc, std::move(out));
         }
     }, s.node);
 }
@@ -1699,6 +1719,43 @@ StmtPtr Parser::parse_raise_stmt() {
     ExprPtr msg = parse_expr();
     expect_stmt_end();
     return std::make_unique<Stmt>(loc, RaiseStmt{std::move(msg)});
+}
+
+StmtPtr Parser::parse_global_stmt() {
+    SourceLoc loc = expect(TokenKind::KwGlobal, "expected 'global'").loc;
+    GlobalStmt gs;
+    gs.names.push_back(expect(TokenKind::Ident, "expected identifier after 'global'").text);
+    while (match(TokenKind::Comma)) {
+        gs.names.push_back(expect(TokenKind::Ident, "expected identifier after ',' in 'global'").text);
+    }
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(gs));
+}
+
+StmtPtr Parser::parse_defer_stmt() {
+    SourceLoc loc = expect(TokenKind::KwDefer, "expected 'defer'").loc;
+    StmtPtr inner = parse_stmt();
+    return std::make_unique<Stmt>(loc, DeferStmt{std::move(inner)});
+}
+
+StmtPtr Parser::parse_with_stmt() {
+    SourceLoc loc = expect(TokenKind::KwWith, "expected 'with'").loc;
+    WithStmt ws;
+    ws.expr = parse_expr();
+    if (match(TokenKind::KwAs)) {
+        ws.var_name = expect(TokenKind::Ident, "expected identifier after 'as' in 'with'").text;
+    } else {
+        static int with_tmp_id = 0;
+        ws.var_name = "__np_with_" + std::to_string(++with_tmp_id);
+    }
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+    }
+    skip_separators();
+    ws.body = parse_block({TokenKind::KwEnd});
+    expect(TokenKind::KwEnd, "expected 'end' to close 'with' block");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(ws));
 }
 
 } // namespace newpy

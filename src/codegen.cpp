@@ -1281,6 +1281,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare void @np_list_set(ptr, i64, i64)\n";
     mod << "declare ptr @np_dict_new(i64)\n";
     mod << "declare i64 @np_dict_len(ptr)\n";
+    mod << "declare void @np_dict_clear(ptr)\n";
     mod << "declare void @np_dict_set(ptr, i64, i64)\n";
     mod << "declare i64 @np_dict_get(ptr, i64)\n";
     mod << "declare i64 @np_dict_get_default(ptr, i64, i64)\n";
@@ -1296,6 +1297,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare i1 @np_str_startswith(ptr, ptr)\n";
     mod << "declare i1 @np_str_endswith(ptr, ptr)\n";
     mod << "declare i64 @np_str_find(ptr, ptr)\n";
+    mod << "declare i64 @np_str_rfind(ptr, ptr)\n";
     mod << "declare ptr @np_str_replace(ptr, ptr, ptr)\n";
     mod << "declare ptr @np_str_split(ptr, ptr)\n";
     mod << "declare ptr @np_str_join(ptr, ptr)\n";
@@ -2009,6 +2011,7 @@ void CodeGen::emit_function(const TypedFunc& fn) {
     reg_counter_ = 0;
     label_counter_ = 0;
     try_depth_ = 0;
+    defer_stack_.clear();
     current_ret_type_ = fn.return_type;
     block_terminated_ = false;
 
@@ -2081,6 +2084,11 @@ void CodeGen::emit_function(const TypedFunc& fn) {
     emit_stmts(fn.body);
 
     if (!block_terminated_) {
+        emit_defers_down_to(0);
+    }
+    defer_stack_.clear();
+
+    if (!block_terminated_) {
         if (fn.return_type->kind == TypeKind::Void) {
             emit("ret void");
         } else {
@@ -2140,6 +2148,7 @@ void CodeGen::emit_main(const TypedProgram& prog) {
     reg_counter_ = 0;
     label_counter_ = 0;
     try_depth_ = 0;
+    defer_stack_.clear();
     current_ret_type_ = Type::make_prim(TypeKind::Int);
     block_terminated_ = false;
 
@@ -2176,6 +2185,11 @@ void CodeGen::emit_main(const TypedProgram& prog) {
     }
 
     if (!block_terminated_) {
+        emit_defers_down_to(0);
+    }
+    defer_stack_.clear();
+
+    if (!block_terminated_) {
         if (!prog.entry_main_symbol.empty()) {
             if (prog.entry_main_return_type && prog.entry_main_return_type->kind == TypeKind::Int) {
                 std::string r = next_reg("ret");
@@ -2201,6 +2215,23 @@ void CodeGen::emit_main(const TypedProgram& prog) {
     body_out_ << "}\n";
     current_sp_md_id_ = -1;
     current_dbg_loc_id_ = -1;
+}
+
+void CodeGen::emit_defers_down_to(size_t target_depth) {
+    if (defer_stack_.size() <= target_depth) return;
+    // Snapshot and run in LIFO order while preventing recursive re-trigger
+    std::vector<const Stmt*> to_run;
+    for (size_t i = defer_stack_.size(); i > target_depth; --i) {
+        to_run.push_back(defer_stack_[i - 1]);
+    }
+    auto saved = defer_stack_;
+    defer_stack_.resize(target_depth);
+    for (const Stmt* ds : to_run) {
+        if (ds && !block_terminated_) {
+            emit_stmt(*ds);
+        }
+    }
+    defer_stack_ = std::move(saved);
 }
 
 void CodeGen::emit_stmts(const std::vector<StmtPtr>& stmts) {
@@ -2391,11 +2422,13 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
         } else if constexpr (std::is_same_v<T, ReturnStmt>) {
             if (n.value) {
                 std::string v = emit_expr(*n.value);
+                emit_defers_down_to(0);
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
                 emit("ret " + llvm_type(current_ret_type_) + " " + v);
             } else {
+                emit_defers_down_to(0);
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
@@ -2770,6 +2803,26 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
             } else {
                 block_terminated_ = true;
             }
+        } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+            // Resolved in TypeChecker; no runtime code needed
+        } else if constexpr (std::is_same_v<T, DeferStmt>) {
+            if (n.stmt) {
+                defer_stack_.push_back(n.stmt.get());
+            }
+        } else if constexpr (std::is_same_v<T, WithStmt>) {
+            std::string val = emit_expr(*n.expr);
+            std::string slot = var_ptr(n.var_name);
+            emit("store " + llvm_type(n.var_type) + " " + val + ", ptr " + slot);
+
+            size_t base_depth = defer_stack_.size();
+            if (n.close_stmt) {
+                defer_stack_.push_back(n.close_stmt.get());
+            }
+            emit_stmts(n.body);
+            if (!block_terminated_) {
+                emit_defers_down_to(base_depth);
+            }
+            defer_stack_.resize(base_depth);
         }
     }, stmt.node);
 }
@@ -3777,6 +3830,21 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         return unpack_from_i64(raw, res_ty);
     }
 
+    if (b == "list_clear") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        emit("call void @np_list_clear(ptr " + lptr + ")");
+        return "";
+    }
+
+    if (b == "list_extend") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dst = emit_expr(*mem.object);
+        std::string src = emit_expr(*call.args[0]);
+        emit("call void @np_list_extend(ptr " + dst + ", ptr " + src + ")");
+        return "";
+    }
+
     if (b == "list_len") {
         const auto& mem = std::get<MemberExpr>(call.callee->node);
         std::string lptr = emit_expr(*mem.object);
@@ -3791,6 +3859,13 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string r = next_reg("dkeys");
         emit(r + " = call ptr @np_dict_keys(ptr " + dptr + ")");
         return r;
+    }
+
+    if (b == "dict_clear") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        emit("call void @np_dict_clear(ptr " + dptr + ")");
+        return "";
     }
 
     if (b == "dict_values") {
@@ -4257,6 +4332,15 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string sub = emit_expr(*call.args[0]);
         std::string r = next_reg("sfind");
         emit(r + " = call i64 @np_str_find(ptr " + s + ", ptr " + sub + ")");
+        return r;
+    }
+
+    if (b == "str_rfind") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string sub = emit_expr(*call.args[0]);
+        std::string r = next_reg("srfind");
+        emit(r + " = call i64 @np_str_rfind(ptr " + s + ", ptr " + sub + ")");
         return r;
     }
 

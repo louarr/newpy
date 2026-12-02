@@ -312,6 +312,11 @@ bool TypeChecker::definitely_returns(const std::vector<StmtPtr>& stmts) const {
                 return true;
             }
         }
+        if (auto* ws = std::get_if<WithStmt>(&s->node)) {
+            if (definitely_returns(ws->body)) {
+                return true;
+            }
+        }
     }
     return false;
 }
@@ -1669,6 +1674,30 @@ void TypeChecker::check_stmt(
                     throw CompileError(stmt.loc, "cannot reassign captured variable '" + var->name + "' inside closure");
                 }
 
+                if (!scope.is_global && scope.declared_globals.count(var->name)) {
+                    auto& gvars = mod_states_[cur_mod_].global_scope.vars;
+                    auto git = gvars.find(var->name);
+                    if (git == gvars.end()) {
+                        throw CompileError(stmt.loc, "global variable '" + var->name + "' is not defined at module scope");
+                    }
+                    scope.narrowed_vars.erase(var->name);
+                    TypePtr expected_rhs = te_.resolve(git->second);
+                    if (n.type_annot.has_value()) {
+                        te_.unify(git->second, resolve_annot(*n.type_annot), stmt.loc, "re-annotation of global '" + var->name + "'");
+                    }
+                    TypePtr rhs_ty = check_expr_with_expected(*n.value, scope, expected_rhs);
+                    if (rhs_ty->kind == TypeKind::Void) {
+                        throw CompileError(stmt.loc, "cannot assign 'void' expression to global '" + var->name + "'");
+                    }
+                    unify_or_lift(git->second, *n.value, "assignment to global '" + var->name + "'");
+                    TypePtr resolved = te_.resolve(git->second);
+                    var->resolved_global_symbol = "@np_glob_" + mod_states_[cur_mod_].sym_prefix + var->name;
+                    n.target->inferred_type = resolved;
+                    n.var_type = resolved;
+                    n.is_new_var = false;
+                    return;
+                }
+
                 auto it = scope.vars.find(var->name);
                 TypePtr expected_rhs = nullptr;
                 if (n.type_annot.has_value()) {
@@ -1996,13 +2025,45 @@ void TypeChecker::check_stmt(
             }
 
             scope.narrowed_vars = std::move(surviving);
-            if (n.elif_branches.empty() && n.else_body.empty() &&
-                !first_chk.first.empty() && !first_chk.second && definitely_returns(n.then_body)) {
-                if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
-                    scope.narrowed_vars[first_chk.first] = inner;
+            auto definitely_exits = [&](const std::vector<StmtPtr>& body) -> bool {
+                if (definitely_returns(body)) return true;
+                for (const auto& st : body) {
+                    if (std::holds_alternative<BreakStmt>(st->node) ||
+                        std::holds_alternative<ContinueStmt>(st->node)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            auto collect_or_nulls = [&](const Expr& root, std::vector<std::string>& out) {
+                std::vector<const Expr*> stack;
+                stack.push_back(&root);
+                while (!stack.empty()) {
+                    const Expr* cur = stack.back();
+                    stack.pop_back();
+                    if (auto* bin = std::get_if<BinaryExpr>(&cur->node)) {
+                        if (bin->op == BinOp::Or) {
+                            stack.push_back(bin->lhs.get());
+                            stack.push_back(bin->rhs.get());
+                            continue;
+                        }
+                    }
+                    auto chk = extract_null_check(*cur);
+                    if (!chk.first.empty() && !chk.second) {
+                        out.push_back(chk.first);
+                    }
+                }
+            };
+            if (n.elif_branches.empty() && n.else_body.empty() && definitely_exits(n.then_body)) {
+                std::vector<std::string> null_vars;
+                collect_or_nulls(*n.cond, null_vars);
+                for (const auto& vname : null_vars) {
+                    if (TypePtr inner = lookup_opt_elem(vname)) {
+                        scope.narrowed_vars[vname] = inner;
+                    }
                 }
             } else if (n.elif_branches.empty() && !n.else_body.empty() &&
-                       !first_chk.first.empty() && first_chk.second && definitely_returns(n.else_body)) {
+                       !first_chk.first.empty() && first_chk.second && definitely_exits(n.else_body)) {
                 if (TypePtr inner = lookup_opt_elem(first_chk.first)) {
                     scope.narrowed_vars[first_chk.first] = inner;
                 }
@@ -2317,6 +2378,58 @@ void TypeChecker::check_stmt(
             if (try_ret && catch_ret) {
                 saw_return = true;
             }
+        } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+            if (!scope.is_global) {
+                const auto& gvars = mod_states_[cur_mod_].global_scope.vars;
+                for (const auto& gname : n.names) {
+                    if (!gvars.count(gname)) {
+                        throw CompileError(stmt.loc, "global variable '" + gname + "' is not defined at module scope");
+                    }
+                    scope.declared_globals.insert(gname);
+                }
+            }
+        } else if constexpr (std::is_same_v<T, DeferStmt>) {
+            bool dummy_ret = false;
+            check_stmt(*n.stmt, scope, expected_ret, in_loop, dummy_ret);
+        } else if constexpr (std::is_same_v<T, WithStmt>) {
+            TypePtr ety = te_.resolve(check_expr(*n.expr, scope));
+            if (ety->kind == TypeKind::Void) {
+                throw CompileError(stmt.loc, "'with' expression cannot be 'void'");
+            }
+            auto it = scope.vars.find(n.var_name);
+            if (it == scope.vars.end()) {
+                scope.vars[n.var_name] = ety;
+                scope.var_order.push_back(n.var_name);
+            } else {
+                te_.unify(it->second, ety, stmt.loc, "'with' binding '" + n.var_name + "'");
+            }
+            n.var_type = te_.resolve(ety);
+
+            // Synthesize cleanup call: var.__exit__() if defined, else var.close()
+            std::string cleanup_method = "close";
+            if (n.var_type->kind == TypeKind::Class) {
+                auto cit = class_methods_.find(n.var_type->class_name);
+                if (cit != class_methods_.end() && cit->second.count("__exit__")) {
+                    cleanup_method = "__exit__";
+                }
+            }
+            VarExpr ve;
+            ve.name = n.var_name;
+            auto obj_expr = std::make_unique<Expr>(stmt.loc, std::move(ve));
+            MemberExpr me;
+            me.object = std::move(obj_expr);
+            me.member = cleanup_method;
+            auto mem_expr = std::make_unique<Expr>(stmt.loc, std::move(me));
+            CallExpr ce;
+            ce.callee = std::move(mem_expr);
+            auto call_expr = std::make_unique<Expr>(stmt.loc, std::move(ce));
+            ExprStmt es;
+            es.expr = std::move(call_expr);
+            n.close_stmt = std::make_unique<Stmt>(stmt.loc, std::move(es));
+            bool close_ret = false;
+            check_stmt(*n.close_stmt, scope, expected_ret, in_loop, close_ret);
+
+            check_stmts(n.body, scope, expected_ret, in_loop, saw_return);
         } else {
             throw CompileError(stmt.loc, "nested function/class/enum/import declarations are not supported");
         }
@@ -3725,6 +3838,22 @@ TypePtr TypeChecker::check_list_method(
         call.builtin_name = "list_pop";
         return te_.resolve(list_ty->elem);
     }
+    if (mem.member == "clear") {
+        if (!call.args.empty()) {
+            throw CompileError(loc, "'list.clear' takes 0 arguments");
+        }
+        call.builtin_name = "list_clear";
+        return te_.t_void();
+    }
+    if (mem.member == "extend") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'list.extend' expects 1 argument");
+        }
+        TypePtr other_ty = check_expr(*call.args[0], scope);
+        te_.unify(te_.t_list(list_ty->elem), other_ty, call.args[0]->loc, "list.extend");
+        call.builtin_name = "list_extend";
+        return te_.t_void();
+    }
     if (mem.member == "len") {
         if (!call.args.empty()) {
             throw CompileError(loc, "'list.len' takes 0 arguments");
@@ -3807,6 +3936,13 @@ TypePtr TypeChecker::check_dict_method(
         }
         call.builtin_name = "dict_keys";
         return te_.t_list(te_.resolve(dict_ty->key_type));
+    }
+    if (mem.member == "clear") {
+        if (!call.args.empty()) {
+            throw CompileError(loc, "'dict.clear' takes 0 arguments");
+        }
+        call.builtin_name = "dict_clear";
+        return te_.t_void();
     }
     if (mem.member == "values") {
         if (!call.args.empty()) {
@@ -3894,6 +4030,12 @@ TypePtr TypeChecker::check_str_method(
         if (call.args.size() != 1) throw CompileError(loc, "'str.find' expects 1 argument");
         te_.unify(te_.t_str(), check_expr(*call.args[0], scope), call.args[0]->loc, "str.find");
         call.builtin_name = "str_find";
+        return te_.t_int();
+    }
+    if (mem.member == "rfind") {
+        if (call.args.size() != 1) throw CompileError(loc, "'str.rfind' expects 1 argument");
+        te_.unify(te_.t_str(), check_expr(*call.args[0], scope), call.args[0]->loc, "str.rfind");
+        call.builtin_name = "str_rfind";
         return te_.t_int();
     }
     if (mem.member == "replace") {
@@ -4562,6 +4704,29 @@ void TypeChecker::finalize_stmts(std::vector<StmtPtr>& stmts) {
             } else if constexpr (std::is_same_v<T, TryStmt>) {
                 finalize_stmts(n.try_body);
                 finalize_stmts(n.catch_body);
+            } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+                // no-op
+            } else if constexpr (std::is_same_v<T, DeferStmt>) {
+                if (n.stmt) {
+                    std::vector<StmtPtr> tmp;
+                    // finalize inner stmt expression/nested stmts
+                    std::visit([&](auto& inner) {
+                        using IT = std::decay_t<decltype(inner)>;
+                        if constexpr (std::is_same_v<IT, ExprStmt>) finalize_expr(*inner.expr);
+                        else if constexpr (std::is_same_v<IT, AssignStmt>) {
+                            finalize_expr(*inner.target);
+                            finalize_expr(*inner.value);
+                            if (inner.var_type) inner.var_type = te_.resolve(inner.var_type);
+                        }
+                    }, n.stmt->node);
+                }
+            } else if constexpr (std::is_same_v<T, WithStmt>) {
+                finalize_expr(*n.expr);
+                if (n.var_type) n.var_type = te_.resolve(n.var_type);
+                if (n.close_stmt) {
+                    if (auto* es = std::get_if<ExprStmt>(&n.close_stmt->node)) finalize_expr(*es->expr);
+                }
+                finalize_stmts(n.body);
             }
         }, s->node);
     }

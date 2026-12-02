@@ -456,6 +456,23 @@ struct TryStmt {
     std::string resolved_catch_local;
 };
 
+struct GlobalStmt {
+    std::vector<std::string> names;
+};
+
+struct DeferStmt {
+    StmtPtr stmt;
+};
+
+struct WithStmt {
+    ExprPtr expr;
+    std::string var_name;
+    std::vector<StmtPtr> body;
+    // Filled by TypeChecker:
+    TypePtr var_type;
+    StmtPtr close_stmt;
+};
+
 struct Stmt {
     SourceLoc loc;
     std::variant<
@@ -478,6 +495,9 @@ struct Stmt {
         MatchStmt,
         RaiseStmt,
         TryStmt,
+        GlobalStmt,
+        DeferStmt,
+        WithStmt,
         ImportStmt,
         FromImportStmt
     > node;

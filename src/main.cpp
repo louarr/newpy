@@ -51,6 +51,8 @@ static void print_usage() {
         << "  --target <triple> Override LLVM target triple (default: host target)\n"
         << "  -O0/-O1/-O2/-O3   Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
         << "  -r, --run         Run the compiled executable immediately after building\n"
+        << "  -- <args...>      Pass remaining arguments to the program when using --run\n"
+        << "  -V, --version     Show compiler version\n"
         << "  -v, --verbose     Show toolchain discovery and linker commands\n"
         << "  -h, --help        Show this help message\n";
 }
@@ -149,7 +151,19 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(pm.opt) +
                          " -o \"" + out_exe.string() + "\"";
         if (pm.subsystem == "windows" || pm.subsystem == "gui") cl += " --windows";
-        if (cmd == "run") cl += " --run";
+        if (cmd == "run") {
+            cl += " --run";
+            for (int k = 2; k < argc; ++k) {
+                std::string a = argv[k];
+                if (a == "--") {
+                    cl += " --";
+                    for (int j = k + 1; j < argc; ++j) {
+                        cl += " \"" + std::string(argv[j]) + "\"";
+                    }
+                    break;
+                }
+            }
+        }
 #ifdef _WIN32
         int rc = std::system(("\"" + cl + "\"").c_str());
 #else
@@ -228,6 +242,9 @@ int main(int argc, char** argv) {
             opts.emit_ll_only = true;
         } else if (arg == "--check") {
             check_only = true;
+        } else if (arg == "-V" || arg == "--version") {
+            std::cout << "newpyc 0.2.0 (NewPy LLVM Native Compiler)\n";
+            return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
         } else if (arg == "--shared" || arg == "--dll") {
@@ -282,6 +299,11 @@ int main(int argc, char** argv) {
             opts.target_triple = argv[++i];
         } else if (arg == "-v" || arg == "--verbose") {
             opts.verbose = true;
+        } else if (arg == "--") {
+            for (int j = i + 1; j < argc; ++j) {
+                opts.run_args.push_back(argv[j]);
+            }
+            break;
         } else if (arg == "-r" || arg == "--run") {
             opts.run_after_build = true;
         } else if (arg == "-O0") {
@@ -614,7 +636,7 @@ int main(int argc, char** argv) {
 
         // 8. Optionally run the compiled executable
         if (opts.run_after_build) {
-            return run_executable(opts.output_exe_path);
+            return run_executable(opts.output_exe_path, opts.run_args);
         }
         return 0;
     } catch (const CompileError& err) {

@@ -400,6 +400,9 @@ Token Lexer::lex_ident_or_keyword() {
         {"catch", TokenKind::KwCatch},
         {"raise", TokenKind::KwRaise},
         {"struct", TokenKind::KwStruct},
+        {"global", TokenKind::KwGlobal},
+        {"defer", TokenKind::KwDefer},
+        {"with", TokenKind::KwWith},
     };
 
     SourceLoc loc = current_loc();

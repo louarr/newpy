@@ -563,8 +563,8 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
     return 0;
 }
 
-int run_executable(const fs::path& exe_path) {
-    return run_process(exe_path, {}, false);
+int run_executable(const fs::path& exe_path, const std::vector<std::string>& args) {
+    return run_process(exe_path, args, false);
 }
 
 } // namespace newpy

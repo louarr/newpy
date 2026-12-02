@@ -25,6 +25,7 @@ struct BuildOptions {
     std::filesystem::path stub_path;
     std::vector<std::string> link_lib_dirs;
     std::vector<std::string> link_libs;
+    std::vector<std::string> run_args;
 };
 
 struct ToolchainPaths {
@@ -40,6 +41,6 @@ std::string default_host_target_triple();
 std::filesystem::path get_executable_dir();
 ToolchainPaths discover_toolchain(bool verbose);
 int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc);
-int run_executable(const std::filesystem::path& exe_path);
+int run_executable(const std::filesystem::path& exe_path, const std::vector<std::string>& args = {});
 
 } // namespace newpy

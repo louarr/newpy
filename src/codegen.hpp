@@ -107,6 +107,8 @@ private:
     int reg_counter_ = 0;
     int label_counter_ = 0;
     int try_depth_ = 0;
+    std::vector<const Stmt*> defer_stack_;
+    void emit_defers_down_to(size_t target_depth);
 
     // FFI & calling convention helpers
     std::string ffi_llvm_type(FfiType t) const;
