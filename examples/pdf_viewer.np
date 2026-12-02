@@ -1,0 +1,297 @@
+# Native Win32 PDF Viewer & Inspector Demo (std/gui + std/pdf)
+# Renders PDF pages via PDFium onto gui.Canvas with zoom, page navigation,
+# bookmarks sidebar, metadata, and text extraction!
+#
+# Run with:
+#   .\build\newpyc.exe examples\pdf_viewer.np --run
+#   .\build\newpyc.exe examples\pdf_viewer.np --run -- path\to\document.pdf
+
+import gui
+import pdf
+import fs
+import sys
+
+win = gui.Window("NewPy PDF Viewer", width=1120, height=760)
+win.set_icon(gui.stock_icon("app"))
+
+# Top toolbar labels (buttons wired after callbacks are defined)
+lbl_page = win.label("No PDF loaded", x=194, y=13, w=150, h=22)
+lbl_zoom = win.label("100%", x=512, y=13, w=52, h=22)
+
+sb = win.statusbar()
+
+# Main split: Left = Bookmarks / Text & Info, Right = Rendered PDF Canvas
+sp = win.splitter(8, 44, 1104, 684, True, 280)
+win.anchor(sp.hwnd(), left=True, top=True, right=True, bottom=True)
+
+tabs = sp.left().tabs(["Bookmarks", "Text & Info"], 0, 0, 276, 684)
+sp.left().fill(tabs.handle)
+
+tab_bm = tabs.page(0)
+tv_bm = tab_bm.treeview(0, 0, 270, 650)
+tab_bm.fill(tv_bm.handle)
+
+tab_txt = tabs.page(1)
+txt_info = tab_txt.textarea("", x=0, y=0, w=270, h=650)
+tab_txt.fill(txt_info.handle)
+
+canvas = sp.right().canvas(0, 0, 820, 684)
+sp.right().fill(canvas.hwnd())
+
+# Viewer state (stored in a class instance so callbacks mutate shared state)
+class ViewerState
+    doc: pdf.Document?
+    page: int
+    total: int
+    zoom: float
+    fit_mode: bool
+    bmp_path: str
+    render_seq: int
+    has_rendered: bool
+    bm_map: dict[str, int]
+end
+
+st = ViewerState(None, 0, 0, 1.0, True, "", 0, False, {})
+
+def render_current_page() -> void
+    doc = st.doc
+    if doc == None or st.total <= 0
+        st.has_rendered = False
+        canvas.invalidate()
+        return
+    end
+    if doc != None
+        p = doc.page(st.page)
+        old_bmp = st.bmp_path
+        st.render_seq += 1
+        new_bmp = f"newpy_pdf_preview_{st.render_seq}.bmp"
+        dpi = int(120.0 * st.zoom)
+        if dpi < 72
+            dpi = 72
+        end
+        if dpi > 300
+            dpi = 300
+        end
+        ok = p.render_bmp(new_bmp, dpi)
+        if old_bmp != "" and fs.exists(old_bmp)
+            fs.remove(old_bmp)
+        end
+        st.bmp_path = new_bmp
+        st.has_rendered = ok
+
+        # Update Text & Info tab
+        info = f"Page {st.page + 1} of {st.total} ({int(p.width())} x {int(p.height())} pt)\r\n"
+        meta = doc.metadata()
+        for k in meta
+            info += f"{k}: {meta[k]}\r\n"
+        end
+        info += "\r\n--- Extracted Text ---\r\n"
+        info += p.text().replace("\n", "\r\n")
+        txt_info.set_value(info)
+        p.close()
+
+        lbl_page.set_text(f"Page {st.page + 1} / {st.total}")
+        pct = int(st.zoom * 100.0 + 0.5)
+        if st.fit_mode
+            lbl_zoom.set_text("Fit")
+            sb.set_text(f"Rendered page {st.page + 1}/{st.total} (Fit to window, {dpi} DPI)")
+        else
+            lbl_zoom.set_text(f"{pct}%")
+            sb.set_text(f"Rendered page {st.page + 1}/{st.total} at {pct}% ({dpi} DPI)")
+        end
+        canvas.invalidate()
+    end
+end
+
+def open_pdf_file(path: str) -> void
+    if not pdf.is_available()
+        gui.alert("PDFium Not Found", "pdfium.dll was not found. Click 'Load pdfium.dll' or place pdfium.dll next to the executable.")
+        return
+    end
+    old = st.doc
+    if old != None
+        old.close()
+        st.doc = None
+    end
+    try
+        doc = pdf.open(path)
+        st.doc = doc
+        st.page = 0
+        st.total = doc.page_count()
+
+        tv_bm.clear()
+        st.bm_map = {}
+        bms = doc.bookmarks()
+        if len(bms) == 0
+            tv_bm.add_root("(No bookmarks in PDF)")
+        else
+            for bm in bms
+                indent = ""
+                for d in range(bm.depth)
+                    indent += "  "
+                end
+                lbl = f"{indent}{bm.title} (p.{bm.page + 1})"
+                tv_bm.add_root(lbl)
+                st.bm_map[lbl] = bm.page
+            end
+        end
+
+        win.set_title(f"NewPy PDF Viewer - {path}")
+        render_current_page()
+    catch err
+        gui.alert("Open PDF Error", err)
+    end
+end
+
+def on_paint(cv_ptr: ptr) -> void
+    w = canvas.width()
+    h = canvas.height()
+    canvas.clear(gui.rgb(45, 52, 64))
+    if not st.has_rendered or st.bmp_path == "" or not fs.exists(st.bmp_path)
+        msg = "Click 'Open PDF...' to view a PDF document."
+        if not pdf.is_available()
+            msg = "pdfium.dll not loaded. Click 'Load pdfium.dll' or place pdfium.dll next to the .exe."
+        end
+        canvas.set_font("Segoe UI", 16.0, True, False)
+        canvas.text(msg, 32.0, float(h // 2 - 12), gui.rgb(203, 213, 225))
+        return
+    end
+    # Fit rendered page nicely inside the canvas with a subtle shadow
+    pad = 20
+    avail_w = w - pad * 2
+    avail_h = h - pad * 2
+    if avail_w < 64
+        avail_w = 64
+    end
+    if avail_h < 64
+        avail_h = 64
+    end
+    doc = st.doc
+    draw_w = avail_w
+    draw_h = avail_h
+    if doc != None and st.total > 0
+        p = doc.page(st.page)
+        pw = p.width()
+        ph = p.height()
+        p.close()
+        if pw > 0.0 and ph > 0.0
+            if st.fit_mode
+                scale_w = float(avail_w) / pw
+                scale_h = float(avail_h) / ph
+                sc = scale_w
+                if scale_h < sc
+                    sc = scale_h
+                end
+                draw_w = int(pw * sc)
+                draw_h = int(ph * sc)
+            else
+                # Fixed zoom: true 96-DPI screen size * zoom (independent of window resize)
+                sc = (96.0 / 72.0) * st.zoom
+                draw_w = int(pw * sc)
+                draw_h = int(ph * sc)
+            end
+        end
+    end
+    dx = (w - draw_w) // 2
+    dy = (h - draw_h) // 2
+    if dy < pad
+        dy = pad
+    end
+    canvas.set_fill(gui.rgba(0, 0, 0, 90))
+    canvas.rect(float(dx + 5), float(dy + 5), float(draw_w), float(draw_h), True)
+    canvas.draw_image(st.bmp_path, float(dx), float(dy), float(draw_w), float(draw_h))
+    canvas.set_stroke(gui.rgb(100, 116, 139), 1.0)
+    canvas.rect(float(dx), float(dy), float(draw_w), float(draw_h), False)
+end
+
+def on_open() -> void
+    p = gui.open_file_dialog("Open PDF Document", "PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*")
+    if p != None
+        if p != ""
+            open_pdf_file(p)
+        end
+    end
+end
+
+def on_prev() -> void
+    if st.page > 0
+        st.page -= 1
+        render_current_page()
+    end
+end
+
+def on_next() -> void
+    if st.page + 1 < st.total
+        st.page += 1
+        render_current_page()
+    end
+end
+
+def on_zout() -> void
+    st.fit_mode = False
+    if st.zoom > 0.55
+        st.zoom -= 0.25
+        render_current_page()
+    end
+end
+
+def on_zin() -> void
+    st.fit_mode = False
+    if st.zoom < 2.95
+        st.zoom += 0.25
+        render_current_page()
+    end
+end
+
+def on_fit() -> void
+    st.fit_mode = True
+    st.zoom = 1.0
+    render_current_page()
+end
+
+def on_load_dll() -> void
+    p = gui.open_file_dialog("Select pdfium.dll", "DLL Files (*.dll)|*.dll|All Files (*.*)|*.*")
+    if p != None
+        if p != ""
+            if pdf.load_library(p)
+                sb.set_text(f"Loaded PDFium from {p}")
+                canvas.invalidate()
+            else
+                gui.alert("PDFium Error", f"Failed to load PDFium from {p}")
+            end
+        end
+    end
+end
+
+def on_bm_select(lbl: str) -> void
+    if lbl in st.bm_map
+        pg = st.bm_map[lbl]
+        if pg >= 0 and pg < st.total
+            st.page = pg
+            render_current_page()
+        end
+    end
+end
+
+win.button("Open PDF...", x=10, y=8, w=96, h=28, on_click=fn_ptr(on_open))
+win.button("< Prev", x=116, y=8, w=70, h=28, on_click=fn_ptr(on_prev))
+win.button("Next >", x=350, y=8, w=70, h=28, on_click=fn_ptr(on_next))
+win.button("Zoom -", x=436, y=8, w=68, h=28, on_click=fn_ptr(on_zout))
+win.button("Zoom +", x=568, y=8, w=68, h=28, on_click=fn_ptr(on_zin))
+win.button("Fit", x=644, y=8, w=48, h=28, on_click=fn_ptr(on_fit))
+win.button("Load pdfium.dll", x=704, y=8, w=118, h=28, on_click=fn_ptr(on_load_dll))
+tv_bm.on_select(fn_ptr(on_bm_select))
+canvas.on_paint(fn_ptr(on_paint))
+
+if pdf.is_available()
+    sb.set_text("PDFium ready. Click 'Open PDF...' to view a document.")
+else
+    sb.set_text("pdfium.dll not found. Click 'Load pdfium.dll' or place pdfium.dll next to the .exe.")
+end
+
+args = sys.args()
+if len(args) >= 2 and fs.exists(args[1])
+    open_pdf_file(args[1])
+end
+
+win.run()
