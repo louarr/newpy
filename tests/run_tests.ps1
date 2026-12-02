@@ -3616,6 +3616,55 @@ print("lang_polish_ok")
     "lang_polish_ok"
 )
 
+# set[T] built-in type + for k, v in dict unpacking
+Run-Inline "set_type_and_for_kv_dict" @"
+# 1. for k, v in dict
+scores = {"alice": 10, "bob": 20, "carol": 30}
+sum_v = 0
+names: list[str] = []
+for k, v in scores
+    names.append(k)
+    sum_v += v
+end
+assert(len(names) == 3 and sum_v == 60)
+
+# 2. set[T] construction, membership, iteration, add/remove/discard/clear/to_list
+s: set[int] = set()
+s.add(10)
+s.add(20)
+s.add(10)
+assert(len(s) == 2)
+assert(10 in s and 20 in s and 99 not in s)
+s.discard(99)
+s.remove(10)
+assert(len(s) == 1 and 10 not in s)
+
+s2 = set([1, 2, 2, 3, 4])
+assert(len(s2) == 4)
+total = 0
+for x in s2
+    total += x
+end
+assert(total == 10)
+assert(len(s2.to_list()) == 4)
+
+# 3. set algebra: union, intersection, difference
+a = set(["x", "y", "z"])
+b = set(["y", "z", "w"])
+u = a.union(b)
+inter = a.intersection(b)
+diff = a.difference(b)
+assert(len(u) == 4 and "w" in u and "x" in u)
+assert(len(inter) == 2 and "y" in inter and "z" in inter)
+assert(len(diff) == 1 and "x" in diff)
+
+u.clear()
+assert(len(u) == 0)
+print("set_and_kv_ok")
+"@ @(
+    "set_and_kv_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

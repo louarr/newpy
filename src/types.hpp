@@ -41,6 +41,7 @@ enum class TypeKind {
     Ptr,
     Bytes,
     List,
+    Set,
     Dict,
     Tuple,
     Class,
@@ -78,6 +79,13 @@ struct Type {
     static std::shared_ptr<Type> make_list(std::shared_ptr<Type> el) {
         auto t = std::make_shared<Type>();
         t->kind = TypeKind::List;
+        t->elem = std::move(el);
+        return t;
+    }
+
+    static std::shared_ptr<Type> make_set(std::shared_ptr<Type> el) {
+        auto t = std::make_shared<Type>();
+        t->kind = TypeKind::Set;
         t->elem = std::move(el);
         return t;
     }
@@ -177,6 +185,7 @@ public:
     TypePtr t_ptr() const { return ptr_; }
     TypePtr t_bytes() const { return bytes_; }
     TypePtr t_list(TypePtr elem) const { return Type::make_list(std::move(elem)); }
+    TypePtr t_set(TypePtr elem) const { return Type::make_set(std::move(elem)); }
     TypePtr t_dict(TypePtr k, TypePtr v) const { return Type::make_dict(std::move(k), std::move(v)); }
     TypePtr t_tuple(std::vector<TypePtr> elems) const { return Type::make_tuple(std::move(elems)); }
     TypePtr t_class(const std::string& name) const { return Type::make_class(name); }
@@ -196,7 +205,7 @@ public:
         while (t->kind == TypeKind::TypeVar && t->link) {
             t = t->link;
         }
-        if ((t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) && t->elem) {
+        if ((t->kind == TypeKind::List || t->kind == TypeKind::Set || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) && t->elem) {
             TypePtr r = resolve(t->elem);
             if (r != t->elem) {
                 t->elem = r;
@@ -229,7 +238,7 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return t->var_id == var_id;
-        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Set || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
             return occurs(var_id, t->elem);
         }
         if (t->kind == TypeKind::Dict) return occurs(var_id, t->key_type) || occurs(var_id, t->val_type);
@@ -251,7 +260,7 @@ public:
         t = resolve(t);
         if (!t) return false;
         if (t->kind == TypeKind::TypeVar) return true;
-        if (t->kind == TypeKind::List || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
+        if (t->kind == TypeKind::List || t->kind == TypeKind::Set || t->kind == TypeKind::Optional || t->kind == TypeKind::FixedArray) {
             return contains_typevar(t->elem);
         }
         if (t->kind == TypeKind::Dict) return contains_typevar(t->key_type) || contains_typevar(t->val_type);
@@ -276,6 +285,7 @@ public:
         if (!a || !b || a->kind != b->kind) return false;
         switch (a->kind) {
             case TypeKind::List: return equals(a->elem, b->elem);
+            case TypeKind::Set: return equals(a->elem, b->elem);
             case TypeKind::Optional: return equals(a->elem, b->elem);
             case TypeKind::Dict: return equals(a->key_type, b->key_type) && equals(a->val_type, b->val_type);
             case TypeKind::Tuple:
@@ -333,6 +343,10 @@ public:
             return;
         }
 
+        if (a->kind == TypeKind::Set && b->kind == TypeKind::Set) {
+            unify(a->elem, b->elem, loc, context);
+            return;
+        }
         if (a->kind == TypeKind::Dict && b->kind == TypeKind::Dict) {
             unify(a->key_type, b->key_type, loc, context);
             unify(a->val_type, b->val_type, loc, context);
@@ -382,6 +396,7 @@ public:
         if (a->kind == b->kind &&
             a->kind != TypeKind::List &&
             a->kind != TypeKind::Optional &&
+            a->kind != TypeKind::Set &&
             a->kind != TypeKind::Dict &&
             a->kind != TypeKind::Tuple &&
             a->kind != TypeKind::Class &&
@@ -409,6 +424,7 @@ public:
             case TypeKind::Ptr: return "ptr";
             case TypeKind::Bytes: return "bytes";
             case TypeKind::List: return "list[" + to_string(t->elem) + "]";
+            case TypeKind::Set: return "set[" + to_string(t->elem) + "]";
             case TypeKind::Dict: return "dict[" + to_string(t->key_type) + ", " + to_string(t->val_type) + "]";
             case TypeKind::Tuple: {
                 std::string s = "tuple[";
@@ -449,6 +465,7 @@ public:
             case TypeKind::Ptr: return "ptr";
             case TypeKind::Bytes: return "bytes";
             case TypeKind::List: return "list_" + mangle(t->elem);
+            case TypeKind::Set: return "set_" + mangle(t->elem);
             case TypeKind::Optional: return "opt_" + mangle(t->elem);
             case TypeKind::Dict: return "dict_" + mangle(t->key_type) + "_" + mangle(t->val_type);
             case TypeKind::Tuple: {

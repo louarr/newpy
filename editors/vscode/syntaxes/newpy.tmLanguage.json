@@ -36,7 +36,7 @@
       "patterns": [
         {
           "name": "keyword.control.newpy",
-          "match": "\\b(def|class|struct|enum|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|fn)\\b"
+          "match": "\\b(def|class|struct|enum|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
         }
       ]
     },
@@ -44,7 +44,7 @@
       "patterns": [
         {
           "name": "support.type.newpy",
-          "match": "\\b(int|float|bool|str|bytes|void|ptr|list|dict|tuple|i8|u8|i16|u16|i32|u32|i64|u64|f32|f64)\\b"
+          "match": "\\b(int|float|bool|str|bytes|void|ptr|list|set|dict|tuple|i8|u8|i16|u16|i32|u32|i64|u64|f32|f64)\\b"
         }
       ]
     },
@@ -57,7 +57,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.newpy",
-          "match": "\\b(print|len|range|int|float|str|bool|bytes|bytes_from_hex|chr|ord|abs|min|max|assert|input|read_file|write_file|file_exists|exit|map|filter|sort|sizeof|addr_of|fn_ptr|gc_collect|gc_live_objects|gc_live_bytes)\\b"
+          "match": "\\b(print|len|range|int|float|str|bool|bytes|set|bytes_from_hex|chr|ord|abs|min|max|assert|input|read_file|write_file|file_exists|exit|map|filter|sort|sizeof|addr_of|fn_ptr|gc_collect|gc_live_objects|gc_live_bytes)\\b"
         }
       ]
     },

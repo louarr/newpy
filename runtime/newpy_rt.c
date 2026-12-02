@@ -963,6 +963,55 @@ int64_t np_dict_pop(NpDict* d, int64_t key) {
     return val;
 }
 
+void np_dict_discard(NpDict* d, int64_t key) {
+    if (!d) return;
+    if (np_dict_contains(d, key)) {
+        np_dict_pop(d, key);
+    }
+}
+
+NpDict* np_set_union(NpDict* a, NpDict* b) {
+    int64_t kind = a ? a->key_kind : (b ? b->key_kind : 0);
+    NpDict* out = np_dict_new(kind);
+    if (a) {
+        for (int64_t i = 0; i < a->entries_len; ++i) {
+            if (!a->entries[i].deleted) np_dict_set(out, a->entries[i].key, 1);
+        }
+    }
+    if (b) {
+        for (int64_t i = 0; i < b->entries_len; ++i) {
+            if (!b->entries[i].deleted) np_dict_set(out, b->entries[i].key, 1);
+        }
+    }
+    return out;
+}
+
+NpDict* np_set_intersection(NpDict* a, NpDict* b) {
+    int64_t kind = a ? a->key_kind : (b ? b->key_kind : 0);
+    NpDict* out = np_dict_new(kind);
+    if (a && b) {
+        for (int64_t i = 0; i < a->entries_len; ++i) {
+            if (!a->entries[i].deleted && np_dict_contains(b, a->entries[i].key)) {
+                np_dict_set(out, a->entries[i].key, 1);
+            }
+        }
+    }
+    return out;
+}
+
+NpDict* np_set_difference(NpDict* a, NpDict* b) {
+    int64_t kind = a ? a->key_kind : (b ? b->key_kind : 0);
+    NpDict* out = np_dict_new(kind);
+    if (a) {
+        for (int64_t i = 0; i < a->entries_len; ++i) {
+            if (!a->entries[i].deleted && (!b || !np_dict_contains(b, a->entries[i].key))) {
+                np_dict_set(out, a->entries[i].key, 1);
+            }
+        }
+    }
+    return out;
+}
+
 NpList* np_dict_keys(NpDict* d) {
     if (!d) return np_list_new(4);
     NpList* out = np_list_new(d->count > 4 ? d->count : 4);

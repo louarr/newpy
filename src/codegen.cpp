@@ -32,6 +32,7 @@ std::string CodeGen::llvm_type(const TypePtr& t) const {
         case TypeKind::Ptr: return "ptr";
         case TypeKind::Bytes: return "ptr";
         case TypeKind::List: return "ptr";
+        case TypeKind::Set: return "ptr";
         case TypeKind::Dict: return "ptr";
         case TypeKind::Tuple: return "ptr";
         case TypeKind::Class: return "ptr";
@@ -55,6 +56,7 @@ std::string CodeGen::llvm_zero(const TypePtr& t) const {
         case TypeKind::Ptr:
         case TypeKind::Bytes:
         case TypeKind::List:
+        case TypeKind::Set:
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
@@ -374,6 +376,7 @@ std::string CodeGen::pack_to_i64(const std::string& val, const TypePtr& ty) {
         case TypeKind::Ptr:
         case TypeKind::Bytes:
         case TypeKind::List:
+        case TypeKind::Set:
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
@@ -409,6 +412,7 @@ std::string CodeGen::unpack_from_i64(const std::string& raw, const TypePtr& ty) 
         case TypeKind::Ptr:
         case TypeKind::Bytes:
         case TypeKind::List:
+        case TypeKind::Set:
         case TypeKind::Dict:
         case TypeKind::Tuple:
         case TypeKind::Class:
@@ -1282,6 +1286,10 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare ptr @np_dict_new(i64)\n";
     mod << "declare i64 @np_dict_len(ptr)\n";
     mod << "declare void @np_dict_clear(ptr)\n";
+    mod << "declare void @np_dict_discard(ptr, i64)\n";
+    mod << "declare ptr @np_set_union(ptr, ptr)\n";
+    mod << "declare ptr @np_set_intersection(ptr, ptr)\n";
+    mod << "declare ptr @np_set_difference(ptr, ptr)\n";
     mod << "declare void @np_dict_set(ptr, i64, i64)\n";
     mod << "declare i64 @np_dict_get(ptr, i64)\n";
     mod << "declare i64 @np_dict_get_default(ptr, i64, i64)\n";
@@ -2577,10 +2585,20 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 TypePtr iter_ty = n.iterable->inferred_type;
                 bool is_str = (iter_ty->kind == TypeKind::Str);
                 bool is_bytes = (iter_ty->kind == TypeKind::Bytes);
-                if (iter_ty->kind == TypeKind::Dict) {
-                    std::string klist = next_reg("dkeys");
+                if (iter_ty->kind == TypeKind::Set) {
+                    std::string klist = next_reg("skeys");
                     emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
                     seq_ptr = klist;
+                } else if (iter_ty->kind == TypeKind::Dict) {
+                    if (n.var_names.size() == 2) {
+                        std::string ilist = next_reg("ditems");
+                        emit(ilist + " = call ptr @np_dict_items(ptr " + seq_ptr + ")");
+                        seq_ptr = ilist;
+                    } else {
+                        std::string klist = next_reg("dkeys");
+                        emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
+                        seq_ptr = klist;
+                    }
                 }
 
                 std::string idx_slot = next_reg("fidx");
@@ -3032,7 +3050,11 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 TypePtr iter_ty = n.iterable->inferred_type;
                 bool is_str = (iter_ty->kind == TypeKind::Str);
                 bool is_bytes = (iter_ty->kind == TypeKind::Bytes);
-                if (iter_ty->kind == TypeKind::Dict) {
+                if (iter_ty->kind == TypeKind::Set) {
+                    std::string klist = next_reg("skeys");
+                    emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
+                    seq_ptr = klist;
+                } else if (iter_ty->kind == TypeKind::Dict) {
                     std::string klist = next_reg("cdkeys");
                     emit(klist + " = call ptr @np_dict_keys(ptr " + seq_ptr + ")");
                     seq_ptr = klist;
@@ -3333,7 +3355,7 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
     // Membership operators: `in` / `not in`
     if (bin.op == BinOp::In || bin.op == BinOp::NotIn) {
         std::string found;
-        if (rt->kind == TypeKind::Dict) {
+        if (rt->kind == TypeKind::Dict || rt->kind == TypeKind::Set) {
             std::string pkey = pack_to_i64(lhs, lt);
             found = next_reg("din");
             emit(found + " = call i1 @np_dict_contains(ptr " + rhs + ", i64 " + pkey + ")");
@@ -3687,7 +3709,7 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string r = next_reg("len");
         if (k == TypeKind::Str) {
             emit(r + " = call i64 @np_str_len(ptr " + v + ")");
-        } else if (k == TypeKind::Dict) {
+        } else if (k == TypeKind::Dict || k == TypeKind::Set) {
             emit(r + " = call i64 @np_dict_len(ptr " + v + ")");
         } else if (k == TypeKind::Bytes) {
             emit(r + " = call i64 @np_bytes_len(ptr " + v + ")");
@@ -3866,6 +3888,104 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string dptr = emit_expr(*mem.object);
         emit("call void @np_dict_clear(ptr " + dptr + ")");
         return "";
+    }
+
+    if (b == "set_empty") {
+        int kk = dict_key_kind(res_ty->elem);
+        std::string r = next_reg("set");
+        emit(r + " = call ptr @np_dict_new(i64 " + std::to_string(kk) + ")");
+        return r;
+    }
+
+    if (b == "set_from_list") {
+        std::string lptr = emit_expr(*call.args[0]);
+        int kk = dict_key_kind(res_ty->elem);
+        std::string sptr = next_reg("set");
+        emit(sptr + " = call ptr @np_dict_new(i64 " + std::to_string(kk) + ")");
+        std::string len = next_reg("slen");
+        emit(len + " = call i64 @np_list_len(ptr " + lptr + ")");
+        std::string islot = next_reg("si");
+        emit(islot + " = alloca i64");
+        emit("store i64 0, ptr " + islot);
+        std::string cond_lbl = next_label("set.cond");
+        std::string body_lbl = next_label("set.body");
+        std::string end_lbl = next_label("set.end");
+        emit("br label %" + cond_lbl);
+        emit_label(cond_lbl);
+        std::string iv = next_reg("siv");
+        emit(iv + " = load i64, ptr " + islot);
+        std::string cmp = next_reg("scmp");
+        emit(cmp + " = icmp slt i64 " + iv + ", " + len);
+        emit("br i1 " + cmp + ", label %" + body_lbl + ", label %" + end_lbl);
+        emit_label(body_lbl);
+        std::string el = next_reg("sel");
+        emit(el + " = call i64 @np_list_get(ptr " + lptr + ", i64 " + iv + ")");
+        emit("call void @np_dict_set(ptr " + sptr + ", i64 " + el + ", i64 1)");
+        std::string nxt = next_reg("snxt");
+        emit(nxt + " = add i64 " + iv + ", 1");
+        emit("store i64 " + nxt + ", ptr " + islot);
+        emit("br label %" + cond_lbl);
+        emit_label(end_lbl);
+        return sptr;
+    }
+
+    if (b == "set_copy") {
+        std::string a = emit_expr(*call.args[0]);
+        std::string r = next_reg("setcp");
+        emit(r + " = call ptr @np_set_union(ptr " + a + ", ptr null)");
+        return r;
+    }
+
+    if (b == "set_add") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sptr = emit_expr(*mem.object);
+        std::string v = emit_expr(*call.args[0]);
+        std::string pv = pack_to_i64(v, call.args[0]->inferred_type);
+        emit("call void @np_dict_set(ptr " + sptr + ", i64 " + pv + ", i64 1)");
+        return "";
+    }
+
+    if (b == "set_remove") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sptr = emit_expr(*mem.object);
+        std::string v = emit_expr(*call.args[0]);
+        std::string pv = pack_to_i64(v, call.args[0]->inferred_type);
+        std::string ig = next_reg("srem");
+        emit(ig + " = call i64 @np_dict_pop(ptr " + sptr + ", i64 " + pv + ")");
+        return "";
+    }
+
+    if (b == "set_discard") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sptr = emit_expr(*mem.object);
+        std::string v = emit_expr(*call.args[0]);
+        std::string pv = pack_to_i64(v, call.args[0]->inferred_type);
+        emit("call void @np_dict_discard(ptr " + sptr + ", i64 " + pv + ")");
+        return "";
+    }
+
+    if (b == "set_clear") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sptr = emit_expr(*mem.object);
+        emit("call void @np_dict_clear(ptr " + sptr + ")");
+        return "";
+    }
+
+    if (b == "set_to_list") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string sptr = emit_expr(*mem.object);
+        std::string r = next_reg("slist");
+        emit(r + " = call ptr @np_dict_keys(ptr " + sptr + ")");
+        return r;
+    }
+
+    if (b == "set_union" || b == "set_intersection" || b == "set_difference") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string a = emit_expr(*mem.object);
+        std::string bptr = emit_expr(*call.args[0]);
+        std::string r = next_reg("setop");
+        emit(r + " = call ptr @np_" + b + "(ptr " + a + ", ptr " + bptr + ")");
+        return r;
     }
 
     if (b == "dict_values") {

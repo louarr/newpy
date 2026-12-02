@@ -143,6 +143,14 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         }
         return wrap_opt(te_.t_list(resolve_annot(annot.type_args[0])));
     }
+    if (annot.name == "set") {
+        if (annot.type_args.size() != 1) {
+            throw CompileError(annot.loc, "'set' requires exactly 1 type argument, e.g. set[int]");
+        }
+        TypePtr et = resolve_annot(annot.type_args[0]);
+        validate_dict_key_type(et, annot.type_args[0].loc);
+        return wrap_opt(te_.t_set(et));
+    }
     if (annot.name == "dict") {
         if (annot.type_args.size() != 2) {
             throw CompileError(annot.loc, "'dict' requires exactly 2 type arguments, e.g. dict[str, int]");
@@ -2095,8 +2103,14 @@ void TypeChecker::check_stmt(
                 TypePtr iter_ty = te_.resolve(check_expr(*n.iterable, scope));
                 if (iter_ty->kind == TypeKind::List) {
                     n.var_type = te_.resolve(iter_ty->elem);
+                } else if (iter_ty->kind == TypeKind::Set) {
+                    n.var_type = te_.resolve(iter_ty->elem);
                 } else if (iter_ty->kind == TypeKind::Dict) {
-                    n.var_type = te_.resolve(iter_ty->key_type);
+                    if (n.var_names.size() == 2) {
+                        n.var_type = te_.t_tuple({te_.resolve(iter_ty->key_type), te_.resolve(iter_ty->val_type)});
+                    } else {
+                        n.var_type = te_.resolve(iter_ty->key_type);
+                    }
                 } else if (iter_ty->kind == TypeKind::Str) {
                     n.var_type = te_.t_str();
                 } else if (iter_ty->kind == TypeKind::Bytes) {
@@ -2947,6 +2961,11 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
 
                 case BinOp::In:
                 case BinOp::NotIn:
+                    if (rt->kind == TypeKind::Set) {
+                        te_.unify(rt->elem, lt, expr.loc, "set membership check");
+                        validate_dict_key_type(rt->elem, n.lhs->loc);
+                        return te_.t_bool();
+                    }
                     if (rt->kind == TypeKind::Dict) {
                         te_.unify(rt->key_type, lt, expr.loc, "dict membership check");
                         validate_dict_key_type(rt->key_type, n.lhs->loc);
@@ -3549,6 +3568,51 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             return check_list_method(call, *mem, obj_ty, loc, scope);
         }
 
+        if (obj_ty->kind == TypeKind::Set) {
+            call.is_builtin = true;
+            TypePtr elem_ty = te_.resolve(obj_ty->elem);
+            if (mem->member == "add") {
+                if (call.args.size() != 1) throw CompileError(loc, "'set.add' expects 1 argument");
+                TypePtr at = check_expr(*call.args[0], scope);
+                te_.unify(elem_ty, at, call.args[0]->loc, "set.add");
+                validate_dict_key_type(elem_ty, call.args[0]->loc);
+                call.builtin_name = "set_add";
+                return te_.t_void();
+            }
+            if (mem->member == "remove") {
+                if (call.args.size() != 1) throw CompileError(loc, "'set.remove' expects 1 argument");
+                TypePtr at = check_expr(*call.args[0], scope);
+                te_.unify(elem_ty, at, call.args[0]->loc, "set.remove");
+                call.builtin_name = "set_remove";
+                return te_.t_void();
+            }
+            if (mem->member == "discard") {
+                if (call.args.size() != 1) throw CompileError(loc, "'set.discard' expects 1 argument");
+                TypePtr at = check_expr(*call.args[0], scope);
+                te_.unify(elem_ty, at, call.args[0]->loc, "set.discard");
+                call.builtin_name = "set_discard";
+                return te_.t_void();
+            }
+            if (mem->member == "clear") {
+                if (!call.args.empty()) throw CompileError(loc, "'set.clear' takes 0 arguments");
+                call.builtin_name = "set_clear";
+                return te_.t_void();
+            }
+            if (mem->member == "to_list") {
+                if (!call.args.empty()) throw CompileError(loc, "'set.to_list' takes 0 arguments");
+                call.builtin_name = "set_to_list";
+                return te_.t_list(elem_ty);
+            }
+            if (mem->member == "union" || mem->member == "intersection" || mem->member == "difference") {
+                if (call.args.size() != 1) throw CompileError(loc, "'set." + mem->member + "' expects 1 argument");
+                TypePtr ot = check_expr(*call.args[0], scope);
+                te_.unify(te_.t_set(elem_ty), ot, call.args[0]->loc, "set." + mem->member);
+                call.builtin_name = "set_" + mem->member;
+                return te_.t_set(te_.resolve(elem_ty));
+            }
+            throw CompileError(loc, "set has no method '" + mem->member + "'");
+        }
+
         if (obj_ty->kind == TypeKind::Dict) {
             return check_dict_method(call, *mem, obj_ty, loc, scope);
         }
@@ -3623,7 +3687,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
         "sum", "any", "all", "reversed", "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
         "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr",
-        "bytes", "bytes_from_hex", "chr", "ord", "sizeof", "addr_of", "fn_ptr"
+        "bytes", "set", "bytes_from_hex", "chr", "ord", "sizeof", "addr_of", "fn_ptr"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
@@ -4443,7 +4507,8 @@ TypePtr TypeChecker::check_builtin_call(
         if (arg_types.size() != 1) throw CompileError(loc, "'len()' expects 1 argument");
         TypePtr t = arg_types[0];
         if (t->kind != TypeKind::Str && t->kind != TypeKind::List &&
-            t->kind != TypeKind::Dict && t->kind != TypeKind::Tuple &&
+            t->kind != TypeKind::Set && t->kind != TypeKind::Dict &&
+            t->kind != TypeKind::Tuple &&
             t->kind != TypeKind::Bytes && t->kind != TypeKind::FixedArray) {
             throw CompileError(loc, "'len()' expects 'str', 'list', 'dict', 'tuple', 'bytes', or fixed array, got '" + te_.to_string(t) + "'");
         }
@@ -4596,6 +4661,28 @@ TypePtr TypeChecker::check_builtin_call(
     if (name == "null_ptr") {
         if (!arg_types.empty()) throw CompileError(loc, "'null_ptr()' takes 0 arguments");
         return te_.t_ptr();
+    }
+
+    if (name == "set") {
+        if (arg_types.empty()) {
+            call.builtin_name = "set_empty";
+            return te_.t_set(te_.fresh_var());
+        }
+        if (arg_types.size() != 1) {
+            throw CompileError(loc, "'set()' expects 0 or 1 argument");
+        }
+        TypePtr t = te_.resolve(arg_types[0]);
+        if (t->kind == TypeKind::List) {
+            TypePtr et = te_.resolve(t->elem);
+            validate_dict_key_type(et, call.args[0]->loc);
+            call.builtin_name = "set_from_list";
+            return te_.t_set(et);
+        }
+        if (t->kind == TypeKind::Set) {
+            call.builtin_name = "set_copy";
+            return te_.t_set(te_.resolve(t->elem));
+        }
+        throw CompileError(loc, "'set()' argument must be a list or set, got '" + te_.to_string(t) + "'");
     }
 
     if (name == "bytes") {
