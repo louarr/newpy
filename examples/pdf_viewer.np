@@ -24,7 +24,7 @@ sb = win.statusbar()
 sp = win.splitter(8, 44, 1104, 684, True, 280)
 win.anchor(sp.hwnd(), left=True, top=True, right=True, bottom=True)
 
-tabs = sp.left().tabs(["Bookmarks", "Text & Info"], 0, 0, 276, 684)
+tabs = sp.left().tabs(["Bookmarks", "Text & Info", "Search"], 0, 0, 276, 684)
 sp.left().fill(tabs.handle)
 
 tab_bm = tabs.page(0)
@@ -34,6 +34,12 @@ tab_bm.fill(tv_bm.handle)
 tab_txt = tabs.page(1)
 txt_info = tab_txt.textarea("", x=0, y=0, w=270, h=650)
 tab_txt.fill(txt_info.handle)
+
+tab_sch = tabs.page(2)
+inp_search = tab_sch.input("", x=6, y=6, w=182, h=26)
+tv_sch = tab_sch.treeview(6, 38, 258, 606)
+tab_sch.anchor(inp_search.handle, left=True, top=True, right=True, bottom=False)
+tab_sch.anchor(tv_sch.handle, left=True, top=True, right=True, bottom=True)
 
 canvas = sp.right().canvas(0, 0, 820, 684)
 sp.right().fill(canvas.hwnd())
@@ -49,9 +55,12 @@ class ViewerState
     render_seq: int
     has_rendered: bool
     bm_map: dict[str, int]
+    sch_map: dict[str, int]
+    search_query: str
+    page_highlights: list[pdf.TextRect]
 end
 
-st = ViewerState(None, 0, 0, 1.0, True, "", 0, False, {})
+st = ViewerState(None, 0, 0, 1.0, True, "", 0, False, {}, {}, "", [])
 
 def render_current_page() -> void
     doc = st.doc
@@ -88,6 +97,18 @@ def render_current_page() -> void
         info += "\r\n--- Extracted Text ---\r\n"
         info += p.text().replace("\n", "\r\n")
         txt_info.set_value(info)
+
+        # Compute highlight rectangles for current search query on this page
+        hl_rects: list[pdf.TextRect] = []
+        if st.search_query != ""
+            ms = p.search_matches(st.search_query, False, False)
+            for m in ms
+                for r in m.rects
+                    hl_rects.append(r)
+                end
+            end
+        end
+        st.page_highlights = hl_rects
         p.close()
 
         lbl_page.set_text(f"Page {st.page + 1} / {st.total}")
@@ -200,6 +221,27 @@ def on_paint(cv_ptr: ptr) -> void
     canvas.set_fill(gui.rgba(0, 0, 0, 90))
     canvas.rect(float(dx + 5), float(dy + 5), float(draw_w), float(draw_h), True)
     canvas.draw_image(st.bmp_path, float(dx), float(dy), float(draw_w), float(draw_h))
+
+    # Draw translucent yellow highlights for search matches on this page
+    if doc != None and len(st.page_highlights) > 0
+        p2 = doc.page(st.page)
+        pw2 = p2.width()
+        ph2 = p2.height()
+        p2.close()
+        if pw2 > 0.0 and ph2 > 0.0
+            canvas.set_fill(gui.rgba(255, 230, 0, 110))
+            for rc in st.page_highlights
+                rx = float(dx) + (rc.left / pw2) * float(draw_w)
+                ry = float(dy) + ((ph2 - rc.top) / ph2) * float(draw_h)
+                rw = ((rc.right - rc.left) / pw2) * float(draw_w)
+                rh = ((rc.top - rc.bottom) / ph2) * float(draw_h)
+                if rw > 0.0 and rh > 0.0
+                    canvas.rect(rx, ry, rw, rh, True)
+                end
+            end
+        end
+    end
+
     canvas.set_stroke(gui.rgb(100, 116, 139), 1.0)
     canvas.rect(float(dx), float(dy), float(draw_w), float(draw_h), False)
 end
@@ -272,6 +314,52 @@ def on_bm_select(lbl: str) -> void
         end
     end
 end
+
+def on_search() -> void
+    doc = st.doc
+    if doc == None
+        return
+    end
+    q = inp_search.value().strip()
+    st.search_query = q
+    tv_sch.clear()
+    st.sch_map = {}
+    if q == ""
+        render_current_page()
+        return
+    end
+    if doc != None
+        matches = doc.search(q, False, False, 150)
+        if len(matches) == 0
+            tv_sch.add_root(f"(No matches for '{q}')")
+            sb.set_text(f"No matches for '{q}'")
+        else
+            idx_num = 1
+            for m in matches
+                lbl = f"#{idx_num} [p.{m.page + 1}] {m.snippet}"
+                tv_sch.add_root(lbl)
+                st.sch_map[lbl] = m.page
+                idx_num += 1
+            end
+            sb.set_text(f"Found {len(matches)} match(es) for '{q}'")
+            st.page = matches[0].page
+        end
+        render_current_page()
+    end
+end
+
+def on_sch_select(lbl: str) -> void
+    if lbl in st.sch_map
+        pg = st.sch_map[lbl]
+        if pg >= 0 and pg < st.total
+            st.page = pg
+            render_current_page()
+        end
+    end
+end
+
+tab_sch.button("Find", x=194, y=6, w=68, h=26, on_click=fn_ptr(on_search))
+tv_sch.on_select(fn_ptr(on_sch_select))
 
 win.button("Open PDF...", x=10, y=8, w=96, h=28, on_click=fn_ptr(on_open))
 win.button("< Prev", x=116, y=8, w=70, h=28, on_click=fn_ptr(on_prev))

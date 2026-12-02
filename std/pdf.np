@@ -17,7 +17,10 @@ extern
     def np_pdf_page_height(page: ptr) -> float
     def np_pdf_page_char_count(page: ptr) -> int
     def np_pdf_page_text(page: ptr) -> str
+    def np_pdf_page_text_range(page: ptr, start: int, count: int) -> str
+    def np_pdf_page_text_in_rect(page: ptr, left: float, top: float, right: float, bottom: float) -> str
     def np_pdf_page_search_csv(page: ptr, query: str, match_case: int) -> str
+    def np_pdf_page_search_rects_tsv(page: ptr, query: str, match_case: int, whole_word: int) -> str
     def np_pdf_page_render_rgba(page: ptr, w: int, h: int, bg_r: int, bg_g: int, bg_b: int, dst: ptr) -> int
     def np_pdf_page_render_bmp(page: ptr, path: str, dpi: int) -> int
 end
@@ -34,6 +37,21 @@ class Bookmark
     title: str
     page: int
     depth: int
+end
+
+class TextRect
+    left: float
+    top: float
+    right: float
+    bottom: float
+end
+
+class SearchMatch
+    page: int
+    index: int
+    length: int
+    snippet: str
+    rects: list[TextRect]
 end
 
 class Page
@@ -56,6 +74,14 @@ class Page
         return np_pdf_page_text(self.handle)
     end
 
+    def text_range(self, start: int, count: int) -> str
+        return np_pdf_page_text_range(self.handle, start, count)
+    end
+
+    def text_in_rect(self, left: float, top: float, right: float, bottom: float) -> str
+        return np_pdf_page_text_in_rect(self.handle, left, top, right, bottom)
+    end
+
     def search(self, query: str, match_case: bool = False) -> list[int]
         mc = 0
         if match_case
@@ -69,6 +95,46 @@ class Page
         for part in csv.split(",")
             if part != ""
                 out.append(int(part))
+            end
+        end
+        return out
+    end
+
+    def search_matches(self, query: str, match_case: bool = False, whole_word: bool = False) -> list[SearchMatch]
+        mc = 0
+        if match_case
+            mc = 1
+        end
+        ww = 0
+        if whole_word
+            ww = 1
+        end
+        tsv = np_pdf_page_search_rects_tsv(self.handle, query, mc, ww)
+        out: list[SearchMatch] = []
+        if tsv == ""
+            return out
+        end
+        for line in tsv.split("\n")
+            if line == ""
+                continue
+            end
+            parts = line.split("\t")
+            if len(parts) < 6
+                continue
+            end
+            idx = int(parts[0])
+            cnt = int(parts[1])
+            rc = TextRect(float(parts[2]), float(parts[3]), float(parts[4]), float(parts[5]))
+            # Group multiple rects belonging to the same (idx, cnt) match
+            if len(out) > 0 and out[len(out) - 1].index == idx
+                out[len(out) - 1].rects.append(rc)
+            else
+                s_start = idx - 24
+                if s_start < 0
+                    s_start = 0
+                end
+                snip = self.text_range(s_start, cnt + 48).replace("\r", " ").replace("\n", " ").strip()
+                out.append(SearchMatch(self.index, idx, cnt, snip, [rc]))
             end
         end
         return out
@@ -139,6 +205,40 @@ class Document
             raise f"pdf: failed to load page {index}"
         end
         return Page(ph, index)
+    end
+
+    def extract_all_text(self, page_sep: str = "\n\n") -> str
+        parts: list[str] = []
+        n = self.page_count()
+        for i in range(n)
+            p = self.page(i)
+            parts.append(p.text())
+            p.close()
+        end
+        return page_sep.join(parts)
+    end
+
+    def search(self, query: str, match_case: bool = False, whole_word: bool = False, max_results: int = 200) -> list[SearchMatch]
+        results: list[SearchMatch] = []
+        if query == ""
+            return results
+        end
+        n = self.page_count()
+        for i in range(n)
+            if len(results) >= max_results
+                break
+            end
+            p = self.page(i)
+            ms = p.search_matches(query, match_case, whole_word)
+            p.close()
+            for m in ms
+                if len(results) >= max_results
+                    break
+                end
+                results.append(m)
+            end
+        end
+        return results
     end
 
     def close(self) -> void

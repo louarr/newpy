@@ -68,10 +68,14 @@ typedef FPDF_TEXTPAGE (PDF_CALL *FPDFText_LoadPage_fn)(FPDF_PAGE);
 typedef void (PDF_CALL *FPDFText_ClosePage_fn)(FPDF_TEXTPAGE);
 typedef int (PDF_CALL *FPDFText_CountChars_fn)(FPDF_TEXTPAGE);
 typedef int (PDF_CALL *FPDFText_GetText_fn)(FPDF_TEXTPAGE, int, int, unsigned short*);
+typedef int (PDF_CALL *FPDFText_GetBoundedText_fn)(FPDF_TEXTPAGE, double, double, double, double, unsigned short*, int);
 typedef FPDF_SCHHANDLE (PDF_CALL *FPDFText_FindStart_fn)(FPDF_TEXTPAGE, const unsigned short*, unsigned long, int);
 typedef int (PDF_CALL *FPDFText_FindNext_fn)(FPDF_SCHHANDLE);
 typedef int (PDF_CALL *FPDFText_GetSchResultIndex_fn)(FPDF_SCHHANDLE);
+typedef int (PDF_CALL *FPDFText_GetSchCount_fn)(FPDF_SCHHANDLE);
 typedef void (PDF_CALL *FPDFText_FindClose_fn)(FPDF_SCHHANDLE);
+typedef int (PDF_CALL *FPDFText_CountRects_fn)(FPDF_TEXTPAGE, int, int);
+typedef int (PDF_CALL *FPDFText_GetRect_fn)(FPDF_TEXTPAGE, int, double*, double*, double*, double*);
 typedef FPDF_BITMAP (PDF_CALL *FPDFBitmap_CreateEx_fn)(int, int, int, void*, int);
 typedef void (PDF_CALL *FPDFBitmap_FillRect_fn)(FPDF_BITMAP, int, int, int, int, unsigned long);
 typedef void (PDF_CALL *FPDF_RenderPageBitmap_fn)(FPDF_BITMAP, FPDF_PAGE, int, int, int, int, int, int);
@@ -101,10 +105,14 @@ static struct {
     FPDFText_ClosePage_fn text_close;
     FPDFText_CountChars_fn text_count;
     FPDFText_GetText_fn text_get;
+    FPDFText_GetBoundedText_fn text_bounded;
     FPDFText_FindStart_fn find_start;
     FPDFText_FindNext_fn find_next;
     FPDFText_GetSchResultIndex_fn find_index;
+    FPDFText_GetSchCount_fn find_count;
     FPDFText_FindClose_fn find_close;
+    FPDFText_CountRects_fn count_rects;
+    FPDFText_GetRect_fn get_rect;
     FPDFBitmap_CreateEx_fn bmp_create_ex;
     FPDFBitmap_FillRect_fn bmp_fill_rect;
     FPDF_RenderPageBitmap_fn render_bmp;
@@ -133,10 +141,14 @@ static int pdf_bind_symbols(PdfLibHandle lib) {
     g_pdf.text_close = (FPDFText_ClosePage_fn)pdf_dlsym(lib, "FPDFText_ClosePage");
     g_pdf.text_count = (FPDFText_CountChars_fn)pdf_dlsym(lib, "FPDFText_CountChars");
     g_pdf.text_get = (FPDFText_GetText_fn)pdf_dlsym(lib, "FPDFText_GetText");
+    g_pdf.text_bounded = (FPDFText_GetBoundedText_fn)pdf_dlsym(lib, "FPDFText_GetBoundedText");
     g_pdf.find_start = (FPDFText_FindStart_fn)pdf_dlsym(lib, "FPDFText_FindStart");
     g_pdf.find_next = (FPDFText_FindNext_fn)pdf_dlsym(lib, "FPDFText_FindNext");
     g_pdf.find_index = (FPDFText_GetSchResultIndex_fn)pdf_dlsym(lib, "FPDFText_GetSchResultIndex");
+    g_pdf.find_count = (FPDFText_GetSchCount_fn)pdf_dlsym(lib, "FPDFText_GetSchCount");
     g_pdf.find_close = (FPDFText_FindClose_fn)pdf_dlsym(lib, "FPDFText_FindClose");
+    g_pdf.count_rects = (FPDFText_CountRects_fn)pdf_dlsym(lib, "FPDFText_CountRects");
+    g_pdf.get_rect = (FPDFText_GetRect_fn)pdf_dlsym(lib, "FPDFText_GetRect");
     g_pdf.bmp_create_ex = (FPDFBitmap_CreateEx_fn)pdf_dlsym(lib, "FPDFBitmap_CreateEx");
     g_pdf.bmp_fill_rect = (FPDFBitmap_FillRect_fn)pdf_dlsym(lib, "FPDFBitmap_FillRect");
     g_pdf.render_bmp = (FPDF_RenderPageBitmap_fn)pdf_dlsym(lib, "FPDF_RenderPageBitmap");
@@ -444,6 +456,94 @@ const char* np_pdf_page_search_csv(void* ph, const char* query, int64_t match_ca
         if (len + 24 > cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
         len += (size_t)snprintf(buf + len, cap - len, "%s%d", first ? "" : ",", idx);
         first = 0;
+    }
+    g_pdf.find_close(sh);
+    g_pdf.text_close(tp);
+    char* res = pdf_strdup_gc(buf);
+    free(buf);
+    return res;
+}
+
+const char* np_pdf_page_text_range(void* ph, int64_t start, int64_t count) {
+    if (!ph || count <= 0 || !g_pdf.ok || !g_pdf.text_load || !g_pdf.text_count ||
+        !g_pdf.text_get || !g_pdf.text_close) {
+        return pdf_strdup_gc("");
+    }
+    NpPdfPage* pw = (NpPdfPage*)ph;
+    if (!pw->page) return pdf_strdup_gc("");
+    FPDF_TEXTPAGE tp = g_pdf.text_load(pw->page);
+    if (!tp) return pdf_strdup_gc("");
+    int total = g_pdf.text_count(tp);
+    if (total <= 0) { g_pdf.text_close(tp); return pdf_strdup_gc(""); }
+    int s = (int)(start < 0 ? 0 : start);
+    if (s >= total) { g_pdf.text_close(tp); return pdf_strdup_gc(""); }
+    int c = (int)count;
+    if (s + c > total) c = total - s;
+    unsigned short* u16 = (unsigned short*)calloc((size_t)c + 2, sizeof(unsigned short));
+    int got = g_pdf.text_get(tp, s, c, u16);
+    g_pdf.text_close(tp);
+    char* res = pdf_u16_to_u8_gc(u16, got > 0 ? got : c);
+    free(u16);
+    return res;
+}
+
+const char* np_pdf_page_text_in_rect(void* ph, double left, double top, double right, double bottom) {
+    if (!ph || !g_pdf.ok || !g_pdf.text_load || !g_pdf.text_bounded || !g_pdf.text_close) {
+        return pdf_strdup_gc("");
+    }
+    NpPdfPage* pw = (NpPdfPage*)ph;
+    if (!pw->page) return pdf_strdup_gc("");
+    FPDF_TEXTPAGE tp = g_pdf.text_load(pw->page);
+    if (!tp) return pdf_strdup_gc("");
+    int need = g_pdf.text_bounded(tp, left, top, right, bottom, NULL, 0);
+    if (need <= 0) { g_pdf.text_close(tp); return pdf_strdup_gc(""); }
+    unsigned short* u16 = (unsigned short*)calloc((size_t)need + 2, sizeof(unsigned short));
+    int got = g_pdf.text_bounded(tp, left, top, right, bottom, u16, need + 1);
+    g_pdf.text_close(tp);
+    char* res = pdf_u16_to_u8_gc(u16, got > 0 ? got : need);
+    free(u16);
+    return res;
+}
+
+/* Returns TSV lines: "char_index\tchar_count\tleft\ttop\tright\tbottom\n" (one line per rect) */
+const char* np_pdf_page_search_rects_tsv(void* ph, const char* query, int64_t match_case, int64_t whole_word) {
+    if (!ph || !query || !*query || !g_pdf.ok || !g_pdf.text_load || !g_pdf.find_start ||
+        !g_pdf.find_next || !g_pdf.find_index || !g_pdf.find_close || !g_pdf.text_close) {
+        return pdf_strdup_gc("");
+    }
+    NpPdfPage* pw = (NpPdfPage*)ph;
+    if (!pw->page) return pdf_strdup_gc("");
+    FPDF_TEXTPAGE tp = g_pdf.text_load(pw->page);
+    if (!tp) return pdf_strdup_gc("");
+    unsigned short* q16 = pdf_u8_to_u16(query);
+    unsigned long flags = 0UL;
+    if (match_case) flags |= 0x00000001UL;
+    if (whole_word) flags |= 0x00000002UL;
+    FPDF_SCHHANDLE sh = g_pdf.find_start(tp, q16, flags, 0);
+    free(q16);
+    if (!sh) { g_pdf.text_close(tp); return pdf_strdup_gc(""); }
+
+    size_t cap = 256, len = 0;
+    char* buf = (char*)malloc(cap);
+    buf[0] = '\0';
+    int fallback_len = (int)strlen(query);
+    while (g_pdf.find_next(sh)) {
+        int idx = g_pdf.find_index(sh);
+        int cnt = g_pdf.find_count ? g_pdf.find_count(sh) : fallback_len;
+        if (cnt <= 0) cnt = fallback_len;
+        int rcnt = (g_pdf.count_rects && g_pdf.get_rect) ? g_pdf.count_rects(tp, idx, cnt) : 0;
+        if (rcnt <= 0) {
+            if (len + 64 > cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
+            len += (size_t)snprintf(buf + len, cap - len, "%d\t%d\t0\t0\t0\t0\n", idx, cnt);
+        } else {
+            for (int r = 0; r < rcnt; ++r) {
+                double l = 0, t = 0, ri = 0, b = 0;
+                if (g_pdf.get_rect(tp, r, &l, &t, &ri, &b)) {
+                    if (len + 96 > cap) { cap *= 2; buf = (char*)realloc(buf, cap); }
+                    len += (size_t)snprintf(buf + len, cap - len, "%d\t%d\t%.2f\t%.2f\t%.2f\t%.2f\n", idx, cnt, l, t, ri, b);
+                }
+            }
+        }
     }
     g_pdf.find_close(sh);
     g_pdf.text_close(tp);
