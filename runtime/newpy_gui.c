@@ -25,10 +25,12 @@ static char* np_gui_strdup_gc(const char* s) {
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 static wchar_t* np_gui_u8_to_w(const char* s) {
@@ -507,6 +509,29 @@ void* np_gui_tree_add_root(void* tvh, const char* text) {
 void np_gui_tree_expand(void* tvh, void* item) {
     if (!tvh || !item) return;
     TreeView_Expand((HWND)tvh, (HTREEITEM)item, TVE_EXPAND);
+}
+
+void np_gui_tree_clear(void* tvh) {
+    if (!tvh) return;
+    SendMessageW((HWND)tvh, TVM_DELETEITEM, 0, (LPARAM)TVI_ROOT);
+}
+
+char* np_dialog_open_folder(const char* title) {
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    wchar_t* wt = np_gui_u8_to_w(title ? title : "Select Folder");
+    BROWSEINFOW bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.lpszTitle = wt;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    free(wt);
+    if (!pidl) return np_gui_strdup_gc("");
+    wchar_t path_buf[MAX_PATH * 2];
+    path_buf[0] = L'\0';
+    BOOL ok = SHGetPathFromIDListW(pidl, path_buf);
+    CoTaskMemFree(pidl);
+    if (!ok) return np_gui_strdup_gc("");
+    return np_gui_w_to_u8_gc(path_buf);
 }
 
 void np_gui_tree_on_select(void* wh, void* tvh, void* fn_ptr) {
@@ -2756,6 +2781,8 @@ void np_gui_table_clear(void* t) { (void)t; }
 void* np_gui_treeview(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
 void* np_gui_tree_add_node(void* tv, void* p, const char* t) { (void)tv;(void)p;(void)t; return NULL; }
 void np_gui_tree_expand(void* tv, void* i) { (void)tv;(void)i; }
+void np_gui_tree_clear(void* tv) { (void)tv; }
+char* np_dialog_open_folder(const char* t) { (void)t; return np_gui_strdup_gc(""); }
 void* np_gui_tree_add_root(void* tv, const char* t) { (void)tv;(void)t; return NULL; }
 void np_gui_tree_on_select(void* w, void* tv, void* f) { (void)w;(void)tv;(void)f; }
 void np_gui_table_on_select(void* w, void* t, void* f) { (void)w;(void)t;(void)f; }

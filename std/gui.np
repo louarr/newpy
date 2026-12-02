@@ -26,6 +26,7 @@ extern
     def np_gui_tree_add_root(tv: ptr, text: str) -> ptr
     def np_gui_tree_add_node(tv: ptr, parent: ptr, text: str) -> ptr
     def np_gui_tree_expand(tv: ptr, item: ptr) -> void
+    def np_gui_tree_clear(tv: ptr) -> void
     def np_gui_tree_on_select(win: ptr, tv: ptr, cb: ptr) -> void
     def np_gui_table_on_select(win: ptr, tbl: ptr, cb: ptr) -> void
     def np_gui_table_selected(tbl: ptr) -> int
@@ -191,6 +192,7 @@ extern
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
     def np_dialog_save_file(title: str, filter: str) -> str
+    def np_dialog_open_folder(title: str) -> str
 end
 
 def _noop_click(_: int) -> void
@@ -264,6 +266,14 @@ end
 
 def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
     r = np_dialog_save_file(title, filter)
+    if r == ""
+        return None
+    end
+    return r
+end
+
+def open_folder_dialog(title: str = "Select Folder") -> str?
+    r = np_dialog_open_folder(title)
     if r == ""
         return None
     end
@@ -371,6 +381,10 @@ class TreeView
 
     def expand(self, item: ptr) -> void
         np_gui_tree_expand(self.handle, item)
+    end
+
+    def clear(self) -> void
+        np_gui_tree_clear(self.handle)
     end
 
     def on_select(self, cb: ptr) -> void

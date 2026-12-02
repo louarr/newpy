@@ -1,0 +1,52 @@
+<html>
+<head>
+  <title>1. Language Reference</title>
+  <meta name="keywords" content="syntax, end block, types, optionals, generics, enums, match, comprehensions, ternary" />
+</head>
+<body>
+  <h1 style="color: #0f172a;">1. Language Reference</h1>
+  <p>
+    NewPy combines Python's readability with compile-time static typing and explicit <code>end</code> block
+    delimiters — no colons required and no whitespace fragility.
+  </p>
+
+  <h2 style="color: #1e3a8a;">Functions &amp; Static Inference</h2>
+  <p>
+    Parameters and return types can be explicitly annotated or monomorphically inferred at call sites.
+    Keyword arguments and default parameter values are supported everywhere.
+  </p>
+  <pre>def clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float
+    return lo if x &lt; lo else (hi if x &gt; hi else x)
+end</pre>
+
+  <h2 style="color: #1e3a8a;">Optionals &amp; Null-Coalescing</h2>
+  <p>
+    Nullable values use <code>T?</code>. Testing <code>x != None</code> narrows <code>x</code> automatically,
+    including inside compound <code>and</code> conditions. Use <code>??</code> for concise fallbacks:
+  </p>
+  <pre>def display_name(nick: str?) -> str
+    return nick ?? "Anonymous"
+end</pre>
+
+  <h2 style="color: #1e3a8a;">Enums, Pattern Matching &amp; Generics</h2>
+  <p>
+    Tagged unions (<code>enum</code>) support exhaustive <code>match</code>/<code>case</code> checking, and
+    <code>def</code> / <code>class</code> / <code>enum</code> support monomorphized generics:
+  </p>
+  <pre>enum Result[T, E]
+    Ok(T)
+    Err(E)
+end</pre>
+
+  <h2 style="color: #1e3a8a;">Comprehensions &amp; Multiline Strings</h2>
+  <ul>
+    <li>List comprehensions: <code>[x * x for x in range(10) if x % 2 == 0]</code></li>
+    <li>Dict comprehensions: <code>{k: len(k) for k in words}</code></li>
+    <li>Raw, formatted, and triple-quoted strings: <code>r"C:\path"</code>, <code>f"{val}"</code>, <code>"""..."""</code></li>
+  </ul>
+
+  <p style="margin-top: 14px;">
+    <a href="index.html">&lt;- Home</a> &nbsp;|&nbsp; <a href="02_stdlib.html">Next: Standard Library -&gt;</a>
+  </p>
+</body>
+</html>

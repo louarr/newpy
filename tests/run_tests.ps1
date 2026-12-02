@@ -3066,6 +3066,18 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $DockExe)) {
     $Failed++
 }
 
+# Compile-check Help Viewer application + test tree.clear()
+$HelpDemo = Join-Path $Root "examples\help_viewer.np"
+$HelpExe  = Join-Path $TmpDir "help_viewer.exe"
+& $Compiler $HelpDemo -o $HelpExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $HelpExe)) {
+    Write-Host "[PASS] example: help_viewer.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: help_viewer.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

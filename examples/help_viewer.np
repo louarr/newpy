@@ -1,0 +1,938 @@
+# NewPy Native Help & Documentation Viewer (CHM-Style Desktop App)
+# Built 100% in NewPy with zero external dependencies:
+#   - Tabbed DockHost left sidebar: Contents (Topics Tree), Index (A-Z Keywords), Search (Full-Text)
+#   - Native HtmlLite center view with inline CSS, tables, code blocks, local images & clickable links
+#   - Browser-style Back / Forward / Home + linear Previous / Next Topic navigation
+#   - Open any local .html / .htm / .md file or entire documentation folder (recursive!)
+#   - Safe search-term highlighting inside rendered HTML text nodes
+#
+# Run with:
+#   .\build\newpyc.exe examples\help_viewer.np --run
+# Or pass a custom folder/file:
+#   .\build\newpyc.exe examples\help_viewer.np -o build\help_viewer.exe
+#   .\build\help_viewer.exe examples\help_docs
+
+import gui
+import fs
+import path
+import soup
+import sys
+
+# =========================================================================
+# Data Models
+# =========================================================================
+class Topic
+    title: str
+    file_path: str
+    rel_dir: str
+    base_dir: str
+    html: str
+    plain_text: str
+    keywords: list[str]
+
+    def __init__(self, title: str, file_path: str, rel_dir: str, base_dir: str, html: str, plain_text: str, keywords: list[str])
+        self.title = title
+        self.file_path = file_path
+        self.rel_dir = rel_dir
+        self.base_dir = base_dir
+        self.html = html
+        self.plain_text = plain_text
+        self.keywords = keywords
+    end
+end
+
+class IndexEntry
+    keyword: str
+    display: str
+    topic_idx: int
+
+    def __init__(self, keyword: str, display: str, topic_idx: int)
+        self.keyword = keyword
+        self.display = display
+        self.topic_idx = topic_idx
+    end
+end
+
+class ViewerState
+    root_label: str
+    root_dir: str
+    topics: list[Topic]
+    index_entries: list[IndexEntry]
+    label_to_topic: dict[str, int]
+    index_label_to_topic: dict[str, int]
+    search_topic_ids: list[int]
+    history: list[int]
+    hist_pos: int
+    current_idx: int
+    active_query: str
+
+    def __init__(self)
+        self.root_label = "Help"
+        self.root_dir = ""
+        self.topics = []
+        self.index_entries = []
+        self.label_to_topic = {}
+        self.index_label_to_topic = {}
+        self.search_topic_ids = []
+        self.history = []
+        self.hist_pos = -1
+        self.current_idx = -1
+        self.active_query = ""
+    end
+end
+
+st = ViewerState()
+
+# =========================================================================
+# HTML Escape & Built-in Markdown -> HTML Converter
+# =========================================================================
+def esc_html(s: str) -> str
+    r = s.replace("&", "&amp;")
+    r = r.replace("<", "&lt;")
+    r = r.replace(">", "&gt;")
+    return r
+end
+
+def md_inline(line: str) -> str
+    n = len(line)
+    out: list[str] = []
+    i = 0
+    while i < n
+        ch = line[i]
+        # Inline code `...`
+        if ch == "`"
+            rest = line[i + 1:]
+            end_i = rest.find("`")
+            if end_i >= 0
+                out.append("<code>" + esc_html(rest[:end_i]) + "</code>")
+                i = i + 1 + end_i + 1
+                continue
+            end
+        end
+        # Link [text](href)
+        if ch == "["
+            rest = line[i + 1:]
+            close_b = rest.find("]")
+            if close_b >= 0 and i + 1 + close_b + 1 < n and line[i + 1 + close_b + 1] == "("
+                after = line[i + 1 + close_b + 2:]
+                close_p = after.find(")")
+                if close_p >= 0
+                    lbl = esc_html(rest[:close_b])
+                    href = after[:close_p].strip()
+                    out.append(f"<a href=\"{href}\">{lbl}</a>")
+                    i = i + 1 + close_b + 2 + close_p + 1
+                    continue
+                end
+            end
+        end
+        # Bold **...**
+        if ch == "*" and i + 1 < n and line[i + 1] == "*"
+            rest = line[i + 2:]
+            end_b = rest.find("**")
+            if end_b >= 0
+                out.append("<b>" + esc_html(rest[:end_b]) + "</b>")
+                i = i + 2 + end_b + 2
+                continue
+            end
+        end
+        # Italic *...*
+        if ch == "*"
+            rest = line[i + 1:]
+            end_it = rest.find("*")
+            if end_it > 0
+                out.append("<i>" + esc_html(rest[:end_it]) + "</i>")
+                i = i + 1 + end_it + 1
+                continue
+            end
+        end
+        if ch == "&"
+            out.append("&amp;")
+        elif ch == "<"
+            out.append("&lt;")
+        elif ch == ">"
+            out.append("&gt;")
+        else
+            out.append(ch)
+        end
+        i += 1
+    end
+    return "".join(out)
+end
+
+def markdown_to_html(md: str, fallback_title: str) -> tuple[str, str, list[str]]
+    clean = md.replace("\r\n", "\n")
+    lines = clean.split("\n")
+    out: list[str] = ["<body>"]
+    in_code = False
+    code_lines: list[str] = []
+    in_list = False
+    title = fallback_title
+    got_title = False
+    kws: list[str] = []
+
+    for raw_line in lines
+        trimmed = raw_line.strip()
+        if trimmed.startswith("```")
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            if not in_code
+                in_code = True
+                code_lines = []
+            else
+                out.append("<pre>" + esc_html("\n".join(code_lines)) + "</pre>")
+                in_code = False
+            end
+            continue
+        end
+        if in_code
+            code_lines.append(raw_line)
+            continue
+        end
+
+        if trimmed == ""
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            continue
+        end
+
+        if trimmed == "---" or trimmed == "***"
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            out.append("<hr />")
+            continue
+        end
+
+        if trimmed.startswith("### ")
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            h3 = trimmed[4:].strip()
+            kws.append(h3)
+            out.append("<h3 style=\"color: #1e3a8a;\">" + md_inline(h3) + "</h3>")
+            continue
+        end
+        if trimmed.startswith("## ")
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            h2 = trimmed[3:].strip()
+            kws.append(h2)
+            out.append("<h2 style=\"color: #1e3a8a;\">" + md_inline(h2) + "</h2>")
+            continue
+        end
+        if trimmed.startswith("# ")
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            h1 = trimmed[2:].strip()
+            if not got_title
+                title = h1
+                got_title = True
+            end
+            kws.append(h1)
+            out.append("<h1 style=\"color: #0f172a;\">" + md_inline(h1) + "</h1>")
+            continue
+        end
+        if trimmed.startswith("> ")
+            if in_list
+                out.append("</ul>")
+                in_list = False
+            end
+            out.append("<blockquote>" + md_inline(trimmed[2:]) + "</blockquote>")
+            continue
+        end
+        if trimmed.startswith("- ") or trimmed.startswith("* ")
+            if not in_list
+                out.append("<ul>")
+                in_list = True
+            end
+            out.append("<li>" + md_inline(trimmed[2:]) + "</li>")
+            continue
+        end
+
+        if in_list
+            out.append("</ul>")
+            in_list = False
+        end
+        out.append("<p>" + md_inline(trimmed) + "</p>")
+    end
+
+    if in_list
+        out.append("</ul>")
+    end
+    if in_code
+        out.append("<pre>" + esc_html("\n".join(code_lines)) + "</pre>")
+    end
+    out.append("</body>")
+    return (title, "\n".join(out), kws)
+end
+
+# =========================================================================
+# Safe Search-Term Highlighting (Only Highlights Text Outside HTML Tags)
+# =========================================================================
+def highlight_html_text(html: str, query: str) -> str
+    q = query.strip()
+    if q == ""
+        return html
+    end
+    ql = q.lower()
+    qlen = len(ql)
+    hl = html.lower()
+    n = len(html)
+    out: list[str] = []
+    in_tag = False
+    i = 0
+    while i < n
+        ch = html[i]
+        if ch == "<"
+            in_tag = True
+            out.append(ch)
+            i += 1
+            continue
+        end
+        if ch == ">"
+            in_tag = False
+            out.append(ch)
+            i += 1
+            continue
+        end
+        if (not in_tag) and i + qlen <= n and hl[i:i + qlen] == ql
+            out.append("<span style=\"background-color: #fef08a; color: #111827; font-weight: bold;\">" + html[i:i + qlen] + "</span>")
+            i += qlen
+            continue
+        end
+        out.append(ch)
+        i += 1
+    end
+    return "".join(out)
+end
+
+def count_occurrences(haystack_lower: str, needle_lower: str) -> int
+    if needle_lower == ""
+        return 0
+    end
+    cnt = 0
+    nlen = len(needle_lower)
+    pos = 0
+    total = len(haystack_lower)
+    while pos + nlen <= total
+        idx = haystack_lower[pos:].find(needle_lower)
+        if idx < 0
+            break
+        end
+        cnt += 1
+        pos = pos + idx + nlen
+    end
+    return cnt
+end
+
+def extract_snippet(plain: str, query: str) -> str
+    pl = plain.lower()
+    ql = query.lower()
+    idx = pl.find(ql)
+    if idx < 0
+        return plain[:70].replace("\n", " ").replace("\r", " ")
+    end
+    start = idx - 22
+    if start < 0
+        start = 0
+    end
+    stop = idx + len(ql) + 42
+    if stop > len(plain)
+        stop = len(plain)
+    end
+    snip = plain[start:stop].replace("\n", " ").replace("\r", " ").strip()
+    if start > 0
+        snip = "..." + snip
+    end
+    if stop < len(plain)
+        snip = snip + "..."
+    end
+    return snip
+end
+
+# =========================================================================
+# Help File / Folder Loading
+# =========================================================================
+def is_doc_file(name: str) -> bool
+    lo = name.lower()
+    return lo.endswith(".html") or lo.endswith(".htm") or lo.endswith(".md") or lo.endswith(".txt")
+end
+
+def parse_topic_file(full_path: str, rel_dir: str) -> Topic
+    raw = fs.read_text(full_path)
+    base_dir = path.dirname(full_path)
+    stem_name = path.stem(full_path)
+    lo = full_path.lower()
+
+    if lo.endswith(".md")
+        title, html_body, kws = markdown_to_html(raw, stem_name)
+        doc = soup.parse(html_body)
+        plain = doc.text().strip()
+        return Topic(title, full_path, rel_dir, base_dir, html_body, plain, kws)
+    end
+
+    if lo.endswith(".txt")
+        html_body = "<body><h1 style=\"color: #0f172a;\">" + esc_html(stem_name) + "</h1><pre>" + esc_html(raw) + "</pre></body>"
+        return Topic(stem_name, full_path, rel_dir, base_dir, html_body, raw, [stem_name])
+    end
+
+    # HTML / HTM topic
+    doc = soup.parse(raw)
+    title = stem_name
+    t_el = doc.select_one("title")
+    if t_el != None
+        tt = t_el.text().strip()
+        if tt != ""
+            title = tt
+        end
+    else
+        h1_el = doc.select_one("h1")
+        if h1_el != None
+            ht = h1_el.text().strip()
+            if ht != ""
+                title = ht
+            end
+        end
+    end
+
+    kws: list[str] = []
+    # Collect <meta name="keywords" content="...">
+    for m in doc.select("meta")
+        mn = m.attr("name").lower()
+        if mn == "keywords"
+            content = m.attr("content")
+            for part in content.split(",")
+                kw = part.strip()
+                if kw != ""
+                    kws.append(kw)
+                end
+            end
+        end
+    end
+    # Also collect <h1> and <h2> headings into the index
+    for h in doc.select("h1, h2")
+        ht = h.text().strip()
+        if ht != ""
+            kws.append(ht)
+        end
+    end
+
+    body_el = doc.select_one("body")
+    plain = doc.text().strip()
+    if body_el != None
+        plain = body_el.text().strip()
+    end
+    return Topic(title, full_path, rel_dir, base_dir, raw, plain, kws)
+end
+
+def scan_dir_recursive(dir_path: str, rel_dir: str, out_topics: list[Topic]) -> void
+    entries = sort(fs.listdir(dir_path))
+    files: list[str] = []
+    dirs: list[str] = []
+    for name in entries
+        if name.startswith(".")
+            continue
+        end
+        full = path.join(dir_path, name)
+        if fs.is_dir(full)
+            dirs.append(name)
+        elif fs.is_file(full) and is_doc_file(name)
+            files.append(name)
+        end
+    end
+
+    # Put index.html / README.md first in each directory
+    ordered_files: list[str] = []
+    for f in files
+        lo = f.lower()
+        if lo == "index.html" or lo == "index.htm" or lo == "readme.md"
+            ordered_files.append(f)
+        end
+    end
+    for f in files
+        lo = f.lower()
+        if lo != "index.html" and lo != "index.htm" and lo != "readme.md"
+            ordered_files.append(f)
+        end
+    end
+
+    for f in ordered_files
+        full = path.join(dir_path, f)
+        out_topics.append(parse_topic_file(full, rel_dir))
+    end
+    for d in dirs
+        sub_full = path.join(dir_path, d)
+        sub_rel = d if rel_dir == "" else (rel_dir + "/" + d)
+        scan_dir_recursive(sub_full, sub_rel, out_topics)
+    end
+end
+
+# =========================================================================
+# Build Native Win32 UI (Menu + Toolbar + Tabbed DockHost + HtmlLite + StatusBar)
+# =========================================================================
+win = gui.Window("NewPy Help Viewer", width=1120, height=700)
+win.set_icon(gui.stock_icon("help"))
+
+sb = win.statusbar()
+
+# ImageLists for Trees & Toolbar
+tree_il = gui.ImageList(16)
+ICO_BOOK = tree_il.add_icon(gui.stock_icon("folder"))
+ICO_PAGE = tree_il.add_icon(gui.stock_icon("file"))
+ICO_IDX  = tree_il.add_icon(gui.stock_icon("info"))
+
+# DockHost below toolbar (y=32) and above statusbar (h=642)
+dock = win.dock_host(x=0, y=32, w=1120, h=642)
+win.anchor(dock.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# ---- Left Tab 0: Contents (Topics Tree) ----
+p_contents = dock.add_pane("Contents", side="left", size=285)
+tv_topics = p_contents.treeview(x=0, y=0, w=280, h=580)
+tv_topics.set_image_list(tree_il)
+p_contents.fill(tv_topics.handle)
+
+# ---- Left Tab 1: Index (Filterable A-Z Keywords) ----
+p_index = dock.add_tab_pane(0, "Index")
+p_index.label("Filter index keyword:", x=8, y=6, w=200, h=18)
+idx_input = p_index.input("", x=74, y=27, w=200, h=24)
+p_index.anchor(idx_input.handle, left=True, top=True, right=True, bottom=False)
+tv_index = p_index.treeview(x=6, y=58, w=268, h=516)
+tv_index.set_image_list(tree_il)
+p_index.anchor(tv_index.handle, left=True, top=True, right=True, bottom=True)
+
+# ---- Left Tab 2: Search (Full-Text Search + Results Table) ----
+p_search = dock.add_tab_pane(0, "Search")
+p_search.label("Search all topics:", x=8, y=6, w=200, h=18)
+search_input = p_search.input("", x=74, y=27, w=200, h=24)
+p_search.anchor(search_input.handle, left=True, top=True, right=True, bottom=False)
+search_tbl = p_search.table(["Topic", "Hits", "Snippet"], x=6, y=58, w=268, h=516)
+p_search.anchor(search_tbl.handle, left=True, top=True, right=True, bottom=True)
+
+# ---- Center Pane: HtmlLite Contents Renderer ----
+p_center = dock.center()
+hl = p_center.html_lite(x=0, y=0, w=820, h=640)
+p_center.fill(hl.hwnd())
+
+# =========================================================================
+# Rendering & Navigation Logic
+# =========================================================================
+def update_status() -> void
+    total = len(st.topics)
+    if st.current_idx >= 0 and st.current_idx < total
+        t = st.topics[st.current_idx]
+        q_info = f"  |  Highlight: '{st.active_query}'" if st.active_query != "" else ""
+        sb.set_text(f"  Topic {st.current_idx + 1} / {total}  |  {t.title}  |  {t.file_path}{q_info}")
+        win.set_title(f"{t.title} — NewPy Help Viewer")
+    else
+        sb.set_text(f"  Loaded {total} topics from {st.root_dir}")
+        win.set_title("NewPy Help Viewer")
+    end
+end
+
+def show_topic(idx: int, push_history: bool = True, highlight_query: str = "") -> void
+    if idx < 0 or idx >= len(st.topics)
+        return
+    end
+    st.current_idx = idx
+    st.active_query = highlight_query
+    if push_history
+        # Truncate forward history when navigating to a new page
+        if st.hist_pos + 1 < len(st.history)
+            st.history = st.history[:st.hist_pos + 1]
+        end
+        if len(st.history) == 0 or st.history[len(st.history) - 1] != idx
+            st.history.append(idx)
+            st.hist_pos = len(st.history) - 1
+        end
+    end
+
+    t = st.topics[idx]
+    hl.set_base_dir(t.base_dir)
+    rendered = highlight_html_text(t.html, highlight_query) if highlight_query != "" else t.html
+    hl.set_html(rendered)
+    update_status()
+end
+
+def rebuild_contents_tree() -> void
+    tv_topics.clear()
+    st.label_to_topic = {}
+    root_node = tv_topics.add_root(st.root_label, ICO_BOOK)
+    folder_nodes: dict[str, ptr] = {}
+
+    for i in range(len(st.topics))
+        t = st.topics[i]
+        parent_node = root_node
+        if t.rel_dir != ""
+            if t.rel_dir in folder_nodes
+                parent_node = folder_nodes[t.rel_dir]
+            else
+                fnode = tv_topics.add_child(root_node, t.rel_dir, ICO_BOOK)
+                folder_nodes[t.rel_dir] = fnode
+                tv_topics.expand(fnode)
+                parent_node = fnode
+            end
+        end
+
+        lbl = t.title
+        if lbl in st.label_to_topic
+            lbl = f"{t.title} ({path.basename(t.file_path)})"
+        end
+        st.label_to_topic[lbl] = i
+        tv_topics.add_child(parent_node, lbl, ICO_PAGE)
+    end
+    tv_topics.expand(root_node)
+end
+
+def rebuild_index_entries() -> void
+    entries: list[IndexEntry] = []
+    seen: dict[str, bool] = {}
+    for i in range(len(st.topics))
+        t = st.topics[i]
+        all_kws: list[str] = [t.title]
+        for k in t.keywords
+            all_kws.append(k)
+        end
+        for raw_k in all_kws
+            kw = raw_k.strip()
+            if kw == ""
+                continue
+            end
+            dedup = kw.lower() + "::" + str(i)
+            if dedup in seen
+                continue
+            end
+            seen[dedup] = True
+            disp = f"{kw}  —  {t.title}" if kw.lower() != t.title.lower() else kw
+            entries.append(IndexEntry(kw, disp, i))
+        end
+    end
+    st.index_entries = sort(entries, lambda e => e.keyword.lower())
+end
+
+def populate_index_tree(filter_text: str) -> void
+    tv_index.clear()
+    st.index_label_to_topic = {}
+    fl = filter_text.strip().lower()
+    for e in st.index_entries
+        if fl != "" and not (fl in e.keyword.lower()) and not (fl in e.display.lower())
+            continue
+        end
+        lbl = e.display
+        if lbl in st.index_label_to_topic
+            lbl = f"{lbl} [{e.topic_idx + 1}]"
+        end
+        st.index_label_to_topic[lbl] = e.topic_idx
+        tv_index.add_root(lbl, ICO_IDX)
+    end
+end
+
+def load_help_folder(dir_path: str) -> void
+    if not fs.is_dir(dir_path)
+        gui.alert("Help Viewer", f"Folder not found: {dir_path}")
+        return
+    end
+    topics: list[Topic] = []
+    scan_dir_recursive(dir_path, "", topics)
+    if len(topics) == 0
+        gui.alert("Help Viewer", f"No .html, .htm, .md, or .txt documentation files found in:\n{dir_path}")
+        return
+    end
+    st.root_dir = dir_path
+    st.root_label = path.basename(dir_path)
+    if st.root_label == ""
+        st.root_label = dir_path
+    end
+    st.topics = topics
+    st.history = []
+    st.hist_pos = -1
+    st.current_idx = -1
+    st.active_query = ""
+    search_tbl.clear()
+    st.search_topic_ids = []
+
+    rebuild_contents_tree()
+    rebuild_index_entries()
+    populate_index_tree("")
+    show_topic(0, True, "")
+end
+
+def load_single_file(file_path: str) -> void
+    if not fs.is_file(file_path)
+        gui.alert("Help Viewer", f"File not found: {file_path}")
+        return
+    end
+    # Load sibling folder so cross-links work, then jump directly to selected file!
+    parent = path.dirname(file_path)
+    if parent != "" and fs.is_dir(parent)
+        load_help_folder(parent)
+        target_lo = file_path.lower().replace("/", "\\")
+        for i in range(len(st.topics))
+            if st.topics[i].file_path.lower().replace("/", "\\") == target_lo
+                show_topic(i, True, "")
+                return
+            end
+        end
+    end
+    # Fallback: single standalone topic
+    st.root_dir = parent
+    st.root_label = path.basename(file_path)
+    st.topics = [parse_topic_file(file_path, "")]
+    st.history = []
+    st.hist_pos = -1
+    rebuild_contents_tree()
+    rebuild_index_entries()
+    populate_index_tree("")
+    show_topic(0, True, "")
+end
+
+# =========================================================================
+# Event Handlers (Navigation, Links, Index Filter, Full-Text Search, File Open)
+# =========================================================================
+def on_topic_select(label: str) -> void
+    if label in st.label_to_topic
+        show_topic(st.label_to_topic[label], True, "")
+    end
+end
+
+def on_index_select(label: str) -> void
+    if label in st.index_label_to_topic
+        show_topic(st.index_label_to_topic[label], True, "")
+    end
+end
+
+def on_filter_index(_: int) -> void
+    populate_index_tree(idx_input.value())
+end
+
+def on_do_search(_: int) -> void
+    q = search_input.value().strip()
+    search_tbl.clear()
+    st.search_topic_ids = []
+    if q == ""
+        sb.set_text("  Enter a search term and click Find.")
+        return
+    end
+    ql = q.lower()
+    matches: list[tuple[int, int, str]] = []
+    for i in range(len(st.topics))
+        t = st.topics[i]
+        hits = count_occurrences(t.title.lower(), ql) * 3 + count_occurrences(t.plain_text.lower(), ql)
+        if hits > 0
+            snip = extract_snippet(t.plain_text, q)
+            matches.append((hits, i, snip))
+        end
+    end
+    ranked = sort(matches, lambda m => -m[0])
+    for hits, idx, snip in ranked
+        st.search_topic_ids.append(idx)
+        search_tbl.add_row([st.topics[idx].title, str(hits), snip])
+    end
+    if len(ranked) > 0
+        show_topic(st.search_topic_ids[0], True, q)
+        sb.set_text(f"  Found {len(ranked)} matching topic(s) for '{q}'.")
+    else
+        sb.set_text(f"  No topics matched '{q}'.")
+    end
+end
+
+def on_search_row_select(row: int) -> void
+    if row >= 0 and row < len(st.search_topic_ids)
+        show_topic(st.search_topic_ids[row], True, search_input.value().strip())
+    end
+end
+
+def on_link_click(href: str) -> void
+    clean = href.strip()
+    if clean == ""
+        return
+    end
+    if clean.startswith("http://") or clean.startswith("https://")
+        sb.set_text(f"  External link: {clean}")
+        gui.alert("External Link", f"External URL:\n{clean}")
+        return
+    end
+    # Strip #fragment if present
+    hash_i = clean.find("#")
+    if hash_i >= 0
+        clean = clean[:hash_i]
+    end
+    if clean == ""
+        return
+    end
+
+    # Resolve relative to current topic's directory
+    base = st.topics[st.current_idx].base_dir if st.current_idx >= 0 else st.root_dir
+    cand = path.join(base, clean).replace("/", "\\").lower()
+    base_name = path.basename(clean).lower()
+    for i in range(len(st.topics))
+        fp = st.topics[i].file_path.replace("/", "\\").lower()
+        if fp == cand or path.basename(fp) == base_name
+            show_topic(i, True, "")
+            return
+        end
+    end
+    # If file exists on disk outside current topic list, open it directly
+    disk_cand = path.join(base, clean)
+    if fs.is_file(disk_cand)
+        load_single_file(disk_cand)
+    else
+        sb.set_text(f"  Link target not found: {clean}")
+    end
+end
+
+def nav_back(_: int) -> void
+    if st.hist_pos > 0
+        st.hist_pos -= 1
+        show_topic(st.history[st.hist_pos], False, "")
+    end
+end
+
+def nav_forward(_: int) -> void
+    if st.hist_pos + 1 < len(st.history)
+        st.hist_pos += 1
+        show_topic(st.history[st.hist_pos], False, "")
+    end
+end
+
+def nav_home(_: int) -> void
+    if len(st.topics) > 0
+        show_topic(0, True, "")
+    end
+end
+
+def nav_prev(_: int) -> void
+    if st.current_idx > 0
+        show_topic(st.current_idx - 1, True, "")
+    end
+end
+
+def nav_next(_: int) -> void
+    if st.current_idx + 1 < len(st.topics)
+        show_topic(st.current_idx + 1, True, "")
+    end
+end
+
+def act_open_folder(_: int) -> void
+    chosen = gui.open_folder_dialog("Select Help / Documentation Folder")
+    if chosen != None
+        load_help_folder(chosen)
+    end
+end
+
+def act_open_file(_: int) -> void
+    chosen = gui.open_file_dialog("Open Help Document", "Help Files (*.html;*.htm;*.md;*.txt)|*.html;*.htm;*.md;*.txt|All Files (*.*)|*.*")
+    if chosen != None
+        load_single_file(chosen)
+    end
+end
+
+def act_reload_sample(_: int) -> void
+    if fs.is_dir("examples\\help_docs")
+        load_help_folder("examples\\help_docs")
+    else
+        gui.alert("Help Viewer", "Sample handbook folder 'examples\\help_docs' not found in current directory.")
+    end
+end
+
+def act_view_contents(_: int) -> void
+    dock.select_pane(0)
+end
+def act_view_index(_: int) -> void
+    dock.select_pane(1)
+end
+def act_view_search(_: int) -> void
+    dock.select_pane(2)
+end
+def act_about(_: int) -> void
+    gui.alert("NewPy Help Viewer", "Native Win32 CHM-style Help & Documentation Viewer\nBuilt in 100% NewPy using gui.DockHost, gui.HtmlLite, and std/soup.\nSupports .html, .htm, .md, and .txt files & folders.")
+end
+def act_exit(_: int) -> void
+    win.close()
+end
+
+# Add Filter & Find buttons inside Index and Search tabs (left-pinned so inputs stretch cleanly)
+p_index.button("Filter", x=8, y=26, w=60, h=26, on_click=fn_ptr(on_filter_index))
+p_search.button("Find", x=8, y=26, w=60, h=26, on_click=fn_ptr(on_do_search))
+
+# Wire Menus
+m_file = win.menu("File")
+m_file.item("Open Help Folder...", fn_ptr(act_open_folder))
+m_file.item("Open Help File...", fn_ptr(act_open_file))
+m_file.separator()
+m_file.item("Load Sample Handbook", fn_ptr(act_reload_sample))
+m_file.separator()
+m_file.item("Exit", fn_ptr(act_exit))
+
+m_nav = win.menu("Navigate")
+m_nav.item("Back", fn_ptr(nav_back))
+m_nav.item("Forward", fn_ptr(nav_forward))
+m_nav.item("Home", fn_ptr(nav_home))
+m_nav.separator()
+m_nav.item("Previous Topic", fn_ptr(nav_prev))
+m_nav.item("Next Topic", fn_ptr(nav_next))
+
+m_view = win.menu("View")
+m_view.item("Contents (Topics)", fn_ptr(act_view_contents))
+m_view.item("Index", fn_ptr(act_view_index))
+m_view.item("Search", fn_ptr(act_view_search))
+
+m_help = win.menu("Help")
+m_help.item("About NewPy Help Viewer", fn_ptr(act_about))
+
+# Wire Toolbar
+tb = win.toolbar()
+tb_il = gui.ImageList(16)
+ic_back   = tb_il.add_icon(gui.stock_icon("back"))
+ic_fwd    = tb_il.add_icon(gui.stock_icon("forward"))
+ic_home   = tb_il.add_icon(gui.stock_icon("home"))
+ic_folder = tb_il.add_icon(gui.stock_icon("folder"))
+ic_file   = tb_il.add_icon(gui.stock_icon("file"))
+ic_find   = tb_il.add_icon(gui.stock_icon("find"))
+tb.set_image_list(tb_il)
+
+tb.add_button("Back", ic_back, fn_ptr(nav_back))
+tb.add_button("Forward", ic_fwd, fn_ptr(nav_forward))
+tb.add_button("Home", ic_home, fn_ptr(nav_home))
+tb.add_button("Prev", ic_back, fn_ptr(nav_prev))
+tb.add_button("Next", ic_fwd, fn_ptr(nav_next))
+tb.add_separator()
+tb.add_button("Open Folder", ic_folder, fn_ptr(act_open_folder))
+tb.add_button("Open File", ic_file, fn_ptr(act_open_file))
+tb.add_separator()
+tb.add_button("Search", ic_find, fn_ptr(act_view_search))
+
+# Wire widget events
+tv_topics.on_select(fn_ptr(on_topic_select))
+tv_index.on_select(fn_ptr(on_index_select))
+search_tbl.on_select(fn_ptr(on_search_row_select))
+hl.on_link(fn_ptr(on_link_click))
+
+# Load initial docs: CLI argument if passed, else bundled examples\help_docs
+argv = sys.args()
+if len(argv) >= 2
+    target = argv[1]
+    if fs.is_dir(target)
+        load_help_folder(target)
+    elif fs.is_file(target)
+        load_single_file(target)
+    else
+        act_reload_sample(0)
+    end
+elif fs.is_dir("examples\\help_docs")
+    load_help_folder("examples\\help_docs")
+else
+    hl.set_html("<body><h1>NewPy Help Viewer</h1><p>Use <b>File -&gt; Open Help Folder...</b> or <b>Open Help File...</b> to browse documentation.</p></body>")
+    sb.set_text("  Ready. Open a help file or documentation folder from the File menu.")
+end
+
+win.run()

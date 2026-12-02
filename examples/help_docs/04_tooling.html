@@ -1,0 +1,42 @@
+<html>
+<head>
+  <title>4. CLI &amp; Editor Tooling</title>
+  <meta name="keywords" content="cli, newpyc, newpy.toml, build, test, check, json, vscode, lsp, extension" />
+</head>
+<body>
+  <h1 style="color: #0f172a;">4. CLI &amp; Editor Tooling</h1>
+  <p>
+    <code>newpyc</code> acts as both a standalone compiler and a project workflow tool driven by <code>newpy.toml</code>.
+  </p>
+
+  <h2 style="color: #1e3a8a;">Common Commands</h2>
+  <table style="border: 1px solid #94a3b8;">
+    <thead>
+      <tr>
+        <th style="background-color: #1e293b; color: #ffffff;">Command</th>
+        <th style="background-color: #1e293b; color: #ffffff;">Action</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><code>newpyc app.np --run</code></td><td>Compile and immediately run a single file</td></tr>
+      <tr style="background-color: #f8fafc;"><td><code>newpyc app.np --check --json</code></td><td>Type-check without linking and emit JSON diagnostics</td></tr>
+      <tr><td><code>newpyc init my_app</code></td><td>Scaffold a new project with <code>newpy.toml</code></td></tr>
+      <tr style="background-color: #f8fafc;"><td><code>newpyc build / run / test</code></td><td>Build, run, or test the current workspace project</td></tr>
+      <tr><td><code>newpyc lib.np --shared --emit-stub</code></td><td>Compile a native DLL with an auto-generated NewPy import stub</td></tr>
+    </tbody>
+  </table>
+
+  <h2 style="color: #1e3a8a;">VS Code Extension &amp; LSP</h2>
+  <p>
+    Install <code>build/newpy-lang-0.1.0.vsix</code> for syntax highlighting, bracket matching,
+    real-time compiler diagnostics, go-to-definition, hover info, and completions powered by the
+    zero-dependency stdio LSP server.
+  </p>
+
+  <p style="margin-top: 14px;">
+    <a href="03_gui.html">&lt;- Prev: Native Win32 GUI</a> &nbsp;|&nbsp;
+    <a href="index.html">Home</a> &nbsp;|&nbsp;
+    <a href="05_markdown_guide.md">Next: Markdown Support -&gt;</a>
+  </p>
+</body>
+</html>

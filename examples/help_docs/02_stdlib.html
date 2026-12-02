@@ -1,0 +1,48 @@
+<html>
+<head>
+  <title>2. Standard Library</title>
+  <meta name="keywords" content="stdlib, fs, path, json, toml, csv, http, db, sqlite, re, regex, thread, subprocess, soup, py, python" />
+</head>
+<body>
+  <h1 style="color: #0f172a;">2. Standard Library Reference</h1>
+  <p>
+    NewPy ships with a batteries-included standard library with zero external build dependencies.
+    Optional engines like SQLite3, Edge WebView2, GDI+, CPython, and Scintilla load dynamically at runtime.
+  </p>
+
+  <h2 style="color: #1e3a8a;">Core Modules</h2>
+  <table style="border: 1px solid #94a3b8;">
+    <thead>
+      <tr>
+        <th style="background-color: #1e293b; color: #ffffff;">Module</th>
+        <th style="background-color: #1e293b; color: #ffffff;">Highlights</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><b>fs / path / os</b></td><td>File I/O, binary bytes, directory listing, env vars, cross-platform paths</td></tr>
+      <tr style="background-color: #f8fafc;"><td><b>json / toml / csv</b></td><td>RFC 8259 JSON, TOML v1.0, RFC 4180 CSV parsers and serializers</td></tr>
+      <tr><td><b>net / http</b></td><td>TCP/UDP sockets, DNS lookup, HTTP/1.1 client with headers &amp; JSON</td></tr>
+      <tr style="background-color: #f8fafc;"><td><b>db</b></td><td>Dynamic <code>sqlite3.dll</code> wrapper with parameterized queries</td></tr>
+      <tr><td><b>re</b></td><td>Pure-NewPy regular expression engine (match, search, findall, sub)</td></tr>
+      <tr style="background-color: #f8fafc;"><td><b>datetime / encoding / cli</b></td><td>Dates/timestamps, Base64, SHA-256, HMAC, UUIDv4, CLI argument parser</td></tr>
+      <tr><td><b>thread</b></td><td>OS threads, Mutex, typed channels, thread-safe mark-and-sweep GC</td></tr>
+      <tr style="background-color: #f8fafc;"><td><b>subprocess</b></td><td><code>run()</code>, <code>shell()</code>, and async <code>Popen</code> with pipe capture</td></tr>
+      <tr><td><b>soup</b></td><td>BeautifulSoup4-style HTML/XML DOM parser &amp; CSS selector engine</td></tr>
+      <tr style="background-color: #f8fafc;"><td><b>py</b></td><td>Dynamic CPython bridge for importing Python packages directly</td></tr>
+    </tbody>
+  </table>
+
+  <h2 style="color: #1e3a8a;">Example: Subprocess + Soup</h2>
+  <pre>import soup
+doc = soup.parse("&lt;ul&gt;&lt;li class='item'&gt;Alpha&lt;/li&gt;&lt;li class='item'&gt;Beta&lt;/li&gt;&lt;/ul&gt;")
+for el in doc.select("li.item")
+    print(el.text())
+end</pre>
+
+  <p style="margin-top: 14px;">
+    <a href="01_language.html">&lt;- Prev: Language</a> &nbsp;|&nbsp;
+    <a href="index.html">Home</a> &nbsp;|&nbsp;
+    <a href="03_gui.html">Next: Native Win32 GUI -&gt;</a>
+  </p>
+</body>
+</html>

@@ -1,0 +1,62 @@
+<html>
+<head>
+  <title>Welcome to NewPy Handbook</title>
+  <meta name="keywords" content="welcome, overview, quick start, introduction, newpyc, handbook" />
+</head>
+<body>
+  <div style="background-color: #0f172a; color: #f8fafc; padding: 16px 20px; margin-bottom: 14px; border: 1px solid #334155;">
+    <span style="font-size: 24px; font-weight: bold; color: #38bdf8;">NewPy Developer Handbook</span>
+    <p style="color: #cbd5e1; font-size: 13px; margin-top: 6px; margin-bottom: 0px;">
+      Statically typed, Python-like, colon-free native compiler targeting LLVM IR and standalone Windows binaries.
+    </p>
+  </div>
+
+  <h2 style="color: #1e3a8a;">Quick Start</h2>
+  <p>
+    Write clean, <code>end</code>-delimited code and compile directly to a fast native executable with
+    <code>newpyc</code>:
+  </p>
+  <pre>def greet(name: str) -> str
+    return f"Hello, {name}!"
+end
+
+print(greet("NewPy"))</pre>
+
+  <h2 style="color: #1e3a8a;">Chapters in This Handbook</h2>
+  <table style="border: 1px solid #94a3b8;">
+    <thead>
+      <tr>
+        <th style="background-color: #1e293b; color: #ffffff;">Topic</th>
+        <th style="background-color: #1e293b; color: #ffffff;">Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><a href="01_language.html"><b>1. Language Reference</b></a></td>
+        <td>Blocks, static type inference, optionals, enums, generics, comprehensions</td>
+      </tr>
+      <tr style="background-color: #f8fafc;">
+        <td><a href="02_stdlib.html"><b>2. Standard Library</b></a></td>
+        <td>Files, JSON, TOML, HTTP, SQLite, regex, threads, subprocess, soup, CPython</td>
+      </tr>
+      <tr>
+        <td><a href="03_gui.html"><b>3. Native Win32 GUI</b></a></td>
+        <td>Window, DockHost tabbed groups, HtmlLite, Canvas, CodeEditor, PropertyGrid</td>
+      </tr>
+      <tr style="background-color: #f8fafc;">
+        <td><a href="04_tooling.html"><b>4. CLI &amp; Editor Tooling</b></a></td>
+        <td>Project scaffolding, <code>newpy.toml</code>, testing, and VS Code LSP</td>
+      </tr>
+      <tr>
+        <td><a href="05_markdown_guide.md"><b>5. Markdown Support (.md)</b></a></td>
+        <td>Live Markdown rendering right inside the NewPy Help Viewer</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <blockquote>
+    Tip: Use the <b>Contents</b>, <b>Index</b>, and <b>Search</b> tabs on the left, or open any local
+    <code>.html</code> / <code>.md</code> file or folder from the <b>File</b> menu!
+  </blockquote>
+</body>
+</html>
