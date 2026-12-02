@@ -183,6 +183,10 @@ class Connection
         end
     end
 
+    def __exit__(self) -> void
+        self.close()
+    end
+
     def execute(self, sql: str, params: list[Value]? = None) -> int
         if params == None
             np_db_exec(self._handle, sql)
@@ -252,6 +256,39 @@ class Connection
 
     def changes(self) -> int
         return np_db_changes(self._handle)
+    end
+
+    def scalar_int(self, sql: str, params: list[Value]? = None, default_val: int = 0) -> int
+        row = self.query_one(sql, params)
+        if row == None
+            return default_val
+        end
+        if len(row.columns) == 0
+            return default_val
+        end
+        return row.get_int(row.columns[0], default_val)
+    end
+
+    def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
+        row = self.query_one(sql, params)
+        if row == None
+            return default_val
+        end
+        if len(row.columns) == 0
+            return default_val
+        end
+        return row.get_str(row.columns[0], default_val)
+    end
+
+    def transaction(self, body: () -> void) -> void
+        self.begin()
+        try
+            body()
+            self.commit()
+        catch err
+            self.rollback()
+            raise err
+        end
     end
 end
 

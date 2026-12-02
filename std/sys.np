@@ -3,13 +3,14 @@
 extern
     def np_sys_platform() -> str
     def np_sys_arch() -> str
+    def np_sys_exe_path() -> str
 end
 
 def args() -> list[str]
     return args()
 end
 
-def exit(code: int) -> void
+def exit(code: int = 0) -> void
     exit(code)
 end
 
@@ -19,6 +20,10 @@ end
 
 def arch() -> str
     return np_sys_arch()
+end
+
+def exe_path() -> str
+    return np_sys_exe_path()
 end
 
 def gc_collect() -> int

@@ -1899,6 +1899,31 @@ char* np_sys_platform(void) {
 #endif
 }
 
+char* np_sys_exe_path(void) {
+#ifdef _WIN32
+    wchar_t wbuf[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameW(NULL, wbuf, (DWORD)(sizeof(wbuf) / sizeof(wbuf[0])));
+    if (n == 0) return np_strdup_gc("");
+    int u8len = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, NULL, 0, NULL, NULL);
+    if (u8len <= 0) return np_strdup_gc("");
+    char* out = (char*)np_alloc((int64_t)u8len + 1);
+    WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)n, out, u8len, NULL, NULL);
+    out[u8len] = '\0';
+    return out;
+#elif defined(__APPLE__)
+    char buf[4096];
+    uint32_t sz = (uint32_t)sizeof(buf);
+    extern int _NSGetExecutablePath(char*, uint32_t*);
+    if (_NSGetExecutablePath(buf, &sz) == 0) return np_strdup_gc(buf);
+    return np_strdup_gc("");
+#else
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0) { buf[n] = '\0'; return np_strdup_gc(buf); }
+    return np_strdup_gc("");
+#endif
+}
+
 char* np_sys_arch(void) {
 #if defined(_M_X64) || defined(__x86_64__)
     return np_strdup_gc("x86_64");

@@ -53,3 +53,15 @@ def capture(cmd: str) -> tuple[int, str]
     np_os_capture_close(h)
     return code, out
 end
+
+def home_dir() -> str
+    h = getenv("USERPROFILE")
+    if h != None and len(h) > 0
+        return h
+    end
+    h2 = getenv("HOME")
+    if h2 != None and len(h2) > 0
+        return h2
+    end
+    return ""
+end

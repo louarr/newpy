@@ -17,3 +17,34 @@ end
 def sleep_ms(ms: int) -> void
     np_time_sleep_ms(ms)
 end
+
+def sleep(secs: float) -> void
+    ms = int(secs * 1000.0)
+    if ms > 0
+        np_time_sleep_ms(ms)
+    end
+end
+
+def now_s() -> float
+    return float(np_time_now_ms()) / 1000.0
+end
+
+class Stopwatch
+    start_ms: int
+
+    def __init__(self)
+        self.start_ms = np_time_monotonic_ms()
+    end
+
+    def elapsed_ms(self) -> int
+        return np_time_monotonic_ms() - self.start_ms
+    end
+
+    def elapsed_s(self) -> float
+        return float(self.elapsed_ms()) / 1000.0
+    end
+
+    def reset(self) -> void
+        self.start_ms = np_time_monotonic_ms()
+    end
+end

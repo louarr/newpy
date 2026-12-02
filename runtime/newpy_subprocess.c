@@ -68,7 +68,7 @@ typedef struct NpSubprocResult {
     size_t stderr_len;
 } NpSubprocResult;
 
-void* np_subproc_run_cmd(const char* cmdline, const char* cwd, const char* input_text) {
+void* np_subproc_run_cmd(const char* cmdline, const char* cwd, const char* input_text, int64_t timeout_ms) {
     SECURITY_ATTRIBUTES sa;
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
@@ -129,16 +129,29 @@ void* np_subproc_run_cmd(const char* cmdline, const char* cwd, const char* input
     HANDLE t1 = (HANDLE)_beginthreadex(NULL, 0, sp_reader_thread, &rout, 0, NULL);
     HANDLE t2 = (HANDLE)_beginthreadex(NULL, 0, sp_reader_thread, &rerr, 0, NULL);
 
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD wait_ms = (timeout_ms > 0) ? (DWORD)timeout_ms : INFINITE;
+    DWORD wres = WaitForSingleObject(pi.hProcess, wait_ms);
+    int timed_out = (wres == WAIT_TIMEOUT);
+    if (timed_out) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 2000);
+    }
     DWORD exit_code = 0;
     GetExitCodeProcess(pi.hProcess, &exit_code);
-    if (t1) { WaitForSingleObject(t1, INFINITE); CloseHandle(t1); }
-    if (t2) { WaitForSingleObject(t2, INFINITE); CloseHandle(t2); }
+    if (t1) { WaitForSingleObject(t1, 2000); CloseHandle(t1); }
+    if (t2) { WaitForSingleObject(t2, 2000); CloseHandle(t2); }
 
     CloseHandle(out_r);
     CloseHandle(err_r);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+
+    if (timed_out) {
+        free(rout.buf);
+        free(rerr.buf);
+        np_throw("TimeoutError: subprocess timed out");
+        return NULL;
+    }
 
     NpSubprocResult* res = (NpSubprocResult*)calloc(1, sizeof(NpSubprocResult));
     res->returncode = (int64_t)(int32_t)exit_code;
@@ -207,11 +220,16 @@ int64_t np_subproc_poll(void* ph) {
     return (int64_t)(int32_t)code;
 }
 
-int64_t np_subproc_wait(void* ph) {
+int64_t np_subproc_wait(void* ph, int64_t timeout_ms) {
     if (!ph) return -1;
     NpPopen* p = (NpPopen*)ph;
     if (p->closed) return 0;
-    WaitForSingleObject(p->proc, INFINITE);
+    DWORD wait_ms = (timeout_ms > 0) ? (DWORD)timeout_ms : INFINITE;
+    DWORD w = WaitForSingleObject(p->proc, wait_ms);
+    if (w == WAIT_TIMEOUT) {
+        np_throw("TimeoutError: subprocess wait timed out");
+        return -1;
+    }
     DWORD code = 0;
     GetExitCodeProcess(p->proc, &code);
     CloseHandle(p->proc);
@@ -235,8 +253,8 @@ void np_subproc_kill(void* ph) {
 #include <sys/wait.h>
 #include <unistd.h>
 typedef struct NpSubprocResult { int64_t code; char* out; } NpSubprocResult;
-void* np_subproc_run_cmd(const char* cmd, const char* cwd, const char* inp) {
-    (void)cwd; (void)inp;
+void* np_subproc_run_cmd(const char* cmd, const char* cwd, const char* inp, int64_t timeout_ms) {
+    (void)cwd; (void)inp; (void)timeout_ms;
     FILE* f = popen(cmd ? cmd : "", "r");
     NpSubprocResult* r = (NpSubprocResult*)calloc(1, sizeof(NpSubprocResult));
     if (!f) { r->code = -1; return r; }
@@ -259,6 +277,6 @@ void np_subproc_res_free(void* rh) { if (rh) { free(((NpSubprocResult*)rh)->out)
 void* np_subproc_spawn(const char* c, const char* d) { (void)c;(void)d; return NULL; }
 int64_t np_subproc_pid(void* p) { (void)p; return -1; }
 int64_t np_subproc_poll(void* p) { (void)p; return 0; }
-int64_t np_subproc_wait(void* p) { (void)p; return 0; }
+int64_t np_subproc_wait(void* p, int64_t timeout_ms) { (void)p; (void)timeout_ms; return 0; }
 void np_subproc_kill(void* p) { (void)p; }
 #endif

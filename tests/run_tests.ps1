@@ -4052,6 +4052,175 @@ print("htmllite_p4_ok")
     "htmllite_p4_ok"
 )
 
+# Stdlib quick wins: random, time, sys, os, path
+Run-Inline "stdlib_quick_wins" @"
+import random
+import time
+import sys
+import os
+import path
+
+random.seed(42)
+u = random.uniform(1.0, 2.0)
+assert(u >= 1.0 and u <= 2.0)
+b = random.randbool()
+assert(b == True or b == False)
+xs = [10, 20, 30, 40]
+c = random.choice(xs)
+assert(c in xs)
+random.shuffle(xs)
+assert(len(xs) == 4 and 10 in xs and 40 in xs)
+
+sw = time.Stopwatch()
+time.sleep(0.01)
+assert(sw.elapsed_ms() >= 0)
+assert(time.now_s() > 1000000.0)
+
+assert(len(sys.exe_path()) > 0)
+assert(len(os.home_dir()) > 0)
+p = path.join_all(["a", "b", "c.txt"])
+assert(p.endswith("c.txt"))
+print("stdlib_quick_wins_ok")
+"@ @(
+    "stdlib_quick_wins_ok"
+)
+
+# Polish: std/cli (subcommands, bundled flags, get_float) and std/db (with, scalar_*, transaction)
+Run-Inline "stdlib_cli_and_db_polish" @"
+import cli
+import db
+
+p = cli.CliParser()
+p.flag("verbose", short="v", help="Verbose output")
+p.flag("force", short="f", help="Force overwrite")
+p.option("rate", short="r", default_val="1.5", help="Sample rate")
+res = p.parse(["-vf", "--rate=2.25", "deploy", "prod", "us-east"])
+assert(res.has("verbose") and res.has("force"))
+assert(res.get_float("rate") > 2.24 and res.get_float("rate") < 2.26)
+assert(res.command() == "deploy")
+assert(len(res.sub_args()) == 2 and res.sub_args()[0] == "prod")
+
+with db.open(":memory:") as conn
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+    ok_tx = fn() -> void
+        conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("alpha")])
+        conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("beta")])
+    end
+    conn.transaction(ok_tx)
+    assert(conn.scalar_int("SELECT COUNT(*) FROM items") == 2)
+    assert(conn.scalar_str("SELECT name FROM items WHERE id = 1") == "alpha")
+
+    rolled_back = False
+    try
+        bad_tx = fn() -> void
+            conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("gamma")])
+            raise "boom"
+        end
+        conn.transaction(bad_tx)
+    catch e
+        rolled_back = True
+    end
+    assert(rolled_back)
+    assert(conn.scalar_int("SELECT COUNT(*) FROM items") == 2)
+end
+print("cli_db_polish_ok")
+"@ @(
+    "cli_db_polish_ok"
+)
+
+# Polish: std/subprocess (output, check, check_output, cross-platform shell)
+Run-Inline "stdlib_subprocess_polish" @"
+import subprocess
+
+res = subprocess.shell("echo hello_subproc").check()
+assert(res.output() == "hello_subproc")
+
+out = subprocess.check_output(["cmd.exe", "/c", "echo", "ok_out"])
+assert(out.strip() == "ok_out")
+
+failed = False
+try
+    subprocess.shell("exit 3").check()
+catch e
+    failed = e.startswith("SubprocessError:")
+end
+assert(failed)
+
+timed_out = False
+try
+    subprocess.run(["ping", "-n", "5", "127.0.0.1"], timeout_ms=150)
+catch e
+    timed_out = e.startswith("TimeoutError:")
+end
+assert(timed_out)
+print("subproc_polish_ok")
+"@ @(
+    "subproc_polish_ok"
+)
+
+# Polish: std/soup Phase 1 (full entity decoding, unescape/escape, inner_html/outer_html)
+Run-Inline "stdlib_soup_phase1_entities_and_html" @"
+import soup
+
+assert(soup.unescape("2 &minus; 1 &le; &alpha; &#65; &#x42;") == f"2 {chr(0x2212)} 1 {chr(0x2264)} {chr(0x03B1)} A B")
+assert(soup.escape("<a> & \"b\"") == "&lt;a&gt; &amp; &quot;b&quot;")
+
+doc = soup.parse("<div id=\"box\"><p>2 &minus; 1 &mdash; ok</p><br></div>")
+box = doc.find_by_id("box")
+assert(box != None)
+if box != None
+    assert("&minus;" not in box.text())
+    assert(chr(0x2212) in box.text())
+    assert(chr(0x2014) in box.text())
+    assert(box.inner_html().startswith("<p>"))
+    assert(box.outer_html().startswith("<div id=\"box\">"))
+end
+print("soup_p1_ok")
+"@ @(
+    "soup_p1_ok"
+)
+
+# Polish: std/soup Phases 2 & 3 (attr operators, stripped_text, links, images, table_rows, script/style skip)
+Run-Inline "stdlib_soup_phase2_3_selectors_and_scraping" @"
+import soup
+
+html = """
+<html><body>
+<style>body { color: red; }</style>
+<script>var x = 1;</script>
+<div class="card featured">
+  <a href="https://example.com/docs/intro.html">Intro</a>
+  <a href="http://other.org/about">About</a>
+  <img src="logo.png" alt="Logo">
+  <p>  Hello   world  </p>
+</div>
+<table>
+  <tr><th>Name</th><th>Val</th></tr>
+  <tr><td>A</td><td>1</td></tr>
+</table>
+</body></html>
+"""
+doc = soup.parse(html)
+assert("color: red" not in doc.text())
+assert("var x = 1" not in doc.text())
+assert(len(doc.select("a[href^=\"https://\"]")) == 1)
+assert(len(doc.select("a[href$=\".html\"]")) == 1)
+assert(len(doc.select("a[href*=\"other.org\"]")) == 1)
+assert(len(doc.select("div[class~=\"featured\"]")) == 1)
+assert(len(doc.links()) == 2)
+assert(doc.images()[0] == "logo.png")
+rows = doc.table_rows()
+assert(len(rows) == 2 and rows[0][0] == "Name" and rows[1][1] == "1")
+p = doc.find("p")
+assert(p != None)
+if p != None
+    assert(p.stripped_text() == "Hello world")
+end
+print("soup_p2_3_ok")
+"@ @(
+    "soup_p2_3_ok"
+)
+
 Write-Host ""
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {

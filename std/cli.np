@@ -28,6 +28,34 @@ class CliResult
         end
         return default_val
     end
+
+    def get_float(self, name: str, default_val: float = 0.0) -> float
+        if name in self.options
+            v = self.options[name]
+            if v != ""
+                return float(v)
+            end
+        end
+        return default_val
+    end
+
+    def get_positional(self, idx: int, default_val: str = "") -> str
+        if idx >= 0 and idx < len(self.positionals)
+            return self.positionals[idx]
+        end
+        return default_val
+    end
+
+    def command(self) -> str
+        return self.get_positional(0, "")
+    end
+
+    def sub_args(self) -> list[str]
+        if len(self.positionals) <= 1
+            return []
+        end
+        return self.positionals[1:]
+    end
 end
 
 class CliParser
@@ -122,6 +150,21 @@ class CliParser
                     opts[name] = argv[i + 1]
                     i += 2
                 end
+            elif arg.startswith("-") and len(arg) > 2
+                k = 1
+                while k < len(arg)
+                    sh = arg[k:k + 1]
+                    if not (sh in self.short_map)
+                        raise f"CliError: unknown short flag '-{sh}'"
+                    end
+                    name = self.short_map[sh]
+                    if not (name in flags)
+                        raise f"CliError: option '-{sh}' cannot be bundled"
+                    end
+                    flags[name] = True
+                    k += 1
+                end
+                i += 1
             else
                 pos.append(arg)
                 i += 1

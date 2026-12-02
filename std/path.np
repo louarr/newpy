@@ -169,3 +169,16 @@ def normalize(p: str) -> str
     end
     return root + SEP.join(stack)
 end
+
+def join_all(parts: list[str]) -> str
+    if len(parts) == 0
+        return ""
+    end
+    acc = parts[0]
+    i = 1
+    while i < len(parts)
+        acc = join(acc, parts[i])
+        i = i + 1
+    end
+    return acc
+end

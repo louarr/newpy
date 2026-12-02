@@ -1,7 +1,9 @@
 # NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
 
+import sys as _sys
+
 extern
-    def np_subproc_run_cmd(cmdline: str, cwd: str, input_text: str) -> ptr
+    def np_subproc_run_cmd(cmdline: str, cwd: str, input_text: str, timeout_ms: int) -> ptr
     def np_subproc_res_code(rh: ptr) -> int
     def np_subproc_res_stdout(rh: ptr) -> str
     def np_subproc_res_stderr(rh: ptr) -> str
@@ -10,7 +12,7 @@ extern
     def np_subproc_spawn(cmdline: str, cwd: str) -> ptr
     def np_subproc_pid(ph: ptr) -> int
     def np_subproc_poll(ph: ptr) -> int
-    def np_subproc_wait(ph: ptr) -> int
+    def np_subproc_wait(ph: ptr, timeout_ms: int) -> int
     def np_subproc_kill(ph: ptr) -> void
 end
 
@@ -37,11 +39,26 @@ class CompletedProcess
     def ok(self) -> bool
         return self.returncode == 0
     end
+
+    def output(self) -> str
+        return self.stdout.strip()
+    end
+
+    def check(self) -> CompletedProcess
+        if self.returncode != 0
+            detail = self.stderr.strip()
+            if detail == ""
+                detail = self.stdout.strip()
+            end
+            raise f"SubprocessError: process exited with code {self.returncode}: {detail}"
+        end
+        return self
+    end
 end
 
-def run(args: list[str], cwd: str = "", input_text: str = "") -> CompletedProcess
+def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
     cmd = _join_cmdline(args)
-    rh = np_subproc_run_cmd(cmd, cwd, input_text)
+    rh = np_subproc_run_cmd(cmd, cwd, input_text, timeout_ms)
     code = np_subproc_res_code(rh)
     out = np_subproc_res_stdout(rh)
     err = np_subproc_res_stderr(rh)
@@ -49,8 +66,13 @@ def run(args: list[str], cwd: str = "", input_text: str = "") -> CompletedProces
     return CompletedProcess(code, out, err)
 end
 
-def shell(command: str, cwd: str = "", input_text: str = "") -> CompletedProcess
-    rh = np_subproc_run_cmd("cmd.exe /c " + command, cwd, input_text)
+def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
+    return run(args, cwd, input_text, timeout_ms).check().stdout
+end
+
+def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
+    prefix = "cmd.exe /c " if _sys.platform() == "windows" else "/bin/sh -c "
+    rh = np_subproc_run_cmd(prefix + command, cwd, input_text, timeout_ms)
     code = np_subproc_res_code(rh)
     out = np_subproc_res_stdout(rh)
     err = np_subproc_res_stderr(rh)
@@ -77,11 +99,17 @@ class Popen
         return r
     end
 
-    def wait(self) -> int
-        return np_subproc_wait(self.handle)
+    def wait(self, timeout_ms: int = 0) -> int
+        return np_subproc_wait(self.handle, timeout_ms)
     end
 
     def kill(self) -> void
         np_subproc_kill(self.handle)
+    end
+
+    def __exit__(self) -> void
+        if self.poll() == None
+            self.kill()
+        end
     end
 end

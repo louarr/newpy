@@ -17,3 +17,30 @@ end
 def random() -> float
     return np_rand_float()
 end
+
+def uniform(lo: float, hi: float) -> float
+    return lo + (hi - lo) * np_rand_float()
+end
+
+def randbool() -> bool
+    return np_rand_int(0, 1) == 1
+end
+
+def choice[T](xs: list[T]) -> T
+    n = len(xs)
+    if n == 0
+        raise "IndexError: random.choice from empty list"
+    end
+    return xs[np_rand_int(0, n - 1)]
+end
+
+def shuffle[T](xs: list[T]) -> void
+    i = len(xs) - 1
+    while i > 0
+        j = np_rand_int(0, i)
+        tmp = xs[i]
+        xs[i] = xs[j]
+        xs[j] = tmp
+        i = i - 1
+    end
+end
