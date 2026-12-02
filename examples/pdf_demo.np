@@ -1,0 +1,40 @@
+# NewPy std/pdf Demo (Dynamic PDFium wrapper)
+# Drop pdfium.dll next to the compiled executable and run:
+#   .\build\newpyc.exe examples\pdf_demo.np --run -- sample.pdf
+
+import pdf
+import sys
+
+if not pdf.is_available()
+    print("pdfium.dll was not found on PATH or next to the executable.")
+    print("Download pdfium.dll (e.g. from bblanchon/pdfium-binaries) and place it next to the .exe.")
+else
+    args = sys.args()
+    if len(args) < 2
+        print("Usage: pdf_demo <file.pdf>")
+    else
+        doc = pdf.open(args[1])
+        print(f"Pages: {doc.page_count()}")
+        meta = doc.metadata()
+        for k in meta
+            print(f"  {k}: {meta[k]}")
+        end
+        bms = doc.bookmarks()
+        if len(bms) > 0
+            print(f"Bookmarks ({len(bms)}):")
+            for bm in bms
+                print(f"  [p.{bm.page + 1}] {bm.title}")
+            end
+        end
+        if doc.page_count() > 0
+            p0 = doc.page(0)
+            print(f"Page 1 size: {p0.width()} x {p0.height()} pt, chars: {p0.char_count()}")
+            print(p0.text())
+            if p0.render_bmp("page1.bmp", 150)
+                print("Rendered page 1 -> page1.bmp")
+            end
+            p0.close()
+        end
+        doc.close()
+    end
+end

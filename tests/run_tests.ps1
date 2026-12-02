@@ -3501,6 +3501,25 @@ print("http_polish_ok")
     "http_polish_ok"
 )
 
+# std/pdf dynamic PDFium wrapper API test
+Run-Inline "stdlib_pdf_api" @"
+import pdf
+
+assert(not pdf.load_library("definitely_missing_pdfium_12345.dll"))
+avail = pdf.is_available()
+caught = False
+try
+    d = pdf.open("nonexistent_sample.pdf")
+    d.close()
+catch err
+    caught = True
+end
+assert(caught)
+print("pdf_api_ok")
+"@ @(
+    "pdf_api_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

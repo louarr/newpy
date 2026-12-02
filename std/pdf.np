@@ -1,0 +1,169 @@
+# NewPy Standard Library: pdf (Dynamic PDFium wrapper — inspect members, extract/search text, render pages)
+# Requires pdfium.dll (Windows) / libpdfium.so (Linux) / libpdfium.dylib (macOS) at runtime.
+
+extern
+    def np_pdf_is_null(p: ptr) -> int
+    def np_pdf_is_available() -> int
+    def np_pdf_load_library(path: str) -> int
+    def np_pdf_open(path: str, password: str) -> ptr
+    def np_pdf_open_bytes(data: ptr, nbytes: int, password: str) -> ptr
+    def np_pdf_close(doc: ptr) -> void
+    def np_pdf_page_count(doc: ptr) -> int
+    def np_pdf_meta(doc: ptr, tag: str) -> str
+    def np_pdf_bookmarks_tsv(doc: ptr) -> str
+    def np_pdf_load_page(doc: ptr, index: int) -> ptr
+    def np_pdf_close_page(page: ptr) -> void
+    def np_pdf_page_width(page: ptr) -> float
+    def np_pdf_page_height(page: ptr) -> float
+    def np_pdf_page_char_count(page: ptr) -> int
+    def np_pdf_page_text(page: ptr) -> str
+    def np_pdf_page_search_csv(page: ptr, query: str, match_case: int) -> str
+    def np_pdf_page_render_rgba(page: ptr, w: int, h: int, bg_r: int, bg_g: int, bg_b: int, dst: ptr) -> int
+    def np_pdf_page_render_bmp(page: ptr, path: str, dpi: int) -> int
+end
+
+def is_available() -> bool
+    return np_pdf_is_available() != 0
+end
+
+def load_library(path: str) -> bool
+    return np_pdf_load_library(path) != 0
+end
+
+class Bookmark
+    title: str
+    page: int
+    depth: int
+end
+
+class Page
+    handle: ptr
+    index: int
+
+    def width(self) -> float
+        return np_pdf_page_width(self.handle)
+    end
+
+    def height(self) -> float
+        return np_pdf_page_height(self.handle)
+    end
+
+    def char_count(self) -> int
+        return np_pdf_page_char_count(self.handle)
+    end
+
+    def text(self) -> str
+        return np_pdf_page_text(self.handle)
+    end
+
+    def search(self, query: str, match_case: bool = False) -> list[int]
+        mc = 0
+        if match_case
+            mc = 1
+        end
+        csv = np_pdf_page_search_csv(self.handle, query, mc)
+        out: list[int] = []
+        if csv == ""
+            return out
+        end
+        for part in csv.split(",")
+            if part != ""
+                out.append(int(part))
+            end
+        end
+        return out
+    end
+
+    def render_rgba(self, width: int, height: int, bg_r: int = 255, bg_g: int = 255, bg_b: int = 255) -> bytes
+        buf = bytes(width * height * 4)
+        ok = np_pdf_page_render_rgba(self.handle, width, height, bg_r, bg_g, bg_b, buf.ptr())
+        if ok == 0
+            raise "pdf: failed to render page to RGBA"
+        end
+        return buf
+    end
+
+    def render_bmp(self, path: str, dpi: int = 150) -> bool
+        return np_pdf_page_render_bmp(self.handle, path, dpi) != 0
+    end
+
+    def close(self) -> void
+        np_pdf_close_page(self.handle)
+    end
+end
+
+class Document
+    handle: ptr
+
+    def page_count(self) -> int
+        return np_pdf_page_count(self.handle)
+    end
+
+    def meta(self, tag: str) -> str
+        return np_pdf_meta(self.handle, tag)
+    end
+
+    def metadata(self) -> dict[str, str]
+        tags = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate"]
+        res: dict[str, str] = {}
+        for t in tags
+            v = self.meta(t)
+            if v != ""
+                res[t.lower()] = v
+            end
+        end
+        return res
+    end
+
+    def bookmarks(self) -> list[Bookmark]
+        raw = np_pdf_bookmarks_tsv(self.handle)
+        out: list[Bookmark] = []
+        if raw == ""
+            return out
+        end
+        for line in raw.split("\n")
+            if line == ""
+                continue
+            end
+            parts = line.split("\t")
+            if len(parts) >= 3
+                out.append(Bookmark(parts[2], int(parts[1]), int(parts[0])))
+            end
+        end
+        return out
+    end
+
+    def page(self, index: int) -> Page
+        ph = np_pdf_load_page(self.handle, index)
+        if np_pdf_is_null(ph) != 0
+            raise f"pdf: failed to load page {index}"
+        end
+        return Page(ph, index)
+    end
+
+    def close(self) -> void
+        np_pdf_close(self.handle)
+    end
+end
+
+def open(path: str, password: str = "") -> Document
+    if not is_available()
+        raise "pdf: pdfium.dll not found (place pdfium.dll next to the executable or call pdf.load_library(path))"
+    end
+    h = np_pdf_open(path, password)
+    if np_pdf_is_null(h) != 0
+        raise f"pdf: failed to open '{path}'"
+    end
+    return Document(h)
+end
+
+def open_bytes(data: bytes, password: str = "") -> Document
+    if not is_available()
+        raise "pdf: pdfium.dll not found (place pdfium.dll next to the executable or call pdf.load_library(path))"
+    end
+    h = np_pdf_open_bytes(data.ptr(), len(data), password)
+    if np_pdf_is_null(h) != 0
+        raise "pdf: failed to open PDF from bytes"
+    end
+    return Document(h)
+end
