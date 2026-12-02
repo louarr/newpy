@@ -54,13 +54,19 @@ static char* np_gui_w_to_u8_gc(const wchar_t* w) {
 
 typedef void (*NpGuiClickFn)(int64_t);
 typedef void (*NpGuiStrFn)(const char*);
+typedef void (*NpGuiCmd2Fn)(int64_t, int64_t);
+typedef void (*NpGuiNotifyFn)(void*);
+typedef int64_t (*NpGuiWndProcFn)(void*, int64_t, int64_t, int64_t);
 
 typedef struct NpGuiCmdEntry {
     int id;
+    int code; /* notify/command code (-1 = any) */
     HWND hwnd;
-    int kind; /* 1=button, 2=table_sel, 3=tree_sel, 4=slider */
+    int kind; /* 1=button, 2=table_sel, 3=tree_sel, 4=slider, 5=tabs, 6=custom_cmd, 7=custom_notify */
     NpGuiClickFn fn;
     NpGuiStrFn sfn;
+    NpGuiCmd2Fn c2fn;
+    NpGuiNotifyFn nfn;
     struct NpGuiCmdEntry* next;
 } NpGuiCmdEntry;
 
@@ -97,7 +103,7 @@ static void np_gui_init_once(void) {
     }
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES;
+    icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_DATE_CLASSES;
     InitCommonControlsEx(&icc);
 }
 
@@ -105,10 +111,16 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     NpGuiWindow* w = (NpGuiWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_COMMAND:
-            if (w && (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == 0)) {
+            if (w) {
                 int id = LOWORD(wp);
+                int code = HIWORD(wp);
+                HWND ctrl = (HWND)lp;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
-                    if (e->kind == 1 && e->id == id && e->fn) {
+                    if (e->kind == 6 && e->hwnd == ctrl && (e->code == -1 || e->code == code) && e->c2fn) {
+                        e->c2fn((int64_t)id, (int64_t)code);
+                        return 0;
+                    }
+                    if (e->kind == 1 && (code == BN_CLICKED || code == 0) && e->id == id && e->fn) {
                         e->fn((int64_t)id);
                         return 0;
                     }
@@ -152,6 +164,13 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_NOTIFY:
             if (w && lp) {
                 NMHDR* hdr = (NMHDR*)lp;
+                for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                    if (e->kind == 7 && e->hwnd == hdr->hwndFrom &&
+                        (e->code == -1 || e->code == (int)hdr->code) && e->nfn) {
+                        e->nfn((void*)lp);
+                        return 0;
+                    }
+                }
                 if (hdr->code == LVN_ITEMCHANGED) {
                     NMLISTVIEW* nlv = (NMLISTVIEW*)lp;
                     if ((nlv->uChanged & LVIF_STATE) && (nlv->uNewState & LVIS_SELECTED)) {
@@ -1119,6 +1138,1052 @@ void* np_gui_tabs_hwnd(void* tbh) {
     return tbh ? (void*)((NpGuiTabs*)tbh)->hwnd : NULL;
 }
 
+/* ---- DockHost (Left / Right / Bottom / Center + Resize + Float/Redock) ---- */
+typedef struct NpGuiDockHost NpGuiDockHost;
+
+typedef struct NpGuiDockPane {
+    NpGuiDockHost* host;
+    int side; /* 0=left, 1=right, 2=bottom, 3=top */
+    int size;
+    int floating;
+    int closed;
+    char* title;
+    HWND header;
+    HWND btn_float;
+    HWND btn_close;
+    NpGuiWindow* content;
+    HWND float_win;
+    RECT grip_rc;
+    int origin;       /* starting edge for accurate grip dragging */
+    int drag_pending; /* header click-drag threshold */
+    POINT drag_start;
+    int float_moving; /* distinguish move vs resize on floating tool window */
+} NpGuiDockPane;
+
+struct NpGuiDockHost {
+    NpGuiWindow* root;
+    HWND hwnd;
+    HFONT font;
+    NpGuiWindow* center;
+    int count;
+    NpGuiDockPane* panes[8];
+    int drag_idx;
+    HWND overlay;
+    int hover_side; /* -1=none, 0=left, 1=right, 2=bottom, 3=top */
+};
+
+static void np_gui_dock_layout(NpGuiDockHost* dh) {
+    if (!dh || !dh->hwnd) return;
+    RECT rc;
+    GetClientRect(dh->hwnd, &rc);
+    int left = rc.left, top = rc.top, right = rc.right, bottom = rc.bottom;
+    const int hdr_h = 24;
+    const int grip = 5;
+
+    for (int i = 0; i < dh->count; ++i) {
+        NpGuiDockPane* p = dh->panes[i];
+        memset(&p->grip_rc, 0, sizeof(RECT));
+        if (p->closed || p->floating) {
+            ShowWindow(p->header, SW_HIDE);
+            if (p->closed) ShowWindow(p->content->hwnd, SW_HIDE);
+            continue;
+        }
+        ShowWindow(p->header, SW_SHOW);
+        ShowWindow(p->content->hwnd, SW_SHOW);
+        if (p->side == 0) { /* left */
+            int w = p->size;
+            if (w < 90) w = 90;
+            if (right - left > 180 && w > (right - left) - 100) w = (right - left) - 100;
+            p->origin = left;
+            MoveWindow(p->header, left, top, w, hdr_h, TRUE);
+            MoveWindow(p->btn_close, w - 22, 2, 20, 20, TRUE);
+            MoveWindow(p->btn_float, w - 44, 2, 20, 20, TRUE);
+            MoveWindow(p->content->hwnd, left, top + hdr_h, w, (bottom - top) - hdr_h, TRUE);
+            p->grip_rc.left = left + w; p->grip_rc.top = top;
+            p->grip_rc.right = left + w + grip; p->grip_rc.bottom = bottom;
+            left += w + grip;
+        } else if (p->side == 1) { /* right */
+            int w = p->size;
+            if (w < 90) w = 90;
+            if (right - left > 180 && w > (right - left) - 100) w = (right - left) - 100;
+            p->origin = right;
+            int x = right - w;
+            MoveWindow(p->header, x, top, w, hdr_h, TRUE);
+            MoveWindow(p->btn_close, w - 22, 2, 20, 20, TRUE);
+            MoveWindow(p->btn_float, w - 44, 2, 20, 20, TRUE);
+            MoveWindow(p->content->hwnd, x, top + hdr_h, w, (bottom - top) - hdr_h, TRUE);
+            p->grip_rc.left = x - grip; p->grip_rc.top = top;
+            p->grip_rc.right = x; p->grip_rc.bottom = bottom;
+            right -= w + grip;
+        } else if (p->side == 3) { /* top */
+            int h = p->size;
+            if (h < 70) h = 70;
+            if (bottom - top > 150 && h > (bottom - top) - 80) h = (bottom - top) - 80;
+            p->origin = top;
+            int w = right - left;
+            MoveWindow(p->header, left, top, w, hdr_h, TRUE);
+            MoveWindow(p->btn_close, w - 22, 2, 20, 20, TRUE);
+            MoveWindow(p->btn_float, w - 44, 2, 20, 20, TRUE);
+            MoveWindow(p->content->hwnd, left, top + hdr_h, w, h - hdr_h, TRUE);
+            p->grip_rc.left = left; p->grip_rc.top = top + h;
+            p->grip_rc.right = right; p->grip_rc.bottom = top + h + grip;
+            top += h + grip;
+        } else { /* bottom */
+            int h = p->size;
+            if (h < 70) h = 70;
+            if (bottom - top > 150 && h > (bottom - top) - 80) h = (bottom - top) - 80;
+            p->origin = bottom;
+            int y = bottom - h;
+            int w = right - left;
+            MoveWindow(p->header, left, y, w, hdr_h, TRUE);
+            MoveWindow(p->btn_close, w - 22, 2, 20, 20, TRUE);
+            MoveWindow(p->btn_float, w - 44, 2, 20, 20, TRUE);
+            MoveWindow(p->content->hwnd, left, y + hdr_h, w, h - hdr_h, TRUE);
+            p->grip_rc.left = left; p->grip_rc.top = y - grip;
+            p->grip_rc.right = right; p->grip_rc.bottom = y;
+            bottom -= h + grip;
+        }
+    }
+
+    if (dh->center) {
+        int cw = right - left;
+        int ch = bottom - top;
+        if (cw < 20) cw = 20;
+        if (ch < 20) ch = 20;
+        MoveWindow(dh->center->hwnd, left, top, cw, ch, TRUE);
+    }
+}
+
+static LRESULT CALLBACK np_gui_overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiDockHost* dh = (NpGuiDockHost*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_PAINT && dh) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+
+        HBRUSH bg = CreateSolidBrush(RGB(15, 23, 42));
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+
+        /* Highlight hovered dock preview zone */
+        if (dh->hover_side >= 0) {
+            RECT prev = rc;
+            int pw = (cw / 4 > 160) ? cw / 4 : 160;
+            int ph = (ch / 4 > 110) ? ch / 4 : 110;
+            if (dh->hover_side == 0) prev.right = prev.left + pw;
+            else if (dh->hover_side == 1) prev.left = prev.right - pw;
+            else if (dh->hover_side == 2) prev.top = prev.bottom - ph;
+            else if (dh->hover_side == 3) prev.bottom = prev.top + ph;
+            HBRUSH hi = CreateSolidBrush(RGB(56, 189, 248));
+            FillRect(hdc, &prev, hi);
+            DeleteObject(hi);
+        }
+
+        /* Draw 4 Visual Studio-style dock guide badges: L, R, B, T */
+        RECT guides[4] = {
+            { 16, ch / 2 - 22, 60, ch / 2 + 22 },
+            { cw - 60, ch / 2 - 22, cw - 16, ch / 2 + 22 },
+            { cw / 2 - 22, ch - 60, cw / 2 + 22, ch - 16 },
+            { cw / 2 - 22, 16, cw / 2 + 22, 60 }
+        };
+        const wchar_t* labels[4] = { L"L", L"R", L"B", L"T" };
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        if (dh->font) SelectObject(hdc, dh->font);
+        for (int i = 0; i < 4; ++i) {
+            HBRUSH gb = CreateSolidBrush((dh->hover_side == i) ? RGB(2, 132, 199) : RGB(30, 64, 175));
+            FillRect(hdc, &guides[i], gb);
+            DeleteObject(gb);
+            FrameRect(hdc, &guides[i], (HBRUSH)GetStockObject(WHITE_BRUSH));
+            DrawTextW(hdc, labels[i], -1, &guides[i], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void np_gui_dock_update_overlay(NpGuiDockHost* dh, int show) {
+    if (!dh) return;
+    if (!show) {
+        if (dh->overlay) ShowWindow(dh->overlay, SW_HIDE);
+        dh->hover_side = -1;
+        return;
+    }
+    if (!dh->overlay) {
+        static int oreg = 0;
+        const wchar_t* ocls = L"NewPyGuiDockOverlay";
+        if (!oreg) {
+            WNDCLASSW wc;
+            memset(&wc, 0, sizeof(wc));
+            wc.lpfnWndProc = np_gui_overlay_wndproc;
+            wc.hInstance = GetModuleHandleW(NULL);
+            wc.lpszClassName = ocls;
+            RegisterClassW(&wc);
+            oreg = 1;
+        }
+        dh->overlay = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            ocls, L"", WS_POPUP, 0, 0, 100, 100,
+            dh->root->hwnd, NULL, GetModuleHandleW(NULL), NULL
+        );
+        SetWindowLongPtrW(dh->overlay, GWLP_USERDATA, (LONG_PTR)dh);
+        SetLayeredWindowAttributes(dh->overlay, 0, 145, LWA_ALPHA);
+    }
+    RECT wrc;
+    GetWindowRect(dh->hwnd, &wrc);
+    POINT pt;
+    GetCursorPos(&pt);
+    int new_side = -1;
+    if (PtInRect(&wrc, pt)) {
+        if (pt.x < wrc.left + 85) new_side = 0;
+        else if (pt.x > wrc.right - 85) new_side = 1;
+        else if (pt.y > wrc.bottom - 80) new_side = 2;
+        else if (pt.y < wrc.top + 80) new_side = 3;
+    }
+    SetWindowPos(dh->overlay, HWND_TOPMOST, wrc.left, wrc.top,
+                 wrc.right - wrc.left, wrc.bottom - wrc.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (new_side != dh->hover_side) {
+        dh->hover_side = new_side;
+        InvalidateRect(dh->overlay, NULL, TRUE);
+    }
+}
+
+static void np_gui_dock_redock_pane(NpGuiDockPane* p, HWND float_hwnd, int target_side) {
+    if (!p || !p->host) return;
+    np_gui_dock_update_overlay(p->host, 0);
+    if (target_side >= 0) {
+        int was_vert = (p->side == 0 || p->side == 1);
+        int now_vert = (target_side == 0 || target_side == 1);
+        p->side = target_side;
+        if (was_vert != now_vert) {
+            p->size = now_vert ? 220 : 140;
+        }
+    }
+    SetParent(p->content->hwnd, p->host->hwnd);
+    p->floating = 0;
+    p->float_moving = 0;
+    p->float_win = NULL;
+    DestroyWindow(float_hwnd);
+    np_gui_dock_layout(p->host);
+}
+
+static LRESULT CALLBACK np_gui_float_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiDockPane* p = (NpGuiDockPane*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+        case WM_NOTIFY:
+        case WM_HSCROLL:
+            if (p && p->host && p->host->root) {
+                return SendMessageW(p->host->root->hwnd, msg, wp, lp);
+            }
+            return 0;
+        case WM_GETMINMAXINFO: {
+            MINMAXINFO* mmi = (MINMAXINFO*)lp;
+            mmi->ptMinTrackSize.x = 180;
+            mmi->ptMinTrackSize.y = 140;
+            return 0;
+        }
+        case WM_SYSCOMMAND:
+            /* Prevent maximizing or minimizing tool window via system menu/shortcuts */
+            if ((wp & 0xFFF0) == SC_MAXIMIZE || (wp & 0xFFF0) == SC_MINIMIZE) return 0;
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCLBUTTONDBLCLK:
+            /* Double-clicking floating tool window title bar re-docks it instead of maximizing */
+            if (wp == HTCAPTION && p && p->host) {
+                np_gui_dock_redock_pane(p, hwnd, -1);
+                return 0;
+            }
+            return 0;
+        case WM_MOVING:
+            if (p && p->host) {
+                p->float_moving = 1;
+                np_gui_dock_update_overlay(p->host, 1);
+            }
+            return TRUE;
+        case WM_EXITSIZEMOVE:
+            if (p && p->host) {
+                int was_moving = p->float_moving;
+                int target = p->host->hover_side;
+                p->float_moving = 0;
+                np_gui_dock_update_overlay(p->host, 0);
+                if (was_moving && target >= 0) {
+                    np_gui_dock_redock_pane(p, hwnd, target);
+                    return 0;
+                }
+            }
+            return 0;
+        case WM_SIZE:
+            if (p && p->content) {
+                MoveWindow(p->content->hwnd, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+            }
+            return 0;
+        case WM_CLOSE:
+            if (p && p->host) {
+                np_gui_dock_redock_pane(p, hwnd, -1);
+            }
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static void np_gui_dock_float_pane(NpGuiDockPane* p) {
+    if (!p || p->floating) return;
+    static int reg = 0;
+    const wchar_t* cls_name = L"NewPyGuiFloatWin";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_float_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls_name;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    wchar_t* wt = np_gui_u8_to_w(p->title ? p->title : "Panel");
+    /* Tool window style: caption + close button + resizable border, NO maximize/minimize boxes */
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE;
+    RECT orig;
+    GetWindowRect(p->content->hwnd, &orig);
+    int fw_w = (orig.right - orig.left > 200) ? (orig.right - orig.left) : 300;
+    int fw_h = (orig.bottom - orig.top > 180) ? (orig.bottom - orig.top + 32) : 320;
+    HWND fw = CreateWindowExW(WS_EX_TOOLWINDOW, cls_name, wt, style,
+                              orig.left + 12, orig.top + 12, fw_w, fw_h,
+                              p->host->root->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    free(wt);
+    SetWindowLongPtrW(fw, GWLP_USERDATA, (LONG_PTR)p);
+    p->float_win = fw;
+    p->floating = 1;
+    p->float_moving = 0;
+    SetParent(p->content->hwnd, fw);
+    RECT frc;
+    GetClientRect(fw, &frc);
+    MoveWindow(p->content->hwnd, 0, 0, frc.right - frc.left, frc.bottom - frc.top, TRUE);
+    np_gui_dock_layout(p->host);
+}
+
+static LRESULT CALLBACK np_gui_dock_hdr_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiDockPane* p = (NpGuiDockPane*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+            if (p && HIWORD(wp) == BN_CLICKED) {
+                int id = LOWORD(wp);
+                if (id == 1) { np_gui_dock_float_pane(p); return 0; }
+                if (id == 2) { p->closed = 1; np_gui_dock_layout(p->host); return 0; }
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (p && !p->floating) {
+                p->drag_pending = 1;
+                GetCursorPos(&p->drag_start);
+                SetCapture(hwnd);
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (p && p->drag_pending && !p->floating) {
+                POINT pt;
+                GetCursorPos(&pt);
+                int dx = pt.x - p->drag_start.x;
+                int dy = pt.y - p->drag_start.y;
+                if (dx * dx + dy * dy >= 36) { /* 6px tear-off threshold */
+                    p->drag_pending = 0;
+                    ReleaseCapture();
+                    np_gui_dock_float_pane(p);
+                    if (p->float_win) {
+                        SetWindowPos(p->float_win, NULL, pt.x - 100, pt.y - 12, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                        SendMessageW(p->float_win, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
+                    }
+                }
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (p && p->drag_pending) {
+                p->drag_pending = 0;
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_LBUTTONDBLCLK:
+            if (p) {
+                p->drag_pending = 0;
+                np_gui_dock_float_pane(p);
+            }
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH br = CreateSolidBrush(RGB(224, 232, 242));
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(30, 41, 59));
+            if (p && p->host && p->host->font) SelectObject(hdc, p->host->font);
+            wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "");
+            RECT trc = rc; trc.left += 8; trc.right -= 48;
+            DrawTextW(hdc, wt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            free(wt);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static int np_gui_dock_hit_grip(NpGuiDockHost* dh, int x, int y) {
+    POINT pt = { x, y };
+    for (int i = 0; i < dh->count; ++i) {
+        if (!dh->panes[i]->closed && !dh->panes[i]->floating && PtInRect(&dh->panes[i]->grip_rc, pt)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static LRESULT CALLBACK np_gui_dockhost_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiDockHost* dh = (NpGuiDockHost*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+        case WM_NOTIFY:
+        case WM_HSCROLL:
+            if (dh && dh->root) return SendMessageW(dh->root->hwnd, msg, wp, lp);
+            return 0;
+        case WM_SETCURSOR:
+            if (dh && (HWND)wp == hwnd) {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                int hit = np_gui_dock_hit_grip(dh, pt.x, pt.y);
+                if (hit >= 0) {
+                    int horiz = (dh->panes[hit]->side == 2 || dh->panes[hit]->side == 3);
+                    SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(horiz ? 32645 : 32644)));
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_LBUTTONDOWN:
+            if (dh) {
+                int hit = np_gui_dock_hit_grip(dh, (short)LOWORD(lp), (short)HIWORD(lp));
+                if (hit >= 0) {
+                    dh->drag_idx = hit;
+                    SetCapture(hwnd);
+                }
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (dh && dh->drag_idx >= 0) {
+                NpGuiDockPane* p = dh->panes[dh->drag_idx];
+                int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+                if (p->side == 0) p->size = x - p->origin;
+                else if (p->side == 1) p->size = p->origin - x;
+                else if (p->side == 3) p->size = y - p->origin;
+                else p->size = p->origin - y;
+                np_gui_dock_layout(dh);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (dh && dh->drag_idx >= 0) {
+                dh->drag_idx = -1;
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_SIZE:
+            np_gui_dock_layout(dh);
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void* np_gui_dock_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t height) {
+    NpGuiWindow* parent = (NpGuiWindow*)wh;
+    static int reg = 0;
+    const wchar_t* cls_name = L"NewPyGuiDockHost";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_dockhost_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls_name;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    NpGuiDockHost* dh = (NpGuiDockHost*)calloc(1, sizeof(NpGuiDockHost));
+    dh->root = parent->root ? parent->root : parent;
+    dh->font = parent->font;
+    dh->drag_idx = -1;
+    dh->hover_side = -1;
+    dh->hwnd = CreateWindowExW(0, cls_name, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                               (int)x, (int)y, (int)width, (int)height,
+                               parent->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(dh->hwnd, GWLP_USERDATA, (LONG_PTR)dh);
+
+    NpGuiWindow tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.root = dh->root;
+    tmp.hwnd = dh->hwnd;
+    tmp.font = dh->font;
+    dh->center = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 0, (int)width, (int)height, 1);
+    np_gui_dock_layout(dh);
+    return dh;
+}
+
+void* np_gui_dock_add_pane(void* dhh, const char* title, const char* side, int64_t size) {
+    if (!dhh) return NULL;
+    NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
+    if (dh->count >= 8) np_throw("GuiError: maximum 8 dock panes per DockHost");
+
+    static int hreg = 0;
+    const wchar_t* hcls = L"NewPyGuiDockHeader";
+    if (!hreg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.style = CS_DBLCLKS;
+        wc.lpfnWndProc = np_gui_dock_hdr_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = hcls;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        RegisterClassW(&wc);
+        hreg = 1;
+    }
+
+    NpGuiDockPane* p = (NpGuiDockPane*)calloc(1, sizeof(NpGuiDockPane));
+    p->host = dh;
+    p->title = _strdup(title ? title : "Pane");
+    p->size = (int)(size > 0 ? size : 200);
+    if (side && strcmp(side, "right") == 0) p->side = 1;
+    else if (side && strcmp(side, "bottom") == 0) p->side = 2;
+    else if (side && strcmp(side, "top") == 0) p->side = 3;
+    else p->side = 0;
+
+    p->header = CreateWindowExW(0, hcls, L"", WS_CHILD | WS_VISIBLE,
+                                0, 0, 100, 24, dh->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(p->header, GWLP_USERDATA, (LONG_PTR)p);
+    p->btn_float = CreateWindowExW(0, L"BUTTON", L"^", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                   56, 2, 20, 20, p->header, (HMENU)1, GetModuleHandleW(NULL), NULL);
+    p->btn_close = CreateWindowExW(0, L"BUTTON", L"x", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                   78, 2, 20, 20, p->header, (HMENU)2, GetModuleHandleW(NULL), NULL);
+    SendMessageW(p->btn_float, WM_SETFONT, (WPARAM)dh->font, TRUE);
+    SendMessageW(p->btn_close, WM_SETFONT, (WPARAM)dh->font, TRUE);
+
+    NpGuiWindow tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.root = dh->root;
+    tmp.hwnd = dh->hwnd;
+    tmp.font = dh->font;
+    p->content = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 24, 100, 100, 1);
+
+    dh->panes[dh->count++] = p;
+    np_gui_dock_layout(dh);
+    return p->content;
+}
+
+void np_gui_dock_show_pane(void* dhh, int64_t idx) {
+    if (!dhh) return;
+    NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
+    if (idx < 0 || idx >= dh->count) return;
+    NpGuiDockPane* p = dh->panes[idx];
+    p->closed = 0;
+    if (p->floating && p->float_win) {
+        ShowWindow(p->float_win, SW_SHOW);
+        SetForegroundWindow(p->float_win);
+    } else {
+        np_gui_dock_layout(dh);
+    }
+}
+
+void* np_gui_dock_center(void* dhh) { return dhh ? ((NpGuiDockHost*)dhh)->center : NULL; }
+void* np_gui_dock_hwnd(void* dhh)   { return dhh ? (void*)((NpGuiDockHost*)dhh)->hwnd : NULL; }
+
+/* ---- PropertyGrid (Visual Studio-style 2-column inspector with categories & inline editors) ---- */
+typedef struct NpGuiPropItem {
+    int kind; /* 0=category, 1=text, 2=choice/bool */
+    char* key;
+    HWND editor;
+    int ctrl_id;
+} NpGuiPropItem;
+
+typedef struct NpGuiPropGrid {
+    NpGuiWindow* root;
+    HWND hwnd;
+    HFONT font;
+    HFONT bold_font;
+    int split_x;
+    int dragging_split;
+    int row_h;
+    int count;
+    NpGuiPropItem items[64];
+    NpGuiStrFn on_change;
+} NpGuiPropGrid;
+
+static void np_gui_pg_layout(NpGuiPropGrid* pg) {
+    if (!pg || !pg->hwnd) return;
+    RECT rc;
+    GetClientRect(pg->hwnd, &rc);
+    int cw = rc.right - rc.left;
+    if (pg->split_x < 60) pg->split_x = 60;
+    if (cw > 120 && pg->split_x > cw - 60) pg->split_x = cw - 60;
+    int val_x = pg->split_x + 2;
+    int val_w = cw - val_x - 2;
+    if (val_w < 20) val_w = 20;
+
+    for (int i = 0; i < pg->count; ++i) {
+        int y = i * pg->row_h;
+        NpGuiPropItem* it = &pg->items[i];
+        if (it->kind == 1 && it->editor) {
+            MoveWindow(it->editor, val_x, y + 1, val_w, pg->row_h - 2, TRUE);
+        } else if (it->kind == 2 && it->editor) {
+            MoveWindow(it->editor, val_x, y + 1, val_w, 160, TRUE);
+        }
+    }
+    InvalidateRect(pg->hwnd, NULL, TRUE);
+}
+
+static LRESULT CALLBACK np_gui_pg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_COMMAND:
+            if (pg && pg->on_change) {
+                int code = HIWORD(wp);
+                int id = LOWORD(wp);
+                if (code == EN_CHANGE || code == CBN_SELCHANGE) {
+                    for (int i = 0; i < pg->count; ++i) {
+                        if (pg->items[i].ctrl_id == id && pg->items[i].editor) {
+                            char* val = np_gui_get_text((void*)pg->items[i].editor);
+                            size_t len = strlen(pg->items[i].key) + strlen(val) + 2;
+                            char* msg_str = (char*)np_alloc((int64_t)len);
+                            snprintf(msg_str, len, "%s=%s", pg->items[i].key, val);
+                            pg->on_change(msg_str);
+                            return 0;
+                        }
+                    }
+                }
+            }
+            return 0;
+        case WM_SETCURSOR:
+            if (pg && (HWND)wp == hwnd) {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                if (pt.x >= pg->split_x - 3 && pt.x <= pg->split_x + 3) {
+                    SetCursor(LoadCursorW(NULL, MAKEINTRESOURCEW(32644 /* IDC_SIZEWE */)));
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_LBUTTONDOWN:
+            if (pg) {
+                int x = (short)LOWORD(lp);
+                if (x >= pg->split_x - 4 && x <= pg->split_x + 4) {
+                    pg->dragging_split = 1;
+                    SetCapture(hwnd);
+                }
+            }
+            return 0;
+        case WM_MOUSEMOVE:
+            if (pg && pg->dragging_split) {
+                pg->split_x = (short)LOWORD(lp);
+                np_gui_pg_layout(pg);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (pg && pg->dragging_split) {
+                pg->dragging_split = 0;
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_SIZE:
+            np_gui_pg_layout(pg);
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect(hdc, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
+            if (pg) {
+                HPEN pen = CreatePen(PS_SOLID, 1, RGB(218, 224, 232));
+                HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+                SetBkMode(hdc, TRANSPARENT);
+                for (int i = 0; i < pg->count; ++i) {
+                    int y = i * pg->row_h;
+                    NpGuiPropItem* it = &pg->items[i];
+                    RECT rrow = { 0, y, rc.right, y + pg->row_h };
+                    if (it->kind == 0) {
+                        HBRUSH cbr = CreateSolidBrush(RGB(232, 238, 246));
+                        FillRect(hdc, &rrow, cbr);
+                        DeleteObject(cbr);
+                        SelectObject(hdc, pg->bold_font ? pg->bold_font : pg->font);
+                        SetTextColor(hdc, RGB(30, 41, 59));
+                        RECT tr = { 8, y, rc.right - 4, y + pg->row_h };
+                        wchar_t* wk = np_gui_u8_to_w(it->key);
+                        DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                        free(wk);
+                    } else {
+                        RECT kbg = { 0, y, pg->split_x, y + pg->row_h };
+                        HBRUSH kbr = CreateSolidBrush(RGB(248, 250, 252));
+                        FillRect(hdc, &kbg, kbr);
+                        DeleteObject(kbr);
+                        SelectObject(hdc, pg->font);
+                        SetTextColor(hdc, RGB(51, 65, 85));
+                        RECT tr = { 10, y, pg->split_x - 4, y + pg->row_h };
+                        wchar_t* wk = np_gui_u8_to_w(it->key);
+                        DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                        free(wk);
+                        MoveToEx(hdc, pg->split_x, y, NULL);
+                        LineTo(hdc, pg->split_x, y + pg->row_h);
+                    }
+                    MoveToEx(hdc, 0, y + pg->row_h - 1, NULL);
+                    LineTo(hdc, rc.right, y + pg->row_h - 1);
+                }
+                SelectObject(hdc, old_pen);
+                DeleteObject(pen);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void* np_gui_pg_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t height) {
+    NpGuiWindow* parent = (NpGuiWindow*)wh;
+    static int reg = 0;
+    const wchar_t* cls = L"NewPyGuiPropGrid";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_pg_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)calloc(1, sizeof(NpGuiPropGrid));
+    pg->root = parent->root ? parent->root : parent;
+    pg->font = parent->font;
+    pg->bold_font = CreateFontW(-14, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    pg->split_x = (int)(width > 120 ? (width * 45) / 100 : 100);
+    pg->row_h = 26;
+    pg->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, cls, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                               (int)x, (int)y, (int)width, (int)height,
+                               parent->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    SetWindowLongPtrW(pg->hwnd, GWLP_USERDATA, (LONG_PTR)pg);
+    return pg;
+}
+
+void np_gui_pg_add_category(void* pgh, const char* name) {
+    if (!pgh) return;
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)pgh;
+    if (pg->count >= 64) return;
+    NpGuiPropItem* it = &pg->items[pg->count++];
+    it->kind = 0;
+    it->key = _strdup(name ? name : "");
+    np_gui_pg_layout(pg);
+}
+
+void np_gui_pg_add_text(void* pgh, const char* key, const char* val) {
+    if (!pgh) return;
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)pgh;
+    if (pg->count >= 64) return;
+    int cid = 5000 + pg->count;
+    NpGuiPropItem* it = &pg->items[pg->count++];
+    it->kind = 1;
+    it->key = _strdup(key ? key : "");
+    it->ctrl_id = cid;
+    wchar_t* wv = np_gui_u8_to_w(val ? val : "");
+    it->editor = CreateWindowExW(0, L"EDIT", wv, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                 0, 0, 80, pg->row_h - 2, pg->hwnd, (HMENU)(intptr_t)cid,
+                                 GetModuleHandleW(NULL), NULL);
+    free(wv);
+    if (pg->font) SendMessageW(it->editor, WM_SETFONT, (WPARAM)pg->font, TRUE);
+    np_gui_pg_layout(pg);
+}
+
+void np_gui_pg_add_choice(void* pgh, const char* key, const char* opts_pipe, const char* selected) {
+    if (!pgh) return;
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)pgh;
+    if (pg->count >= 64) return;
+    int cid = 5000 + pg->count;
+    NpGuiPropItem* it = &pg->items[pg->count++];
+    it->kind = 2;
+    it->key = _strdup(key ? key : "");
+    it->ctrl_id = cid;
+    it->editor = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
+                                 0, 0, 80, 160, pg->hwnd, (HMENU)(intptr_t)cid,
+                                 GetModuleHandleW(NULL), NULL);
+    if (pg->font) SendMessageW(it->editor, WM_SETFONT, (WPARAM)pg->font, TRUE);
+    int sel_idx = 0;
+    if (opts_pipe && opts_pipe[0]) {
+        char* copy = _strdup(opts_pipe);
+        char* tok = copy;
+        int idx = 0;
+        while (tok) {
+            char* bar = strchr(tok, '|');
+            if (bar) *bar = '\0';
+            wchar_t* wo = np_gui_u8_to_w(tok);
+            SendMessageW(it->editor, CB_ADDSTRING, 0, (LPARAM)wo);
+            free(wo);
+            if (selected && strcmp(tok, selected) == 0) sel_idx = idx;
+            idx++;
+            tok = bar ? (bar + 1) : NULL;
+        }
+        free(copy);
+    }
+    SendMessageW(it->editor, CB_SETCURSEL, (WPARAM)sel_idx, 0);
+    np_gui_pg_layout(pg);
+}
+
+char* np_gui_pg_get(void* pgh, const char* key) {
+    if (!pgh || !key) return np_gui_strdup_gc("");
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)pgh;
+    for (int i = 0; i < pg->count; ++i) {
+        if (pg->items[i].kind != 0 && strcmp(pg->items[i].key, key) == 0 && pg->items[i].editor) {
+            return np_gui_get_text((void*)pg->items[i].editor);
+        }
+    }
+    return np_gui_strdup_gc("");
+}
+
+void np_gui_pg_set(void* pgh, const char* key, const char* val) {
+    if (!pgh || !key) return;
+    NpGuiPropGrid* pg = (NpGuiPropGrid*)pgh;
+    for (int i = 0; i < pg->count; ++i) {
+        if (pg->items[i].kind == 1 && strcmp(pg->items[i].key, key) == 0 && pg->items[i].editor) {
+            np_gui_set_text((void*)pg->items[i].editor, val);
+            return;
+        } else if (pg->items[i].kind == 2 && strcmp(pg->items[i].key, key) == 0 && pg->items[i].editor) {
+            wchar_t* wv = np_gui_u8_to_w(val ? val : "");
+            LRESULT idx = SendMessageW(pg->items[i].editor, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)wv);
+            free(wv);
+            if (idx != CB_ERR) SendMessageW(pg->items[i].editor, CB_SETCURSEL, (WPARAM)idx, 0);
+            return;
+        }
+    }
+}
+
+void np_gui_pg_on_change(void* pgh, void* fn_ptr) {
+    if (!pgh) return;
+    ((NpGuiPropGrid*)pgh)->on_change = (NpGuiStrFn)fn_ptr;
+}
+
+void* np_gui_pg_hwnd(void* pgh) {
+    return pgh ? (void*)((NpGuiPropGrid*)pgh)->hwnd : NULL;
+}
+
+/* ---- Custom Registered Controls, Messaging & Win32 Subclassing ---- */
+typedef struct NpRegClassEntry {
+    wchar_t name[96];
+    NpGuiWndProcFn fn;
+} NpRegClassEntry;
+
+static NpRegClassEntry g_reg_classes[64];
+static int g_reg_class_count = 0;
+
+static LRESULT CALLBACK np_gui_custom_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpGuiWndProcFn fn = (NpGuiWndProcFn)GetPropW(hwnd, L"NpCustomProc");
+    if (!fn) {
+        wchar_t cls[96];
+        cls[0] = L'\0';
+        GetClassNameW(hwnd, cls, 95);
+        for (int i = 0; i < g_reg_class_count; ++i) {
+            if (_wcsicmp(g_reg_classes[i].name, cls) == 0) {
+                fn = g_reg_classes[i].fn;
+                SetPropW(hwnd, L"NpCustomProc", (HANDLE)(void*)fn);
+                break;
+            }
+        }
+    }
+    if (fn) {
+        return (LRESULT)fn((void*)hwnd, (int64_t)msg, (int64_t)wp, (int64_t)lp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int64_t np_gui_register_class(const char* class_name, void* wndproc_fn, int64_t bg_rgb) {
+    if (!class_name || !class_name[0] || !wndproc_fn) return 0;
+    if (g_reg_class_count >= 64) return 0;
+    wchar_t* wc_name = np_gui_u8_to_w(class_name);
+    for (int i = 0; i < g_reg_class_count; ++i) {
+        if (_wcsicmp(g_reg_classes[i].name, wc_name) == 0) {
+            g_reg_classes[i].fn = (NpGuiWndProcFn)wndproc_fn;
+            free(wc_name);
+            return 1;
+        }
+    }
+    wcsncpy_s(g_reg_classes[g_reg_class_count].name, 96, wc_name, _TRUNCATE);
+    g_reg_classes[g_reg_class_count].fn = (NpGuiWndProcFn)wndproc_fn;
+    g_reg_class_count++;
+
+    WNDCLASSW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    wc.lpfnWndProc = np_gui_custom_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = wc_name;
+    wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+    if (bg_rgb >= 0) {
+        int r = (int)((bg_rgb >> 16) & 0xFF);
+        int g = (int)((bg_rgb >> 8) & 0xFF);
+        int b = (int)(bg_rgb & 0xFF);
+        wc.hbrBackground = CreateSolidBrush(RGB(r, g, b));
+    } else {
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    }
+    ATOM a = RegisterClassW(&wc);
+    free(wc_name);
+    return a ? 1 : 0;
+}
+
+int64_t np_gui_def_window_proc(void* hwnd, int64_t msg, int64_t wp, int64_t lp) {
+    return (int64_t)DefWindowProcW((HWND)hwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+}
+
+void* np_gui_create_control(void* wh, const char* class_name, const char* text,
+                            int64_t style, int64_t ex_style,
+                            int64_t x, int64_t y, int64_t width, int64_t height, int64_t ctrl_id) {
+    if (!wh || !class_name) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    NpGuiWindow* r = w->root ? w->root : w;
+    int id = (ctrl_id > 0) ? (int)ctrl_id : r->next_id++;
+    wchar_t* wc = np_gui_u8_to_w(class_name);
+    wchar_t* wt = np_gui_u8_to_w(text ? text : "");
+    DWORD st = (DWORD)style | WS_CHILD | WS_VISIBLE;
+    HWND h = CreateWindowExW((DWORD)ex_style, wc, wt, st,
+                             (int)x, (int)y, (int)width, (int)height,
+                             w->hwnd, (HMENU)(intptr_t)id, GetModuleHandleW(NULL), NULL);
+    free(wc);
+    free(wt);
+    np_gui_apply_font(w, h);
+    return (void*)h;
+}
+
+int64_t np_gui_send_message(void* hwnd, int64_t msg, int64_t wp, int64_t lp) {
+    if (!hwnd) return 0;
+    return (int64_t)SendMessageW((HWND)hwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+}
+
+int64_t np_gui_send_message_ptr(void* hwnd, int64_t msg, int64_t wp, void* lp_ptr) {
+    if (!hwnd) return 0;
+    return (int64_t)SendMessageW((HWND)hwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp_ptr);
+}
+
+void np_gui_post_message(void* hwnd, int64_t msg, int64_t wp, int64_t lp) {
+    if (!hwnd) return;
+    PostMessageW((HWND)hwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+}
+
+void np_gui_on_command(void* wh, void* ctrl_hwnd, int64_t code, void* fn_ptr) {
+    if (!wh || !ctrl_hwnd || !fn_ptr) return;
+    NpGuiWindow* r = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 6;
+    e->hwnd = (HWND)ctrl_hwnd;
+    e->code = (int)code;
+    e->c2fn = (NpGuiCmd2Fn)fn_ptr;
+    e->next = r->cmds;
+    r->cmds = e;
+}
+
+void np_gui_on_notify(void* wh, void* ctrl_hwnd, int64_t code, void* fn_ptr) {
+    if (!wh || !ctrl_hwnd || !fn_ptr) return;
+    NpGuiWindow* r = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 7;
+    e->hwnd = (HWND)ctrl_hwnd;
+    e->code = (int)code;
+    e->nfn = (NpGuiNotifyFn)fn_ptr;
+    e->next = r->cmds;
+    r->cmds = e;
+}
+
+int64_t np_gui_notify_parent(void* ctrl_hwnd, int64_t code) {
+    if (!ctrl_hwnd) return 0;
+    HWND h = (HWND)ctrl_hwnd;
+    HWND parent = GetParent(h);
+    if (!parent) return 0;
+    NMHDR nm;
+    nm.hwndFrom = h;
+    nm.idFrom = (UINT_PTR)GetDlgCtrlID(h);
+    nm.code = (UINT)code;
+    return (int64_t)SendMessageW(parent, WM_NOTIFY, (WPARAM)nm.idFrom, (LPARAM)&nm);
+}
+
+int64_t np_gui_command_parent(void* ctrl_hwnd, int64_t code) {
+    if (!ctrl_hwnd) return 0;
+    HWND h = (HWND)ctrl_hwnd;
+    HWND parent = GetParent(h);
+    if (!parent) return 0;
+    int id = GetDlgCtrlID(h);
+    return (int64_t)SendMessageW(parent, WM_COMMAND, MAKEWPARAM((WORD)id, (WORD)code), (LPARAM)h);
+}
+
+static LRESULT CALLBACK np_gui_subclass_trampoline(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR uid, DWORD_PTR ref) {
+    (void)uid;
+    NpGuiWndProcFn fn = (NpGuiWndProcFn)(void*)ref;
+    if (fn) {
+        return (LRESULT)fn((void*)hwnd, (int64_t)msg, (int64_t)wp, (int64_t)lp);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+int64_t np_gui_subclass(void* hwnd, void* proc_fn, int64_t subclass_id) {
+    if (!hwnd || !proc_fn) return 0;
+    return SetWindowSubclass((HWND)hwnd, np_gui_subclass_trampoline, (UINT_PTR)subclass_id, (DWORD_PTR)proc_fn) ? 1 : 0;
+}
+
+int64_t np_gui_def_subclass_proc(void* hwnd, int64_t msg, int64_t wp, int64_t lp) {
+    return (int64_t)DefSubclassProc((HWND)hwnd, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+}
+
+void np_gui_remove_subclass(void* hwnd, int64_t subclass_id) {
+    if (!hwnd) return;
+    RemoveWindowSubclass((HWND)hwnd, np_gui_subclass_trampoline, (UINT_PTR)subclass_id);
+}
+
+void np_gui_set_bounds(void* hwnd, int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (!hwnd) return;
+    MoveWindow((HWND)hwnd, (int)x, (int)y, (int)w, (int)h, TRUE);
+}
+
+void np_gui_invalidate(void* hwnd) {
+    if (!hwnd) return;
+    InvalidateRect((HWND)hwnd, NULL, TRUE);
+}
+
+void np_gui_focus(void* hwnd) {
+    if (!hwnd) return;
+    SetFocus((HWND)hwnd);
+}
+
+void np_gui_set_timer(void* hwnd, int64_t timer_id, int64_t ms) {
+    if (!hwnd) return;
+    SetTimer((HWND)hwnd, (UINT_PTR)timer_id, (UINT)ms, NULL);
+}
+
+void np_gui_kill_timer(void* hwnd, int64_t timer_id) {
+    if (!hwnd) return;
+    KillTimer((HWND)hwnd, (UINT_PTR)timer_id);
+}
+
+int64_t np_gui_get_control_id(void* hwnd) {
+    if (!hwnd) return 0;
+    return (int64_t)GetDlgCtrlID((HWND)hwnd);
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -1181,4 +2246,36 @@ void* np_gui_splitter_hwnd(void* s) { (void)s; return NULL; }
 void* np_gui_tabs_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, const char* n) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)n; return NULL; }
 void* np_gui_tabs_page(void* t, int64_t i) { (void)t;(void)i; return NULL; }
 void* np_gui_tabs_hwnd(void* t) { (void)t; return NULL; }
+void* np_gui_dock_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
+void* np_gui_dock_add_pane(void* d, const char* t, const char* s, int64_t sz) { (void)d;(void)t;(void)s;(void)sz; return NULL; }
+void np_gui_dock_show_pane(void* d, int64_t i) { (void)d;(void)i; }
+void* np_gui_dock_center(void* d) { (void)d; return NULL; }
+void* np_gui_dock_hwnd(void* d) { (void)d; return NULL; }
+void* np_gui_pg_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
+void np_gui_pg_add_category(void* p, const char* n) { (void)p;(void)n; }
+void np_gui_pg_add_text(void* p, const char* k, const char* v) { (void)p;(void)k;(void)v; }
+void np_gui_pg_add_choice(void* p, const char* k, const char* o, const char* s) { (void)p;(void)k;(void)o;(void)s; }
+char* np_gui_pg_get(void* p, const char* k) { (void)p;(void)k; return np_gui_strdup_gc(""); }
+void np_gui_pg_set(void* p, const char* k, const char* v) { (void)p;(void)k;(void)v; }
+void np_gui_pg_on_change(void* p, void* f) { (void)p;(void)f; }
+void* np_gui_pg_hwnd(void* p) { (void)p; return NULL; }
+int64_t np_gui_register_class(const char* n, void* f, int64_t b) { (void)n;(void)f;(void)b; return 0; }
+int64_t np_gui_def_window_proc(void* h, int64_t m, int64_t w, int64_t l) { (void)h;(void)m;(void)w;(void)l; return 0; }
+void* np_gui_create_control(void* w, const char* c, const char* t, int64_t s, int64_t ex, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t id) { (void)w;(void)c;(void)t;(void)s;(void)ex;(void)x;(void)y;(void)wi;(void)hi;(void)id; return NULL; }
+int64_t np_gui_send_message(void* h, int64_t m, int64_t w, int64_t l) { (void)h;(void)m;(void)w;(void)l; return 0; }
+int64_t np_gui_send_message_ptr(void* h, int64_t m, int64_t w, void* l) { (void)h;(void)m;(void)w;(void)l; return 0; }
+void np_gui_post_message(void* h, int64_t m, int64_t w, int64_t l) { (void)h;(void)m;(void)w;(void)l; }
+void np_gui_on_command(void* w, void* c, int64_t cd, void* f) { (void)w;(void)c;(void)cd;(void)f; }
+void np_gui_on_notify(void* w, void* c, int64_t cd, void* f) { (void)w;(void)c;(void)cd;(void)f; }
+int64_t np_gui_notify_parent(void* c, int64_t cd) { (void)c;(void)cd; return 0; }
+int64_t np_gui_command_parent(void* c, int64_t cd) { (void)c;(void)cd; return 0; }
+int64_t np_gui_subclass(void* h, void* f, int64_t id) { (void)h;(void)f;(void)id; return 0; }
+int64_t np_gui_def_subclass_proc(void* h, int64_t m, int64_t w, int64_t l) { (void)h;(void)m;(void)w;(void)l; return 0; }
+void np_gui_remove_subclass(void* h, int64_t id) { (void)h;(void)id; }
+void np_gui_set_bounds(void* h, int64_t x, int64_t y, int64_t w, int64_t hi) { (void)h;(void)x;(void)y;(void)w;(void)hi; }
+void np_gui_invalidate(void* h) { (void)h; }
+void np_gui_focus(void* h) { (void)h; }
+void np_gui_set_timer(void* h, int64_t id, int64_t ms) { (void)h;(void)id;(void)ms; }
+void np_gui_kill_timer(void* h, int64_t id) { (void)h;(void)id; }
+int64_t np_gui_get_control_id(void* h) { (void)h; return 0; }
 #endif

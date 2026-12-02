@@ -1,0 +1,96 @@
+# Native Win32 Custom Controls, Subclassing & Messaging Demo (std/gui)
+# Demonstrates:
+#   1. Hosting a registered Win32 control (SysDateTimePick32) + SendMessage + WM_NOTIFY
+#   2. Subclassing a built-in gui.Input via SetWindowSubclass (digits-only filter on WM_CHAR)
+#   3. Registering a brand-new Win32 control class in pure NewPy (NewPyClickBox) with WndProc + notify_parent
+# Run with: .\build\newpyc.exe examples\native_custom_ctrl_demo.np --run
+
+import gui
+
+# Win32 constants
+WM_CHAR = 0x0102
+WM_LBUTTONDOWN = 0x0201
+WS_EX_CLIENTEDGE = 0x00000200
+DTM_GETSYSTEMTIME = 0x1001
+DTN_DATETIMECHANGE = -759 # (0 - 740 - 19) -> unsigned 0xFFFFFD09
+CUSTOM_CLICK_CODE = 9001
+
+struct SYSTEMTIME
+    year: u16
+    month: u16
+    day_of_week: u16
+    day: u16
+    hour: u16
+    minute: u16
+    second: u16
+    milliseconds: u16
+end
+
+win = gui.Window("NewPy Custom Controls & Subclassing", width=620, height=340)
+win.set_icon(gui.stock_icon("app"))
+
+sb = win.statusbar()
+sb.set_text("Pick a date, type in the digits-only input, or click the custom NewPy control!")
+
+# ---- 1. Host built-in Win32 registered class: SysDateTimePick32 ----
+win.label("1. Hosted Win32 SysDateTimePick32 (WM_NOTIFY + SendMessage):", x=16, y=16, w=460, h=22)
+dtp = win.create_control("SysDateTimePick32", "", style=0, ex_style=0, x=16, y=42, w=220, h=28)
+
+def on_date_change(nmhdr: ptr) -> void
+    st = SYSTEMTIME()
+    dtp.send_message_ptr(DTM_GETSYSTEMTIME, 0, addr_of(st))
+    sb.set_text(f"Date changed (WM_NOTIFY): {st.year}-{st.month}-{st.day}")
+end
+dtp.on_notify(-1, fn_ptr(on_date_change))
+
+# ---- 2. Subclass a built-in Input to accept ONLY digits (0-9) and Backspace ----
+win.label("2. Subclassed Input (SetWindowSubclass — digits 0-9 only):", x=16, y=88, w=460, h=22)
+num_in = win.input("2026", x=16, y=114, w=220, h=26)
+
+def digits_only_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    if msg == WM_CHAR
+        # Allow Backspace (8), Ctrl shortcuts (<32), or ASCII digits '0'..'9' (48..57)
+        if wp >= 32 and (wp < 48 or wp > 57)
+            sb.set_text(f"Subclass blocked non-digit key (char code {wp})")
+            return 0
+        end
+    end
+    return gui.def_subclass_proc(hwnd, msg, wp, lp)
+end
+gui.subclass(num_in.handle, fn_ptr(digits_only_proc))
+
+# ---- 3. Brand-new registered Win32 class authored in pure NewPy ----
+win.label("3. Custom Registered Class 'NewPyClickBox' (click the blue box below!):", x=16, y=160, w=500, h=22)
+
+clicks = [0]
+
+def clickbox_wndproc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    if msg == WM_LBUTTONDOWN
+        clicks[0] += 1
+        # Emit a real WM_NOTIFY to the parent window!
+        gui.send_message(hwnd, 0, 0, 0) # verify SendMessage works
+        # Notify parent with custom code 9001
+        box_ref_notify(hwnd)
+        return 0
+    end
+    return gui.def_window_proc(hwnd, msg, wp, lp)
+end
+
+box_ctrl: gui.CustomControl? = None
+
+def box_ref_notify(h: ptr) -> void
+    if box_ctrl != None
+        box_ctrl.notify_parent(CUSTOM_CLICK_CODE)
+    end
+end
+
+gui.register_class("NewPyClickBox", fn_ptr(clickbox_wndproc), bg_rgb=0x38BDF8)
+cbox = win.create_control("NewPyClickBox", "Click Me", style=0, ex_style=WS_EX_CLIENTEDGE, x=16, y=188, w=220, h=70)
+box_ctrl = cbox
+
+def on_custom_notify(nmhdr: ptr) -> void
+    sb.set_text(f"NewPyClickBox emitted WM_NOTIFY (code={CUSTOM_CLICK_CODE})! Click count: {clicks[0]}")
+end
+cbox.on_notify(CUSTOM_CLICK_CODE, fn_ptr(on_custom_notify))
+
+win.run()

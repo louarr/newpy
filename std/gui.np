@@ -69,6 +69,77 @@ extern
     def np_gui_tabs_page(tb: ptr, idx: int) -> ptr
     def np_gui_tabs_hwnd(tb: ptr) -> ptr
 
+    def np_gui_dock_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_dock_add_pane(dh: ptr, title: str, side: str, size: int) -> ptr
+    def np_gui_dock_show_pane(dh: ptr, idx: int) -> void
+    def np_gui_dock_center(dh: ptr) -> ptr
+    def np_gui_dock_hwnd(dh: ptr) -> ptr
+
+    def np_gui_pg_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_pg_add_category(pg: ptr, name: str) -> void
+    def np_gui_pg_add_text(pg: ptr, key: str, val: str) -> void
+    def np_gui_pg_add_choice(pg: ptr, key: str, opts_pipe: str, selected: str) -> void
+    def np_gui_pg_get(pg: ptr, key: str) -> str
+    def np_gui_pg_set(pg: ptr, key: str, val: str) -> void
+    def np_gui_pg_on_change(pg: ptr, cb: ptr) -> void
+    def np_gui_pg_hwnd(pg: ptr) -> ptr
+
+    def np_gui_htmllite_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_htmllite_set_html(hl: ptr, html: str) -> void
+    def np_gui_htmllite_set_base_dir(hl: ptr, dir: str) -> void
+    def np_gui_htmllite_on_link(hl: ptr, cb: ptr) -> void
+    def np_gui_htmllite_hwnd(hl: ptr) -> ptr
+
+    def np_gui_canvas_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_canvas_hwnd(cv: ptr) -> ptr
+    def np_gui_canvas_invalidate(cv: ptr) -> void
+    def np_gui_canvas_width(cv: ptr) -> int
+    def np_gui_canvas_height(cv: ptr) -> int
+    def np_gui_canvas_on_paint(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_mouse_down(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_mouse_up(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_mouse_move(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_mouse_wheel(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_key_down(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_save(cv: ptr) -> void
+    def np_gui_canvas_restore(cv: ptr) -> void
+    def np_gui_canvas_translate(cv: ptr, dx: float, dy: float) -> void
+    def np_gui_canvas_rotate(cv: ptr, deg: float) -> void
+    def np_gui_canvas_scale(cv: ptr, sx: float, sy: float) -> void
+    def np_gui_canvas_reset_transform(cv: ptr) -> void
+    def np_gui_canvas_clear(cv: ptr, argb: int) -> void
+    def np_gui_canvas_set_stroke(cv: ptr, argb: int, width: float) -> void
+    def np_gui_canvas_set_fill(cv: ptr, argb: int) -> void
+    def np_gui_canvas_set_font(cv: ptr, family: str, size: float, bold: int, italic: int) -> void
+    def np_gui_canvas_point(cv: ptr, x: float, y: float, r: float) -> void
+    def np_gui_canvas_line(cv: ptr, x1: float, y1: float, x2: float, y2: float) -> void
+    def np_gui_canvas_rect(cv: ptr, x: float, y: float, w: float, h: float, filled: int, stroked: int) -> void
+    def np_gui_canvas_ellipse(cv: ptr, x: float, y: float, w: float, h: float, filled: int, stroked: int) -> void
+    def np_gui_canvas_bezier(cv: ptr, x1: float, y1: float, cx1: float, cy1: float, cx2: float, cy2: float, x2: float, y2: float) -> void
+    def np_gui_canvas_polyline(cv: ptr, pts: str, closed: int, filled: int) -> void
+    def np_gui_canvas_curve(cv: ptr, pts: str, tension: float) -> void
+    def np_gui_canvas_text(cv: ptr, text: str, x: float, y: float, argb: int) -> void
+
+    def np_gui_register_class(name: str, wndproc: ptr, bg_rgb: int) -> int
+    def np_gui_def_window_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    def np_gui_create_control(win: ptr, cls: str, text: str, style: int, ex_style: int, x: int, y: int, w: int, h: int, ctrl_id: int) -> ptr
+    def np_gui_send_message(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    def np_gui_send_message_ptr(hwnd: ptr, msg: int, wp: int, lp: ptr) -> int
+    def np_gui_post_message(hwnd: ptr, msg: int, wp: int, lp: int) -> void
+    def np_gui_on_command(win: ptr, ctrl: ptr, code: int, cb: ptr) -> void
+    def np_gui_on_notify(win: ptr, ctrl: ptr, code: int, cb: ptr) -> void
+    def np_gui_notify_parent(ctrl: ptr, code: int) -> int
+    def np_gui_command_parent(ctrl: ptr, code: int) -> int
+    def np_gui_subclass(hwnd: ptr, proc: ptr, subclass_id: int) -> int
+    def np_gui_def_subclass_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    def np_gui_remove_subclass(hwnd: ptr, subclass_id: int) -> void
+    def np_gui_set_bounds(hwnd: ptr, x: int, y: int, w: int, h: int) -> void
+    def np_gui_invalidate(hwnd: ptr) -> void
+    def np_gui_focus(hwnd: ptr) -> void
+    def np_gui_set_timer(hwnd: ptr, timer_id: int, ms: int) -> void
+    def np_gui_kill_timer(hwnd: ptr, timer_id: int) -> void
+    def np_gui_get_control_id(hwnd: ptr) -> int
+
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
@@ -309,6 +380,315 @@ class HStack
     end
 end
 
+class PropertyGrid
+    handle: ptr
+
+    def add_category(self, name: str) -> void
+        np_gui_pg_add_category(self.handle, name)
+    end
+
+    def add_text(self, key: str, value: str = "") -> void
+        np_gui_pg_add_text(self.handle, key, value)
+    end
+
+    def add_choice(self, key: str, options: list[str], selected: str = "") -> void
+        np_gui_pg_add_choice(self.handle, key, "|".join(options), selected)
+    end
+
+    def add_bool(self, key: str, value: bool = False) -> void
+        np_gui_pg_add_choice(self.handle, key, "True|False", "True" if value else "False")
+    end
+
+    def get(self, key: str) -> str
+        return np_gui_pg_get(self.handle, key)
+    end
+
+    def set(self, key: str, value: str) -> void
+        np_gui_pg_set(self.handle, key, value)
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_gui_pg_on_change(self.handle, cb)
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_pg_hwnd(self.handle)
+    end
+end
+
+class HtmlLite
+    handle: ptr
+
+    def set_html(self, html: str) -> void
+        np_gui_htmllite_set_html(self.handle, html)
+    end
+
+    def set_base_dir(self, dir: str) -> void
+        np_gui_htmllite_set_base_dir(self.handle, dir)
+    end
+
+    def on_link(self, cb: ptr) -> void
+        np_gui_htmllite_on_link(self.handle, cb)
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_htmllite_hwnd(self.handle)
+    end
+end
+
+def rgba(r: int, g: int, b: int, a: int = 255) -> int
+    return ((a % 256) * 16777216) + ((r % 256) * 65536) + ((g % 256) * 256) + (b % 256)
+end
+
+def rgb(r: int, g: int, b: int) -> int
+    return rgba(r, g, b, 255)
+end
+
+def _encode_pts(pts: list[tuple[float, float]]) -> str
+    parts: list[str] = []
+    for x, y in pts
+        parts.append(f"{x},{y}")
+    end
+    return ";".join(parts)
+end
+
+class Canvas
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return np_gui_canvas_hwnd(self.handle)
+    end
+
+    def invalidate(self) -> void
+        np_gui_canvas_invalidate(self.handle)
+    end
+
+    def width(self) -> int
+        return np_gui_canvas_width(self.handle)
+    end
+
+    def height(self) -> int
+        return np_gui_canvas_height(self.handle)
+    end
+
+    def on_paint(self, cb: ptr) -> void
+        np_gui_canvas_on_paint(self.handle, cb)
+    end
+
+    def on_mouse_down(self, cb: ptr) -> void
+        np_gui_canvas_on_mouse_down(self.handle, cb)
+    end
+
+    def on_mouse_up(self, cb: ptr) -> void
+        np_gui_canvas_on_mouse_up(self.handle, cb)
+    end
+
+    def on_mouse_move(self, cb: ptr) -> void
+        np_gui_canvas_on_mouse_move(self.handle, cb)
+    end
+
+    def on_mouse_wheel(self, cb: ptr) -> void
+        np_gui_canvas_on_mouse_wheel(self.handle, cb)
+    end
+
+    def on_key_down(self, cb: ptr) -> void
+        np_gui_canvas_on_key_down(self.handle, cb)
+    end
+
+    def save(self) -> void
+        np_gui_canvas_save(self.handle)
+    end
+
+    def restore(self) -> void
+        np_gui_canvas_restore(self.handle)
+    end
+
+    def translate(self, dx: float, dy: float) -> void
+        np_gui_canvas_translate(self.handle, dx, dy)
+    end
+
+    def rotate(self, degrees: float) -> void
+        np_gui_canvas_rotate(self.handle, degrees)
+    end
+
+    def scale(self, sx: float, sy: float) -> void
+        np_gui_canvas_scale(self.handle, sx, sy)
+    end
+
+    def reset_transform(self) -> void
+        np_gui_canvas_reset_transform(self.handle)
+    end
+
+    def clear(self, color: int) -> void
+        np_gui_canvas_clear(self.handle, color)
+    end
+
+    def set_stroke(self, color: int, width: float = 1.5) -> void
+        np_gui_canvas_set_stroke(self.handle, color, width)
+    end
+
+    def set_fill(self, color: int) -> void
+        np_gui_canvas_set_fill(self.handle, color)
+    end
+
+    def set_font(self, family: str = "Segoe UI", size: float = 14.0, bold: bool = False, italic: bool = False) -> void
+        np_gui_canvas_set_font(self.handle, family, size, 1 if bold else 0, 1 if italic else 0)
+    end
+
+    def point(self, x: float, y: float, radius: float = 3.0) -> void
+        np_gui_canvas_point(self.handle, x, y, radius)
+    end
+
+    def line(self, x1: float, y1: float, x2: float, y2: float) -> void
+        np_gui_canvas_line(self.handle, x1, y1, x2, y2)
+    end
+
+    def rect(self, x: float, y: float, w: float, h: float, filled: bool = False, stroked: bool = True) -> void
+        np_gui_canvas_rect(self.handle, x, y, w, h, 1 if filled else 0, 1 if stroked else 0)
+    end
+
+    def ellipse(self, x: float, y: float, w: float, h: float, filled: bool = False, stroked: bool = True) -> void
+        np_gui_canvas_ellipse(self.handle, x, y, w, h, 1 if filled else 0, 1 if stroked else 0)
+    end
+
+    def circle(self, cx: float, cy: float, r: float, filled: bool = False, stroked: bool = True) -> void
+        np_gui_canvas_ellipse(self.handle, cx - r, cy - r, r * 2.0, r * 2.0, 1 if filled else 0, 1 if stroked else 0)
+    end
+
+    def bezier(self, x1: float, y1: float, cx1: float, cy1: float, cx2: float, cy2: float, x2: float, y2: float) -> void
+        np_gui_canvas_bezier(self.handle, x1, y1, cx1, cy1, cx2, cy2, x2, y2)
+    end
+
+    def polyline(self, pts: list[tuple[float, float]], closed: bool = False, filled: bool = False) -> void
+        np_gui_canvas_polyline(self.handle, _encode_pts(pts), 1 if closed else 0, 1 if filled else 0)
+    end
+
+    def curve(self, pts: list[tuple[float, float]], tension: float = 0.5) -> void
+        np_gui_canvas_curve(self.handle, _encode_pts(pts), tension)
+    end
+
+    def text(self, s: str, x: float, y: float, color: int) -> void
+        np_gui_canvas_text(self.handle, s, x, y, color)
+    end
+end
+
+def register_class(class_name: str, wndproc: ptr, bg_rgb: int = -1) -> bool
+    return np_gui_register_class(class_name, wndproc, bg_rgb) != 0
+end
+
+def def_window_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    return np_gui_def_window_proc(hwnd, msg, wp, lp)
+end
+
+def send_message(hwnd: ptr, msg: int, wp: int = 0, lp: int = 0) -> int
+    return np_gui_send_message(hwnd, msg, wp, lp)
+end
+
+def send_message_ptr(hwnd: ptr, msg: int, wp: int, lp: ptr) -> int
+    return np_gui_send_message_ptr(hwnd, msg, wp, lp)
+end
+
+def post_message(hwnd: ptr, msg: int, wp: int = 0, lp: int = 0) -> void
+    np_gui_post_message(hwnd, msg, wp, lp)
+end
+
+def subclass(hwnd: ptr, proc: ptr, subclass_id: int = 1) -> bool
+    return np_gui_subclass(hwnd, proc, subclass_id) != 0
+end
+
+def def_subclass_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+    return np_gui_def_subclass_proc(hwnd, msg, wp, lp)
+end
+
+def remove_subclass(hwnd: ptr, subclass_id: int = 1) -> void
+    np_gui_remove_subclass(hwnd, subclass_id)
+end
+
+class CustomControl
+    win_handle: ptr
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def id(self) -> int
+        return np_gui_get_control_id(self.handle)
+    end
+
+    def send_message(self, msg: int, wp: int = 0, lp: int = 0) -> int
+        return np_gui_send_message(self.handle, msg, wp, lp)
+    end
+
+    def send_message_ptr(self, msg: int, wp: int, lp: ptr) -> int
+        return np_gui_send_message_ptr(self.handle, msg, wp, lp)
+    end
+
+    def post_message(self, msg: int, wp: int = 0, lp: int = 0) -> void
+        np_gui_post_message(self.handle, msg, wp, lp)
+    end
+
+    def on_command(self, code: int, cb: ptr) -> void
+        np_gui_on_command(self.win_handle, self.handle, code, cb)
+    end
+
+    def on_notify(self, code: int, cb: ptr) -> void
+        np_gui_on_notify(self.win_handle, self.handle, code, cb)
+    end
+
+    def notify_parent(self, code: int) -> int
+        return np_gui_notify_parent(self.handle, code)
+    end
+
+    def command_parent(self, code: int) -> int
+        return np_gui_command_parent(self.handle, code)
+    end
+
+    def subclass(self, proc: ptr, subclass_id: int = 1) -> bool
+        return np_gui_subclass(self.handle, proc, subclass_id) != 0
+    end
+
+    def remove_subclass(self, subclass_id: int = 1) -> void
+        np_gui_remove_subclass(self.handle, subclass_id)
+    end
+
+    def text(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+
+    def set_text(self, s: str) -> void
+        np_gui_set_text(self.handle, s)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_set_enabled(self.handle, 1 if enabled else 0)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_set_visible(self.handle, 1 if visible else 0)
+    end
+
+    def invalidate(self) -> void
+        np_gui_invalidate(self.handle)
+    end
+
+    def focus(self) -> void
+        np_gui_focus(self.handle)
+    end
+
+    def set_timer(self, timer_id: int, ms: int) -> void
+        np_gui_set_timer(self.handle, timer_id, ms)
+    end
+
+    def kill_timer(self, timer_id: int) -> void
+        np_gui_kill_timer(self.handle, timer_id)
+    end
+end
+
 class Panel
     handle: ptr
 
@@ -370,6 +750,27 @@ class Panel
         return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
     end
 
+    def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
+        return PropertyGrid(np_gui_pg_new(self.handle, x, y, w, h))
+    end
+
+    def html_lite(self, x: int, y: int, w: int, h: int) -> HtmlLite
+        return HtmlLite(np_gui_htmllite_new(self.handle, x, y, w, h))
+    end
+
+    def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
+        return Canvas(np_gui_canvas_new(self.handle, x, y, w, h))
+    end
+
+    def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl
+        ctrl_h = np_gui_create_control(self.handle, class_name, text, style, ex_style, x, y, w, h, ctrl_id)
+        return CustomControl(self.handle, ctrl_h)
+    end
+
+    def dock_host(self, x: int, y: int, w: int, h: int) -> DockHost
+        return DockHost(np_gui_dock_new(self.handle, x, y, w, h))
+    end
+
     def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
         flags = (1 if left else 0) + (2 if top else 0) + (4 if right else 0) + (8 if bottom else 0)
         np_gui_set_anchor(self.handle, ctrl_handle, flags)
@@ -412,11 +813,35 @@ class Tabs
     end
 end
 
+class DockHost
+    handle: ptr
+
+    def add_pane(self, title: str, side: str = "left", size: int = 220) -> Panel
+        return Panel(np_gui_dock_add_pane(self.handle, title, side, size))
+    end
+
+    def show_pane(self, idx: int) -> void
+        np_gui_dock_show_pane(self.handle, idx)
+    end
+
+    def center(self) -> Panel
+        return Panel(np_gui_dock_center(self.handle))
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_dock_hwnd(self.handle)
+    end
+end
+
 class Window
     handle: ptr
 
     def __init__(self, title: str, width: int = 760, height: int = 480)
         self.handle = np_gui_window_new(title, width, height)
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_panel_hwnd(self.handle)
     end
 
     def set_title(self, title: str) -> void
@@ -500,6 +925,27 @@ class Window
 
     def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
         return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
+    end
+
+    def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
+        return PropertyGrid(np_gui_pg_new(self.handle, x, y, w, h))
+    end
+
+    def html_lite(self, x: int, y: int, w: int, h: int) -> HtmlLite
+        return HtmlLite(np_gui_htmllite_new(self.handle, x, y, w, h))
+    end
+
+    def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
+        return Canvas(np_gui_canvas_new(self.handle, x, y, w, h))
+    end
+
+    def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl
+        ctrl_h = np_gui_create_control(self.handle, class_name, text, style, ex_style, x, y, w, h, ctrl_id)
+        return CustomControl(self.handle, ctrl_h)
+    end
+
+    def dock_host(self, x: int, y: int, w: int, h: int) -> DockHost
+        return DockHost(np_gui_dock_new(self.handle, x, y, w, h))
     end
 
     def menu(self, title: str) -> Menu

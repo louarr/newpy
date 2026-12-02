@@ -1,0 +1,83 @@
+# Native Win32 Docking Panels Mini-IDE Demo (gui.DockHost)
+# Drag borders to resize, click '^' (or double-click title) to float, close floating window to re-dock!
+# Run with: .\build\newpyc.exe examples\native_dock_demo.np --run
+
+import gui
+
+win = gui.Window("NewPy Mini-IDE (Docking Panels)", width=1020, height=640)
+win.set_icon(gui.stock_icon("app"))
+
+il = gui.ImageList(16)
+ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
+ICO_FILE   = il.add_icon(gui.stock_icon("file"))
+
+sb = win.statusbar()
+sb.set_text("Drag pane borders to resize, click '^' to float, 'x' to close (reopen from View menu)!")
+
+dock = win.dock_host(x=4, y=4, w=1012, h=608)
+win.anchor(dock.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# 1. Left Dock Pane: Explorer TreeView
+p_exp = dock.add_pane("Explorer", side="left", size=220)
+tv = p_exp.treeview(x=0, y=0, w=216, h=580)
+tv.set_image_list(il)
+root = tv.add_root("newpy", ICO_FOLDER)
+src_d = tv.add_child(root, "src/", ICO_FOLDER)
+tv.add_child(src_d, "main.np", ICO_FILE)
+tv.add_child(src_d, "app.np", ICO_FILE)
+tv.expand(root)
+tv.expand(src_d)
+p_exp.anchor(tv.handle, left=True, top=True, right=True, bottom=True)
+
+# 2. Right Dock Pane: Visual Studio-style PropertyGrid
+p_prop = dock.add_pane("Properties", side="right", size=250)
+pg = p_prop.propgrid(x=0, y=0, w=246, h=580)
+pg.add_category("Project")
+pg.add_text("Name", "newpy_app")
+pg.add_text("Version", "0.1.0")
+pg.add_category("Build")
+pg.add_choice("Target", ["Windows x64", "Linux x64", "macOS arm64"], selected="Windows x64")
+pg.add_choice("Opt Level", ["-O0", "-O1", "-O2", "-O3"], selected="-O2")
+pg.add_bool("Debug Info", True)
+pg.add_category("Runtime")
+pg.add_bool("Thread-Safe GC", True)
+pg.add_choice("GUI Backend", ["Win32 Native", "Edge WebView2"], selected="Win32 Native")
+p_prop.anchor(pg.hwnd(), left=True, top=True, right=True, bottom=True)
+
+def on_prop_change(kv: str) -> void
+    sb.set_text(f"Property changed: {kv}")
+end
+pg.on_change(fn_ptr(on_prop_change))
+
+# 3. Bottom Dock Pane: Output Log
+p_out = dock.add_pane("Output", side="bottom", size=140)
+out_ta = p_out.textarea("[newpyc] Ready.\r\n[newpyc] Build succeeded (0 warnings, 0 errors).", x=0, y=0, w=560, h=112)
+p_out.anchor(out_ta.handle, left=True, top=True, right=True, bottom=True)
+
+# 4. Center Pane: Code Editor
+p_center = dock.center()
+ed = p_center.textarea("import gui\r\n\r\ndef main() -> void\r\n    print(\"Hello from NewPy Mini-IDE!\")\r\nend\r\n", x=0, y=0, w=560, h=460)
+p_center.anchor(ed.handle, left=True, top=True, right=True, bottom=True)
+
+def on_tree(node: str) -> void
+    sb.set_text(f"Opened in Explorer: {node}")
+end
+tv.on_select(fn_ptr(on_tree))
+
+# View menu to reopen any closed dock pane
+def on_show_exp(_: int) -> void
+    dock.show_pane(0)
+end
+def on_show_prop(_: int) -> void
+    dock.show_pane(1)
+end
+def on_show_out(_: int) -> void
+    dock.show_pane(2)
+end
+
+view_menu = win.menu("View")
+view_menu.item("Show Explorer", fn_ptr(on_show_exp))
+view_menu.item("Show Properties", fn_ptr(on_show_prop))
+view_menu.item("Show Output", fn_ptr(on_show_out))
+
+win.run()

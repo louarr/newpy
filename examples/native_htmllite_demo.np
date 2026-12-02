@@ -1,0 +1,125 @@
+# Native Win32 HtmlLite Control Demo (std/gui — zero WebView2 dependency)
+# Demonstrates inline CSS (colors, fonts, sizes, padding, borders), tables, lists, links, and local images!
+# Run with: .\build\newpyc.exe examples\native_htmllite_demo.np --run
+
+import gui
+import fs
+
+# Generate a small local 32x32 BMP gradient logo so the <img> tag works out of the box!
+def write_sample_bmp(path: str) -> void
+    w = 32
+    h = 32
+    pixel_bytes = w * h * 3
+    file_size = 54 + pixel_bytes
+    hdr = bytes([
+        66, 77,
+        file_size % 256, (file_size // 256) % 256, (file_size // 65536) % 256, 0,
+        0, 0, 0, 0,
+        54, 0, 0, 0,
+        40, 0, 0, 0,
+        w, 0, 0, 0,
+        h, 0, 0, 0,
+        1, 0, 24, 0,
+        0, 0, 0, 0,
+        pixel_bytes % 256, (pixel_bytes // 256) % 256, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ])
+    pixels: list[int] = []
+    for y in range(h)
+        for x in range(w)
+            b = 240 - x * 4
+            g = 120 + y * 4
+            r = 20 + x * 5
+            pixels.append(b)
+            pixels.append(g)
+            pixels.append(r)
+        end
+    end
+    fs.write_bytes(path, hdr + bytes(pixels))
+end
+
+logo_path = "newpy_htmllite_logo.bmp"
+write_sample_bmp(logo_path)
+
+win = gui.Window("NewPy HtmlLite (Zero-WebView2 Native Renderer)", width=820, height=620)
+win.set_icon(gui.stock_icon("app"))
+
+sb = win.statusbar()
+sb.set_text("Scroll with mouse wheel or click any link inside HtmlLite!")
+
+hl = win.html_lite(x=8, y=8, w=804, h=582)
+win.anchor(hl.hwnd(), left=True, top=True, right=True, bottom=True)
+
+def on_link(href: str) -> void
+    sb.set_text(f"Clicked link: {href}")
+    if href == "action:about"
+        gui.alert("HtmlLite", "Rendered natively in Win32 GDI + GDI+ with zero WebView2!")
+    end
+end
+hl.on_link(fn_ptr(on_link))
+
+doc = f"""<body>
+  <div style="background-color: #0f172a; color: #f8fafc; padding: 14px 18px; margin-bottom: 12px; border: 1px solid #334155;">
+    <img src="{logo_path}" width="44" height="44" />
+    <span style="font-size: 24px; font-weight: bold; color: #38bdf8; padding-left: 10px;">NewPy HtmlLite</span>
+    <p style="color: #cbd5e1; font-size: 13px; margin-top: 6px; margin-bottom: 0px;">
+      Zero-WebView2 native GDI + GDI+ rich document renderer with inline CSS, tables, lists, links, and local images.
+    </p>
+  </div>
+
+  <h2 style="color: #1e3a8a;">1. Inline Typography &amp; Colors</h2>
+  <p>
+    Mix <b>bold</b>, <i>italic</i>, <u>underlined</u>,
+    <span style="color: #dc2626; font-weight: bold;">crimson red</span>,
+    <span style="background-color: #fef08a; color: #854d0e; padding: 2px 6px;">highlighted badges</span>,
+    <span style="font-family: Georgia; font-size: 18px; color: #7c3aed;">Georgia 18px serif</span>, and
+    <code>inline_code()</code> — plus clickable links like
+    <a href="action:about">About HtmlLite</a> or <a href="https://github.com/louarr/newpy">NewPy Repo</a>.
+  </p>
+
+  <h2 style="color: #1e3a8a;">2. Styled Table</h2>
+  <table style="border: 1px solid #94a3b8;">
+    <thead>
+      <tr style="background-color: #1e293b; color: #ffffff;">
+        <th style="background-color: #1e293b; color: #ffffff;">Module</th>
+        <th style="background-color: #1e293b; color: #ffffff;">Backend</th>
+        <th style="background-color: #1e293b; color: #ffffff;">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><b>std/gui</b></td>
+        <td>Win32 + ComCtl32 v6 + GDI+</td>
+        <td style="color: #16a34a; font-weight: bold;">Zero External DLLs</td>
+      </tr>
+      <tr style="background-color: #f8fafc;">
+        <td><b>std/webview</b></td>
+        <td>Microsoft Edge WebView2</td>
+        <td style="color: #2563eb; font-weight: bold;">Modern HTML/JS</td>
+      </tr>
+      <tr>
+        <td><b>std/db</b></td>
+        <td>Dynamic SQLite3</td>
+        <td style="color: #16a34a; font-weight: bold;">Parameterized SQL</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 style="color: #1e3a8a;">3. Lists, Blockquotes &amp; Code</h2>
+  <ul>
+    <li>Native double-buffered <b>WM_PAINT</b> with smooth mouse-wheel scrolling</li>
+    <li>Local <code>&lt;img src="..."&gt;</code> supporting PNG, JPG, BMP, GIF via <i>gdiplus.dll</i></li>
+    <li>Works directly inside <b>Window</b>, <b>Panel</b>, <b>Tabs</b>, <b>Splitter</b>, and <b>DockHost</b></li>
+  </ul>
+
+  <blockquote>
+    "Python-like clarity, LLVM native speed, and zero-dependency desktop UI."
+  </blockquote>
+
+  <pre>import gui
+hl = win.html_lite(0, 0, 800, 600)
+hl.set_html("&lt;h1 style='color:#2563eb'&gt;Hello!&lt;/h1&gt;")</pre>
+</body>"""
+
+hl.set_html(doc)
+win.run()

@@ -1,0 +1,209 @@
+# Native Win32 Anti-Aliased 2D Graphics Canvas Demo (std/gui — GDI+)
+# Controls:
+#   - Left-drag: draw smooth freehand curve in world space
+#   - Right-drag: pan camera
+#   - Mouse wheel: zoom in/out
+#   - Key 'R': reset view, Key 'C': clear strokes
+# Run with: .\build\newpyc.exe examples\native_canvas_demo.np --run
+
+import gui
+
+class State
+    cam_x: float
+    cam_y: float
+    cam_zoom: float
+    panning: bool
+    drawing: bool
+    last_mx: int
+    last_my: int
+    strokes: list[list[tuple[float, float]]]
+    cur_stroke: list[tuple[float, float]]
+
+    def __init__(self)
+        self.cam_x = 0.0
+        self.cam_y = 0.0
+        self.cam_zoom = 1.0
+        self.panning = False
+        self.drawing = False
+        self.last_mx = 0
+        self.last_my = 0
+        self.strokes = []
+        self.cur_stroke = []
+    end
+end
+
+win = gui.Window("NewPy 2D Graphics Canvas (GDI+ Anti-Aliased)", width=960, height=620)
+win.set_icon(gui.stock_icon("app"))
+
+sb = win.statusbar()
+sb.set_text("Left-drag: draw | Right-drag: pan | Wheel: zoom | R: reset | C: clear")
+
+cv = win.canvas(x=8, y=8, w=944, h=582)
+win.anchor(cv.hwnd(), left=True, top=True, right=True, bottom=True)
+
+st = State()
+
+def screen_to_world(mx: int, my: int) -> tuple[float, float]
+    cx = float(cv.width()) * 0.5
+    cy = float(cv.height()) * 0.5
+    wx = (float(mx) - cx - st.cam_x) / st.cam_zoom
+    wy = (float(my) - cy - st.cam_y) / st.cam_zoom
+    return (wx, wy)
+end
+
+def on_paint(w: int, h: int) -> void
+    cv.clear(gui.rgb(15, 23, 42))
+
+    # Apply camera transform (origin at center of canvas)
+    cv.save()
+    cv.translate(float(w) * 0.5 + st.cam_x, float(h) * 0.5 + st.cam_y)
+    cv.scale(st.cam_zoom, st.cam_zoom)
+
+    # 1. Background coordinate grid & axes
+    cv.set_stroke(gui.rgba(148, 163, 184, 35), 1.0)
+    for gx in range(-400, 440, 40)
+        cv.line(float(gx), -300.0, float(gx), 300.0)
+    end
+    for gy in range(-300, 340, 40)
+        cv.line(-400.0, float(gy), 400.0, float(gy))
+    end
+    cv.set_stroke(gui.rgba(56, 189, 248, 120), 1.5)
+    cv.line(-400.0, 0.0, 400.0, 0.0)
+    cv.line(0.0, -300.0, 0.0, 300.0)
+
+    # 2. Filled & stroked Rectangle + Ellipse
+    cv.set_fill(gui.rgba(56, 189, 248, 50))
+    cv.set_stroke(gui.rgb(56, 189, 248), 2.5)
+    cv.rect(-340.0, -190.0, 170.0, 100.0, filled=True, stroked=True)
+
+    cv.set_fill(gui.rgba(168, 85, 247, 65))
+    cv.set_stroke(gui.rgb(192, 132, 252), 2.5)
+    cv.ellipse(160.0, -190.0, 170.0, 100.0, filled=True, stroked=True)
+
+    # 3. Transformed rotated geometry (nested save/translate/rotate/restore)
+    cv.save()
+    cv.translate(0.0, -140.0)
+    for k in range(6)
+        cv.rotate(30.0)
+        cv.set_stroke(gui.rgba(250, 204, 21, 180), 1.8)
+        cv.rect(-38.0, -38.0, 76.0, 76.0, filled=False, stroked=True)
+    end
+    cv.restore()
+
+    # 4. Cubic Bezier curve + control points
+    cv.set_stroke(gui.rgb(244, 114, 182), 3.0)
+    cv.bezier(-330.0, 130.0, -240.0, -40.0, -110.0, 220.0, -30.0, 60.0)
+    cv.set_fill(gui.rgb(251, 191, 36))
+    for px, py in [(-330.0, 130.0), (-240.0, -40.0), (-110.0, 220.0), (-30.0, 60.0)]
+        cv.point(px, py, 4.5)
+    end
+
+    # 5. Cardinal Spline Curve + Polyline
+    spline_pts = [(40.0, 140.0), (110.0, 40.0), (190.0, 160.0), (260.0, 50.0), (340.0, 120.0)]
+    cv.set_stroke(gui.rgba(148, 163, 184, 100), 1.0)
+    cv.polyline(spline_pts, closed=False, filled=False)
+    cv.set_stroke(gui.rgb(52, 211, 153), 3.0)
+    cv.curve(spline_pts, tension=0.6)
+    cv.set_fill(gui.rgb(52, 211, 153))
+    for px, py in spline_pts
+        cv.point(px, py, 4.0)
+    end
+
+    # 6. Labels in world space
+    cv.set_font("Segoe UI", 14.0, bold=True)
+    cv.text("Rectangle", -300.0, -216.0, gui.rgb(125, 211, 252))
+    cv.text("Rotated Transforms", -66.0, -216.0, gui.rgb(253, 224, 71))
+    cv.text("Ellipse", 220.0, -216.0, gui.rgb(216, 180, 254))
+    cv.text("Cubic Bezier + Points", -265.0, 168.0, gui.rgb(249, 168, 212))
+    cv.text("Cardinal Spline + Polyline", 105.0, 168.0, gui.rgb(110, 231, 183))
+
+    # 7. User freehand strokes
+    cv.set_stroke(gui.rgb(251, 146, 60), 2.8)
+    for stroke in st.strokes
+        cv.curve(stroke, tension=0.4)
+    end
+    if len(st.cur_stroke) >= 2
+        cv.curve(st.cur_stroke, tension=0.4)
+    end
+
+    cv.restore()
+
+    # Screen-space HUD overlay
+    cv.set_font("Consolas", 13.0, bold=True)
+    cv.text(f"Zoom: {int(st.cam_zoom * 100.0)}%   Pan: ({int(st.cam_x)}, {int(st.cam_y)})   Strokes: {len(st.strokes)}", 12.0, 10.0, gui.rgb(226, 232, 240))
+end
+
+def on_down(x: int, y: int, btn: int) -> void
+    st.last_mx = x
+    st.last_my = y
+    if btn == 0
+        st.drawing = True
+        st.cur_stroke = [screen_to_world(x, y)]
+    elif btn == 1
+        st.panning = True
+    end
+end
+
+def on_up(x: int, y: int, btn: int) -> void
+    if btn == 0 and st.drawing
+        st.drawing = False
+        if len(st.cur_stroke) >= 2
+            st.strokes.append(st.cur_stroke)
+        end
+        st.cur_stroke = []
+        cv.invalidate()
+    elif btn == 1
+        st.panning = False
+    end
+end
+
+def on_move(x: int, y: int, btns: int) -> void
+    if st.drawing
+        st.cur_stroke.append(screen_to_world(x, y))
+        cv.invalidate()
+    elif st.panning
+        st.cam_x += float(x - st.last_mx)
+        st.cam_y += float(y - st.last_my)
+        st.last_mx = x
+        st.last_my = y
+        cv.invalidate()
+    end
+    wx, wy = screen_to_world(x, y)
+    sb.set_text(f"Screen: ({x}, {y}) | World: ({int(wx)}, {int(wy)}) | Zoom: {int(st.cam_zoom * 100.0)}%")
+end
+
+def on_wheel(x: int, y: int, delta: int) -> void
+    if delta > 0
+        st.cam_zoom *= 1.15
+    else
+        st.cam_zoom *= 0.87
+    end
+    if st.cam_zoom < 0.25
+        st.cam_zoom = 0.25
+    end
+    if st.cam_zoom > 5.0
+        st.cam_zoom = 5.0
+    end
+    cv.invalidate()
+end
+
+def on_key(vk: int) -> void
+    if vk == 82 # 'R'
+        st.cam_x = 0.0
+        st.cam_y = 0.0
+        st.cam_zoom = 1.0
+        cv.invalidate()
+    elif vk == 67 # 'C'
+        st.strokes = []
+        cv.invalidate()
+    end
+end
+
+cv.on_paint(fn_ptr(on_paint))
+cv.on_mouse_down(fn_ptr(on_down))
+cv.on_mouse_up(fn_ptr(on_up))
+cv.on_mouse_move(fn_ptr(on_move))
+cv.on_mouse_wheel(fn_ptr(on_wheel))
+cv.on_key_down(fn_ptr(on_key))
+
+win.run()

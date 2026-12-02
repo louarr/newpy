@@ -13,6 +13,8 @@ add_library(newpy_rt STATIC
     runtime/newpy_rt.c
     runtime/newpy_webview.c
     runtime/newpy_gui.c
+    runtime/newpy_htmllite.c
+    runtime/newpy_canvas.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 

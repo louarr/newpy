@@ -119,7 +119,10 @@
 - **Monomorphized generics**: Explicit `[T, U, ...]` type parameter lists on functions, classes, and enums with constructor type inference (`Box(10)`) and concrete type annotations (`Box[int]`, `Pair[str, int]`).
 
 ### Milestone 22: Pure Native Win32 GUI (`std/gui`)
-- **Zero-WebView2 Win32 GUI** (`runtime/newpy_gui.c`, `std/gui.np`): Native Win32 `Window`, `label`, `button`, `input`, `checkbox`, `progress`, ListView `table`, `treeview`, and OS dialogs with embedded ComCtl32 v6 visual-styles manifest.
+- **Zero-WebView2 Win32 GUI** (`runtime/newpy_gui.c`, `runtime/newpy_htmllite.c`, `runtime/newpy_canvas.c`, `std/gui.np`):
+  - **Controls & Chrome**: ComCtl32 v6 visual-styles manifest, Per-Monitor HiDPI v2, `Window`, `label`, `button`, `input`, `textarea`, `select`, `checkbox`, `slider`, `progress`, ListView `table`, `treeview`, native `Menu` bar, `Toolbar`, `StatusBar`, `ImageList`, Windows stock/file icons, and OS dialogs.
+  - **Containers & Docking**: `Panel`, `GroupBox`, draggable `Splitter`, `Tabs` (`WC_TABCONTROLW`), `DockHost` (Left/Right/Top/Bottom/Center panes, draggable resize grips, tear-off floating tool windows, drag-and-drop translucent docking guides), and Visual Studio-style `PropertyGrid`.
+  - **Rich & Custom Rendering**: `HtmlLite` (native GDI + GDI+ subset HTML renderer with inline CSS, tables, lists, links, and local PNG/JPG/BMP/GIF images), `Canvas` (anti-aliased GDI+ 2D graphics with affine transform stack, shapes, curves, fonts, and mouse/wheel/key events), plus `register_class`, `create_control`, `SendMessage`/`PostMessage`, `WM_COMMAND`/`WM_NOTIFY` routing, and `SetWindowSubclass`.
 
 ### Milestone 23: Language Polish
 - **Ternary expressions**: `a if cond else b` with short-circuit evaluation and optional lifting.
