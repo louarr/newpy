@@ -71,7 +71,16 @@ extern
 
     def np_gui_dock_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_dock_add_pane(dh: ptr, title: str, side: str, size: int) -> ptr
+    def np_gui_dock_add_tab_pane(dh: ptr, target_idx: int, title: str) -> ptr
+    def np_gui_dock_tabify(dh: ptr, pane_idx: int, target_idx: int) -> void
+    def np_gui_dock_select_pane(dh: ptr, idx: int) -> void
     def np_gui_dock_show_pane(dh: ptr, idx: int) -> void
+    def np_gui_dock_close_pane(dh: ptr, idx: int) -> void
+    def np_gui_dock_float_pane_idx(dh: ptr, idx: int) -> void
+    def np_gui_dock_dock_pane(dh: ptr, idx: int, side: str) -> void
+    def np_gui_dock_pane_count(dh: ptr) -> int
+    def np_gui_dock_active_pane(dh: ptr, side: str) -> int
+    def np_gui_dock_on_tab_change(dh: ptr, cb: ptr) -> void
     def np_gui_dock_center(dh: ptr) -> ptr
     def np_gui_dock_hwnd(dh: ptr) -> ptr
 
@@ -1017,8 +1026,44 @@ class DockHost
         return Panel(np_gui_dock_add_pane(self.handle, title, side, size))
     end
 
+    def add_tab_pane(self, target_idx: int, title: str) -> Panel
+        return Panel(np_gui_dock_add_tab_pane(self.handle, target_idx, title))
+    end
+
+    def tabify(self, pane_idx: int, target_idx: int) -> void
+        np_gui_dock_tabify(self.handle, pane_idx, target_idx)
+    end
+
+    def select_pane(self, idx: int) -> void
+        np_gui_dock_select_pane(self.handle, idx)
+    end
+
     def show_pane(self, idx: int) -> void
         np_gui_dock_show_pane(self.handle, idx)
+    end
+
+    def close_pane(self, idx: int) -> void
+        np_gui_dock_close_pane(self.handle, idx)
+    end
+
+    def float_pane(self, idx: int) -> void
+        np_gui_dock_float_pane_idx(self.handle, idx)
+    end
+
+    def dock_pane(self, idx: int, side: str) -> void
+        np_gui_dock_dock_pane(self.handle, idx, side)
+    end
+
+    def pane_count(self) -> int
+        return np_gui_dock_pane_count(self.handle)
+    end
+
+    def active_pane(self, side: str) -> int
+        return np_gui_dock_active_pane(self.handle, side)
+    end
+
+    def on_tab_change(self, cb: ptr) -> void
+        np_gui_dock_on_tab_change(self.handle, cb)
     end
 
     def center(self) -> Panel

@@ -1,10 +1,15 @@
-# Native Win32 Docking Panels Mini-IDE Demo (gui.DockHost)
-# Drag borders to resize, click '^' (or double-click title) to float, close floating window to re-dock!
+# Native Win32 Tabbed Docking Panels Mini-IDE Demo (gui.DockHost)
+# Showcases:
+#   - Tabbed dock groups on Left (Explorer + Outline), Right (Properties + Toolbox),
+#     Bottom (Output + Problems + Terminal), and Center document tabs (main.np + app.np + Docs)!
+#   - Click tabs to switch, drag any tab or header to tear off & float,
+#     drag floating window over L/R/B/T/TAB or onto any docked zone to tabify it,
+#     middle-click a tab (or click 'x') to close, reopen anytime from View menu!
 # Run with: .\build\newpyc.exe examples\native_dock_demo.np --run
 
 import gui
 
-win = gui.Window("NewPy Mini-IDE (Docking Panels)", width=1020, height=640)
+win = gui.Window("NewPy Mini-IDE — Tabbed DockHost Groups", width=1140, height=700)
 win.set_icon(gui.stock_icon("app"))
 
 il = gui.ImageList(16)
@@ -12,72 +17,207 @@ ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
 ICO_FILE   = il.add_icon(gui.stock_icon("file"))
 
 sb = win.statusbar()
-sb.set_text("Drag pane borders to resize, click '^' to float, 'x' to close (reopen from View menu)!")
+sb.set_text("Click tabs to switch | Drag any tab/header to float | Drop onto L/R/B/T/TAB or any zone to tabify!")
 
-dock = win.dock_host(x=4, y=4, w=1012, h=608)
+dock = win.dock_host(x=4, y=4, w=1132, h=668)
 win.anchor(dock.hwnd(), left=True, top=True, right=True, bottom=True)
 
-# 1. Left Dock Pane: Explorer TreeView
-p_exp = dock.add_pane("Explorer", side="left", size=220)
-tv = p_exp.treeview(x=0, y=0, w=216, h=580)
+# ---- LEFT TABBED GROUP (idx 0: Explorer, idx 1: Outline) ----
+p_exp = dock.add_pane("Explorer", side="left", size=230)
+tv = p_exp.treeview(x=0, y=0, w=226, h=500)
 tv.set_image_list(il)
 root = tv.add_root("newpy", ICO_FOLDER)
 src_d = tv.add_child(root, "src/", ICO_FOLDER)
 tv.add_child(src_d, "main.np", ICO_FILE)
 tv.add_child(src_d, "app.np", ICO_FILE)
+tv.add_child(root, "README.html", ICO_FILE)
 tv.expand(root)
 tv.expand(src_d)
 p_exp.anchor(tv.handle, left=True, top=True, right=True, bottom=True)
 
-# 2. Right Dock Pane: Visual Studio-style PropertyGrid
-p_prop = dock.add_pane("Properties", side="right", size=250)
-pg = p_prop.propgrid(x=0, y=0, w=246, h=580)
+p_outl = dock.add_tab_pane(0, "Outline")
+tv_sym = p_outl.treeview(x=0, y=0, w=226, h=500)
+tv_sym.set_image_list(il)
+s_root = tv_sym.add_root("Symbols", ICO_FOLDER)
+tv_sym.add_child(s_root, "class AppState", ICO_FILE)
+tv_sym.add_child(s_root, "def main() -> void", ICO_FILE)
+tv_sym.add_child(s_root, "def build_ui() -> void", ICO_FILE)
+tv_sym.expand(s_root)
+p_outl.anchor(tv_sym.handle, left=True, top=True, right=True, bottom=True)
+
+# ---- RIGHT TABBED GROUP (idx 2: Properties, idx 3: Toolbox) ----
+p_prop = dock.add_pane("Properties", side="right", size=260)
+pg = p_prop.propgrid(x=0, y=0, w=256, h=500)
 pg.add_category("Project")
-pg.add_text("Name", "newpy_app")
-pg.add_text("Version", "0.1.0")
+pg.add_text("Name", "newpy_ide")
+pg.add_text("Version", "0.2.0")
 pg.add_category("Build")
 pg.add_choice("Target", ["Windows x64", "Linux x64", "macOS arm64"], selected="Windows x64")
 pg.add_choice("Opt Level", ["-O0", "-O1", "-O2", "-O3"], selected="-O2")
 pg.add_bool("Debug Info", True)
-pg.add_category("Runtime")
-pg.add_bool("Thread-Safe GC", True)
-pg.add_choice("GUI Backend", ["Win32 Native", "Edge WebView2"], selected="Win32 Native")
+pg.add_category("Editor")
+pg.add_choice("Theme", ["dark", "light", "monokai", "dracula", "nord"], selected="dark")
 p_prop.anchor(pg.hwnd(), left=True, top=True, right=True, bottom=True)
+
+p_tool = dock.add_pane("Toolbox", side="right", size=260)
+p_tool.label("Quick Dock Actions", x=12, y=12, w=220, h=22)
+
+def act_tabify_right_to_left(_: int) -> void
+    dock.tabify(3, 0)
+    sb.set_text("Moved Toolbox into the Left tabbed group!")
+end
+def act_restore_toolbox(_: int) -> void
+    dock.dock_pane(3, "right")
+    sb.set_text("Docked Toolbox back to the Right tabbed group!")
+end
+def act_float_output(_: int) -> void
+    dock.float_pane(4)
+    sb.set_text("Floated Output pane — drag it onto any dock zone to re-tabify!")
+end
+
+p_tool.button("Tabify Toolbox -> Left", x=12, y=42, w=200, h=30, on_click=fn_ptr(act_tabify_right_to_left))
+p_tool.button("Dock Toolbox -> Right", x=12, y=80, w=200, h=30, on_click=fn_ptr(act_restore_toolbox))
+p_tool.button("Float Output Pane", x=12, y=118, w=200, h=30, on_click=fn_ptr(act_float_output))
+
+# ---- BOTTOM TABBED GROUP (idx 4: Output, idx 5: Problems, idx 6: Terminal) ----
+p_out = dock.add_pane("Output", side="bottom", size=160)
+out_ta = p_out.textarea("[newpyc] Build succeeded (0 warnings, 0 errors).\r\n[dock] Tabbed groups active on Left, Right, Bottom, and Center.", x=0, y=0, w=600, h=110)
+p_out.anchor(out_ta.handle, left=True, top=True, right=True, bottom=True)
+
+p_prob = dock.add_pane("Problems", side="bottom", size=160)
+prob_tbl = p_prob.table(["Severity", "File", "Line", "Message"], x=0, y=0, w=600, h=110)
+prob_tbl.add_row(["Info", "main.np", "1", "All static types verified"])
+prob_tbl.add_row(["Warning", "app.np", "14", "Unused local variable 'tmp'"])
+p_prob.anchor(prob_tbl.handle, left=True, top=True, right=True, bottom=True)
+
+p_term = dock.add_pane("Terminal", side="bottom", size=160)
+term_ta = p_term.textarea("PS C:\\Users\\louar\\projects\\newpy> newpyc build\r\nCompiled native binary -> build\\app.exe (142 tests passing)\r\n", x=0, y=0, w=600, h=110)
+p_term.anchor(term_ta.handle, left=True, top=True, right=True, bottom=True)
+
+# ---- CENTER DOCUMENT TABBED GROUP (idx 7: main.np, idx 8: app.np, idx 9: Docs) ----
+p_doc1 = dock.add_pane("main.np", side="center")
+ed1 = p_doc1.code_editor(x=0, y=0, w=600, h=420)
+ed1.set_language("newpy")
+ed1.set_theme("dark")
+ed1.set_text("""# main.np — Tabbed DockHost + CodeEditor Demo
+import gui
+
+def main() -> void
+    win = gui.Window("Tabbed IDE", width=1140, height=700)
+    dock = win.dock_host(0, 0, 1140, 700)
+    p1 = dock.add_pane("Explorer", side="left", size=230)
+    p2 = dock.add_pane("Outline",  side="left", size=230)
+    win.run()
+end
+""")
+p_doc1.anchor(ed1.hwnd(), left=True, top=True, right=True, bottom=True)
+
+p_doc2 = dock.add_pane("app.np", side="center")
+ed2 = p_doc2.code_editor(x=0, y=0, w=600, h=420)
+ed2.set_language("newpy")
+ed2.set_theme("dark")
+ed2.set_text("""# app.np — Second Center Document Tab
+class AppState
+    active_file: str
+    theme: str
+
+    def __init__(self)
+        self.active_file = "main.np"
+        self.theme = "dark"
+    end
+end
+""")
+p_doc2.anchor(ed2.hwnd(), left=True, top=True, right=True, bottom=True)
+
+p_doc3 = dock.add_pane("Docs", side="center")
+hl = p_doc3.html_lite(x=0, y=0, w=600, h=420)
+hl.set_html("""<div style="padding:14px; font-family:Segoe UI;">
+<h2 style="color:#0284c7;">Tabbed DockHost Guide</h2>
+<p>Multiple panes added to the same side automatically form a <b>tabbed dock group</b>:</p>
+<ul>
+  <li><b>Click any tab</b> to switch the active pane in that group.</li>
+  <li><b>Drag a tab</b> (or the header bar) to tear off that single pane into a floating tool window.</li>
+  <li><b>Drop a floating pane</b> onto <b>L / R / B / T / TAB</b> or directly over any docked zone to tabify it!</li>
+  <li><b>Middle-click</b> a tab (or click <b>x</b>) to close it; reopen from the <b>View</b> menu.</li>
+</ul>
+</div>""")
+p_doc3.anchor(hl.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# Keep main.np active initially
+dock.select_pane(7)
 
 def on_prop_change(kv: str) -> void
     sb.set_text(f"Property changed: {kv}")
+    if kv.startswith("Theme=")
+        th = kv[6:]
+        ed1.set_theme(th)
+        ed2.set_theme(th)
+    end
 end
 pg.on_change(fn_ptr(on_prop_change))
 
-# 3. Bottom Dock Pane: Output Log
-p_out = dock.add_pane("Output", side="bottom", size=140)
-out_ta = p_out.textarea("[newpyc] Ready.\r\n[newpyc] Build succeeded (0 warnings, 0 errors).", x=0, y=0, w=560, h=112)
-p_out.anchor(out_ta.handle, left=True, top=True, right=True, bottom=True)
-
-# 4. Center Pane: Code Editor
-p_center = dock.center()
-ed = p_center.textarea("import gui\r\n\r\ndef main() -> void\r\n    print(\"Hello from NewPy Mini-IDE!\")\r\nend\r\n", x=0, y=0, w=560, h=460)
-p_center.anchor(ed.handle, left=True, top=True, right=True, bottom=True)
-
 def on_tree(node: str) -> void
-    sb.set_text(f"Opened in Explorer: {node}")
+    if node == "main.np"
+        dock.select_pane(7)
+    elif node == "app.np"
+        dock.select_pane(8)
+    elif node == "README.html"
+        dock.select_pane(9)
+    end
+    sb.set_text(f"Selected: {node}")
 end
 tv.on_select(fn_ptr(on_tree))
 
-# View menu to reopen any closed dock pane
-def on_show_exp(_: int) -> void
+def on_tab(idx: int) -> void
+    sb.set_text(f"Active dock pane switched -> index {idx}")
+end
+dock.on_tab_change(fn_ptr(on_tab))
+
+# View menu to reopen/focus any dock pane
+def show_0(_: int) -> void
     dock.show_pane(0)
 end
-def on_show_prop(_: int) -> void
+def show_1(_: int) -> void
     dock.show_pane(1)
 end
-def on_show_out(_: int) -> void
+def show_2(_: int) -> void
     dock.show_pane(2)
+end
+def show_3(_: int) -> void
+    dock.show_pane(3)
+end
+def show_4(_: int) -> void
+    dock.show_pane(4)
+end
+def show_5(_: int) -> void
+    dock.show_pane(5)
+end
+def show_6(_: int) -> void
+    dock.show_pane(6)
+end
+def show_7(_: int) -> void
+    dock.show_pane(7)
+end
+def show_8(_: int) -> void
+    dock.show_pane(8)
+end
+def show_9(_: int) -> void
+    dock.show_pane(9)
 end
 
 view_menu = win.menu("View")
-view_menu.item("Show Explorer", fn_ptr(on_show_exp))
-view_menu.item("Show Properties", fn_ptr(on_show_prop))
-view_menu.item("Show Output", fn_ptr(on_show_out))
+view_menu.item("Explorer (Left)", fn_ptr(show_0))
+view_menu.item("Outline (Left)", fn_ptr(show_1))
+view_menu.separator()
+view_menu.item("Properties (Right)", fn_ptr(show_2))
+view_menu.item("Toolbox (Right)", fn_ptr(show_3))
+view_menu.separator()
+view_menu.item("Output (Bottom)", fn_ptr(show_4))
+view_menu.item("Problems (Bottom)", fn_ptr(show_5))
+view_menu.item("Terminal (Bottom)", fn_ptr(show_6))
+view_menu.separator()
+view_menu.item("main.np (Center)", fn_ptr(show_7))
+view_menu.item("app.np (Center)", fn_ptr(show_8))
+view_menu.item("Docs (Center)", fn_ptr(show_9))
 
 win.run()

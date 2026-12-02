@@ -3006,6 +3006,66 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $CodeEdExe)) {
     $Failed++
 }
 
+# Tabbed DockHost groups end-to-end test
+Run-Inline "dockhost_tabbed_groups" @"
+import gui
+
+win = gui.Window("Tabbed DockHost Test", width=800, height=540)
+dock = win.dock_host(0, 0, 800, 540)
+
+# Two panes on left -> tabbed group
+p0 = dock.add_pane("Explorer", side="left", size=200)
+p1 = dock.add_tab_pane(0, "Outline")
+assert(dock.pane_count() == 2)
+assert(dock.active_pane("left") == 0)
+
+# Switch active tab on left
+dock.select_pane(1)
+assert(dock.active_pane("left") == 1)
+
+# Right pane + tabify it into left
+p2 = dock.add_pane("Properties", side="right", size=220)
+assert(dock.active_pane("right") == 2)
+dock.tabify(2, 0)
+assert(dock.active_pane("left") == 2)
+assert(dock.active_pane("right") == -1)
+
+# Center document tabs
+c0 = dock.add_pane("main.np", side="center")
+c1 = dock.add_pane("app.np", side="center")
+assert(dock.active_pane("center") == 3)
+dock.select_pane(4)
+assert(dock.active_pane("center") == 4)
+
+# Float and re-dock to bottom
+dock.float_pane(1)
+dock.dock_pane(1, "bottom")
+assert(dock.active_pane("bottom") == 1)
+
+# Close active tab in bottom -> zone becomes empty
+dock.close_pane(1)
+assert(dock.active_pane("bottom") == -1)
+dock.show_pane(1)
+assert(dock.active_pane("bottom") == 1)
+
+win.close()
+print("dockhost_tabs_ok")
+"@ @(
+    "dockhost_tabs_ok"
+)
+
+# Compile-check upgraded tabbed DockHost showcase example
+$DockDemo = Join-Path $Root "examples\native_dock_demo.np"
+$DockExe  = Join-Path $TmpDir "native_dock_demo.exe"
+& $Compiler $DockDemo -o $DockExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $DockExe)) {
+    Write-Host "[PASS] example: native_dock_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_dock_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8
