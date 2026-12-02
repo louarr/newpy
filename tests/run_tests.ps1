@@ -3373,6 +3373,32 @@ print("net_polish_ok")
     "net_polish_ok"
 )
 
+# HtmlLite polish: embedded <style> CSS, <sup>/<sub>, anchors, scroll helpers, and demo build
+Run-Inline "htmllite_polish" @"
+import gui
+
+win = gui.Window("HtmlLite Test", width=400, height=300)
+hl = win.html_lite(0, 0, 400, 300)
+hl.set_bg(250, 250, 252)
+hl.set_css("p { color: #1e293b; } .note { color: #2563eb; }")
+hl.set_html("""<style>
+  #sec1 { color: #dc2626; }
+  .box p { font-weight: bold; }
+</style>
+<body>
+  <h2 id="sec1">Title</h2>
+  <div class="box"><p class="note">E = mc<sup>2</sup> and H<sub>2</sub>O &mdash; <s>old</s> <mark>new</mark></p></div>
+</body>""")
+hl.scroll_to_y(0)
+hl.scroll_to_anchor("sec1")
+hl.scroll_to_top()
+assert(hl.scroll_y() == 0)
+assert(hl.content_height() >= 0)
+print("htmllite_polish_ok")
+"@ @(
+    "htmllite_polish_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

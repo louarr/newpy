@@ -96,7 +96,7 @@ static int hl_gdip_init(void) {
     return g_gdip.ok;
 }
 
-/* ---- Style & DOM ---- */
+/* ---- Style, CSS Sheet & DOM ---- */
 typedef struct HlStyle {
     COLORREF color;
     int has_bg;
@@ -106,20 +106,42 @@ typedef struct HlStyle {
     int bold;
     int italic;
     int underline;
+    int strike;
+    int v_align;    /* 0=baseline, 1=super, -1=sub */
+    int display_none;
     int align;      /* 0=left, 1=center, 2=right */
     int pad_t, pad_r, pad_b, pad_l;
     int mar_t, mar_r, mar_b, mar_l;
     int border_w;
     COLORREF border_color;
+    int border_l_w;
+    COLORREF border_l_color;
+    int border_b_w;
+    COLORREF border_b_color;
     int width;      /* >0 if explicit */
     int height;     /* >0 if explicit */
     int line_extra; /* extra line spacing px */
 } HlStyle;
 
+typedef struct HlCssRule {
+    char* selector;     /* trimmed single selector (e.g. "h1", ".badge", "div.card p", "#hero") */
+    char* decls;        /* declaration block inside { ... } */
+    int specificity;    /* id*100 + class*10 + tag*1 */
+    int order;          /* source order for tie-breaking */
+} HlCssRule;
+
+typedef struct HlCssSheet {
+    HlCssRule* rules;
+    int count;
+    int cap;
+} HlCssSheet;
+
 typedef struct HlNode {
     int is_text;
     char tag[24];
     char* text;
+    char* id_attr;
+    char* class_attr;
     char* style_attr;
     char* href;
     char* src;
@@ -128,6 +150,7 @@ typedef struct HlNode {
     void* gdip_img;
     int img_w;
     int img_h;
+    struct HlNode* parent;
     struct HlNode* first_child;
     struct HlNode* last_child;
     struct HlNode* next_sibling;
@@ -138,18 +161,29 @@ typedef struct HlLinkRect {
     char* href;
 } HlLinkRect;
 
+typedef struct HlAnchor {
+    char* id;
+    int y;
+} HlAnchor;
+
 typedef void (*HlLinkFn)(const char*);
 
 typedef struct NpHtmlLite {
     HWND hwnd;
     char* html;
+    char* extra_css;
     char* base_dir;
     HlNode* root;
+    HlCssSheet sheet;
+    COLORREF page_bg;
     int scroll_y;
     int content_h;
     HlLinkRect* links;
     int link_count;
     int link_cap;
+    HlAnchor* anchors;
+    int anchor_count;
+    int anchor_cap;
     HlLinkFn on_link;
 } NpHtmlLite;
 
@@ -305,7 +339,18 @@ static void hl_apply_inline_style(HlStyle* st, const char* css) {
             if (hl_strieq(val, "italic") || hl_strieq(val, "oblique")) st->italic = 1;
             else if (hl_strieq(val, "normal")) st->italic = 0;
         } else if (hl_strieq(key, "text-decoration")) {
-            st->underline = (strstr(val, "underline") != NULL) ? 1 : 0;
+            if (hl_strieq(val, "none")) { st->underline = 0; st->strike = 0; }
+            else {
+                st->underline = (strstr(val, "underline") != NULL) ? 1 : 0;
+                st->strike = (strstr(val, "line-through") != NULL) ? 1 : 0;
+            }
+        } else if (hl_strieq(key, "vertical-align")) {
+            if (hl_strieq(val, "super")) st->v_align = 1;
+            else if (hl_strieq(val, "sub")) st->v_align = -1;
+            else st->v_align = 0;
+        } else if (hl_strieq(key, "display")) {
+            if (hl_strieq(val, "none")) st->display_none = 1;
+            else st->display_none = 0;
         } else if (hl_strieq(key, "text-align")) {
             if (hl_strieq(val, "center")) st->align = 1;
             else if (hl_strieq(val, "right")) st->align = 2;
@@ -339,6 +384,38 @@ static void hl_apply_inline_style(HlStyle* st, const char* css) {
                 COLORREF c;
                 if (hl_parse_color(part, &c)) st->border_color = c;
             }
+        } else if (hl_strieq(key, "border-left")) {
+            st->border_l_w = hl_parse_px(val, st->font_size);
+            if (st->border_l_w <= 0 && !hl_strieq(val, "none")) st->border_l_w = 2;
+            st->border_l_color = RGB(148, 163, 184);
+            const char* tok = val;
+            while (*tok) {
+                while (*tok && isspace((unsigned char)*tok)) tok++;
+                const char* ts = tok;
+                while (*tok && !isspace((unsigned char)*tok)) tok++;
+                char part[64];
+                size_t pl = (size_t)(tok - ts);
+                if (pl >= sizeof(part)) pl = sizeof(part) - 1;
+                memcpy(part, ts, pl); part[pl] = '\0';
+                COLORREF c;
+                if (hl_parse_color(part, &c)) st->border_l_color = c;
+            }
+        } else if (hl_strieq(key, "border-bottom")) {
+            st->border_b_w = hl_parse_px(val, st->font_size);
+            if (st->border_b_w <= 0 && !hl_strieq(val, "none")) st->border_b_w = 1;
+            st->border_b_color = RGB(203, 213, 225);
+            const char* tok = val;
+            while (*tok) {
+                while (*tok && isspace((unsigned char)*tok)) tok++;
+                const char* ts = tok;
+                while (*tok && !isspace((unsigned char)*tok)) tok++;
+                char part[64];
+                size_t pl = (size_t)(tok - ts);
+                if (pl >= sizeof(part)) pl = sizeof(part) - 1;
+                memcpy(part, ts, pl); part[pl] = '\0';
+                COLORREF c;
+                if (hl_parse_color(part, &c)) st->border_b_color = c;
+            }
         } else if (hl_strieq(key, "border-color")) {
             hl_parse_color(val, &st->border_color);
         } else if (hl_strieq(key, "border-width")) {
@@ -357,9 +434,233 @@ static void hl_apply_inline_style(HlStyle* st, const char* css) {
     }
 }
 
+/* ---- Embedded CSS Stylesheet Parser & Matcher ---- */
+static void hl_css_free(HlCssSheet* sh) {
+    if (!sh) return;
+    for (int i = 0; i < sh->count; ++i) {
+        free(sh->rules[i].selector);
+        free(sh->rules[i].decls);
+    }
+    free(sh->rules);
+    sh->rules = NULL;
+    sh->count = 0;
+    sh->cap = 0;
+}
+
+static int hl_css_calc_specificity(const char* sel) {
+    int spec = 0;
+    const char* p = sel;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        if (*p == '*') { p++; continue; }
+        /* Simple compound selector: optional tag, optional .class / #id parts */
+        if (*p != '.' && *p != '#') {
+            spec += 1;
+            while (*p && !isspace((unsigned char)*p) && *p != '.' && *p != '#') p++;
+        }
+        while (*p == '.' || *p == '#') {
+            spec += (*p == '#') ? 100 : 10;
+            p++;
+            while (*p && !isspace((unsigned char)*p) && *p != '.' && *p != '#') p++;
+        }
+    }
+    return spec;
+}
+
+static void hl_css_add_rule(HlCssSheet* sh, const char* sel, size_t sel_len, const char* decls, size_t decls_len) {
+    char* s = hl_trim_dup(sel, sel_len);
+    char* d = hl_trim_dup(decls, decls_len);
+    if (!s[0] || !d[0]) { free(s); free(d); return; }
+    if (sh->count >= sh->cap) {
+        int nc = sh->cap ? sh->cap * 2 : 16;
+        sh->rules = (HlCssRule*)realloc(sh->rules, (size_t)nc * sizeof(HlCssRule));
+        sh->cap = nc;
+    }
+    HlCssRule* r = &sh->rules[sh->count];
+    r->selector = s;
+    r->decls = d;
+    r->specificity = hl_css_calc_specificity(s);
+    r->order = sh->count;
+    sh->count++;
+}
+
+static void hl_css_parse(HlCssSheet* sh, const char* css, size_t len) {
+    if (!sh || !css || len == 0) return;
+    /* Strip /* ... *\/ comments into a clean buffer */
+    char* clean = (char*)malloc(len + 1);
+    size_t ci = 0;
+    for (size_t i = 0; i < len; ) {
+        if (i + 1 < len && css[i] == '/' && css[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < len && !(css[i] == '*' && css[i + 1] == '/')) i++;
+            i += (i + 1 < len) ? 2 : 1;
+            continue;
+        }
+        clean[ci++] = css[i++];
+    }
+    clean[ci] = '\0';
+
+    const char* p = clean;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        /* Skip @rules like @media or @charset */
+        if (*p == '@') {
+            while (*p && *p != '{' && *p != ';') p++;
+            if (*p == '{') {
+                int depth = 1; p++;
+                while (*p && depth > 0) {
+                    if (*p == '{') depth++;
+                    else if (*p == '}') depth--;
+                    p++;
+                }
+            } else if (*p == ';') {
+                p++;
+            }
+            continue;
+        }
+        const char* sel_start = p;
+        while (*p && *p != '{') p++;
+        if (*p != '{') break;
+        const char* sel_end = p;
+        p++; /* skip '{' */
+        const char* decl_start = p;
+        while (*p && *p != '}') p++;
+        const char* decl_end = p;
+        if (*p == '}') p++;
+
+        /* Split comma-separated selectors */
+        const char* sp = sel_start;
+        while (sp < sel_end) {
+            const char* comma = sp;
+            while (comma < sel_end && *comma != ',') comma++;
+            hl_css_add_rule(sh, sp, (size_t)(comma - sp), decl_start, (size_t)(decl_end - decl_start));
+            sp = (comma < sel_end) ? (comma + 1) : sel_end;
+        }
+    }
+    free(clean);
+}
+
+static int hl_node_has_class(const HlNode* n, const char* cls, size_t cls_len) {
+    if (!n || !n->class_attr || cls_len == 0) return 0;
+    const char* p = n->class_attr;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        const char* s = p;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        if ((size_t)(p - s) == cls_len && _strnicmp(s, cls, cls_len) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Match a single compound selector like "div", ".card", "#hero", "span.badge.red" against node n */
+static int hl_match_simple(const HlNode* n, const char* tok, size_t len) {
+    if (!n || n->is_text || len == 0) return 0;
+    if (len == 1 && tok[0] == '*') return 1;
+    const char* p = tok;
+    const char* end = tok + len;
+    if (p < end && *p != '.' && *p != '#') {
+        const char* ts = p;
+        while (p < end && *p != '.' && *p != '#') p++;
+        size_t tl = (size_t)(p - ts);
+        if (strlen(n->tag) != tl || _strnicmp(n->tag, ts, tl) != 0) return 0;
+    }
+    while (p < end && (*p == '.' || *p == '#')) {
+        char kind = *p++;
+        const char* vs = p;
+        while (p < end && *p != '.' && *p != '#') p++;
+        size_t vl = (size_t)(p - vs);
+        if (kind == '.') {
+            if (!hl_node_has_class(n, vs, vl)) return 0;
+        } else {
+            if (!n->id_attr || strlen(n->id_attr) != vl || _strnicmp(n->id_attr, vs, vl) != 0) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Match a descendant selector like "div.card p.lead" right-to-left */
+static int hl_match_selector(const HlNode* n, const char* sel) {
+    if (!n || n->is_text || !sel || !*sel) return 0;
+    const char* toks[16];
+    size_t lens[16];
+    int cnt = 0;
+    const char* p = sel;
+    while (*p && cnt < 16) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        const char* s = p;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        toks[cnt] = s;
+        lens[cnt] = (size_t)(p - s);
+        cnt++;
+    }
+    if (cnt == 0) return 0;
+    if (!hl_match_simple(n, toks[cnt - 1], lens[cnt - 1])) return 0;
+    const HlNode* cur = n->parent;
+    for (int i = cnt - 2; i >= 0; --i) {
+        int found = 0;
+        while (cur) {
+            if (hl_match_simple(cur, toks[i], lens[i])) { found = 1; cur = cur->parent; break; }
+            cur = cur->parent;
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+static void hl_apply_css_sheet(HlStyle* st, const HlCssSheet* sh, const HlNode* n) {
+    if (!sh || sh->count == 0 || !n || n->is_text) return;
+    int matched[64];
+    int mcnt = 0;
+    for (int i = 0; i < sh->count && mcnt < 64; ++i) {
+        if (hl_match_selector(n, sh->rules[i].selector)) {
+            matched[mcnt++] = i;
+        }
+    }
+    if (mcnt == 0) return;
+    /* Insertion sort by (specificity, order) */
+    for (int i = 1; i < mcnt; ++i) {
+        int key = matched[i];
+        int j = i - 1;
+        while (j >= 0 && (sh->rules[matched[j]].specificity > sh->rules[key].specificity ||
+                          (sh->rules[matched[j]].specificity == sh->rules[key].specificity &&
+                           sh->rules[matched[j]].order > sh->rules[key].order))) {
+            matched[j + 1] = matched[j];
+            j--;
+        }
+        matched[j + 1] = key;
+    }
+    for (int i = 0; i < mcnt; ++i) {
+        hl_apply_inline_style(st, sh->rules[matched[i]].decls);
+    }
+}
+
 /* ---- HTML Entity Decoder & Parser ---- */
+static size_t hl_encode_utf8(unsigned int cp, char* out) {
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
 static char* hl_decode_entities(const char* src, size_t len) {
-    char* out = (char*)malloc(len + 1);
+    char* out = (char*)malloc(len * 4 + 1);
     size_t i = 0, j = 0;
     while (i < len) {
         if (src[i] == '&') {
@@ -369,6 +670,37 @@ static char* hl_decode_entities(const char* src, size_t len) {
             if (i + 6 <= len && strncmp(src + i, "&quot;", 6) == 0) { out[j++] = '"'; i += 6; continue; }
             if (i + 6 <= len && strncmp(src + i, "&apos;", 6) == 0) { out[j++] = '\''; i += 6; continue; }
             if (i + 6 <= len && strncmp(src + i, "&nbsp;", 6) == 0) { out[j++] = ' '; i += 6; continue; }
+            if (i + 7 <= len && strncmp(src + i, "&mdash;", 7) == 0) { j += hl_encode_utf8(0x2014, out + j); i += 7; continue; }
+            if (i + 7 <= len && strncmp(src + i, "&ndash;", 7) == 0) { j += hl_encode_utf8(0x2013, out + j); i += 7; continue; }
+            if (i + 6 <= len && strncmp(src + i, "&copy;", 6) == 0) { j += hl_encode_utf8(0x00A9, out + j); i += 6; continue; }
+            if (i + 5 <= len && strncmp(src + i, "&reg;", 5) == 0) { j += hl_encode_utf8(0x00AE, out + j); i += 5; continue; }
+            if (i + 7 <= len && strncmp(src + i, "&trade;", 7) == 0) { j += hl_encode_utf8(0x2122, out + j); i += 7; continue; }
+            if (i + 5 <= len && strncmp(src + i, "&deg;", 5) == 0) { j += hl_encode_utf8(0x00B0, out + j); i += 5; continue; }
+            if (i + 7 <= len && strncmp(src + i, "&times;", 7) == 0) { j += hl_encode_utf8(0x00D7, out + j); i += 7; continue; }
+            if (i + 8 <= len && strncmp(src + i, "&divide;", 8) == 0) { j += hl_encode_utf8(0x00F7, out + j); i += 8; continue; }
+            if (i + 8 <= len && strncmp(src + i, "&plusmn;", 8) == 0) { j += hl_encode_utf8(0x00B1, out + j); i += 8; continue; }
+            if (i + 6 <= len && strncmp(src + i, "&rarr;", 6) == 0) { j += hl_encode_utf8(0x2192, out + j); i += 6; continue; }
+            if (i + 6 <= len && strncmp(src + i, "&larr;", 6) == 0) { j += hl_encode_utf8(0x2190, out + j); i += 6; continue; }
+            if (i + 6 <= len && strncmp(src + i, "&bull;", 6) == 0) { j += hl_encode_utf8(0x2022, out + j); i += 6; continue; }
+            if (i + 3 < len && src[i + 1] == '#') {
+                size_t k = i + 2;
+                unsigned int cp = 0;
+                if (src[k] == 'x' || src[k] == 'X') {
+                    k++;
+                    while (k < len && isxdigit((unsigned char)src[k])) {
+                        cp = (cp << 4) | (unsigned int)hl_hex_digit(src[k++]);
+                    }
+                } else {
+                    while (k < len && isdigit((unsigned char)src[k])) {
+                        cp = cp * 10 + (unsigned int)(src[k++] - '0');
+                    }
+                }
+                if (k < len && src[k] == ';' && cp > 0 && cp <= 0x10FFFF) {
+                    j += hl_encode_utf8(cp, out + j);
+                    i = k + 1;
+                    continue;
+                }
+            }
         }
         out[j++] = src[i++];
     }
@@ -386,6 +718,8 @@ static void hl_node_free(HlNode* n) {
     }
     if (n->gdip_img && g_gdip.ok) g_gdip.dispose_img(n->gdip_img);
     free(n->text);
+    free(n->id_attr);
+    free(n->class_attr);
     free(n->style_attr);
     free(n->href);
     free(n->src);
@@ -393,6 +727,7 @@ static void hl_node_free(HlNode* n) {
 }
 
 static void hl_node_append(HlNode* parent, HlNode* child) {
+    child->parent = parent;
     if (!parent->first_child) parent->first_child = parent->last_child = child;
     else { parent->last_child->next_sibling = child; parent->last_child = child; }
 }
@@ -402,7 +737,16 @@ static int hl_is_void_tag(const char* t) {
            hl_strieq(t, "meta") || hl_strieq(t, "link") || hl_strieq(t, "input");
 }
 
-static HlNode* hl_parse_html(const char* html) {
+static const char* hl_stristr(const char* haystack, const char* needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0) return haystack;
+    for (const char* p = haystack; *p; ++p) {
+        if (_strnicmp(p, needle, nlen) == 0) return p;
+    }
+    return NULL;
+}
+
+static HlNode* hl_parse_html(const char* html, HlCssSheet* sheet) {
     HlNode* root = (HlNode*)calloc(1, sizeof(HlNode));
     strcpy_s(root->tag, sizeof(root->tag), "root");
     if (!html) return root;
@@ -480,6 +824,8 @@ static HlNode* hl_parse_html(const char* html) {
                 }
                 if (aval) {
                     if (strcmp(aname, "style") == 0) { free(node->style_attr); node->style_attr = aval; }
+                    else if (strcmp(aname, "id") == 0) { free(node->id_attr); node->id_attr = aval; }
+                    else if (strcmp(aname, "class") == 0) { free(node->class_attr); node->class_attr = aval; }
                     else if (strcmp(aname, "href") == 0) { free(node->href); node->href = aval; }
                     else if (strcmp(aname, "src") == 0) { free(node->src); node->src = aval; }
                     else if (strcmp(aname, "width") == 0) { node->attr_w = atoi(aval); free(aval); }
@@ -489,14 +835,20 @@ static HlNode* hl_parse_html(const char* html) {
             }
             if (*p == '>') p++;
 
-            /* Skip <style>/<script>/<head> contents */
+            /* Parse <style>...</style> into CSS sheet; skip <script>/<title> contents */
             if (strcmp(tag, "script") == 0 || strcmp(tag, "style") == 0 || strcmp(tag, "title") == 0) {
                 char close_seq[32];
                 snprintf(close_seq, sizeof(close_seq), "</%s", tag);
-                const char* end = strstr(p, close_seq);
+                const char* end = hl_stristr(p, close_seq);
+                if (strcmp(tag, "style") == 0 && sheet) {
+                    size_t css_len = end ? (size_t)(end - p) : strlen(p);
+                    hl_css_parse(sheet, p, css_len);
+                }
                 if (end) {
                     const char* gt = strchr(end, '>');
                     p = gt ? (gt + 1) : (end + strlen(close_seq));
+                } else {
+                    p += strlen(p);
                 }
                 hl_node_free(node);
                 continue;
@@ -572,11 +924,30 @@ static HFONT hl_make_font(const HlStyle* st) {
                           st->bold ? FW_BOLD : FW_NORMAL,
                           st->italic ? TRUE : FALSE,
                           st->underline ? TRUE : FALSE,
-                          FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                          st->strike ? TRUE : FALSE,
+                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                           DEFAULT_PITCH | FF_DONTCARE, wf);
     free(wf);
     return f;
+}
+
+static void hl_record_anchor(NpHtmlLite* hl, const char* id, int y) {
+    if (!hl || !id || !*id) return;
+    if (hl->anchor_count >= hl->anchor_cap) {
+        int nc = hl->anchor_cap ? hl->anchor_cap * 2 : 16;
+        hl->anchors = (HlAnchor*)realloc(hl->anchors, (size_t)nc * sizeof(HlAnchor));
+        hl->anchor_cap = nc;
+    }
+    hl->anchors[hl->anchor_count].id = _strdup(id);
+    hl->anchors[hl->anchor_count].y = y;
+    hl->anchor_count++;
+}
+
+static void hl_clear_anchors(NpHtmlLite* hl) {
+    if (!hl) return;
+    for (int i = 0; i < hl->anchor_count; ++i) free(hl->anchors[i].id);
+    hl->anchor_count = 0;
 }
 
 static void hl_record_link(NpHtmlLite* hl, int x, int y, int w, int h, const char* href) {
@@ -610,26 +981,48 @@ static HlStyle hl_default_style(void) {
     return st;
 }
 
-static HlStyle hl_inherit_style(const HlStyle* parent, const HlNode* n) {
+static HlStyle hl_inherit_style(const NpHtmlLite* hl, const HlStyle* parent, const HlNode* n) {
     HlStyle st = *parent;
     /* Non-inherited box properties reset */
     st.has_bg = 0;
     st.pad_t = st.pad_r = st.pad_b = st.pad_l = 0;
     st.mar_t = st.mar_r = st.mar_b = st.mar_l = 0;
     st.border_w = 0;
+    st.border_l_w = 0;
+    st.border_b_w = 0;
     st.width = 0;
     st.height = 0;
+    st.display_none = 0;
+    st.v_align = 0;
 
     const char* t = n->tag;
     if (strcmp(t, "h1") == 0) { st.font_size = 26; st.bold = 1; st.mar_t = 10; st.mar_b = 8; }
     else if (strcmp(t, "h2") == 0) { st.font_size = 21; st.bold = 1; st.mar_t = 10; st.mar_b = 6; }
     else if (strcmp(t, "h3") == 0) { st.font_size = 18; st.bold = 1; st.mar_t = 8; st.mar_b = 4; }
     else if (strcmp(t, "h4") == 0) { st.font_size = 16; st.bold = 1; st.mar_t = 6; st.mar_b = 4; }
+    else if (strcmp(t, "h5") == 0) { st.font_size = 14; st.bold = 1; st.mar_t = 6; st.mar_b = 4; }
+    else if (strcmp(t, "h6") == 0) { st.font_size = 13; st.bold = 1; st.mar_t = 4; st.mar_b = 4; }
     else if (strcmp(t, "p") == 0) { st.mar_t = 4; st.mar_b = 8; }
     else if (strcmp(t, "b") == 0 || strcmp(t, "strong") == 0) { st.bold = 1; }
     else if (strcmp(t, "i") == 0 || strcmp(t, "em") == 0) { st.italic = 1; }
     else if (strcmp(t, "u") == 0) { st.underline = 1; }
-    else if (strcmp(t, "code") == 0) {
+    else if (strcmp(t, "s") == 0 || strcmp(t, "del") == 0 || strcmp(t, "strike") == 0) { st.strike = 1; }
+    else if (strcmp(t, "mark") == 0) {
+        st.has_bg = 1; st.bg = RGB(254, 240, 138);
+        st.color = RGB(113, 63, 18);
+        st.pad_l = 2; st.pad_r = 2;
+    } else if (strcmp(t, "small") == 0) {
+        int sz = (parent->font_size * 85) / 100;
+        st.font_size = sz < 8 ? 8 : sz;
+    } else if (strcmp(t, "sup") == 0) {
+        int sz = (parent->font_size * 72) / 100;
+        st.font_size = sz < 8 ? 8 : sz;
+        st.v_align = 1;
+    } else if (strcmp(t, "sub") == 0) {
+        int sz = (parent->font_size * 72) / 100;
+        st.font_size = sz < 8 ? 8 : sz;
+        st.v_align = -1;
+    } else if (strcmp(t, "code") == 0) {
         strcpy_s(st.font_family, sizeof(st.font_family), "Consolas");
         st.has_bg = 1; st.bg = RGB(241, 245, 249);
         st.pad_l = 3; st.pad_r = 3;
@@ -645,7 +1038,7 @@ static HlStyle hl_inherit_style(const HlStyle* parent, const HlNode* n) {
         st.has_bg = 1; st.bg = RGB(248, 250, 252);
         st.pad_t = 6; st.pad_b = 6; st.pad_l = 12; st.pad_r = 8;
         st.mar_t = 6; st.mar_b = 8; st.mar_l = 8;
-        st.border_w = 1; st.border_color = RGB(148, 163, 184);
+        st.border_l_w = 3; st.border_l_color = RGB(148, 163, 184);
     } else if (strcmp(t, "a") == 0) {
         st.color = RGB(37, 99, 235);
         st.underline = 1;
@@ -667,6 +1060,8 @@ static HlStyle hl_inherit_style(const HlStyle* parent, const HlNode* n) {
         st.pad_t = st.pad_r = st.pad_b = st.pad_l = 14;
     }
 
+    /* Cascade: <style> stylesheet rules (sorted by specificity), then HTML attrs, then inline style="" */
+    if (hl) hl_apply_css_sheet(&st, &hl->sheet, n);
     if (n->attr_w > 0) st.width = n->attr_w;
     if (n->attr_h > 0) st.height = n->attr_h;
     if (n->style_attr) hl_apply_inline_style(&st, n->style_attr);
@@ -698,7 +1093,15 @@ static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st,
     HFONT old_f = (HFONT)SelectObject(ctx->hdc, font);
     TEXTMETRICW tm;
     GetTextMetricsW(ctx->hdc, &tm);
-    int lh = tm.tmHeight + st->line_extra;
+    int y_off = 0;
+    if (st->v_align > 0) {
+        /* Superscript: raise slightly above the line top */
+        y_off = -(tm.tmHeight / 5);
+    } else if (st->v_align < 0) {
+        /* Subscript: drop below the normal baseline */
+        y_off = (tm.tmHeight * 2) / 3;
+    }
+    int lh = tm.tmHeight + st->line_extra + (y_off > 0 ? y_off : 0);
 
     const char* p = txt;
     while (*p) {
@@ -752,7 +1155,7 @@ static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st,
             /* simple single-token centering when line starts centered */
         }
         if (ctx->draw) {
-            int sy = fl->cy - ctx->scroll_y;
+            int sy = fl->cy + y_off - ctx->scroll_y;
             if (st->has_bg) {
                 RECT bgr = { draw_x, sy, draw_x + draw_w, sy + tm.tmHeight };
                 HBRUSH br = CreateSolidBrush(st->bg);
@@ -763,7 +1166,7 @@ static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st,
             SetTextColor(ctx->hdc, st->color);
             TextOutW(ctx->hdc, draw_x + st->pad_l, sy, ww, wchars);
             if (active_href) {
-                hl_record_link(ctx->hl, draw_x, fl->cy, draw_w, tm.tmHeight, active_href);
+                hl_record_link(ctx->hl, draw_x, fl->cy + y_off, draw_w, tm.tmHeight, active_href);
             }
         }
         fl->cx += draw_w;
@@ -810,7 +1213,7 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
     int x0 = fl->x0 + st->mar_l;
 
     for (int r = 0; r < rcnt; ++r) {
-        HlStyle tr_st = hl_inherit_style(st, rows[r]);
+        HlStyle tr_st = hl_inherit_style(ctx->hl, st, rows[r]);
         HlNode* cells[32];
         int cc = 0;
         for (HlNode* td = rows[r]->first_child; td && cc < 32; td = td->next_sibling) {
@@ -821,7 +1224,7 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
         /* Pass 1: Measure row height */
         int row_h = 24;
         for (int c = 0; c < cc; ++c) {
-            HlStyle cst = hl_inherit_style(&tr_st, cells[c]);
+            HlStyle cst = hl_inherit_style(ctx->hl, &tr_st, cells[c]);
             HlFlow cf = { 0, col_w - cst.pad_l - cst.pad_r, 0, 0, 0, 0 };
             if (cf.max_w < 16) cf.max_w = 16;
             HlRenderCtx mctx = { ctx->hl, ctx->hdc, 0, 0 };
@@ -836,7 +1239,7 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
         for (int c = 0; c < max_cols; ++c) {
             int cx = x0 + c * col_w;
             int cw = (c == max_cols - 1) ? (tbl_w - c * col_w) : col_w;
-            HlStyle cst = (c < cc) ? hl_inherit_style(&tr_st, cells[c]) : tr_st;
+            HlStyle cst = (c < cc) ? hl_inherit_style(ctx->hl, &tr_st, cells[c]) : tr_st;
             if (ctx->draw) {
                 RECT cell_rc = { cx, y - ctx->scroll_y, cx + cw, y + row_h - ctx->scroll_y };
                 if (cst.has_bg) {
@@ -895,7 +1298,11 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
         return;
     }
 
-    HlStyle st = hl_inherit_style(parent_st, n);
+    HlStyle st = hl_inherit_style(ctx->hl, parent_st, n);
+    if (st.display_none) return;
+    if (ctx->draw && n->id_attr && n->id_attr[0]) {
+        hl_record_anchor(ctx->hl, n->id_attr, fl->cy);
+    }
     const char* href = (strcmp(t, "a") == 0 && n->href) ? n->href : active_href;
 
     if (strcmp(t, "img") == 0) {
@@ -947,7 +1354,7 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
         int box_y = fl->cy;
 
         /* Measure box height first if it needs a background or border */
-        if (ctx->draw && (st.has_bg || st.border_w > 0)) {
+        if (ctx->draw && (st.has_bg || st.border_w > 0 || st.border_l_w > 0 || st.border_b_w > 0)) {
             HlFlow mf = { box_x + st.pad_l, box_w - st.pad_l - st.pad_r, box_x + st.pad_l, box_y + st.pad_t, 0, (strcmp(t, "pre") == 0) };
             HlRenderCtx mctx = { ctx->hl, ctx->hdc, 0, 0 };
             for (HlNode* c = n->first_child; c; c = c->next_sibling) {
@@ -964,6 +1371,18 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
             if (st.border_w > 0) {
                 HBRUSH bbr = CreateSolidBrush(st.border_color);
                 FrameRect(ctx->hdc, &br_rc, bbr);
+                DeleteObject(bbr);
+            }
+            if (st.border_l_w > 0) {
+                RECT lrc = { br_rc.left, br_rc.top, br_rc.left + st.border_l_w, br_rc.bottom };
+                HBRUSH lbr = CreateSolidBrush(st.border_l_color);
+                FillRect(ctx->hdc, &lrc, lbr);
+                DeleteObject(lbr);
+            }
+            if (st.border_b_w > 0) {
+                RECT brc = { br_rc.left, br_rc.bottom - st.border_b_w, br_rc.right, br_rc.bottom };
+                HBRUSH bbr = CreateSolidBrush(st.border_b_color);
+                FillRect(ctx->hdc, &brc, bbr);
                 DeleteObject(bbr);
             }
         }
@@ -1043,6 +1462,20 @@ static const char* hl_hit_link(NpHtmlLite* hl, int x, int y) {
     return NULL;
 }
 
+static void hl_scroll_to_anchor_impl(NpHtmlLite* hl, const char* id) {
+    if (!hl || !id) return;
+    if (*id == '#') id++;
+    if (!*id) return;
+    for (int i = 0; i < hl->anchor_count; ++i) {
+        if (hl_strieq(hl->anchors[i].id, id)) {
+            hl->scroll_y = hl->anchors[i].y;
+            hl_update_scrollbars(hl);
+            InvalidateRect(hl->hwnd, NULL, FALSE);
+            return;
+        }
+    }
+}
+
 static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     NpHtmlLite* hl = (NpHtmlLite*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
@@ -1060,15 +1493,43 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_LBUTTONDOWN:
-            if (hl && hl->on_link) {
+            SetFocus(hwnd);
+            if (hl) {
                 const char* href = hl_hit_link(hl, (short)LOWORD(lp), (short)HIWORD(lp));
                 if (href) {
-                    hl->on_link(hl_strdup_gc(href));
+                    if (href[0] == '#') {
+                        hl_scroll_to_anchor_impl(hl, href + 1);
+                    }
+                    if (hl->on_link) {
+                        hl->on_link(hl_strdup_gc(href));
+                    }
                     return 0;
                 }
             }
-            SetFocus(hwnd);
             return 0;
+        case WM_KEYDOWN:
+            if (hl) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                int page = rc.bottom - rc.top;
+                if (page < 40) page = 40;
+                int handled = 1;
+                switch (wp) {
+                    case VK_UP: hl->scroll_y -= 32; break;
+                    case VK_DOWN: hl->scroll_y += 32; break;
+                    case VK_PRIOR: hl->scroll_y -= page; break;
+                    case VK_NEXT: hl->scroll_y += page; break;
+                    case VK_HOME: hl->scroll_y = 0; break;
+                    case VK_END: hl->scroll_y = hl->content_h; break;
+                    default: handled = 0; break;
+                }
+                if (handled) {
+                    hl_update_scrollbars(hl);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_MOUSEWHEEL:
             if (hl) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -1098,6 +1559,7 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
             return 0;
         case WM_SIZE:
             if (hl) {
+                hl_update_scrollbars(hl);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -1113,8 +1575,11 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 HBITMAP bmp = CreateCompatibleBitmap(hdc, cw, ch);
                 HBITMAP old_b = (HBITMAP)SelectObject(mem, bmp);
 
-                FillRect(mem, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
+                HBRUSH bg_br = CreateSolidBrush(hl->page_bg);
+                FillRect(mem, &rc, bg_br);
+                DeleteObject(bg_br);
                 hl_clear_links(hl);
+                hl_clear_anchors(hl);
                 if (hl->root) {
                     HlStyle def = hl_default_style();
                     HlFlow fl = { 0, cw, 0, 0, 0, 0 };
@@ -1147,6 +1612,7 @@ void* np_gui_htmllite_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t
     if (!reg) {
         WNDCLASSW wc;
         memset(&wc, 0, sizeof(wc));
+        wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = np_gui_htmllite_wndproc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.lpszClassName = cls;
@@ -1156,12 +1622,26 @@ void* np_gui_htmllite_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t
         reg = 1;
     }
     NpHtmlLite* hl = (NpHtmlLite*)calloc(1, sizeof(NpHtmlLite));
+    hl->page_bg = RGB(255, 255, 255);
     hl->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, cls, L"",
-                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
+                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP,
                                (int)x, (int)y, (int)width, (int)height,
                                parent_hwnd, NULL, GetModuleHandleW(NULL), NULL);
     SetWindowLongPtrW(hl->hwnd, GWLP_USERDATA, (LONG_PTR)hl);
     return hl;
+}
+
+static void hl_rebuild_doc(NpHtmlLite* hl) {
+    if (!hl) return;
+    hl_css_free(&hl->sheet);
+    if (hl->extra_css && hl->extra_css[0]) {
+        hl_css_parse(&hl->sheet, hl->extra_css, strlen(hl->extra_css));
+    }
+    hl_node_free(hl->root);
+    hl->root = hl_parse_html(hl->html ? hl->html : "", &hl->sheet);
+    hl_load_images_rec(hl, hl->root);
+    hl->content_h = 0;
+    InvalidateRect(hl->hwnd, NULL, FALSE);
 }
 
 void np_gui_htmllite_set_html(void* hlh, const char* html) {
@@ -1169,12 +1649,52 @@ void np_gui_htmllite_set_html(void* hlh, const char* html) {
     NpHtmlLite* hl = (NpHtmlLite*)hlh;
     free(hl->html);
     hl->html = _strdup(html ? html : "");
-    hl_node_free(hl->root);
-    hl->root = hl_parse_html(hl->html);
-    hl_load_images_rec(hl, hl->root);
     hl->scroll_y = 0;
-    hl->content_h = 0;
+    hl_rebuild_doc(hl);
+}
+
+void np_gui_htmllite_set_css(void* hlh, const char* css) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    free(hl->extra_css);
+    hl->extra_css = _strdup(css ? css : "");
+    hl_rebuild_doc(hl);
+}
+
+void np_gui_htmllite_set_bg(void* hlh, int64_t r, int64_t g, int64_t b) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    hl->page_bg = RGB((int)(r & 0xFF), (int)(g & 0xFF), (int)(b & 0xFF));
     InvalidateRect(hl->hwnd, NULL, FALSE);
+}
+
+void np_gui_htmllite_scroll_to_top(void* hlh) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    hl->scroll_y = 0;
+    hl_update_scrollbars(hl);
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+}
+
+void np_gui_htmllite_scroll_to_y(void* hlh, int64_t y) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    hl->scroll_y = (int)y;
+    hl_update_scrollbars(hl);
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+}
+
+void np_gui_htmllite_scroll_to_anchor(void* hlh, const char* id) {
+    if (!hlh) return;
+    hl_scroll_to_anchor_impl((NpHtmlLite*)hlh, id);
+}
+
+int64_t np_gui_htmllite_scroll_y(void* hlh) {
+    return hlh ? (int64_t)((NpHtmlLite*)hlh)->scroll_y : 0;
+}
+
+int64_t np_gui_htmllite_content_height(void* hlh) {
+    return hlh ? (int64_t)((NpHtmlLite*)hlh)->content_h : 0;
 }
 
 void np_gui_htmllite_set_base_dir(void* hlh, const char* dir) {
@@ -1200,6 +1720,13 @@ void* np_gui_htmllite_hwnd(void* hlh) {
 #else
 void* np_gui_htmllite_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
 void np_gui_htmllite_set_html(void* h, const char* s) { (void)h;(void)s; }
+void np_gui_htmllite_set_css(void* h, const char* s) { (void)h;(void)s; }
+void np_gui_htmllite_set_bg(void* h, int64_t r, int64_t g, int64_t b) { (void)h;(void)r;(void)g;(void)b; }
+void np_gui_htmllite_scroll_to_top(void* h) { (void)h; }
+void np_gui_htmllite_scroll_to_y(void* h, int64_t y) { (void)h;(void)y; }
+void np_gui_htmllite_scroll_to_anchor(void* h, const char* id) { (void)h;(void)id; }
+int64_t np_gui_htmllite_scroll_y(void* h) { (void)h; return 0; }
+int64_t np_gui_htmllite_content_height(void* h) { (void)h; return 0; }
 void np_gui_htmllite_set_base_dir(void* h, const char* d) { (void)h;(void)d; }
 void np_gui_htmllite_on_link(void* h, void* f) { (void)h;(void)f; }
 void* np_gui_htmllite_hwnd(void* h) { (void)h; return NULL; }

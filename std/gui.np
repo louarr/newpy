@@ -97,6 +97,13 @@ extern
 
     def np_gui_htmllite_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_htmllite_set_html(hl: ptr, html: str) -> void
+    def np_gui_htmllite_set_css(hl: ptr, css: str) -> void
+    def np_gui_htmllite_set_bg(hl: ptr, r: int, g: int, b: int) -> void
+    def np_gui_htmllite_scroll_to_top(hl: ptr) -> void
+    def np_gui_htmllite_scroll_to_y(hl: ptr, y: int) -> void
+    def np_gui_htmllite_scroll_to_anchor(hl: ptr, id: str) -> void
+    def np_gui_htmllite_scroll_y(hl: ptr) -> int
+    def np_gui_htmllite_content_height(hl: ptr) -> int
     def np_gui_htmllite_set_base_dir(hl: ptr, dir: str) -> void
     def np_gui_htmllite_on_link(hl: ptr, cb: ptr) -> void
     def np_gui_htmllite_hwnd(hl: ptr) -> ptr
@@ -504,6 +511,34 @@ class HtmlLite
 
     def set_html(self, html: str) -> void
         np_gui_htmllite_set_html(self.handle, html)
+    end
+
+    def set_css(self, css: str) -> void
+        np_gui_htmllite_set_css(self.handle, css)
+    end
+
+    def set_bg(self, r: int, g: int, b: int) -> void
+        np_gui_htmllite_set_bg(self.handle, r, g, b)
+    end
+
+    def scroll_to_top(self) -> void
+        np_gui_htmllite_scroll_to_top(self.handle)
+    end
+
+    def scroll_to_y(self, y: int) -> void
+        np_gui_htmllite_scroll_to_y(self.handle, y)
+    end
+
+    def scroll_to_anchor(self, id: str) -> void
+        np_gui_htmllite_scroll_to_anchor(self.handle, id)
+    end
+
+    def scroll_y(self) -> int
+        return np_gui_htmllite_scroll_y(self.handle)
+    end
+
+    def content_height(self) -> int
+        return np_gui_htmllite_content_height(self.handle)
     end
 
     def set_base_dir(self, dir: str) -> void

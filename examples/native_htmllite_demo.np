@@ -58,59 +58,97 @@ def on_link(href: str) -> void
 end
 hl.on_link(fn_ptr(on_link))
 
-doc = f"""<body>
-  <div style="background-color: #0f172a; color: #f8fafc; padding: 14px 18px; margin-bottom: 12px; border: 1px solid #334155;">
+doc = f"""<head>
+<style>
+  /* Embedded CSS stylesheet (tag, .class, #id, and descendant selectors) */
+  body {{ padding: 16px; color: #1e293b; }}
+  h2 {{ color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }}
+  #hero {{ background-color: #0f172a; color: #f8fafc; padding: 14px 18px; margin-bottom: 12px; border: 1px solid #334155; }}
+  #hero .title {{ font-size: 24px; font-weight: bold; color: #38bdf8; padding-left: 10px; }}
+  #hero p {{ color: #cbd5e1; font-size: 13px; margin-top: 6px; margin-bottom: 0px; }}
+  .badge {{ background-color: #dbeafe; color: #1d4ed8; padding: 2px 6px; font-weight: bold; }}
+  .formula-box {{ background-color: #f8fafc; border-left: 4px solid #3b82f6; padding: 10px 14px; margin: 8px 0px; }}
+  table th {{ background-color: #1e293b; color: #ffffff; }}
+  .status-ok {{ color: #16a34a; font-weight: bold; }}
+  .status-blue {{ color: #2563eb; font-weight: bold; }}
+</style>
+</head>
+<body>
+  <div id="hero">
     <img src="{logo_path}" width="44" height="44" />
-    <span style="font-size: 24px; font-weight: bold; color: #38bdf8; padding-left: 10px;">NewPy HtmlLite</span>
-    <p style="color: #cbd5e1; font-size: 13px; margin-top: 6px; margin-bottom: 0px;">
-      Zero-WebView2 native GDI + GDI+ rich document renderer with inline CSS, tables, lists, links, and local images.
+    <span class="title">NewPy HtmlLite</span>
+    <p>
+      Zero-WebView2 native GDI + GDI+ rich document renderer with embedded &lt;style&gt; CSS, sup/sub, tables, lists, anchors, and local images.
     </p>
   </div>
 
-  <h2 style="color: #1e3a8a;">1. Inline Typography &amp; Colors</h2>
   <p>
-    Mix <b>bold</b>, <i>italic</i>, <u>underlined</u>,
-    <span style="color: #dc2626; font-weight: bold;">crimson red</span>,
-    <span style="background-color: #fef08a; color: #854d0e; padding: 2px 6px;">highlighted badges</span>,
+    Jump to: <a href="#typography">Typography</a> &bull;
+    <a href="#science">Superscript &amp; Subscript</a> &bull;
+    <a href="#table-sec">Styled Table</a> &bull;
+    <a href="#lists-sec">Lists &amp; Code</a>
+  </p>
+
+  <h2 id="typography">1. Embedded CSS, Typography &amp; Colors</h2>
+  <p>
+    Mix <b>bold</b>, <i>italic</i>, <u>underlined</u>, <s>strikethrough</s>,
+    <mark>highlighted text</mark>, <span class="badge">CSS .badge</span>,
+    <span style="color: #dc2626; font-weight: bold;">inline override</span>,
     <span style="font-family: Georgia; font-size: 18px; color: #7c3aed;">Georgia 18px serif</span>, and
-    <code>inline_code()</code> — plus clickable links like
+    <code>inline_code()</code> &mdash; plus clickable links like
     <a href="action:about">About HtmlLite</a> or <a href="https://github.com/louarr/newpy">NewPy Repo</a>.
   </p>
 
-  <h2 style="color: #1e3a8a;">2. Styled Table</h2>
+  <h2 id="science">2. Superscript (&lt;sup&gt;) &amp; Subscript (&lt;sub&gt;)</h2>
+  <div class="formula-box">
+    <p>
+      <b>Physics:</b> E = mc<sup>2</sup>, F = G &times; m<sub>1</sub>m<sub>2</sub> / r<sup>2</sup>,
+      T = 20&deg;C &plusmn; 0.5&deg;C
+    </p>
+    <p>
+      <b>Chemistry:</b> 2H<sub>2</sub> + O<sub>2</sub> &rarr; 2H<sub>2</sub>O,
+      CaCO<sub>3</sub>, SO<sub>4</sub><sup>2-</sup>
+    </p>
+    <p>
+      <b>Math &amp; Footnotes:</b> x<sup>n</sup> + y<sup>n</sup> = z<sup>n</sup>,
+      a<sub>i,j</sub> = 2<sup>k</sup> &minus; 1<small><sup>[1]</sup></small>
+    </p>
+  </div>
+
+  <h2 id="table-sec">3. Styled Table</h2>
   <table style="border: 1px solid #94a3b8;">
     <thead>
-      <tr style="background-color: #1e293b; color: #ffffff;">
-        <th style="background-color: #1e293b; color: #ffffff;">Module</th>
-        <th style="background-color: #1e293b; color: #ffffff;">Backend</th>
-        <th style="background-color: #1e293b; color: #ffffff;">Status</th>
+      <tr>
+        <th>Module</th>
+        <th>Backend</th>
+        <th>Status</th>
       </tr>
     </thead>
     <tbody>
       <tr>
         <td><b>std/gui</b></td>
         <td>Win32 + ComCtl32 v6 + GDI+</td>
-        <td style="color: #16a34a; font-weight: bold;">Zero External DLLs</td>
+        <td class="status-ok">Zero External DLLs</td>
       </tr>
       <tr style="background-color: #f8fafc;">
         <td><b>std/webview</b></td>
         <td>Microsoft Edge WebView2</td>
-        <td style="color: #2563eb; font-weight: bold;">Modern HTML/JS</td>
+        <td class="status-blue">Modern HTML/JS</td>
       </tr>
       <tr>
         <td><b>std/db</b></td>
         <td>Dynamic SQLite3</td>
-        <td style="color: #16a34a; font-weight: bold;">Parameterized SQL</td>
+        <td class="status-ok">Parameterized SQL</td>
       </tr>
     </tbody>
   </table>
 
-  <h2 style="color: #1e3a8a;">3. Lists, Blockquotes &amp; Code</h2>
-  <ul>
-    <li>Native double-buffered <b>WM_PAINT</b> with smooth mouse-wheel scrolling</li>
-    <li>Local <code>&lt;img src="..."&gt;</code> supporting PNG, JPG, BMP, GIF via <i>gdiplus.dll</i></li>
+  <h2 id="lists-sec">4. Lists, Blockquotes &amp; Code</h2>
+  <ol>
+    <li>Native double-buffered <b>WM_PAINT</b> with mouse-wheel &amp; keyboard scrolling</li>
+    <li>Embedded <code>&lt;style&gt;</code> CSS with tag, <code>.class</code>, <code>#id</code>, and descendant selectors</li>
     <li>Works directly inside <b>Window</b>, <b>Panel</b>, <b>Tabs</b>, <b>Splitter</b>, and <b>DockHost</b></li>
-  </ul>
+  </ol>
 
   <blockquote>
     "Python-like clarity, LLVM native speed, and zero-dependency desktop UI."
@@ -118,7 +156,7 @@ doc = f"""<body>
 
   <pre>import gui
 hl = win.html_lite(0, 0, 800, 600)
-hl.set_html("&lt;h1 style='color:#2563eb'&gt;Hello!&lt;/h1&gt;")</pre>
+hl.set_html("&lt;style&gt;p {{ color: #2563eb; }}&lt;/style&gt;&lt;p&gt;E = mc&lt;sup&gt;2&lt;/sup&gt;&lt;/p&gt;")</pre>
 </body>"""
 
 hl.set_html(doc)
