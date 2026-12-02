@@ -1,9 +1,10 @@
-# Native Win32 Anti-Aliased 2D Graphics Canvas Demo (std/gui — GDI+)
-# Controls:
-#   - Left-drag: draw smooth freehand curve in world space
-#   - Right-drag: pan camera
-#   - Mouse wheel: zoom in/out
-#   - Key 'R': reset view, Key 'C': clear strokes
+# Polished Native Win32 2D Graphics Canvas Showcase (std/gui — GDI+)
+# Demonstrates:
+#   - Persistent double-buffered backbuffer & cached pens/brushes/fonts (60 FPS smooth!)
+#   - Linear gradients, rounded rectangles, arcs, pie charts, dash styles, round caps/joins
+#   - Cubic Beziers, open & closed cardinal splines, clipping regions, aligned text
+#   - Interactive camera: Left-drag draw, Right-drag pan, Wheel zoom, Double-click or R reset,
+#     Space pause/resume animation, C clear strokes, S export snapshot BMP!
 # Run with: .\build\newpyc.exe examples\native_canvas_demo.np --run
 
 import gui
@@ -14,8 +15,13 @@ class State
     cam_zoom: float
     panning: bool
     drawing: bool
+    hovering: bool
+    animating: bool
+    angle: float
     last_mx: int
     last_my: int
+    hover_x: int
+    hover_y: int
     strokes: list[list[tuple[float, float]]]
     cur_stroke: list[tuple[float, float]]
 
@@ -25,20 +31,25 @@ class State
         self.cam_zoom = 1.0
         self.panning = False
         self.drawing = False
+        self.hovering = False
+        self.animating = True
+        self.angle = 0.0
         self.last_mx = 0
         self.last_my = 0
+        self.hover_x = 0
+        self.hover_y = 0
         self.strokes = []
         self.cur_stroke = []
     end
 end
 
-win = gui.Window("NewPy 2D Graphics Canvas (GDI+ Anti-Aliased)", width=960, height=620)
+win = gui.Window("NewPy Polished 2D Canvas (60 FPS Anti-Aliased GDI+)", width=1020, height=660)
 win.set_icon(gui.stock_icon("app"))
 
 sb = win.statusbar()
-sb.set_text("Left-drag: draw | Right-drag: pan | Wheel: zoom | R: reset | C: clear")
+sb.set_text("Left-drag: draw | Right-drag: pan | Wheel: zoom | Dbl-click/R: reset | Space: anim | S: save BMP | C: clear")
 
-cv = win.canvas(x=8, y=8, w=944, h=582)
+cv = win.canvas(x=6, y=6, w=1008, h=624)
 win.anchor(cv.hwnd(), left=True, top=True, right=True, bottom=True)
 
 st = State()
@@ -59,66 +70,83 @@ def on_paint(w: int, h: int) -> void
     cv.translate(float(w) * 0.5 + st.cam_x, float(h) * 0.5 + st.cam_y)
     cv.scale(st.cam_zoom, st.cam_zoom)
 
-    # 1. Background coordinate grid & axes
-    cv.set_stroke(gui.rgba(148, 163, 184, 35), 1.0)
-    for gx in range(-400, 440, 40)
+    # 1. Background coordinate grid & dashed axes
+    cv.set_dash("solid")
+    cv.set_stroke(gui.rgba(148, 163, 184, 30), 1.0)
+    for gx in range(-440, 480, 40)
         cv.line(float(gx), -300.0, float(gx), 300.0)
     end
     for gy in range(-300, 340, 40)
-        cv.line(-400.0, float(gy), 400.0, float(gy))
+        cv.line(-440.0, float(gy), 440.0, float(gy))
     end
-    cv.set_stroke(gui.rgba(56, 189, 248, 120), 1.5)
-    cv.line(-400.0, 0.0, 400.0, 0.0)
+    cv.set_dash("dash")
+    cv.set_stroke(gui.rgba(56, 189, 248, 110), 1.5)
+    cv.line(-440.0, 0.0, 440.0, 0.0)
     cv.line(0.0, -300.0, 0.0, 300.0)
+    cv.set_dash("solid")
 
-    # 2. Filled & stroked Rectangle + Ellipse
-    cv.set_fill(gui.rgba(56, 189, 248, 50))
-    cv.set_stroke(gui.rgb(56, 189, 248), 2.5)
-    cv.rect(-340.0, -190.0, 170.0, 100.0, filled=True, stroked=True)
+    # 2. Gradient Rounded Card (top-left)
+    cv.set_linear_gradient(-380.0, -210.0, -180.0, -90.0, gui.rgb(14, 165, 233), gui.rgb(99, 102, 241))
+    cv.set_stroke(gui.rgba(224, 242, 254, 180), 2.0)
+    cv.round_rect(-380.0, -210.0, 200.0, 115.0, radius=16.0, filled=True, stroked=True)
+    cv.set_font("Segoe UI", 16.0, bold=True)
+    cv.text_aligned("Gradient RoundRect", -380.0, -210.0, 200.0, 115.0, gui.rgb(255, 255, 255), "center", "middle")
 
-    cv.set_fill(gui.rgba(168, 85, 247, 65))
-    cv.set_stroke(gui.rgb(192, 132, 252), 2.5)
-    cv.ellipse(160.0, -190.0, 170.0, 100.0, filled=True, stroked=True)
-
-    # 3. Transformed rotated geometry (nested save/translate/rotate/restore)
+    # 3. Animated Rotating Starburst (top-center)
     cv.save()
-    cv.translate(0.0, -140.0)
+    cv.translate(0.0, -150.0)
+    cv.rotate(st.angle)
     for k in range(6)
         cv.rotate(30.0)
-        cv.set_stroke(gui.rgba(250, 204, 21, 180), 1.8)
-        cv.rect(-38.0, -38.0, 76.0, 76.0, filled=False, stroked=True)
+        cv.set_stroke(gui.rgba(250, 204, 21, 185), 2.0)
+        cv.round_rect(-42.0, -42.0, 84.0, 84.0, radius=10.0, filled=False, stroked=True)
     end
     cv.restore()
 
-    # 4. Cubic Bezier curve + control points
-    cv.set_stroke(gui.rgb(244, 114, 182), 3.0)
-    cv.bezier(-330.0, 130.0, -240.0, -40.0, -110.0, 220.0, -30.0, 60.0)
+    # 4. Pie Chart & Glowing Arc Gauge (top-right)
+    cv.set_fill(gui.rgb(56, 189, 248))
+    cv.set_stroke(gui.rgb(15, 23, 42), 2.0)
+    cv.pie(210.0, -210.0, 130.0, 130.0, -90.0, 140.0, filled=True, stroked=True)
+    cv.set_fill(gui.rgb(168, 85, 247))
+    cv.pie(210.0, -210.0, 130.0, 130.0, 50.0, 115.0, filled=True, stroked=True)
+    cv.set_fill(gui.rgb(52, 211, 153))
+    cv.pie(210.0, -210.0, 130.0, 130.0, 165.0, 105.0, filled=True, stroked=True)
+    # Outer animated arc ring
+    cv.set_line_cap("round")
+    cv.set_stroke(gui.rgb(251, 191, 36), 4.0)
+    cv.arc(198.0, -222.0, 154.0, 154.0, st.angle * 1.5, 110.0)
+
+    # 5. Cubic Bezier + Dashed Control Polygon (bottom-left)
+    cv.set_dash("dot")
+    cv.set_stroke(gui.rgba(251, 191, 36, 130), 1.4)
+    cv.polyline([(-370.0, 150.0), (-280.0, -20.0), (-140.0, 220.0), (-50.0, 70.0)])
+    cv.set_dash("solid")
+    cv.set_stroke(gui.rgb(244, 114, 182), 3.2)
+    cv.bezier(-370.0, 150.0, -280.0, -20.0, -140.0, 220.0, -50.0, 70.0)
     cv.set_fill(gui.rgb(251, 191, 36))
-    for px, py in [(-330.0, 130.0), (-240.0, -40.0), (-110.0, 220.0), (-30.0, 60.0)]
+    for px, py in [(-370.0, 150.0), (-280.0, -20.0), (-140.0, 220.0), (-50.0, 70.0)]
         cv.point(px, py, 4.5)
     end
 
-    # 5. Cardinal Spline Curve + Polyline
-    spline_pts = [(40.0, 140.0), (110.0, 40.0), (190.0, 160.0), (260.0, 50.0), (340.0, 120.0)]
-    cv.set_stroke(gui.rgba(148, 163, 184, 100), 1.0)
-    cv.polyline(spline_pts, closed=False, filled=False)
-    cv.set_stroke(gui.rgb(52, 211, 153), 3.0)
-    cv.curve(spline_pts, tension=0.6)
-    cv.set_fill(gui.rgb(52, 211, 153))
-    for px, py in spline_pts
-        cv.point(px, py, 4.0)
-    end
+    # 6. Closed Cardinal Spline Blob + Open Spline (bottom-right)
+    blob = [(70.0, 60.0), (170.0, 30.0), (230.0, 120.0), (160.0, 190.0), (60.0, 150.0)]
+    cv.set_linear_gradient(60.0, 30.0, 230.0, 190.0, gui.rgba(16, 185, 129, 90), gui.rgba(56, 189, 248, 120))
+    cv.set_stroke(gui.rgb(52, 211, 153), 2.8)
+    cv.closed_curve(blob, tension=0.6, filled=True, stroked=True)
 
-    # 6. Labels in world space
-    cv.set_font("Segoe UI", 14.0, bold=True)
-    cv.text("Rectangle", -300.0, -216.0, gui.rgb(125, 211, 252))
-    cv.text("Rotated Transforms", -66.0, -216.0, gui.rgb(253, 224, 71))
-    cv.text("Ellipse", 220.0, -216.0, gui.rgb(216, 180, 254))
-    cv.text("Cubic Bezier + Points", -265.0, 168.0, gui.rgb(249, 168, 212))
-    cv.text("Cardinal Spline + Polyline", 105.0, 168.0, gui.rgb(110, 231, 183))
+    wave = [(260.0, 140.0), (310.0, 60.0), (360.0, 160.0), (410.0, 80.0)]
+    cv.set_stroke(gui.rgb(192, 132, 252), 3.0)
+    cv.curve(wave, tension=0.6)
 
-    # 7. User freehand strokes
-    cv.set_stroke(gui.rgb(251, 146, 60), 2.8)
+    # 7. World-space labels
+    cv.set_font("Segoe UI", 13.0, bold=True)
+    cv.text_aligned("60 FPS Transform", -90.0, -242.0, 180.0, 24.0, gui.rgb(253, 224, 71), "center", "middle")
+    cv.text_aligned("Pie & Arc Gauge", 190.0, -250.0, 170.0, 24.0, gui.rgb(216, 180, 254), "center", "middle")
+    cv.text_aligned("Bezier + Dashed Hull", -370.0, 200.0, 320.0, 24.0, gui.rgb(249, 168, 212), "center", "middle")
+    cv.text_aligned("Closed Spline & Wave", 70.0, 200.0, 330.0, 24.0, gui.rgb(110, 231, 183), "center", "middle")
+
+    # 8. User freehand strokes (supports unlimited points!)
+    cv.set_stroke(gui.rgb(251, 146, 60), 3.0)
     for stroke in st.strokes
         cv.curve(stroke, tension=0.4)
     end
@@ -128,9 +156,32 @@ def on_paint(w: int, h: int) -> void
 
     cv.restore()
 
-    # Screen-space HUD overlay
+    # Screen-space subtle crosshair on hover
+    if st.hovering
+        cv.set_dash("dot")
+        cv.set_stroke(gui.rgba(148, 163, 184, 70), 1.0)
+        cv.line(float(st.hover_x), 0.0, float(st.hover_x), float(h))
+        cv.line(0.0, float(st.hover_y), float(w), float(st.hover_y))
+        cv.set_dash("solid")
+    end
+
+    # Screen-space translucent HUD pill
+    hud = f"Zoom: {int(st.cam_zoom * 100.0)}%   Pan: ({int(st.cam_x)}, {int(st.cam_y)})   Strokes: {len(st.strokes)}"
     cv.set_font("Consolas", 13.0, bold=True)
-    cv.text(f"Zoom: {int(st.cam_zoom * 100.0)}%   Pan: ({int(st.cam_x)}, {int(st.cam_y)})   Strokes: {len(st.strokes)}", 12.0, 10.0, gui.rgb(226, 232, 240))
+    tw, th = cv.measure_text(hud)
+    cv.set_fill(gui.rgba(15, 23, 42, 200))
+    cv.set_stroke(gui.rgba(56, 189, 248, 140), 1.2)
+    cv.round_rect(10.0, 10.0, tw + 20.0, th + 12.0, radius=8.0, filled=True, stroked=True)
+    cv.text(hud, 20.0, 16.0, gui.rgb(226, 232, 240))
+end
+
+def on_tick(dt_ms: int) -> void
+    if st.animating
+        st.angle += float(dt_ms) * 0.045
+        if st.angle >= 360.0
+            st.angle -= 360.0
+        end
+    end
 end
 
 def on_down(x: int, y: int, btn: int) -> void
@@ -157,7 +208,17 @@ def on_up(x: int, y: int, btn: int) -> void
     end
 end
 
+def on_dbl_click(x: int, y: int, btn: int) -> void
+    st.cam_x = 0.0
+    st.cam_y = 0.0
+    st.cam_zoom = 1.0
+    cv.invalidate()
+end
+
 def on_move(x: int, y: int, btns: int) -> void
+    st.hovering = True
+    st.hover_x = x
+    st.hover_y = y
     if st.drawing
         st.cur_stroke.append(screen_to_world(x, y))
         cv.invalidate()
@@ -170,6 +231,11 @@ def on_move(x: int, y: int, btns: int) -> void
     end
     wx, wy = screen_to_world(x, y)
     sb.set_text(f"Screen: ({x}, {y}) | World: ({int(wx)}, {int(wy)}) | Zoom: {int(st.cam_zoom * 100.0)}%")
+end
+
+def on_leave() -> void
+    st.hovering = False
+    cv.invalidate()
 end
 
 def on_wheel(x: int, y: int, delta: int) -> void
@@ -196,14 +262,23 @@ def on_key(vk: int) -> void
     elif vk == 67 # 'C'
         st.strokes = []
         cv.invalidate()
+    elif vk == 32 # Space
+        st.animating = not st.animating
+    elif vk == 83 # 'S'
+        if cv.save_bmp("canvas_snapshot.bmp")
+            sb.set_text("Saved snapshot to canvas_snapshot.bmp!")
+        end
     end
 end
 
 cv.on_paint(fn_ptr(on_paint))
 cv.on_mouse_down(fn_ptr(on_down))
 cv.on_mouse_up(fn_ptr(on_up))
+cv.on_double_click(fn_ptr(on_dbl_click))
 cv.on_mouse_move(fn_ptr(on_move))
+cv.on_mouse_leave(fn_ptr(on_leave))
 cv.on_mouse_wheel(fn_ptr(on_wheel))
 cv.on_key_down(fn_ptr(on_key))
+cv.start_animation(60, fn_ptr(on_tick))
 
 win.run()

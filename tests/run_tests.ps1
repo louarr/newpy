@@ -3224,6 +3224,57 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $TuiExe)) {
     $Failed++
 }
 
+# Polished Canvas API & BMP export test
+Run-Inline "canvas_polished_api_and_export" @"
+import gui
+import fs
+
+win = gui.Window("Canvas Polish Test", width=400, height=300)
+cv = win.canvas(0, 0, 400, 300)
+win.fill(cv.hwnd())
+
+def draw(w: int, h: int) -> void
+    cv.clear(gui.rgb(15, 23, 42))
+    cv.set_antialias(True)
+    cv.set_dash("dash")
+    cv.set_line_cap("round")
+    cv.set_line_join("round")
+    cv.set_linear_gradient(0.0, 0.0, 200.0, 120.0, gui.rgb(14, 165, 233), gui.rgb(99, 102, 241))
+    cv.round_rect(10.0, 10.0, 180.0, 90.0, 12.0, True, True)
+    cv.arc(210.0, 10.0, 100.0, 100.0, 0.0, 180.0)
+    cv.pie(210.0, 120.0, 100.0, 100.0, -90.0, 120.0, True, True)
+    cv.closed_curve([(20.0, 140.0), (100.0, 130.0), (120.0, 220.0), (30.0, 230.0)], 0.5, True, True)
+    cv.clip_rect(0.0, 0.0, 400.0, 300.0)
+    cv.text_aligned("Hello Canvas", 10.0, 10.0, 180.0, 90.0, gui.rgb(255, 255, 255), "center", "middle")
+    cv.reset_clip()
+end
+
+cv.on_paint(fn_ptr(draw))
+cv.set_font("Segoe UI", 14.0, bold=True)
+tw, th = cv.measure_text("Hello Canvas")
+assert(tw > 20.0 and th > 8.0)
+
+bmp_path = "build\\test_out\\canvas_test_snap.bmp"
+ok = cv.save_bmp(bmp_path)
+assert(ok and fs.is_file(bmp_path) and fs.file_size(bmp_path) > 1000)
+
+win.close()
+print("canvas_polish_ok")
+"@ @(
+    "canvas_polish_ok"
+)
+
+$CanvasDemo = Join-Path $Root "examples\native_canvas_demo.np"
+$CanvasExe  = Join-Path $TmpDir "native_canvas_demo.exe"
+& $Compiler $CanvasDemo -o $CanvasExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $CanvasExe)) {
+    Write-Host "[PASS] example: native_canvas_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_canvas_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

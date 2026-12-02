@@ -111,25 +111,47 @@ extern
     def np_gui_canvas_on_mouse_up(cv: ptr, cb: ptr) -> void
     def np_gui_canvas_on_mouse_move(cv: ptr, cb: ptr) -> void
     def np_gui_canvas_on_mouse_wheel(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_dbl_click(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_mouse_leave(cv: ptr, cb: ptr) -> void
     def np_gui_canvas_on_key_down(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_key_up(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_on_resize(cv: ptr, cb: ptr) -> void
+    def np_gui_canvas_start_anim(cv: ptr, fps: int, cb: ptr) -> void
+    def np_gui_canvas_stop_anim(cv: ptr) -> void
     def np_gui_canvas_save(cv: ptr) -> void
     def np_gui_canvas_restore(cv: ptr) -> void
     def np_gui_canvas_translate(cv: ptr, dx: float, dy: float) -> void
     def np_gui_canvas_rotate(cv: ptr, deg: float) -> void
     def np_gui_canvas_scale(cv: ptr, sx: float, sy: float) -> void
     def np_gui_canvas_reset_transform(cv: ptr) -> void
+    def np_gui_canvas_clip_rect(cv: ptr, x: float, y: float, w: float, h: float) -> void
+    def np_gui_canvas_reset_clip(cv: ptr) -> void
+    def np_gui_canvas_set_antialias(cv: ptr, en: int) -> void
     def np_gui_canvas_clear(cv: ptr, argb: int) -> void
     def np_gui_canvas_set_stroke(cv: ptr, argb: int, width: float) -> void
+    def np_gui_canvas_set_dash(cv: ptr, style: str) -> void
+    def np_gui_canvas_set_line_cap(cv: ptr, cap: str) -> void
+    def np_gui_canvas_set_line_join(cv: ptr, join: str) -> void
     def np_gui_canvas_set_fill(cv: ptr, argb: int) -> void
+    def np_gui_canvas_set_gradient(cv: ptr, x1: float, y1: float, x2: float, y2: float, c1: int, c2: int) -> void
     def np_gui_canvas_set_font(cv: ptr, family: str, size: float, bold: int, italic: int) -> void
     def np_gui_canvas_point(cv: ptr, x: float, y: float, r: float) -> void
     def np_gui_canvas_line(cv: ptr, x1: float, y1: float, x2: float, y2: float) -> void
     def np_gui_canvas_rect(cv: ptr, x: float, y: float, w: float, h: float, filled: int, stroked: int) -> void
+    def np_gui_canvas_round_rect(cv: ptr, x: float, y: float, w: float, h: float, r: float, filled: int, stroked: int) -> void
     def np_gui_canvas_ellipse(cv: ptr, x: float, y: float, w: float, h: float, filled: int, stroked: int) -> void
+    def np_gui_canvas_arc(cv: ptr, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float) -> void
+    def np_gui_canvas_pie(cv: ptr, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float, filled: int, stroked: int) -> void
     def np_gui_canvas_bezier(cv: ptr, x1: float, y1: float, cx1: float, cy1: float, cx2: float, cy2: float, x2: float, y2: float) -> void
     def np_gui_canvas_polyline(cv: ptr, pts: str, closed: int, filled: int) -> void
     def np_gui_canvas_curve(cv: ptr, pts: str, tension: float) -> void
+    def np_gui_canvas_closed_curve(cv: ptr, pts: str, tension: float, filled: int, stroked: int) -> void
     def np_gui_canvas_text(cv: ptr, text: str, x: float, y: float, argb: int) -> void
+    def np_gui_canvas_text_aligned(cv: ptr, text: str, x: float, y: float, w: float, h: float, argb: int, align: int, valign: int) -> void
+    def np_gui_canvas_measure_w(cv: ptr, text: str) -> float
+    def np_gui_canvas_measure_h(cv: ptr, text: str) -> float
+    def np_gui_canvas_draw_image(cv: ptr, path: str, x: float, y: float, w: float, h: float) -> void
+    def np_gui_canvas_save_bmp(cv: ptr, path: str) -> int
 
     def np_gui_register_class(name: str, wndproc: ptr, bg_rgb: int) -> int
     def np_gui_def_window_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
@@ -552,8 +574,32 @@ class Canvas
         np_gui_canvas_on_mouse_wheel(self.handle, cb)
     end
 
+    def on_double_click(self, cb: ptr) -> void
+        np_gui_canvas_on_dbl_click(self.handle, cb)
+    end
+
+    def on_mouse_leave(self, cb: ptr) -> void
+        np_gui_canvas_on_mouse_leave(self.handle, cb)
+    end
+
     def on_key_down(self, cb: ptr) -> void
         np_gui_canvas_on_key_down(self.handle, cb)
+    end
+
+    def on_key_up(self, cb: ptr) -> void
+        np_gui_canvas_on_key_up(self.handle, cb)
+    end
+
+    def on_resize(self, cb: ptr) -> void
+        np_gui_canvas_on_resize(self.handle, cb)
+    end
+
+    def start_animation(self, fps: int, on_tick: ptr) -> void
+        np_gui_canvas_start_anim(self.handle, fps, on_tick)
+    end
+
+    def stop_animation(self) -> void
+        np_gui_canvas_stop_anim(self.handle)
     end
 
     def save(self) -> void
@@ -580,6 +626,18 @@ class Canvas
         np_gui_canvas_reset_transform(self.handle)
     end
 
+    def clip_rect(self, x: float, y: float, w: float, h: float) -> void
+        np_gui_canvas_clip_rect(self.handle, x, y, w, h)
+    end
+
+    def reset_clip(self) -> void
+        np_gui_canvas_reset_clip(self.handle)
+    end
+
+    def set_antialias(self, enabled: bool) -> void
+        np_gui_canvas_set_antialias(self.handle, 1 if enabled else 0)
+    end
+
     def clear(self, color: int) -> void
         np_gui_canvas_clear(self.handle, color)
     end
@@ -588,8 +646,24 @@ class Canvas
         np_gui_canvas_set_stroke(self.handle, color, width)
     end
 
+    def set_dash(self, style: str = "solid") -> void
+        np_gui_canvas_set_dash(self.handle, style)
+    end
+
+    def set_line_cap(self, cap: str = "round") -> void
+        np_gui_canvas_set_line_cap(self.handle, cap)
+    end
+
+    def set_line_join(self, join: str = "round") -> void
+        np_gui_canvas_set_line_join(self.handle, join)
+    end
+
     def set_fill(self, color: int) -> void
         np_gui_canvas_set_fill(self.handle, color)
+    end
+
+    def set_linear_gradient(self, x1: float, y1: float, x2: float, y2: float, color1: int, color2: int) -> void
+        np_gui_canvas_set_gradient(self.handle, x1, y1, x2, y2, color1, color2)
     end
 
     def set_font(self, family: str = "Segoe UI", size: float = 14.0, bold: bool = False, italic: bool = False) -> void
@@ -608,12 +682,24 @@ class Canvas
         np_gui_canvas_rect(self.handle, x, y, w, h, 1 if filled else 0, 1 if stroked else 0)
     end
 
+    def round_rect(self, x: float, y: float, w: float, h: float, radius: float = 10.0, filled: bool = False, stroked: bool = True) -> void
+        np_gui_canvas_round_rect(self.handle, x, y, w, h, radius, 1 if filled else 0, 1 if stroked else 0)
+    end
+
     def ellipse(self, x: float, y: float, w: float, h: float, filled: bool = False, stroked: bool = True) -> void
         np_gui_canvas_ellipse(self.handle, x, y, w, h, 1 if filled else 0, 1 if stroked else 0)
     end
 
     def circle(self, cx: float, cy: float, r: float, filled: bool = False, stroked: bool = True) -> void
         np_gui_canvas_ellipse(self.handle, cx - r, cy - r, r * 2.0, r * 2.0, 1 if filled else 0, 1 if stroked else 0)
+    end
+
+    def arc(self, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float) -> void
+        np_gui_canvas_arc(self.handle, x, y, w, h, start_deg, sweep_deg)
+    end
+
+    def pie(self, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float, filled: bool = True, stroked: bool = True) -> void
+        np_gui_canvas_pie(self.handle, x, y, w, h, start_deg, sweep_deg, 1 if filled else 0, 1 if stroked else 0)
     end
 
     def bezier(self, x1: float, y1: float, cx1: float, cy1: float, cx2: float, cy2: float, x2: float, y2: float) -> void
@@ -628,8 +714,30 @@ class Canvas
         np_gui_canvas_curve(self.handle, _encode_pts(pts), tension)
     end
 
+    def closed_curve(self, pts: list[tuple[float, float]], tension: float = 0.5, filled: bool = False, stroked: bool = True) -> void
+        np_gui_canvas_closed_curve(self.handle, _encode_pts(pts), tension, 1 if filled else 0, 1 if stroked else 0)
+    end
+
     def text(self, s: str, x: float, y: float, color: int) -> void
         np_gui_canvas_text(self.handle, s, x, y, color)
+    end
+
+    def text_aligned(self, s: str, x: float, y: float, w: float, h: float, color: int, align: str = "left", valign: str = "top") -> void
+        a = 1 if align == "center" else (2 if align == "right" else 0)
+        va = 1 if valign == "middle" else (2 if valign == "bottom" else 0)
+        np_gui_canvas_text_aligned(self.handle, s, x, y, w, h, color, a, va)
+    end
+
+    def measure_text(self, s: str) -> tuple[float, float]
+        return (np_gui_canvas_measure_w(self.handle, s), np_gui_canvas_measure_h(self.handle, s))
+    end
+
+    def draw_image(self, path: str, x: float, y: float, w: float = 0.0, h: float = 0.0) -> void
+        np_gui_canvas_draw_image(self.handle, path, x, y, w, h)
+    end
+
+    def save_bmp(self, path: str) -> bool
+        return np_gui_canvas_save_bmp(self.handle, path) != 0
     end
 end
 
