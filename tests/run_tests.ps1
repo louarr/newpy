@@ -4023,6 +4023,35 @@ print("fstring_fmt_ok")
     "fstring_fmt_ok"
 )
 
+# HtmlLite Phase 1-4: named entities (&minus;, &le;, &alpha;), zoom, find, plain_text
+Run-Inline "htmllite_entities_zoom_find_and_text" @"
+import gui
+
+win = gui.Window("HtmlLite Test", 400, 300)
+hl = win.html_lite(0, 0, 400, 300)
+hl.set_html("<p>2<sup>k</sup> &minus; 1 &le; &alpha; and <mark>NewPy</mark> <kbd>Ctrl+C</kbd></p><p>NewPy rocks</p>")
+
+txt = hl.plain_text()
+assert("&minus;" not in txt)
+assert("&le;" not in txt)
+assert("&alpha;" not in txt)
+assert("NewPy" in txt)
+
+hl.set_zoom(1.5)
+assert(hl.get_zoom() > 1.49 and hl.get_zoom() < 1.51)
+
+cnt = hl.find("newpy")
+assert(cnt == 2)
+assert(hl.find_next() == 1)
+assert(hl.find_next() == 0)
+hl.clear_find()
+
+win.close()
+print("htmllite_p4_ok")
+"@ @(
+    "htmllite_p4_ok"
+)
+
 Write-Host ""
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {

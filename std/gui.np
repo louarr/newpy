@@ -106,6 +106,14 @@ extern
     def np_gui_htmllite_content_height(hl: ptr) -> int
     def np_gui_htmllite_set_base_dir(hl: ptr, dir: str) -> void
     def np_gui_htmllite_on_link(hl: ptr, cb: ptr) -> void
+    def np_gui_htmllite_on_hover_link(hl: ptr, cb: ptr) -> void
+    def np_gui_htmllite_set_zoom(hl: ptr, scale: f64) -> void
+    def np_gui_htmllite_get_zoom(hl: ptr) -> f64
+    def np_gui_htmllite_plain_text(hl: ptr) -> str
+    def np_gui_htmllite_copy_text(hl: ptr) -> void
+    def np_gui_htmllite_find(hl: ptr, query: str) -> int
+    def np_gui_htmllite_find_next(hl: ptr) -> int
+    def np_gui_htmllite_clear_find(hl: ptr) -> void
     def np_gui_htmllite_hwnd(hl: ptr) -> ptr
 
     def np_gui_canvas_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
@@ -547,6 +555,38 @@ class HtmlLite
 
     def on_link(self, cb: ptr) -> void
         np_gui_htmllite_on_link(self.handle, cb)
+    end
+
+    def on_hover_link(self, cb: ptr) -> void
+        np_gui_htmllite_on_hover_link(self.handle, cb)
+    end
+
+    def set_zoom(self, scale: float) -> void
+        np_gui_htmllite_set_zoom(self.handle, scale)
+    end
+
+    def get_zoom(self) -> float
+        return np_gui_htmllite_get_zoom(self.handle)
+    end
+
+    def plain_text(self) -> str
+        return np_gui_htmllite_plain_text(self.handle)
+    end
+
+    def copy_text(self) -> void
+        np_gui_htmllite_copy_text(self.handle)
+    end
+
+    def find(self, query: str) -> int
+        return np_gui_htmllite_find(self.handle, query)
+    end
+
+    def find_next(self) -> int
+        return np_gui_htmllite_find_next(self.handle)
+    end
+
+    def clear_find(self) -> void
+        np_gui_htmllite_clear_find(self.handle)
     end
 
     def hwnd(self) -> ptr

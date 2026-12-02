@@ -145,6 +145,7 @@ typedef struct HlNode {
     char* style_attr;
     char* href;
     char* src;
+    char* alt;
     int attr_w;
     int attr_h;
     void* gdip_img;
@@ -168,6 +169,17 @@ typedef struct HlAnchor {
 
 typedef void (*HlLinkFn)(const char*);
 
+#define HL_FONT_CACHE_MAX 32
+typedef struct HlFontCacheEntry {
+    char family[48];
+    int size;
+    int bold;
+    int italic;
+    int underline;
+    int strike;
+    HFONT hfont;
+} HlFontCacheEntry;
+
 typedef struct NpHtmlLite {
     HWND hwnd;
     char* html;
@@ -185,6 +197,16 @@ typedef struct NpHtmlLite {
     int anchor_count;
     int anchor_cap;
     HlLinkFn on_link;
+    HlLinkFn on_hover_link;
+    char* hovered_href;
+    double zoom;
+    char* find_query;
+    int find_active_idx;
+    int find_match_count;
+    int* find_ys;
+    int find_cap;
+    HlFontCacheEntry font_cache[HL_FONT_CACHE_MAX];
+    int font_cache_count;
 } NpHtmlLite;
 
 /* ---- Utility helpers ---- */
@@ -772,6 +794,7 @@ static void hl_node_free(HlNode* n) {
     free(n->style_attr);
     free(n->href);
     free(n->src);
+    free(n->alt);
     free(n);
 }
 
@@ -877,6 +900,7 @@ static HlNode* hl_parse_html(const char* html, HlCssSheet* sheet) {
                     else if (strcmp(aname, "class") == 0) { free(node->class_attr); node->class_attr = aval; }
                     else if (strcmp(aname, "href") == 0) { free(node->href); node->href = aval; }
                     else if (strcmp(aname, "src") == 0) { free(node->src); node->src = aval; }
+                    else if (strcmp(aname, "alt") == 0) { free(node->alt); node->alt = aval; }
                     else if (strcmp(aname, "width") == 0) { node->attr_w = atoi(aval); free(aval); }
                     else if (strcmp(aname, "height") == 0) { node->attr_h = atoi(aval); free(aval); }
                     else free(aval);
@@ -967,9 +991,23 @@ typedef struct HlRenderCtx {
     int scroll_y;
 } HlRenderCtx;
 
-static HFONT hl_make_font(const HlStyle* st) {
-    wchar_t* wf = hl_u8_to_w(st->font_family[0] ? st->font_family : "Segoe UI");
-    HFONT f = CreateFontW(-st->font_size, 0, 0, 0,
+static HFONT hl_get_font(NpHtmlLite* hl, const HlStyle* st) {
+    const char* fam = st->font_family[0] ? st->font_family : "Segoe UI";
+    double z = (hl && hl->zoom > 0.1) ? hl->zoom : 1.0;
+    int eff_size = (int)(st->font_size * z + 0.5);
+    if (eff_size < 6) eff_size = 6;
+    if (hl) {
+        for (int i = 0; i < hl->font_cache_count; ++i) {
+            HlFontCacheEntry* e = &hl->font_cache[i];
+            if (e->size == eff_size && e->bold == st->bold &&
+                e->italic == st->italic && e->underline == st->underline &&
+                e->strike == st->strike && strcmp(e->family, fam) == 0) {
+                return e->hfont;
+            }
+        }
+    }
+    wchar_t* wf = hl_u8_to_w(fam);
+    HFONT f = CreateFontW(-eff_size, 0, 0, 0,
                           st->bold ? FW_BOLD : FW_NORMAL,
                           st->italic ? TRUE : FALSE,
                           st->underline ? TRUE : FALSE,
@@ -978,7 +1016,34 @@ static HFONT hl_make_font(const HlStyle* st) {
                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                           DEFAULT_PITCH | FF_DONTCARE, wf);
     free(wf);
+    if (hl) {
+        int slot = hl->font_cache_count;
+        if (slot >= HL_FONT_CACHE_MAX) {
+            DeleteObject(hl->font_cache[0].hfont);
+            memmove(&hl->font_cache[0], &hl->font_cache[1], (HL_FONT_CACHE_MAX - 1) * sizeof(HlFontCacheEntry));
+            slot = HL_FONT_CACHE_MAX - 1;
+        } else {
+            hl->font_cache_count++;
+        }
+        HlFontCacheEntry* e = &hl->font_cache[slot];
+        strncpy(e->family, fam, sizeof(e->family) - 1);
+        e->family[sizeof(e->family) - 1] = '\0';
+        e->size = eff_size;
+        e->bold = st->bold;
+        e->italic = st->italic;
+        e->underline = st->underline;
+        e->strike = st->strike;
+        e->hfont = f;
+    }
     return f;
+}
+
+static void hl_clear_font_cache(NpHtmlLite* hl) {
+    if (!hl) return;
+    for (int i = 0; i < hl->font_cache_count; ++i) {
+        if (hl->font_cache[i].hfont) DeleteObject(hl->font_cache[i].hfont);
+    }
+    hl->font_cache_count = 0;
 }
 
 static void hl_record_anchor(NpHtmlLite* hl, const char* id, int y) {
@@ -1088,6 +1153,14 @@ static HlStyle hl_inherit_style(const NpHtmlLite* hl, const HlStyle* parent, con
         st.pad_t = 6; st.pad_b = 6; st.pad_l = 12; st.pad_r = 8;
         st.mar_t = 6; st.mar_b = 8; st.mar_l = 8;
         st.border_l_w = 3; st.border_l_color = RGB(148, 163, 184);
+    } else if (strcmp(t, "kbd") == 0) {
+        strcpy_s(st.font_family, sizeof(st.font_family), "Consolas");
+        st.font_size = st.font_size > 11 ? st.font_size - 2 : 10;
+        st.has_bg = 1; st.bg = RGB(226, 232, 240); st.color = RGB(30, 41, 59);
+    } else if (strcmp(t, "dt") == 0) {
+        st.bold = 1; st.mar_t = 6; st.mar_b = 2;
+    } else if (strcmp(t, "dd") == 0) {
+        st.mar_l = 24; st.mar_b = 6;
     } else if (strcmp(t, "a") == 0) {
         st.color = RGB(37, 99, 235);
         st.underline = 1;
@@ -1138,7 +1211,7 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
 
 static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st, HlFlow* fl, const char* active_href) {
     if (!txt || !*txt) return;
-    HFONT font = hl_make_font(st);
+    HFONT font = hl_get_font(ctx->hl, st);
     HFONT old_f = (HFONT)SelectObject(ctx->hdc, font);
     TEXTMETRICW tm;
     GetTextMetricsW(ctx->hdc, &tm);
@@ -1226,7 +1299,6 @@ static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st,
     }
 
     SelectObject(ctx->hdc, old_f);
-    DeleteObject(font);
 }
 
 static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, HlFlow* fl) {
@@ -1379,6 +1451,17 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
                 FillRect(ctx->hdc, &pr, br);
                 DeleteObject(br);
                 FrameRect(ctx->hdc, &pr, (HBRUSH)GetStockObject(GRAY_BRUSH));
+                if (n->alt && n->alt[0]) {
+                    HFONT af = hl_get_font(ctx->hl, &st);
+                    HFONT oaf = (HFONT)SelectObject(ctx->hdc, af);
+                    SetBkMode(ctx->hdc, TRANSPARENT);
+                    SetTextColor(ctx->hdc, RGB(100, 116, 139));
+                    wchar_t* wa = hl_u8_to_w(n->alt);
+                    RECT tr = { pr.left + 4, pr.top + 4, pr.right - 4, pr.bottom - 4 };
+                    DrawTextW(ctx->hdc, wa, -1, &tr, DT_CENTER | DT_VCENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+                    free(wa);
+                    SelectObject(ctx->hdc, oaf);
+                }
             }
         }
         fl->cx += iw + 4;
@@ -1446,7 +1529,7 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
             for (HlNode* c = n->first_child; c; c = c->next_sibling) {
                 if (!c->is_text && strcmp(c->tag, "li") == 0) {
                     if (ctx->draw) {
-                        HFONT f = hl_make_font(&st);
+                        HFONT f = hl_get_font(ctx->hl, &st);
                         HFONT of = (HFONT)SelectObject(ctx->hdc, f);
                         SetBkMode(ctx->hdc, TRANSPARENT);
                         SetTextColor(ctx->hdc, st.color);
@@ -1455,7 +1538,6 @@ static void hl_render_node(HlRenderCtx* ctx, HlNode* n, const HlStyle* parent_st
                         else wcscpy_s(mark, 16, L"\x2022");
                         TextOutW(ctx->hdc, sub.x0 - 16, sub.cy - ctx->scroll_y, mark, (int)wcslen(mark));
                         SelectObject(ctx->hdc, of);
-                        DeleteObject(f);
                     }
                     idx++;
                 }
@@ -1525,6 +1607,32 @@ static void hl_scroll_to_anchor_impl(NpHtmlLite* hl, const char* id) {
     }
 }
 
+static void hl_collect_text_rec(const HlNode* n, char** buf, size_t* len, size_t* cap) {
+    if (!n) return;
+    if (n->is_text && n->text) {
+        size_t tlen = strlen(n->text);
+        if (*len + tlen + 2 >= *cap) {
+            *cap = (*cap + tlen + 256) * 2;
+            *buf = (char*)realloc(*buf, *cap);
+        }
+        memcpy(*buf + *len, n->text, tlen);
+        *len += tlen;
+        (*buf)[*len] = '\0';
+        return;
+    }
+    int is_blk = hl_is_block_tag(n->tag) || strcmp(n->tag, "br") == 0 || strcmp(n->tag, "tr") == 0;
+    for (const HlNode* c = n->first_child; c; c = c->next_sibling) {
+        hl_collect_text_rec(c, buf, len, cap);
+    }
+    if (is_blk && *len > 0 && (*buf)[*len - 1] != '\n') {
+        if (*len + 2 >= *cap) { *cap = (*cap + 256) * 2; *buf = (char*)realloc(*buf, *cap); }
+        (*buf)[(*len)++] = '\n';
+        (*buf)[*len] = '\0';
+    }
+}
+
+void np_gui_htmllite_copy_text(void* hlh);
+
 static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     NpHtmlLite* hl = (NpHtmlLite*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
@@ -1558,6 +1666,16 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
             return 0;
         case WM_KEYDOWN:
             if (hl) {
+                int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (ctrl && wp == '0') {
+                    hl->zoom = 1.0;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (ctrl && wp == 'C') {
+                    np_gui_htmllite_copy_text(hl);
+                    return 0;
+                }
                 RECT rc;
                 GetClientRect(hwnd, &rc);
                 int page = rc.bottom - rc.top;
@@ -1579,12 +1697,32 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 }
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_MOUSEMOVE:
+            if (hl && hl->on_hover_link) {
+                const char* href = hl_hit_link(hl, (short)LOWORD(lp), (short)HIWORD(lp));
+                const char* prev = hl->hovered_href;
+                int changed = (href == NULL) != (prev == NULL) || (href && prev && strcmp(href, prev) != 0);
+                if (changed) {
+                    free(hl->hovered_href);
+                    hl->hovered_href = href ? _strdup(href) : NULL;
+                    hl->on_hover_link(hl_strdup_gc(href ? href : ""));
+                }
+            }
+            return 0;
         case WM_MOUSEWHEEL:
             if (hl) {
                 int delta = GET_WHEEL_DELTA_WPARAM(wp);
-                hl->scroll_y -= (delta / 120) * 40;
-                hl_update_scrollbars(hl);
-                InvalidateRect(hwnd, NULL, FALSE);
+                if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+                    double nz = hl->zoom + (delta > 0 ? 0.1 : -0.1);
+                    if (nz < 0.5) nz = 0.5;
+                    if (nz > 3.0) nz = 3.0;
+                    hl->zoom = nz;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                } else {
+                    hl->scroll_y -= (delta / 120) * 40;
+                    hl_update_scrollbars(hl);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
             }
             return 0;
         case WM_VSCROLL:
@@ -1648,6 +1786,25 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
             EndPaint(hwnd, &ps);
             return 0;
         }
+        case WM_DESTROY:
+            if (hl) {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                hl_clear_font_cache(hl);
+                hl_clear_links(hl);
+                free(hl->links);
+                hl_clear_anchors(hl);
+                free(hl->anchors);
+                hl_node_free(hl->root);
+                hl_css_free(&hl->sheet);
+                free(hl->html);
+                free(hl->extra_css);
+                free(hl->base_dir);
+                free(hl->hovered_href);
+                free(hl->find_query);
+                free(hl->find_ys);
+                free(hl);
+            }
+            return 0;
         default:
             return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -1672,6 +1829,7 @@ void* np_gui_htmllite_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t
     }
     NpHtmlLite* hl = (NpHtmlLite*)calloc(1, sizeof(NpHtmlLite));
     hl->page_bg = RGB(255, 255, 255);
+    hl->zoom = 1.0;
     hl->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, cls, L"",
                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP,
                                (int)x, (int)y, (int)width, (int)height,
@@ -1762,6 +1920,104 @@ void np_gui_htmllite_on_link(void* hlh, void* fn_ptr) {
     ((NpHtmlLite*)hlh)->on_link = (HlLinkFn)fn_ptr;
 }
 
+void np_gui_htmllite_on_hover_link(void* hlh, void* fn_ptr) {
+    if (!hlh) return;
+    ((NpHtmlLite*)hlh)->on_hover_link = (HlLinkFn)fn_ptr;
+}
+
+void np_gui_htmllite_set_zoom(void* hlh, double scale) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    if (scale < 0.5) scale = 0.5;
+    if (scale > 3.0) scale = 3.0;
+    hl->zoom = scale;
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+}
+
+double np_gui_htmllite_get_zoom(void* hlh) {
+    return hlh ? ((NpHtmlLite*)hlh)->zoom : 1.0;
+}
+
+char* np_gui_htmllite_plain_text(void* hlh) {
+    if (!hlh) return hl_strdup_gc("");
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    if (!hl->root) return hl_strdup_gc("");
+    size_t len = 0, cap = 256;
+    char* buf = (char*)malloc(cap);
+    buf[0] = '\0';
+    hl_collect_text_rec(hl->root, &buf, &len, &cap);
+    char* res = hl_strdup_gc(buf);
+    free(buf);
+    return res;
+}
+
+void np_gui_htmllite_copy_text(void* hlh) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    if (!hl->root) return;
+    size_t len = 0, cap = 256;
+    char* buf = (char*)malloc(cap);
+    buf[0] = '\0';
+    hl_collect_text_rec(hl->root, &buf, &len, &cap);
+    wchar_t* w = hl_u8_to_w(buf);
+    free(buf);
+    size_t wbytes = (wcslen(w) + 1) * sizeof(wchar_t);
+    if (OpenClipboard(hl->hwnd)) {
+        EmptyClipboard();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, wbytes);
+        if (hg) {
+            void* dst = GlobalLock(hg);
+            if (dst) { memcpy(dst, w, wbytes); GlobalUnlock(hg); }
+            SetClipboardData(CF_UNICODETEXT, hg);
+        }
+        CloseClipboard();
+    }
+    free(w);
+}
+
+int64_t np_gui_htmllite_find(void* hlh, const char* query) {
+    if (!hlh) return 0;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    free(hl->find_query);
+    hl->find_query = (query && query[0]) ? _strdup(query) : NULL;
+    hl->find_active_idx = 0;
+    hl->find_match_count = 0;
+    if (hl->find_query && hl->root) {
+        size_t len = 0, cap = 256;
+        char* buf = (char*)malloc(cap);
+        buf[0] = '\0';
+        hl_collect_text_rec(hl->root, &buf, &len, &cap);
+        const char* p = buf;
+        size_t qlen = strlen(hl->find_query);
+        while ((p = hl_stristr(p, hl->find_query)) != NULL) {
+            hl->find_match_count++;
+            p += qlen;
+        }
+        free(buf);
+    }
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+    return (int64_t)hl->find_match_count;
+}
+
+int64_t np_gui_htmllite_find_next(void* hlh) {
+    if (!hlh) return -1;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    if (hl->find_match_count <= 0) return -1;
+    hl->find_active_idx = (hl->find_active_idx + 1) % hl->find_match_count;
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+    return (int64_t)hl->find_active_idx;
+}
+
+void np_gui_htmllite_clear_find(void* hlh) {
+    if (!hlh) return;
+    NpHtmlLite* hl = (NpHtmlLite*)hlh;
+    free(hl->find_query);
+    hl->find_query = NULL;
+    hl->find_match_count = 0;
+    hl->find_active_idx = 0;
+    InvalidateRect(hl->hwnd, NULL, FALSE);
+}
+
 void* np_gui_htmllite_hwnd(void* hlh) {
     return hlh ? (void*)((NpHtmlLite*)hlh)->hwnd : NULL;
 }
@@ -1778,5 +2034,13 @@ int64_t np_gui_htmllite_scroll_y(void* h) { (void)h; return 0; }
 int64_t np_gui_htmllite_content_height(void* h) { (void)h; return 0; }
 void np_gui_htmllite_set_base_dir(void* h, const char* d) { (void)h;(void)d; }
 void np_gui_htmllite_on_link(void* h, void* f) { (void)h;(void)f; }
+void np_gui_htmllite_on_hover_link(void* h, void* f) { (void)h;(void)f; }
+void np_gui_htmllite_set_zoom(void* h, double s) { (void)h;(void)s; }
+double np_gui_htmllite_get_zoom(void* h) { (void)h; return 1.0; }
+char* np_gui_htmllite_plain_text(void* h) { (void)h; return ""; }
+void np_gui_htmllite_copy_text(void* h) { (void)h; }
+int64_t np_gui_htmllite_find(void* h, const char* q) { (void)h;(void)q; return 0; }
+int64_t np_gui_htmllite_find_next(void* h) { (void)h; return -1; }
+void np_gui_htmllite_clear_find(void* h) { (void)h; }
 void* np_gui_htmllite_hwnd(void* h) { (void)h; return NULL; }
 #endif
