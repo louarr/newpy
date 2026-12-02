@@ -3813,7 +3813,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         "print", "len", "str", "int", "float", "bool", "abs", "min", "max", "sqrt", "assert",
         "sum", "any", "all", "reversed", "enumerate", "zip", "map", "filter", "sort", "args", "input", "read_file", "write_file",
         "file_exists", "exit", "gc_collect", "gc_stats", "null_ptr",
-        "bytes", "set", "bytes_from_hex", "chr", "ord", "sizeof", "addr_of", "fn_ptr"
+        "bytes", "set", "bytes_from_hex", "chr", "ord", "__fmt", "sizeof", "addr_of", "fn_ptr"
     };
     if (std::find(builtins.begin(), builtins.end(), name) != builtins.end()) {
         return check_builtin_call(call, name, loc, scope);
@@ -3837,6 +3837,18 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     }
     if (cur.generic_classes.count(name)) {
         const ClassDecl* gcls = cur.generic_classes.at(name);
+        if (!call.type_args.empty()) {
+            if (call.type_args.size() != gcls->type_params.size()) {
+                throw CompileError(loc, "generic class '" + name + "' expects " +
+                    std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                    std::to_string(call.type_args.size()));
+            }
+            std::vector<TypePtr> targs;
+            targs.reserve(call.type_args.size());
+            for (const auto& ta : call.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            std::string key = instantiate_generic_class(cur_mod_, name, targs, loc);
+            return check_class_constructor(call, key, name, loc, scope);
+        }
         TypeParamGuard tpguard(active_type_params_);
         std::vector<TypePtr> inferred_targs;
         for (const auto& tp : gcls->type_params) {
@@ -3874,6 +3886,18 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         const std::string& orig = imp_gc_call->second.second;
         if (mod_states_[tid].generic_classes.count(orig)) {
             const ClassDecl* gcls = mod_states_[tid].generic_classes.at(orig);
+            if (!call.type_args.empty()) {
+                if (call.type_args.size() != gcls->type_params.size()) {
+                    throw CompileError(loc, "generic class '" + name + "' expects " +
+                        std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                        std::to_string(call.type_args.size()));
+                }
+                std::vector<TypePtr> targs;
+                targs.reserve(call.type_args.size());
+                for (const auto& ta : call.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+                std::string key = instantiate_generic_class(tid, orig, targs, loc);
+                return check_class_constructor(call, key, name, loc, scope);
+            }
             std::unordered_map<std::string, TypePtr> tv_map;
             std::vector<TypePtr> inferred_targs;
             for (const auto& tp : gcls->type_params) {
@@ -4889,6 +4913,17 @@ TypePtr TypeChecker::check_builtin_call(
         return te_.t_bytes();
     }
 
+    if (name == "__fmt") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'__fmt' expects 2 arguments");
+        }
+        check_expr(*call.args[0], scope);
+        TypePtr st = te_.resolve(check_expr(*call.args[1], scope));
+        te_.unify(te_.t_str(), st, call.args[1]->loc, "f-string format spec must be 'str'");
+        call.is_builtin = true;
+        call.builtin_name = "__fmt";
+        return te_.t_str();
+    }
     if (name == "chr") {
         if (arg_types.size() != 1) throw CompileError(loc, "'chr()' expects 1 argument");
         te_.unify(te_.t_int(), arg_types[0], call.args[0]->loc, "chr");

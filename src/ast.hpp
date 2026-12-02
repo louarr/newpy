@@ -147,6 +147,7 @@ enum class ExternLinkMode {
 
 struct CallExpr {
     ExprPtr callee;
+    std::vector<TypeAnnot> type_args;     // optional explicit generic type arguments, e.g. Channel[str]()
     std::vector<ExprPtr> args;
     std::vector<std::pair<std::string, ExprPtr>> kwargs;
     // Filled in by typechecker for codegen:

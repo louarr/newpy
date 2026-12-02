@@ -1267,6 +1267,9 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare i1 @np_str_eq(ptr, ptr)\n";
     mod << "declare i1 @np_str_contains(ptr, ptr)\n";
     mod << "declare ptr @np_int_to_str(i64)\n";
+    mod << "declare ptr @np_format_int(i64, ptr)\n";
+    mod << "declare ptr @np_format_float(double, ptr)\n";
+    mod << "declare ptr @np_format_str(ptr, ptr)\n";
     mod << "declare ptr @np_float_to_str(double)\n";
     mod << "declare ptr @np_bool_to_str(i1)\n";
     mod << "declare i64 @np_str_to_int(ptr)\n";
@@ -4651,6 +4654,21 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         return r;
     }
 
+    if (b == "__fmt") {
+        std::string val = emit_expr(*call.args[0]);
+        std::string spec = emit_expr(*call.args[1]);
+        TypePtr vty = call.args[0]->inferred_type;
+        std::string r = next_reg("fmt");
+        if (vty->kind == TypeKind::Int) {
+            emit(r + " = call ptr @np_format_int(i64 " + val + ", ptr " + spec + ")");
+        } else if (vty->kind == TypeKind::Float) {
+            emit(r + " = call ptr @np_format_float(double " + val + ", ptr " + spec + ")");
+        } else {
+            std::string s = (vty->kind == TypeKind::Str) ? val : emit_to_string(val, vty);
+            emit(r + " = call ptr @np_format_str(ptr " + s + ", ptr " + spec + ")");
+        }
+        return r;
+    }
     if (b == "chr") {
         std::string code = emit_expr(*call.args[0]);
         std::string r = next_reg("chr");

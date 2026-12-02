@@ -639,17 +639,55 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         int eff_opt = pm.opt;
         bool eff_debug = pm.debug;
         if (eff_debug && pm.opt == 2) eff_opt = 0;
+        bool force_rebuild = false;
         std::string extra_flags;
         for (int k = 2; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--") break;
-            if (a == "-O0") eff_opt = 0;
-            else if (a == "-O1") eff_opt = 1;
-            else if (a == "-O2") eff_opt = 2;
-            else if (a == "-O3" || a == "--release") eff_opt = 3;
-            else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; }
+            if (a == "--force" || a == "-f") force_rebuild = true;
+            else if (a == "-O0") { eff_opt = 0; force_rebuild = true; }
+            else if (a == "-O1") { eff_opt = 1; force_rebuild = true; }
+            else if (a == "-O2") { eff_opt = 2; force_rebuild = true; }
+            else if (a == "-O3" || a == "--release") { eff_opt = 3; force_rebuild = true; }
+            else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; force_rebuild = true; }
             else if (a == "-v" || a == "--verbose" || a == "--keep-ll" || a == "--keep-obj") {
                 extra_flags += " " + a;
+                force_rebuild = true;
+            }
+        }
+
+        // Incremental build check: skip recompiling if output is newer than newpy.toml and all src/*.np files
+        if (!force_rebuild && fs::exists(out_exe)) {
+            std::error_code ec;
+            auto exe_time = fs::last_write_time(out_exe, ec);
+            bool up_to_date = !ec && fs::last_write_time(manifest_path, ec) <= exe_time;
+            if (up_to_date && fs::exists(pm.entry, ec)) {
+                if (fs::last_write_time(pm.entry, ec) > exe_time) up_to_date = false;
+            }
+            fs::path src_dir = fs::current_path() / "src";
+            if (up_to_date && fs::exists(src_dir, ec) && fs::is_directory(src_dir, ec)) {
+                for (const auto& entry : fs::recursive_directory_iterator(src_dir, ec)) {
+                    if (entry.is_regular_file() && entry.path().extension() == ".np") {
+                        if (fs::last_write_time(entry.path(), ec) > exe_time) {
+                            up_to_date = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (up_to_date) {
+                if (cmd == "build") {
+                    std::cout << "Up to date: " << out_exe.string() << "\n";
+                    return 0;
+                }
+                std::vector<std::string> run_args;
+                for (int k = 2; k < argc; ++k) {
+                    if (std::string(argv[k]) == "--") {
+                        for (int j = k + 1; j < argc; ++j) run_args.emplace_back(argv[j]);
+                        break;
+                    }
+                }
+                return newpy::run_executable(out_exe, run_args);
             }
         }
         std::string quoted_self = "\"" + self_exe + "\"";

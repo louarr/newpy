@@ -3855,8 +3855,7 @@ if ($LASTEXITCODE -ne 0 -and $multiOut -match '"line":1' -and $multiOut -match '
 Run-Inline "stdlib_thread_generic_channel_and_spawn_fn" @"
 from thread import Channel, spawn_fn
 
-seed: list[str] = []
-ch = Channel(seed)
+ch = Channel[str]()
 worker = fn() -> void
     ch.send("hello")
     ch.send("world")
@@ -4005,6 +4004,23 @@ assert(classify(7) == "odd")
 print("match_guards_ok")
 "@ @(
     "match_guards_ok"
+)
+
+# f-string format specifiers
+Run-Inline "fstring_format_specifiers" @"
+pi = 3.14159
+n = 42
+name = "hi"
+assert(f"{pi:.2f}" == "3.14")
+assert(f"{n:04x}" == "002a")
+assert(f"{n:04X}" == "002A")
+assert(f"{n:b}" == "101010")
+assert(f"{name:>5}" == "   hi")
+assert(f"{name:<5}" == "hi   ")
+assert(f"{name:^6}" == "  hi  ")
+print("fstring_fmt_ok")
+"@ @(
+    "fstring_fmt_ok"
 )
 
 Write-Host ""

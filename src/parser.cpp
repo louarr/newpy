@@ -1115,6 +1115,51 @@ ExprPtr Parser::parse_postfix() {
             expr = std::make_unique<Expr>(loc, std::move(call));
         } else if (match(TokenKind::LBracket)) {
             SourceLoc loc = expr->loc;
+            // Try explicit generic call syntax: Ident[T0, T1](...)
+            if (std::holds_alternative<VarExpr>(expr->node) || std::holds_alternative<MemberExpr>(expr->node)) {
+                size_t saved_pos = pos_;
+                try {
+                    std::vector<TypeAnnot> targs;
+                    if (!check(TokenKind::RBracket)) {
+                        while (true) {
+                            targs.push_back(parse_type_annot());
+                            if (!match(TokenKind::Comma)) break;
+                        }
+                    }
+                    if (!targs.empty() && match(TokenKind::RBracket) && match(TokenKind::LParen)) {
+                        std::vector<ExprPtr> args;
+                        std::vector<std::pair<std::string, ExprPtr>> kwargs;
+                        if (!check(TokenKind::RParen)) {
+                            while (true) {
+                                if (check(TokenKind::Ident) && peek(1).kind == TokenKind::Equal) {
+                                    Token kw = advance();
+                                    advance(); // '='
+                                    ExprPtr val = parse_expr();
+                                    kwargs.emplace_back(kw.text, std::move(val));
+                                } else {
+                                    if (!kwargs.empty()) {
+                                        throw CompileError(peek().loc, "positional argument follows keyword argument");
+                                    }
+                                    args.push_back(parse_expr());
+                                }
+                                if (!match(TokenKind::Comma)) break;
+                                if (check(TokenKind::RParen)) break;
+                            }
+                        }
+                        expect(TokenKind::RParen, "expected ')' after call arguments");
+                        CallExpr call;
+                        call.callee = std::move(expr);
+                        call.type_args = std::move(targs);
+                        call.args = std::move(args);
+                        call.kwargs = std::move(kwargs);
+                        expr = std::make_unique<Expr>(loc, std::move(call));
+                        continue;
+                    }
+                } catch (const CompileError&) {
+                    // Not a generic call; rewind and parse as index/slice
+                }
+                pos_ = saved_pos;
+            }
             ExprPtr start;
             ExprPtr stop;
             ExprPtr step;
@@ -1470,6 +1515,37 @@ ExprPtr Parser::parse_fstring(const Token& tok) {
                 throw CompileError(tok.loc, "empty expression '{}' in f-string");
             }
 
+            // Check for top-level format specifier `expr:spec`
+            std::string fmt_spec;
+            {
+                int pdepth = 0, bdepth = 0, cdepth = 0;
+                char q = '\0';
+                size_t colon_pos = std::string::npos;
+                for (size_t k = 0; k < expr_src.size(); ++k) {
+                    char ch = expr_src[k];
+                    if (q != '\0') {
+                        if (ch == '\\') { ++k; continue; }
+                        if (ch == q) q = '\0';
+                    } else {
+                        if (ch == '\'' || ch == '"') q = ch;
+                        else if (ch == '(') pdepth++;
+                        else if (ch == ')') pdepth--;
+                        else if (ch == '[') bdepth++;
+                        else if (ch == ']') bdepth--;
+                        else if (ch == '{') cdepth++;
+                        else if (ch == '}') cdepth--;
+                        else if (ch == ':' && pdepth == 0 && bdepth == 0 && cdepth == 0) {
+                            colon_pos = k;
+                            break;
+                        }
+                    }
+                }
+                if (colon_pos != std::string::npos) {
+                    fmt_spec = expr_src.substr(colon_pos + 1);
+                    expr_src = expr_src.substr(0, colon_pos);
+                }
+            }
+
             Lexer sub_lexer(expr_src, tok.loc.file, tok.loc.line, tok.loc.col);
             auto sub_tokens = sub_lexer.tokenize();
             Parser sub_parser(std::move(sub_tokens));
@@ -1477,6 +1553,13 @@ ExprPtr Parser::parse_fstring(const Token& tok) {
             sub_parser.skip_separators();
             if (!sub_parser.check(TokenKind::Eof)) {
                 throw CompileError(tok.loc, "unexpected trailing tokens in f-string expression");
+            }
+            if (!fmt_spec.empty()) {
+                CallExpr fcall;
+                fcall.callee = std::make_unique<Expr>(tok.loc, VarExpr{"__fmt"});
+                fcall.args.push_back(std::move(sub_expr));
+                fcall.args.push_back(std::make_unique<Expr>(tok.loc, StringLitExpr{fmt_spec}));
+                sub_expr = std::make_unique<Expr>(tok.loc, std::move(fcall));
             }
             parts.push_back(std::move(sub_expr));
             continue;
@@ -1550,6 +1633,7 @@ ExprPtr clone_expr(const Expr& e) {
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             CallExpr out;
             out.callee = clone_expr(*n.callee);
+            out.type_args = n.type_args;
             for (const auto& a : n.args) out.args.push_back(a ? clone_expr(*a) : nullptr);
             for (const auto& [kw, v] : n.kwargs) out.kwargs.emplace_back(kw, clone_expr(*v));
             return std::make_unique<Expr>(e.loc, std::move(out));

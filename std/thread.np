@@ -136,9 +136,9 @@ class Channel[T]
     items: list[T]
     closed: bool
 
-    def __init__(self, initial: list[T])
+    def __init__(self)
         self.mu = Mutex()
-        self.items = initial
+        self.items = []
         self.closed = False
     end
 

@@ -578,6 +578,119 @@ bool np_str_eq(const char* a, const char* b) {
     return np_str_cmp(a, b) == 0;
 }
 
+static char* np_pad_str(const char* s, char fill, char align, int width) {
+    size_t len = strlen(s);
+    if (width <= 0 || (size_t)width <= len) {
+        char* copy = (char*)np_alloc((int64_t)len + 1);
+        memcpy(copy, s, len + 1);
+        return copy;
+    }
+    size_t pad = (size_t)width - len;
+    size_t left = 0, right = 0;
+    if (align == '<') { right = pad; }
+    else if (align == '^') { left = pad / 2; right = pad - left; }
+    else { left = pad; }
+    char* out = (char*)np_alloc((int64_t)width + 1);
+    memset(out, fill, left);
+    memcpy(out + left, s, len);
+    memset(out + left + len, fill, right);
+    out[width] = '\0';
+    return out;
+}
+
+static void np_parse_fmt_spec(const char* spec, char* fill, char* align, int* zero_pad, int* width, int* prec, char* type_ch) {
+    *fill = ' ';
+    *align = 0;
+    *zero_pad = 0;
+    *width = 0;
+    *prec = -1;
+    *type_ch = 0;
+    if (!spec || !spec[0]) return;
+    const char* p = spec;
+    if (p[1] == '<' || p[1] == '>' || p[1] == '^') {
+        *fill = p[0];
+        *align = p[1];
+        p += 2;
+    } else if (p[0] == '<' || p[0] == '>' || p[0] == '^') {
+        *align = p[0];
+        p += 1;
+    }
+    if (*p == '0') {
+        *zero_pad = 1;
+        if (!*align) *fill = '0';
+        p++;
+    }
+    while (*p >= '0' && *p <= '9') {
+        *width = *width * 10 + (*p - '0');
+        p++;
+    }
+    if (*p == '.') {
+        p++;
+        *prec = 0;
+        while (*p >= '0' && *p <= '9') {
+            *prec = *prec * 10 + (*p - '0');
+            p++;
+        }
+    }
+    if (*p) *type_ch = *p;
+}
+
+char* np_format_int(int64_t v, const char* spec) {
+    char fill, align, type_ch;
+    int zero_pad, width, prec;
+    np_parse_fmt_spec(spec, &fill, &align, &zero_pad, &width, &prec, &type_ch);
+    char buf[128];
+    if (type_ch == 'x') {
+        snprintf(buf, sizeof(buf), "%llx", (unsigned long long)v);
+    } else if (type_ch == 'X') {
+        snprintf(buf, sizeof(buf), "%llX", (unsigned long long)v);
+    } else if (type_ch == 'o') {
+        snprintf(buf, sizeof(buf), "%llo", (unsigned long long)v);
+    } else if (type_ch == 'b') {
+        uint64_t uv = (uint64_t)v;
+        char tmp[66];
+        int k = 0;
+        if (uv == 0) tmp[k++] = '0';
+        else { while (uv > 0) { tmp[k++] = (char)('0' + (uv & 1)); uv >>= 1; } }
+        for (int i = 0; i < k; ++i) buf[i] = tmp[k - 1 - i];
+        buf[k] = '\0';
+    } else if (type_ch == 'f' || type_ch == 'F') {
+        int pr = prec >= 0 ? prec : 6;
+        snprintf(buf, sizeof(buf), "%.*f", pr, (double)v);
+    } else {
+        snprintf(buf, sizeof(buf), "%lld", (long long)v);
+    }
+    if (!align) align = '>';
+    return np_pad_str(buf, fill, align, width);
+}
+
+char* np_format_float(double v, const char* spec) {
+    char fill, align, type_ch;
+    int zero_pad, width, prec;
+    np_parse_fmt_spec(spec, &fill, &align, &zero_pad, &width, &prec, &type_ch);
+    char buf[128];
+    if (type_ch == 'e') {
+        snprintf(buf, sizeof(buf), "%.*e", prec >= 0 ? prec : 6, v);
+    } else if (type_ch == 'E') {
+        snprintf(buf, sizeof(buf), "%.*E", prec >= 0 ? prec : 6, v);
+    } else if (type_ch == 'f' || type_ch == 'F' || prec >= 0) {
+        snprintf(buf, sizeof(buf), "%.*f", prec >= 0 ? prec : 6, v);
+    } else {
+        snprintf(buf, sizeof(buf), "%g", v);
+    }
+    if (!align) align = '>';
+    return np_pad_str(buf, fill, align, width);
+}
+
+char* np_format_str(const char* s, const char* spec) {
+    char fill, align, type_ch;
+    int zero_pad, width, prec;
+    np_parse_fmt_spec(spec, &fill, &align, &zero_pad, &width, &prec, &type_ch);
+    if (!s) s = "";
+    if (!align) align = '<';
+    return np_pad_str(s, fill, align, width);
+}
+
 char* np_int_to_str(int64_t v) {
     char buf[64];
     snprintf(buf, sizeof(buf), "%lld", (long long)v);

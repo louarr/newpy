@@ -147,9 +147,9 @@
 - **Deterministic resource management & traits**: `defer`, `with` context managers, `trait` bounds, `set[T]` collection type, `for k, v in dict`, and cross-module generic class imports (`from mod import GenericClass`).
 
 ### Milestone 30: Developer Experience, Diagnostics & Stdlib Polish (Phases 1–4)
-- **CLI & Project Workflow (`src/main.cpp`)**: `newpyc fmt [paths...] [--check]`, `newpyc repl`, `newpyc doc [module] [--markdown]`, `newpyc clean`, `newpyc -e "<code>"`, `newpyc run <file.np>` (temp-dir output), safe `newpyc init`, portable `-O0` `newpyc test [filter] [--fail-fast]`, and richer `newpy.toml` (`include_dirs`, `link_dirs`, `link_libs`, `flags`, `debug`).
+- **CLI & Project Workflow (`src/main.cpp`)**: `newpyc fmt [paths...] [--check]`, `newpyc repl`, `newpyc doc [module] [--markdown]`, `newpyc clean`, `newpyc -e "<code>"`, `newpyc run <file.np>` (temp-dir output), safe `newpyc init`, portable `-O0` `newpyc test [filter] [--fail-fast]`, and richer `newpy.toml` (`include_dirs`, `link_dirs`, `link_libs`, `flags`, `debug`, `[dependencies]`).
 - **Diagnostics (`src/common.hpp`, `src/parser.cpp`, `src/typechecker.cpp`)**: Multi-error collection in parser & typechecker (CLI + `--check --json`), `(did you mean '...'?)` typo suggestions for variables/fields/methods, and `--warn` / `--deny-warnings` unused-local diagnostics.
-- **Stdlib Polish (`std/fs.np`, `std/thread.np`, `std/err.np`)**: `fs.walk`, `fs.walk_files`, `fs.glob`, `fs.remove_all`, `fs.temp_dir`, `fs.temp_file`, raising `fs.must_*` helpers, generic `thread.Channel[T]` + closure-friendly `thread.spawn_fn`, and structured `std/err`.
+- **Language & Stdlib Polish (`std/fs.np`, `std/thread.np`, `std/err.np`, `runtime/newpy_rt.c`)**: `match` guards (`case x if cond`), f-string format specifiers (`f"{pi:.2f}"`, `f"{n:04x}"`, `f"{name:>5}"`), explicit generic call syntax (`Channel[str]()`), `fs.walk`/`walk_files`/`glob`/`remove_all`/`temp_dir`/`temp_file`/`must_*`, generic `thread.Channel[T]` + closure-friendly `thread.spawn_fn`, structured `std/err`, Windows installer (`scripts/install.ps1`), and GitHub Actions CI (`.github/workflows/ci.yml`).
 
 ---
 
@@ -163,4 +163,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **175 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **177 passed, 0 failed** (`tests/run_tests.ps1`).
