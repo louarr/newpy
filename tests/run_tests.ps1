@@ -3185,22 +3185,49 @@ print("zip_interop_ok")
     $Failed++
 }
 
-# std/tui headless Screen & widgets test
+# std/tui headless Screen, diff-rendering, Unicode, Rect, Event & widgets test
 Run-Inline "stdlib_tui_screen_and_widgets" @"
 import tui
 
-scr = tui.Screen(60, 16)
-scr.box(0, 0, 60, 16, "NewPy TUI", tui.CYAN, "", double_border=True)
-scr.progress_bar(2, 2, 40, 50, tui.BRIGHT_GREEN, "", "OK")
-scr.list_view(2, 4, 24, 6, ["Alpha", "Beta", "Gamma"], 1, "Items")
-scr.table(28, 4, 30, 8, ["Key", "Val"], [["A", "1"], ["B", "2"]], 0, "Data")
-scr.status_bar(15, "Ready", "v1")
+scr = tui.Screen(64, 18)
+scr.box(0, 0, 64, 18, "NewPy TUI", tui.CYAN, "", double_border=True)
+scr.tabs(1, 1, 62, ["Overview", "Metrics", "Logs"], 1)
+scr.progress_bar(2, 3, 40, 50, tui.BRIGHT_GREEN, "", "OK")
+scr.sparkline(2, 4, 10, [10, 30, 60, 90, 40, 80], tui.BRIGHT_CYAN)
+scr.list_view(2, 5, 24, 6, ["Alpha", "Beta", "Gamma"], 1, "Items")
+scr.table(28, 5, 34, 8, ["Key", "Val"], [["A", "1"], ["B", "2"]], 0, "Data")
+scr.text_input(2, 12, 24, "hello", 5, True, "type...")
+scr.status_bar(17, "Ready", "v2")
+
+# Clipping test
+scr.clip(2, 14, 5, 1)
+scr.put(2, 14, "ABCDEFGHIJ", tui.WHITE)
+scr.reset_clip()
+
 txt = scr.to_plain_text()
 assert("NewPy TUI" in txt)
 assert("50% OK" in txt)
 assert("> Beta" in txt)
 assert("Data" in txt)
 assert("Ready" in txt)
+assert("ABCDE" in txt and not ("ABCDEF" in txt))
+
+# Minimal diff-rendering verification: 2nd identical frame emits far fewer bytes than 1st!
+frame1 = scr.render_to_string()
+frame2 = scr.render_to_string()
+assert(len(frame1) > 200 and len(frame2) < len(frame1) // 4)
+
+# Unicode width & Rect hit-testing
+assert(tui.str_width("abc") == 3)
+assert(tui.str_width("日本語") == 6)
+r = tui.Rect(10, 5, 20, 10)
+assert(r.contains(10, 5) and r.contains(29, 14) and not r.contains(30, 14))
+l, ri = r.split_h(8)
+assert(l.w == 8 and ri.x == 18 and ri.w == 12)
+
+# Event helpers & TrueColor
+ev = tui.Event("mouse", "", "down", "left", 15, 8)
+assert(ev.is_mouse("down") and ev.is_click("left") and r.contains(ev.x, ev.y))
 assert(tui.fg_rgb(10, 20, 30) == "38;2;10;20;30")
 assert(tui.bg_rgb(1, 2, 3) == "48;2;1;2;3")
 w, h = tui.size()

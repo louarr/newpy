@@ -1,5 +1,7 @@
-# NewPy std/tui Interactive Terminal Dashboard Demo
-# Controls: Up/Down select service, Left/Right adjust load, Space toggle pause, q/Esc quit
+# NewPy Polished std/tui Interactive Dashboard (Native Diff-Render + Mouse Support!)
+# Controls:
+#   - Mouse: Click tabs, click any service row, scroll wheel over list, click on the CPU bar to set load!
+#   - Keys:  Up/Down select service, Left/Right adjust load, Tab switch view, Space pause/resume, q/Esc quit
 # Run with: .\build\newpyc.exe examples\tui_dashboard_demo.np --run
 
 import tui
@@ -9,16 +11,22 @@ services = [
     "worker-pool  (GC Thread Pool)",
     "http-gateway (API Proxy)",
     "sqlite-cache (Embedded DB)",
-    "zip-archiver (DEFLATE Engine)"
+    "zip-archiver (DEFLATE Engine)",
+    "canvas-gdip  (2D Renderer)"
 ]
-loads = [34, 62, 48, 21, 79]
-statuses = ["RUNNING", "RUNNING", "RUNNING", "IDLE", "RUNNING"]
+loads = [34, 62, 48, 21, 79, 55]
+statuses = ["RUNNING", "RUNNING", "RUNNING", "IDLE", "RUNNING", "RUNNING"]
+history = [28, 34, 41, 38, 45, 52, 49, 58, 62, 55, 48, 51, 60, 64, 59, 66]
+tab_names = ["Overview", "Metrics", "Logs"]
 
 sel = 0
+active_tab = 0
 paused = False
 tick = 0
+last_ev = "Click anywhere or use arrow keys!"
 
-tui.enter()
+tui.enter(mouse=1)
+tui.set_title("NewPy Native TUI Dashboard")
 try
     scr = tui.Screen()
     while True
@@ -27,64 +35,116 @@ try
         h = scr.height
         scr.clear()
 
-        # Header banner
-        scr.status_bar(0, " NewPy Native TUI Dashboard", f"{w}x{h}  |  q / Esc: Quit ", tui.BRIGHT_WHITE, tui.BG_BLUE)
+        # Top header + clickable tab bar
+        scr.status_bar(0, " NewPy Native TUI Dashboard (Diff-Rendered + Mouse)", f"{w}x{h} | q/Esc: Quit ", tui.BRIGHT_WHITE, tui.BG_BLUE)
+        scr.tabs(0, 1, w, tab_names, active_tab)
 
-        # Left panel: Services list
-        left_w = w // 2 - 1
+        body = tui.Rect(1, 3, w - 2, h - 4)
+        left_w = body.w // 2 - 1
         if left_w < 26
             left_w = 26
         end
-        body_h = h - 3
-        if body_h < 10
-            body_h = 10
-        end
-        scr.list_view(1, 2, left_w, body_h, services, sel, "Services (Up/Down)", tui.CYAN)
+        left_r, right_r = body.split_h(left_w)
+        right_r = tui.Rect(right_r.x + 1, right_r.y, right_r.w - 1, right_r.h)
 
-        # Right panel: Metrics & Table
-        rx = left_w + 2
-        rw = w - rx - 1
-        if rw > 20
-            scr.box(rx, 2, rw, 8, "Selected Service Load", tui.BRIGHT_MAGENTA, "", double_border=True)
-            scr.put(rx + 2, 4, f"Name:   {services[sel]}", tui.BRIGHT_WHITE, "", bold=True)
-            scr.put(rx + 2, 5, f"Status: {statuses[sel]}", tui.BRIGHT_GREEN if statuses[sel] == "RUNNING" else tui.YELLOW, "", bold=True)
-            scr.progress_bar(rx + 2, 7, rw - 4, loads[sel], tui.BRIGHT_CYAN, "", "CPU")
+        # Left panel: Clickable Services list
+        scr.list_view(left_r.x, left_r.y, left_r.w, left_r.h, services, sel, "Services (Click / Wheel / Up-Down)", tui.CYAN, "rounded")
 
-            tbl_y = 10
-            tbl_h = body_h - 8
+        # Right panel: Interactive Metrics + Sparkline + Table
+        bar_rect = tui.Rect(right_r.x + 2, right_r.y + 5, right_r.w - 14, 1)
+        if right_r.w > 22
+            scr.box(right_r.x, right_r.y, right_r.w, 9, f"{tab_names[active_tab]} — Selected Service", tui.BRIGHT_MAGENTA, "", False, "double")
+            scr.put(right_r.x + 2, right_r.y + 2, f"Name:   {services[sel]}", tui.BRIGHT_WHITE, "", bold=True, max_w=right_r.w - 4)
+            scr.put(right_r.x + 2, right_r.y + 3, f"Status: {statuses[sel]}", tui.BRIGHT_GREEN if statuses[sel] == "RUNNING" else tui.YELLOW, "", bold=True)
+            scr.progress_bar(right_r.x + 2, right_r.y + 5, right_r.w - 4, loads[sel], tui.BRIGHT_CYAN, "", "CPU")
+            scr.put(right_r.x + 2, right_r.y + 7, "History: ", tui.GRAY)
+            scr.sparkline(right_r.x + 11, right_r.y + 7, right_r.w - 13, history, tui.BRIGHT_GREEN)
+
+            tbl_y = right_r.y + 9
+            tbl_h = right_r.h - 9
             if tbl_h >= 6
                 rows: list[list[str]] = []
                 for i in range(len(services))
                     rows.append([services[i][:12], statuses[i], f"{loads[i]}%"])
                 end
-                scr.table(rx, tbl_y, rw, tbl_h, ["Service", "State", "Load"], rows, sel, "Cluster Overview", tui.YELLOW)
+                scr.table(right_r.x, tbl_y, right_r.w, tbl_h, ["Service", "State", "Load"], rows, sel, "Cluster Overview", tui.YELLOW, "rounded")
             end
         end
 
         # Footer status bar
-        mode_str = "PAUSED" if paused else f"LIVE (tick {tick})"
-        scr.status_bar(h - 1, f" [Up/Down] Select  [Left/Right] Adjust Load  [Space] {mode_str}", "std/tui ", tui.BLACK, tui.BG_WHITE)
+        mode_str = "PAUSED" if paused else f"LIVE #{tick}"
+        scr.status_bar(h - 1, f" {last_ev}", f"[{mode_str}] std/tui ", tui.BLACK, tui.BG_WHITE)
         scr.render()
 
-        key = tui.poll_key(120)
-        if key == "q" or key == "Q" or key == "esc" or key == "ctrl+c"
+        ev = tui.poll_event(100)
+        if ev.is_key("q") or ev.is_key("Q") or ev.is_key("esc") or ev.is_key("ctrl+c")
             break
-        elif key == "up" and sel > 0
+        elif ev.is_key("up") and sel > 0
             sel -= 1
-        elif key == "down" and sel + 1 < len(services)
+            last_ev = f"Selected: {services[sel][:12]}"
+        elif ev.is_key("down") and sel + 1 < len(services)
             sel += 1
-        elif key == "left" and loads[sel] >= 5
+            last_ev = f"Selected: {services[sel][:12]}"
+        elif ev.is_key("left") and loads[sel] >= 5
             loads[sel] = loads[sel] - 5
-        elif key == "right" and loads[sel] <= 95
+            last_ev = f"Load -> {loads[sel]}%"
+        elif ev.is_key("right") and loads[sel] <= 95
             loads[sel] = loads[sel] + 5
-        elif key == " "
+            last_ev = f"Load -> {loads[sel]}%"
+        elif ev.is_key("tab")
+            active_tab = (active_tab + 1) % len(tab_names)
+            last_ev = f"Tab -> {tab_names[active_tab]}"
+        elif ev.is_key(" ")
             paused = not paused
+            last_ev = "Paused" if paused else "Resumed"
+        elif ev.is_mouse("wheel")
+            if ev.button == "up" and sel > 0
+                sel -= 1
+                last_ev = f"Wheel Up -> {services[sel][:12]}"
+            elif ev.button == "down" and sel + 1 < len(services)
+                sel += 1
+                last_ev = f"Wheel Down -> {services[sel][:12]}"
+            end
+        elif ev.is_click("left") or ev.is_mouse("drag")
+            if ev.y == 1
+                # Tab bar click
+                cx = 1
+                for ti in range(len(tab_names))
+                    tw = len(tab_names[ti]) + 2
+                    if ev.x >= cx and ev.x < cx + tw
+                        active_tab = ti
+                        last_ev = f"Clicked Tab: {tab_names[ti]}"
+                        break
+                    end
+                    cx += tw + 1
+                end
+            elif left_r.inset(1).contains(ev.x, ev.y)
+                row_idx = ev.y - (left_r.y + 1)
+                if row_idx >= 0 and row_idx < len(services)
+                    sel = row_idx
+                    last_ev = f"Clicked: {services[sel][:12]} ({ev.x},{ev.y})"
+                end
+            elif bar_rect.contains(ev.x, ev.y) and bar_rect.w > 0
+                pct = ((ev.x - bar_rect.x) * 100) // bar_rect.w
+                if pct < 0
+                    pct = 0
+                end
+                if pct > 100
+                    pct = 100
+                end
+                loads[sel] = pct
+                last_ev = f"Set CPU load -> {pct}% ({ev.x},{ev.y})"
+            end
         end
 
         if not paused
             tick += 1
             if tick % 4 == 0
                 loads[sel] = (loads[sel] + 3) % 101
+                history.append(loads[sel])
+                if len(history) > 40
+                    history = history[len(history) - 40:]
+                end
             end
         end
     end

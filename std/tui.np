@@ -1,13 +1,46 @@
-# NewPy Standard Library: tui (Native Terminal UI with Double-Buffered Screen & Widgets)
+# NewPy Standard Library: tui (Native Diff-Rendered Terminal UI + Mouse & Widgets)
 
 extern
     def np_tui_is_tty() -> int
     def np_tui_enter() -> void
     def np_tui_exit() -> void
+    def np_tui_enable_mouse(mode: int) -> void
+    def np_tui_set_title(title: str) -> void
     def np_tui_cols() -> int
     def np_tui_rows() -> int
     def np_tui_write(s: str) -> void
     def np_tui_poll_key(timeout_ms: int) -> str
+    def np_tui_ev_x() -> int
+    def np_tui_ev_y() -> int
+    def np_tui_ev_action() -> str
+    def np_tui_ev_button() -> str
+
+    def np_tui_str_width(s: str) -> int
+    def np_tui_str_cp_len(s: str) -> int
+    def np_tui_str_cp_slice(s: str, a: int, b: int) -> str
+    def np_tui_str_fit(s: str, max_w: int, ellipsis: int) -> str
+    def np_tui_str_pad(s: str, w: int, align: int) -> str
+
+    def np_tui_buf_new(w: int, h: int) -> ptr
+    def np_tui_buf_free(b: ptr) -> void
+    def np_tui_buf_resize(b: ptr, w: int, h: int) -> void
+    def np_tui_buf_width(b: ptr) -> int
+    def np_tui_buf_height(b: ptr) -> int
+    def np_tui_buf_invalidate(b: ptr) -> void
+    def np_tui_buf_clear(b: ptr, style: str) -> void
+    def np_tui_buf_set_clip(b: ptr, x: int, y: int, w: int, h: int) -> void
+    def np_tui_buf_reset_clip(b: ptr) -> void
+    def np_tui_buf_set_cursor(b: ptr, x: int, y: int, visible: int) -> void
+    def np_tui_buf_set(b: ptr, x: int, y: int, ch: str, style: str) -> void
+    def np_tui_buf_put(b: ptr, x: int, y: int, text: str, style: str, max_w: int) -> int
+    def np_tui_buf_fill(b: ptr, x: int, y: int, w: int, h: int, ch: str, style: str) -> void
+    def np_tui_buf_restyle(b: ptr, x: int, y: int, w: int, h: int, style: str) -> void
+    def np_tui_buf_box(b: ptr, x: int, y: int, w: int, h: int, style: str, kind: int) -> void
+    def np_tui_buf_get(b: ptr, x: int, y: int) -> str
+    def np_tui_buf_get_style(b: ptr, x: int, y: int) -> str
+    def np_tui_buf_plain(b: ptr) -> str
+    def np_tui_buf_render(b: ptr) -> void
+    def np_tui_buf_render_str(b: ptr) -> str
 end
 
 # ANSI Foreground & Background color codes (SGR strings)
@@ -47,16 +80,36 @@ def bg_rgb(r: int, g: int, b: int) -> str
     return f"48;2;{r};{g};{b}"
 end
 
+def fg_256(idx: int) -> str
+    return f"38;5;{idx}"
+end
+
+def bg_256(idx: int) -> str
+    return f"48;5;{idx}"
+end
+
 def is_tty() -> bool
     return np_tui_is_tty() != 0
 end
 
-def enter() -> void
+def enter(mouse: int = 0) -> void
     np_tui_enter()
+    if mouse > 0
+        np_tui_enable_mouse(mouse)
+    end
 end
 
 def exit() -> void
     np_tui_exit()
+end
+
+def enable_mouse(mode: int = 1) -> void
+    # mode: 0 = off, 1 = clicks/drag/wheel, 2 = + hover motion
+    np_tui_enable_mouse(mode)
+end
+
+def set_title(title: str) -> void
+    np_tui_set_title(title)
 end
 
 def size() -> tuple[int, int]
@@ -71,10 +124,139 @@ def write_raw(s: str) -> void
     np_tui_write(s)
 end
 
-def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool) -> str
+# Unicode display-width string helpers
+def str_width(s: str) -> int
+    return np_tui_str_width(s)
+end
+
+def str_fit(s: str, max_w: int, ellipsis: bool = True) -> str
+    return np_tui_str_fit(s, max_w, 1 if ellipsis else 0)
+end
+
+def str_pad(s: str, w: int, align: str = "left") -> str
+    a = 1 if align == "center" else (2 if align == "right" else 0)
+    return np_tui_str_pad(s, w, a)
+end
+
+# =========================================================================
+# Structured Input Event (Key, Mouse, Resize, None)
+# =========================================================================
+class Event
+    kind: str    # "none", "key", "mouse", "resize"
+    key: str     # key name when kind == "key"
+    action: str  # "down", "up", "drag", "move", "wheel", "dblclick"
+    button: str  # "left", "right", "middle", "up", "down", "none"
+    x: int
+    y: int
+
+    def __init__(self, kind: str, key: str, action: str, button: str, x: int, y: int)
+        self.kind = kind
+        self.key = key
+        self.action = action
+        self.button = button
+        self.x = x
+        self.y = y
+    end
+
+    def is_key(self, name: str = "") -> bool
+        if self.kind != "key"
+            return False
+        end
+        return True if name == "" else (self.key == name)
+    end
+
+    def is_mouse(self, action: str = "") -> bool
+        if self.kind != "mouse"
+            return False
+        end
+        return True if action == "" else (self.action == action)
+    end
+
+    def is_click(self, btn: str = "left") -> bool
+        return self.kind == "mouse" and self.action == "down" and self.button == btn
+    end
+
+    def is_resize(self) -> bool
+        return self.kind == "resize"
+    end
+end
+
+def poll_event(timeout_ms: int = 50) -> Event
+    raw = np_tui_poll_key(timeout_ms)
+    if raw == ""
+        return Event("none", "", "", "", -1, -1)
+    end
+    if raw == "resize"
+        return Event("resize", "", "", "", np_tui_cols(), np_tui_rows())
+    end
+    if raw.startswith("mouse:")
+        return Event("mouse", "", np_tui_ev_action(), np_tui_ev_button(), np_tui_ev_x(), np_tui_ev_y())
+    end
+    return Event("key", raw, "", "", -1, -1)
+end
+
+# =========================================================================
+# Layout Rect Helper (with Mouse Hit-Testing!)
+# =========================================================================
+class Rect
+    x: int
+    y: int
+    w: int
+    h: int
+
+    def __init__(self, x: int, y: int, w: int, h: int)
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    end
+
+    def contains(self, px: int, py: int) -> bool
+        return px >= self.x and px < self.x + self.w and py >= self.y and py < self.y + self.h
+    end
+
+    def inset(self, pad: int = 1) -> Rect
+        nw = self.w - pad * 2
+        nh = self.h - pad * 2
+        if nw < 0
+            nw = 0
+        end
+        if nh < 0
+            nh = 0
+        end
+        return Rect(self.x + pad, self.y + pad, nw, nh)
+    end
+
+    def split_h(self, left_w: int) -> tuple[Rect, Rect]
+        lw = left_w
+        if lw < 0
+            lw = 0
+        end
+        if lw > self.w
+            lw = self.w
+        end
+        return (Rect(self.x, self.y, lw, self.h), Rect(self.x + lw, self.y, self.w - lw, self.h))
+    end
+
+    def split_v(self, top_h: int) -> tuple[Rect, Rect]
+        th = top_h
+        if th < 0
+            th = 0
+        end
+        if th > self.h
+            th = self.h
+        end
+        return (Rect(self.x, self.y, self.w, th), Rect(self.x, self.y + th, self.w, self.h - th))
+    end
+end
+
+def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool, dim: bool = False) -> str
     parts: list[str] = []
     if bold
         parts.append("1")
+    end
+    if dim
+        parts.append("2")
     end
     if underline
         parts.append("4")
@@ -91,24 +273,13 @@ def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool) -> 
     return ";".join(parts)
 end
 
-def _fit_text(s: str, max_w: int) -> str
-    if max_w <= 0
-        return ""
-    end
-    if len(s) <= max_w
-        return s
-    end
-    if max_w <= 1
-        return s[:max_w]
-    end
-    return s[:max_w - 1] + "~"
-end
-
+# =========================================================================
+# Native Diff-Rendered Double-Buffered Screen
+# =========================================================================
 class Screen
+    handle: ptr
     width: int
     height: int
-    chars: list[str]
-    styles: list[str]
 
     def __init__(self, width: int = 0, height: int = 0)
         w = width if width > 0 else np_tui_cols()
@@ -121,9 +292,11 @@ class Screen
         end
         self.width = w
         self.height = h
-        self.chars = []
-        self.styles = []
-        self.clear()
+        self.handle = np_tui_buf_new(w, h)
+    end
+
+    def rect(self) -> Rect
+        return Rect(0, 0, self.width, self.height)
     end
 
     def resize(self, width: int, height: int) -> void
@@ -132,7 +305,7 @@ class Screen
         end
         self.width = width
         self.height = height
-        self.clear()
+        np_tui_buf_resize(self.handle, width, height)
     end
 
     def sync_size(self) -> bool
@@ -145,99 +318,72 @@ class Screen
         return False
     end
 
+    def invalidate(self) -> void
+        np_tui_buf_invalidate(self.handle)
+    end
+
     def clear(self, fg: str = "", bg: str = "") -> void
         st = _style_key(fg, bg, False, False, False)
-        total = self.width * self.height
-        self.chars = [" " for _ in range(total)]
-        self.styles = [st for _ in range(total)]
+        np_tui_buf_clear(self.handle, st)
+    end
+
+    def clip(self, x: int, y: int, w: int, h: int) -> void
+        np_tui_buf_set_clip(self.handle, x, y, w, h)
+    end
+
+    def reset_clip(self) -> void
+        np_tui_buf_reset_clip(self.handle)
+    end
+
+    def set_cursor(self, x: int, y: int, visible: bool = True) -> void
+        np_tui_buf_set_cursor(self.handle, x, y, 1 if visible else 0)
     end
 
     def set_cell(self, x: int, y: int, ch: str, style: str) -> void
-        if x < 0 or x >= self.width or y < 0 or y >= self.height
-            return
-        end
-        idx = y * self.width + x
-        self.chars[idx] = ch
-        self.styles[idx] = style
+        np_tui_buf_set(self.handle, x, y, ch, style)
     end
 
-    def put(self, x: int, y: int, text: str, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False) -> void
-        if y < 0 or y >= self.height
-            return
-        end
-        st = _style_key(fg, bg, bold, underline, reverse)
-        cx = x
-        for i in range(len(text))
-            if cx >= self.width
-                break
-            end
-            if cx >= 0
-                idx = y * self.width + cx
-                self.chars[idx] = text[i]
-                self.styles[idx] = st
-            end
-            cx += 1
-        end
+    def put(self, x: int, y: int, text: str, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False, dim: bool = False, max_w: int = -1) -> int
+        st = _style_key(fg, bg, bold, underline, reverse, dim)
+        return np_tui_buf_put(self.handle, x, y, text, st, max_w)
     end
 
     def fill_rect(self, x: int, y: int, w: int, h: int, ch: str = " ", fg: str = "", bg: str = "") -> void
         st = _style_key(fg, bg, False, False, False)
-        for dy in range(h)
-            py = y + dy
-            if py < 0 or py >= self.height
-                continue
-            end
-            for dx in range(w)
-                px = x + dx
-                if px >= 0 and px < self.width
-                    idx = py * self.width + px
-                    self.chars[idx] = ch
-                    self.styles[idx] = st
-                end
-            end
-        end
+        np_tui_buf_fill(self.handle, x, y, w, h, ch, st)
+    end
+
+    def restyle(self, x: int, y: int, w: int, h: int, fg: str = "", bg: str = "", bold: bool = False) -> void
+        st = _style_key(fg, bg, bold, False, False)
+        np_tui_buf_restyle(self.handle, x, y, w, h, st)
     end
 
     def hline(self, x: int, y: int, w: int, fg: str = "", bg: str = "", ch: str = "─") -> void
         st = _style_key(fg, bg, False, False, False)
-        for dx in range(w)
-            self.set_cell(x + dx, y, ch, st)
-        end
+        np_tui_buf_fill(self.handle, x, y, w, 1, ch, st)
     end
 
     def vline(self, x: int, y: int, h: int, fg: str = "", bg: str = "", ch: str = "│") -> void
         st = _style_key(fg, bg, False, False, False)
-        for dy in range(h)
-            self.set_cell(x, y + dy, ch, st)
-        end
+        np_tui_buf_fill(self.handle, x, y, 1, h, ch, st)
     end
 
-    def box(self, x: int, y: int, w: int, h: int, title: str = "", fg: str = CYAN, bg: str = "", double_border: bool = False) -> void
+    def box(self, x: int, y: int, w: int, h: int, title: str = "", fg: str = CYAN, bg: str = "", double_border: bool = False, border: str = "") -> void
         if w < 2 or h < 2
             return
         end
-        tl = "╔" if double_border else "┌"
-        tr = "╗" if double_border else "┐"
-        bl = "╚" if double_border else "└"
-        br = "╝" if double_border else "┘"
-        hz = "═" if double_border else "─"
-        vt = "║" if double_border else "│"
-
+        kind = 0
+        if double_border or border == "double"
+            kind = 1
+        elif border == "rounded"
+            kind = 2
+        elif border == "heavy"
+            kind = 3
+        end
         st = _style_key(fg, bg, False, False, False)
-        self.set_cell(x, y, tl, st)
-        self.set_cell(x + w - 1, y, tr, st)
-        self.set_cell(x, y + h - 1, bl, st)
-        self.set_cell(x + w - 1, y + h - 1, br, st)
-        for dx in range(1, w - 1)
-            self.set_cell(x + dx, y, hz, st)
-            self.set_cell(x + dx, y + h - 1, hz, st)
-        end
-        for dy in range(1, h - 1)
-            self.set_cell(x, y + dy, vt, st)
-            self.set_cell(x + w - 1, y + dy, vt, st)
-        end
+        np_tui_buf_box(self.handle, x, y, w, h, st, kind)
         if title != "" and w > 4
-            t = _fit_text(f" {title} ", w - 4)
+            t = str_fit(f" {title} ", w - 4)
             self.put(x + 2, y, t, fg, bg, bold=True)
         end
     end
@@ -245,25 +391,99 @@ class Screen
     def progress_bar(self, x: int, y: int, w: int, pct: int, fg: str = BRIGHT_GREEN, bg: str = "", label: str = "") -> void
         p = 0 if pct < 0 else (100 if pct > 100 else pct)
         suffix = f" {p}%" if label == "" else f" {p}% {label}"
-        bar_w = w - len(suffix)
+        bar_w = w - str_width(suffix)
         if bar_w < 4
             bar_w = 4
         end
         filled = (bar_w * p) // 100
         st_fill = _style_key(fg, bg, False, False, False)
         st_empty = _style_key(GRAY, bg, False, False, False)
-        for i in range(bar_w)
-            if i < filled
-                self.set_cell(x + i, y, "█", st_fill)
-            else
-                self.set_cell(x + i, y, "░", st_empty)
-            end
+        if filled > 0
+            np_tui_buf_fill(self.handle, x, y, filled, 1, "█", st_fill)
+        end
+        if bar_w - filled > 0
+            np_tui_buf_fill(self.handle, x + filled, y, bar_w - filled, 1, "░", st_empty)
         end
         self.put(x + bar_w, y, suffix, BRIGHT_WHITE, bg, bold=True)
     end
 
-    def list_view(self, x: int, y: int, w: int, h: int, items: list[str], selected: int = 0, title: str = "", border_fg: str = CYAN) -> void
-        self.box(x, y, w, h, title, border_fg)
+    def sparkline(self, x: int, y: int, w: int, values: list[int], fg: str = BRIGHT_CYAN, bg: str = "") -> void
+        if w <= 0 or len(values) == 0
+            return
+        end
+        bars = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+        lo = values[0]
+        hi = values[0]
+        for v in values
+            if v < lo
+                lo = v
+            end
+            if v > hi
+                hi = v
+            end
+        end
+        span = hi - lo
+        if span <= 0
+            span = 1
+        end
+        st = _style_key(fg, bg, False, False, False)
+        n = len(values)
+        start = n - w
+        if start < 0
+            start = 0
+        end
+        cx = x
+        for i in range(start, n)
+            lvl = ((values[i] - lo) * 7) // span
+            if lvl < 0
+                lvl = 0
+            end
+            if lvl > 7
+                lvl = 7
+            end
+            np_tui_buf_set(self.handle, cx, y, bars[lvl], st)
+            cx += 1
+        end
+    end
+
+    def tabs(self, x: int, y: int, w: int, labels: list[str], active: int = 0, fg: str = BRIGHT_WHITE, bg: str = BG_GRAY) -> void
+        self.fill_rect(x, y, w, 1, " ", fg, bg)
+        cx = x + 1
+        for i in range(len(labels))
+            lbl = f" {labels[i]} "
+            lw = str_width(lbl)
+            if cx + lw > x + w
+                break
+            end
+            if i == active
+                self.put(cx, y, lbl, BRIGHT_WHITE, BG_BLUE, bold=True)
+            else
+                self.put(cx, y, lbl, WHITE, bg)
+            end
+            cx += lw + 1
+        end
+    end
+
+    def text_input(self, x: int, y: int, w: int, value: str, cursor_pos: int = -1, focused: bool = False, placeholder: str = "") -> void
+        bg = BG_BLUE if focused else BG_GRAY
+        fg = BRIGHT_WHITE if focused else WHITE
+        self.fill_rect(x, y, w, 1, " ", fg, bg)
+        if value == "" and placeholder != "" and not focused
+            self.put(x + 1, y, str_fit(placeholder, w - 2), GRAY, bg)
+        else
+            self.put(x + 1, y, str_fit(value, w - 2), fg, bg, bold=focused)
+        end
+        if focused
+            cp = cursor_pos if cursor_pos >= 0 else str_width(value)
+            if cp > w - 2
+                cp = w - 2
+            end
+            self.set_cursor(x + 1 + cp, y, True)
+        end
+    end
+
+    def list_view(self, x: int, y: int, w: int, h: int, items: list[str], selected: int = 0, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+        self.box(x, y, w, h, title, border_fg, "", False, border)
         inner_h = h - 2
         inner_w = w - 2
         if inner_h <= 0 or inner_w <= 0
@@ -280,12 +500,8 @@ class Screen
             end
             is_sel = (idx == selected)
             prefix = "> " if is_sel else "  "
-            line = _fit_text(prefix + items[idx], inner_w)
-            # Pad to full width when selected
+            line = str_pad(prefix + items[idx], inner_w, "left")
             if is_sel
-                while len(line) < inner_w
-                    line = line + " "
-                end
                 self.put(x + 1, y + 1 + row, line, BRIGHT_WHITE, BG_BLUE, bold=True)
             else
                 self.put(x + 1, y + 1 + row, line, WHITE)
@@ -293,8 +509,8 @@ class Screen
         end
     end
 
-    def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN) -> void
-        self.box(x, y, w, h, title, border_fg)
+    def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+        self.box(x, y, w, h, title, border_fg, "", False, border)
         inner_w = w - 2
         inner_h = h - 2
         if inner_w <= 2 or inner_h <= 2 or len(headers) == 0
@@ -305,14 +521,11 @@ class Screen
         if col_w < 3
             col_w = 3
         end
-        # Header row
         for c in range(ncols)
             cx = x + 1 + c * col_w
-            cell = _fit_text(headers[c], col_w - 1)
-            self.put(cx, y + 1, cell, BRIGHT_YELLOW, "", bold=True)
+            self.put(cx, y + 1, str_fit(headers[c], col_w - 1), BRIGHT_YELLOW, "", bold=True)
         end
         self.hline(x + 1, y + 2, inner_w, GRAY)
-        # Data rows
         vis_rows = inner_h - 2
         for r in range(vis_rows)
             if r >= len(rows)
@@ -328,7 +541,7 @@ class Screen
                     break
                 end
                 cx = x + 1 + c * col_w
-                cell = _fit_text(row_cells[c], col_w - 1)
+                cell = str_fit(row_cells[c], col_w - 1)
                 if is_sel
                     self.put(cx, y + 3 + r, cell, BRIGHT_WHITE, BG_BLUE, bold=True)
                 else
@@ -340,52 +553,25 @@ class Screen
 
     def status_bar(self, y: int, left_text: str, right_text: str = "", fg: str = BRIGHT_WHITE, bg: str = BG_BLUE) -> void
         self.fill_rect(0, y, self.width, 1, " ", fg, bg)
-        self.put(1, y, _fit_text(left_text, self.width - 2), fg, bg, bold=True)
+        self.put(1, y, str_fit(left_text, self.width - 2), fg, bg, bold=True)
         if right_text != ""
-            rx = self.width - len(right_text) - 1
-            if rx > len(left_text) + 2
+            rw = str_width(right_text)
+            rx = self.width - rw - 1
+            if rx > str_width(left_text) + 2
                 self.put(rx, y, right_text, fg, bg)
             end
         end
     end
 
     def render(self) -> void
-        esc = chr(27)
-        out: list[str] = [esc + "[H"]
-        cur_style = "__INIT__"
-        for y in range(self.height)
-            row_off = y * self.width
-            for x in range(self.width)
-                idx = row_off + x
-                st = self.styles[idx]
-                if st != cur_style
-                    if st == ""
-                        out.append(esc + "[0m")
-                    else
-                        out.append(esc + f"[0;{st}m")
-                    end
-                    cur_style = st
-                end
-                out.append(self.chars[idx])
-            end
-            if y + 1 < self.height
-                out.append("\r\n")
-            end
-        end
-        out.append(esc + "[0m")
-        np_tui_write("".join(out))
+        np_tui_buf_render(self.handle)
+    end
+
+    def render_to_string(self) -> str
+        return np_tui_buf_render_str(self.handle)
     end
 
     def to_plain_text(self) -> str
-        lines: list[str] = []
-        for y in range(self.height)
-            row_off = y * self.width
-            row_chars: list[str] = []
-            for x in range(self.width)
-                row_chars.append(self.chars[row_off + x])
-            end
-            lines.append("".join(row_chars))
-        end
-        return "\n".join(lines)
+        return np_tui_buf_plain(self.handle)
     end
 end
