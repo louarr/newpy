@@ -2866,6 +2866,59 @@ print("m23_polish_ok")
     "m23_polish_ok"
 )
 
+# Milestones 24-26: std/subprocess, std/soup, std/py
+Run-NewPyFile (Join-Path $Root "examples\subprocess_soup_py_demo.np") "example: subprocess_soup_py_demo.np" @(
+    "subproc: 0 Hello from subprocess!",
+    "soup h1: NewPy Soup",
+    "soup links: [Alpha & Co=https://example.com/a, Beta=https://example.com/b]",
+    "py bridge: 720 NewPy 26"
+)
+
+Run-Inline "milestone24_25_26_subproc_soup_py" @"
+import subprocess
+import soup
+import py
+
+# 1. std/subprocess: run, shell, stderr, Popen
+r1 = subprocess.shell("echo out_msg & echo err_msg 1>&2")
+assert(r1.ok() and "out_msg" in r1.stdout and "err_msg" in r1.stderr)
+r2 = subprocess.shell("exit /b 7")
+assert(r2.returncode == 7 and not r2.ok())
+p = subprocess.Popen(["cmd.exe", "/c", "exit /b 0"])
+assert(p.pid() > 0 and p.wait() == 0)
+
+# 2. std/soup: DOM, attributes, CSS selectors
+doc = soup.parse("<div id='root' class='box primary'><ul class='list'><li data-k='1'>One</li><li data-k='2'>Two</li></ul><p class='note'>Hi &lt;b&gt;</p></div>")
+root = doc.find_by_id("root")
+assert(root != None and root.has_class("primary") and not root.has_class("missing"))
+lis = doc.select("ul.list > li[data-k]")
+assert(len(lis) == 2 and lis[0].text() == "One" and lis[1].attr("data-k") == "2")
+li2 = doc.select_one("li[data-k='2']")
+assert(li2 != None and li2.text() == "Two")
+note = doc.select_one("p.note")
+assert(note != None and note.text() == "Hi <b>")
+multi = doc.select("li[data-k='1'], p.note")
+assert(len(multi) == 2)
+
+# 3. std/py: dynamic CPython bridge
+assert(py.is_available())
+py.exec("np_test_val = [10, 20, 30]")
+lst = py.eval("np_test_val")
+assert(lst.len() == 3 and lst.item(1).to_int() == 20)
+caught_py = False
+try
+    bad = py.import_module("nonexistent_module_xyz_999")
+catch err
+    assert("PyError" in err)
+    caught_py = True
+end
+assert(caught_py)
+
+print("m24_25_26_ok")
+"@ @(
+    "m24_25_26_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

@@ -1,0 +1,388 @@
+# NewPy Standard Library: soup (BeautifulSoup4-style HTML/XML Parser & CSS Selectors)
+
+def _decode_entities(s: str) -> str
+    return s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&nbsp;", " ")
+end
+
+def _is_void_tag(tag: str) -> bool
+    return tag in ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+end
+
+def _is_space(ch: str) -> bool
+    return ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+end
+
+def _find_from(s: str, sub: str, start: int) -> int
+    rel = s[start:].find(sub)
+    return start + rel if rel >= 0 else -1
+end
+
+def _match_simple_selector(el: Element, sel: str) -> bool
+    if el.tag == "#text" or el.tag == "#document"
+        return False
+    end
+    s = sel.strip()
+    if s == "" or s == "*"
+        return True
+    end
+
+    # Parse tag, #id, .class, [attr] / [attr=val]
+    i = 0
+    n = len(s)
+
+    # Optional leading tag name
+    if i < n and s[i] != "#" and s[i] != "." and s[i] != "["
+        tstart = i
+        while i < n and s[i] != "#" and s[i] != "." and s[i] != "["
+            i += 1
+        end
+        want_tag = s[tstart:i].lower()
+        if want_tag != "*" and el.tag != want_tag
+            return False
+        end
+    end
+
+    while i < n
+        ch = s[i]
+        if ch == "#"
+            i += 1
+            st = i
+            while i < n and s[i] != "#" and s[i] != "." and s[i] != "["
+                i += 1
+            end
+            want_id = s[st:i]
+            if el.attr("id") != want_id
+                return False
+            end
+        elif ch == "."
+            i += 1
+            st = i
+            while i < n and s[i] != "#" and s[i] != "." and s[i] != "["
+                i += 1
+            end
+            want_cls = s[st:i]
+            if not el.has_class(want_cls)
+                return False
+            end
+        elif ch == "["
+            i += 1
+            st = i
+            while i < n and s[i] != "]"
+                i += 1
+            end
+            inner = s[st:i].strip()
+            if i < n
+                i += 1
+            end
+            eq = inner.find("=")
+            if eq >= 0
+                ak = inner[:eq].strip().lower()
+                av = inner[eq + 1:].strip()
+                if len(av) >= 2 and ((av[0] == "\"" and av[len(av) - 1] == "\"") or (av[0] == "'" and av[len(av) - 1] == "'"))
+                    av = av[1:len(av) - 1]
+                end
+                if not el.has_attr(ak) or el.attr(ak) != av
+                    return False
+                end
+            else
+                if not el.has_attr(inner.lower())
+                    return False
+                end
+            end
+        else
+            i += 1
+        end
+    end
+    return True
+end
+
+class Element
+    tag: str
+    text_val: str
+    attrs: dict[str, str]
+    children: list[Element]
+
+    def __init__(self, tag: str, text_val: str = "")
+        self.tag = tag
+        self.text_val = text_val
+        self.attrs = {}
+        self.children = []
+    end
+
+    def attr(self, name: str, default_val: str = "") -> str
+        k = name.lower()
+        if k in self.attrs
+            return self.attrs[k]
+        end
+        return default_val
+    end
+
+    def has_attr(self, name: str) -> bool
+        return name.lower() in self.attrs
+    end
+
+    def has_class(self, cls: str) -> bool
+        raw = self.attr("class").strip()
+        if raw == ""
+            return False
+        end
+        for part in raw.split(" ")
+            if part.strip() == cls
+                return True
+            end
+        end
+        return False
+    end
+
+    def _collect_text(self, out: list[str]) -> void
+        if self.tag == "#text"
+            out.append(self.text_val)
+            return
+        end
+        for c in self.children
+            c._collect_text(out)
+        end
+    end
+
+    def text(self) -> str
+        parts: list[str] = []
+        self._collect_text(parts)
+        return "".join(parts)
+    end
+
+    def _find_all_tag(self, want: str, out: list[Element]) -> void
+        for c in self.children
+            if c.tag == want
+                out.append(c)
+            end
+            c._find_all_tag(want, out)
+        end
+    end
+
+    def find_all(self, tag: str) -> list[Element]
+        out: list[Element] = []
+        self._find_all_tag(tag.lower(), out)
+        return out
+    end
+
+    def find(self, tag: str) -> Element?
+        hits = self.find_all(tag)
+        if len(hits) > 0
+            return hits[0]
+        end
+        return None
+    end
+
+    def find_by_id(self, id_val: str) -> Element?
+        return self.select_one("#" + id_val)
+    end
+
+    def find_by_class(self, cls: str) -> list[Element]
+        return self.select("." + cls)
+    end
+
+    def _collect_descendants(self, sel: str, out: list[Element]) -> void
+        for c in self.children
+            if _match_simple_selector(c, sel)
+                out.append(c)
+            end
+            c._collect_descendants(sel, out)
+        end
+    end
+
+    def _select_single_chain(self, chain: str) -> list[Element]
+        # Tokenize combinators: "A > B C" -> tokens ["A", ">", "B", "C"]
+        spaced = chain.replace(">", " > ")
+        raw_toks = spaced.split(" ")
+        toks: list[str] = [t.strip() for t in raw_toks if t.strip() != ""]
+        if len(toks) == 0
+            return []
+        end
+
+        cur: list[Element] = [self]
+        i = 0
+        direct_child = False
+        while i < len(toks)
+            tk = toks[i]
+            if tk == ">"
+                direct_child = True
+                i += 1
+            else
+                nxt: list[Element] = []
+                for node in cur
+                    if direct_child
+                        for ch in node.children
+                            if _match_simple_selector(ch, tk)
+                                nxt.append(ch)
+                            end
+                        end
+                    else
+                        node._collect_descendants(tk, nxt)
+                    end
+                end
+                cur = nxt
+                direct_child = False
+                i += 1
+            end
+        end
+        return cur
+    end
+
+    def select(self, selector: str) -> list[Element]
+        out: list[Element] = []
+        for group in selector.split(",")
+            g = group.strip()
+            if g != ""
+                for hit in self._select_single_chain(g)
+                    out.append(hit)
+                end
+            end
+        end
+        return out
+    end
+
+    def select_one(self, selector: str) -> Element?
+        hits = self.select(selector)
+        if len(hits) > 0
+            return hits[0]
+        end
+        return None
+    end
+end
+
+def parse(html: str) -> Element
+    root = Element("#document")
+    stack: list[Element] = [root]
+    i = 0
+    n = len(html)
+
+    while i < n
+        if html[i] == "<"
+            # Comment <!-- ... -->
+            if i + 4 <= n and html[i:i + 4] == "<!--"
+                end_c = _find_from(html, "-->", i + 4)
+                if end_c < 0
+                    break
+                end
+                i = end_c + 3
+            # Doctype <!...>
+            elif i + 2 <= n and html[i:i + 2] == "<!"
+                end_d = _find_from(html, ">", i + 2)
+                if end_d < 0
+                    break
+                end
+                i = end_d + 1
+            else
+                i += 1
+                is_close = False
+                if i < n and html[i] == "/"
+                    is_close = True
+                    i += 1
+                end
+                while i < n and _is_space(html[i])
+                    i += 1
+                end
+                tstart = i
+                while i < n and not _is_space(html[i]) and html[i] != ">" and html[i] != "/"
+                    i += 1
+                end
+                tag = html[tstart:i].lower()
+
+                if is_close
+                    gt = _find_from(html, ">", i)
+                    i = gt + 1 if gt >= 0 else n
+                    # Pop back to matching open tag
+                    k = len(stack) - 1
+                    while k >= 1
+                        if stack[k].tag == tag
+                            while len(stack) > k
+                                ignored_pop = stack.pop()
+                            end
+                            break
+                        end
+                        k -= 1
+                    end
+                else
+                    el = Element(tag)
+                    self_close = _is_void_tag(tag)
+                    while i < n and html[i] != ">"
+                        while i < n and _is_space(html[i])
+                            i += 1
+                        end
+                        if i < n and html[i] == "/"
+                            self_close = True
+                            i += 1
+                        elif i < n and html[i] != ">"
+                            astart = i
+                            while i < n and not _is_space(html[i]) and html[i] != "=" and html[i] != ">" and html[i] != "/"
+                                i += 1
+                            end
+                            aname = html[astart:i].lower()
+                            while i < n and _is_space(html[i])
+                                i += 1
+                            end
+                            aval = ""
+                            if i < n and html[i] == "="
+                                i += 1
+                                while i < n and _is_space(html[i])
+                                    i += 1
+                                end
+                                if i < n and (html[i] == "\"" or html[i] == "'")
+                                    q = html[i]
+                                    i += 1
+                                    vs = i
+                                    while i < n and html[i] != q
+                                        i += 1
+                                    end
+                                    aval = _decode_entities(html[vs:i])
+                                    if i < n
+                                        i += 1
+                                    end
+                                else
+                                    vs = i
+                                    while i < n and not _is_space(html[i]) and html[i] != ">"
+                                        i += 1
+                                    end
+                                    aval = _decode_entities(html[vs:i])
+                                end
+                            end
+                            if aname != ""
+                                el.attrs[aname] = aval
+                            end
+                        end
+                    end
+                    if i < n and html[i] == ">"
+                        i += 1
+                    end
+                    # Skip raw script/style bodies
+                    if tag == "script" or tag == "style"
+                        end_raw = _find_from(html.lower(), "</" + tag, i)
+                        if end_raw >= 0
+                            gt2 = _find_from(html, ">", end_raw)
+                            i = gt2 + 1 if gt2 >= 0 else n
+                        else
+                            i = n
+                        end
+                    else
+                        parent = stack[len(stack) - 1]
+                        parent.children.append(el)
+                        if not self_close
+                            stack.append(el)
+                        end
+                    end
+                end
+            end
+        else
+            start = i
+            while i < n and html[i] != "<"
+                i += 1
+            end
+            raw_txt = _decode_entities(html[start:i])
+            if raw_txt != ""
+                parent = stack[len(stack) - 1]
+                parent.children.append(Element("#text", raw_txt))
+            end
+        end
+    end
+    return root
+end

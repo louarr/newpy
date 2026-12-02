@@ -1,0 +1,87 @@
+# NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
+
+extern
+    def np_subproc_run_cmd(cmdline: str, cwd: str, input_text: str) -> ptr
+    def np_subproc_res_code(rh: ptr) -> int
+    def np_subproc_res_stdout(rh: ptr) -> str
+    def np_subproc_res_stderr(rh: ptr) -> str
+    def np_subproc_res_free(rh: ptr) -> void
+
+    def np_subproc_spawn(cmdline: str, cwd: str) -> ptr
+    def np_subproc_pid(ph: ptr) -> int
+    def np_subproc_poll(ph: ptr) -> int
+    def np_subproc_wait(ph: ptr) -> int
+    def np_subproc_kill(ph: ptr) -> void
+end
+
+def _quote_arg(arg: str) -> str
+    if arg == ""
+        return "\"\""
+    end
+    need = (" " in arg) or ("\t" in arg) or ("\"" in arg)
+    if not need
+        return arg
+    end
+    return "\"" + arg.replace("\"", "\\\"") + "\""
+end
+
+def _join_cmdline(args: list[str]) -> str
+    return " ".join([_quote_arg(a) for a in args])
+end
+
+class CompletedProcess
+    returncode: int
+    stdout: str
+    stderr: str
+
+    def ok(self) -> bool
+        return self.returncode == 0
+    end
+end
+
+def run(args: list[str], cwd: str = "", input_text: str = "") -> CompletedProcess
+    cmd = _join_cmdline(args)
+    rh = np_subproc_run_cmd(cmd, cwd, input_text)
+    code = np_subproc_res_code(rh)
+    out = np_subproc_res_stdout(rh)
+    err = np_subproc_res_stderr(rh)
+    np_subproc_res_free(rh)
+    return CompletedProcess(code, out, err)
+end
+
+def shell(command: str, cwd: str = "", input_text: str = "") -> CompletedProcess
+    rh = np_subproc_run_cmd("cmd.exe /c " + command, cwd, input_text)
+    code = np_subproc_res_code(rh)
+    out = np_subproc_res_stdout(rh)
+    err = np_subproc_res_stderr(rh)
+    np_subproc_res_free(rh)
+    return CompletedProcess(code, out, err)
+end
+
+class Popen
+    handle: ptr
+
+    def __init__(self, args: list[str], cwd: str = "")
+        self.handle = np_subproc_spawn(_join_cmdline(args), cwd)
+    end
+
+    def pid(self) -> int
+        return np_subproc_pid(self.handle)
+    end
+
+    def poll(self) -> int?
+        r = np_subproc_poll(self.handle)
+        if r == -999999
+            return None
+        end
+        return r
+    end
+
+    def wait(self) -> int
+        return np_subproc_wait(self.handle)
+    end
+
+    def kill(self) -> void
+        np_subproc_kill(self.handle)
+    end
+end

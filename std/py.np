@@ -1,0 +1,129 @@
+# NewPy Standard Library: py (Dynamic CPython Bridge — zero static dependency)
+
+extern
+    def np_py_is_available() -> int
+    def np_py_init(dll_path: str) -> int
+    def np_py_exec(code: str) -> void
+    def np_py_eval(expr: str) -> ptr
+    def np_py_import(mod_name: str) -> ptr
+    def np_py_attr(obj: ptr, name: str) -> ptr
+    def np_py_tuple_new(n: int) -> ptr
+    def np_py_tuple_set(tup: ptr, idx: int, item: ptr) -> void
+    def np_py_call(callable: ptr, args_tuple: ptr) -> ptr
+    def np_py_from_str(s: str) -> ptr
+    def np_py_from_int(v: int) -> ptr
+    def np_py_from_float(v: float) -> ptr
+    def np_py_from_bool(v: int) -> ptr
+    def np_py_none() -> ptr
+    def np_py_to_str(obj: ptr) -> str
+    def np_py_to_int(obj: ptr) -> int
+    def np_py_to_float(obj: ptr) -> float
+    def np_py_to_bool(obj: ptr) -> int
+    def np_py_is_none(obj: ptr) -> int
+    def np_py_len(obj: ptr) -> int
+    def np_py_seq_get(obj: ptr, idx: int) -> ptr
+    def np_py_get_item_str(obj: ptr, key: str) -> ptr
+    def np_py_decref(obj: ptr) -> void
+end
+
+def is_available() -> bool
+    return np_py_is_available() != 0
+end
+
+def init(dll_path: str = "") -> void
+    ignored = np_py_init(dll_path)
+end
+
+def exec(code: str) -> void
+    np_py_exec(code)
+end
+
+def eval(expr: str) -> PyObj
+    return PyObj(np_py_eval(expr))
+end
+
+def import_module(name: str) -> PyObj
+    return PyObj(np_py_import(name))
+end
+
+def from_str(s: str) -> PyObj
+    return PyObj(np_py_from_str(s))
+end
+
+def from_int(v: int) -> PyObj
+    return PyObj(np_py_from_int(v))
+end
+
+def from_float(v: float) -> PyObj
+    return PyObj(np_py_from_float(v))
+end
+
+def from_bool(v: bool) -> PyObj
+    return PyObj(np_py_from_bool(1 if v else 0))
+end
+
+def none() -> PyObj
+    return PyObj(np_py_none())
+end
+
+class PyObj
+    handle: ptr
+
+    def attr(self, name: str) -> PyObj
+        return PyObj(np_py_attr(self.handle, name))
+    end
+
+    def call(self, args: list[PyObj] = []) -> PyObj
+        tup = np_py_tuple_new(len(args))
+        for i in range(len(args))
+            np_py_tuple_set(tup, i, args[i].handle)
+        end
+        res = np_py_call(self.handle, tup)
+        np_py_decref(tup)
+        return PyObj(res)
+    end
+
+    def call_method(self, name: str, args: list[PyObj] = []) -> PyObj
+        return self.attr(name).call(args)
+    end
+
+    def to_str(self) -> str
+        return np_py_to_str(self.handle)
+    end
+
+    def to_int(self) -> int
+        return np_py_to_int(self.handle)
+    end
+
+    def to_float(self) -> float
+        return np_py_to_float(self.handle)
+    end
+
+    def to_bool(self) -> bool
+        return np_py_to_bool(self.handle) != 0
+    end
+
+    def is_none(self) -> bool
+        return np_py_is_none(self.handle) != 0
+    end
+
+    def len(self) -> int
+        return np_py_len(self.handle)
+    end
+
+    def item(self, idx: int) -> PyObj
+        return PyObj(np_py_seq_get(self.handle, idx))
+    end
+
+    def get(self, key: str) -> PyObj
+        return PyObj(np_py_get_item_str(self.handle, key))
+    end
+
+    def release(self) -> void
+        np_py_decref(self.handle)
+    end
+
+    def __str__(self) -> str
+        return self.to_str()
+    end
+end

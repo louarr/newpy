@@ -1,0 +1,44 @@
+# Milestones 24-26 Demo: std/subprocess, std/soup (BeautifulSoup4-style), and std/py (CPython Bridge)
+
+import subprocess
+import soup
+import py
+
+# 1. std/subprocess
+res = subprocess.run(["cmd.exe", "/c", "echo Hello from subprocess!"])
+print("subproc:", res.returncode, res.stdout.strip())
+
+# 2. std/soup (BeautifulSoup4-style HTML parsing & CSS selectors)
+html = """<!doctype html>
+<html>
+  <body>
+    <div id="app" class="container main">
+      <h1 class="title">NewPy Soup</h1>
+      <div class="card">
+        <a href="https://example.com/a" data-id="1">Alpha &amp; Co</a>
+        <a href="https://example.com/b" data-id="2">Beta</a>
+      </div>
+    </div>
+  </body>
+</html>"""
+
+doc = soup.parse(html)
+h1 = doc.select_one("div#app > h1.title")
+h1_text = "none"
+if h1 != None
+    h1_text = h1.text()
+end
+print("soup h1:", h1_text)
+links = doc.select("div.card > a[href]")
+print("soup links:", [f"{a.text()}={a.attr('href')}" for a in links])
+
+# 3. std/py (Dynamic CPython Bridge)
+if py.is_available()
+    py_math = py.import_module("math")
+    fact = py_math.call_method("factorial", [py.from_int(6)]).to_int()
+    py_json = py.import_module("json")
+    parsed = py_json.call_method("loads", [py.from_str("{\"lang\":\"NewPy\",\"v\":26}")])
+    print("py bridge:", fact, parsed.get("lang").to_str(), parsed.get("v").to_int())
+else
+    print("py bridge: CPython not installed")
+end

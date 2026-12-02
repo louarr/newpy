@@ -130,6 +130,15 @@
 - **Short-circuit optional narrowing inside `and`**: `if s != None and len(s.strip()) > 0` narrows `s` on the RHS of `and`.
 - **Sequence built-ins**: `sum(xs)`, `any(xs)`, `all(xs)`, `reversed(xs)`, `enumerate(xs)`, and `zip(a, b)`.
 
+### Milestone 24: Subprocess Execution (`std/subprocess`)
+- **Native Win32 `CreateProcessW` + concurrent pipe capture** (`runtime/newpy_subprocess.c`, `std/subprocess.np`): `subprocess.run(args, cwd, input_text)` -> `CompletedProcess(returncode, stdout, stderr)`, `subprocess.shell(...)`, and background `subprocess.Popen` (`pid`, `poll`, `wait`, `kill`).
+
+### Milestone 25: HTML/XML Parser & CSS Selectors (`std/soup`)
+- **BeautifulSoup4-style DOM & CSS engine** (`std/soup.np`): `soup.parse(html)`, `Element` (`tag`, `attrs`, `children`, `attr`, `has_class`, `text`, `find`, `find_all`, `find_by_id`, `find_by_class`, `select`, `select_one` supporting `tag`, `#id`, `.class`, `[attr=val]`, `A B`, `A > B`, `A, B`).
+
+### Milestone 26: Dynamic CPython Bridge (`std/py`)
+- **Zero-static-dependency CPython loader** (`runtime/newpy_py.c`, `std/py.np`): Dynamically loads installed `python3xx.dll` / `libpython3.so` using Stable ABI exports (`py.is_available`, `py.init`, `py.exec`, `py.eval`, `py.import_module`, `PyObj` attribute access, calls, conversions, and `PyError` exception forwarding).
+
 ---
 
 ## Build & Test Quick Reference
@@ -142,4 +151,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **138 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **140 passed, 0 failed** (`tests/run_tests.ps1`).
