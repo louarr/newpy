@@ -1,0 +1,434 @@
+# Native Win32 Syntax-Coloring Code Editor & Mini-IDE Demo (Milestone 27)
+# Showcases:
+#   - Zero-dependency native gui.CodeEditor (ClearType, dark/light/monokai/dracula/nord)
+#   - Built-in multi-language syntax coloring (NewPy, Python, C, JS, JSON, SQL, HTML)
+#   - Live NewPy compiler diagnostics (red wavy squiggles via newpyc --check --json!)
+#   - Breakpoint/bookmark gutter markers, matching brackets, indent guides, search,
+#     Ctrl+/ comment toggle, Ctrl+D duplicate line, Alt+Up/Down move line,
+#     Ctrl+Wheel font zoom, Tab/Shift+Tab block indent, Undo/Redo
+#   - Auto-detection of optional std/scintilla engine
+#
+# Run with: .\build\newpyc.exe examples\native_code_editor_demo.np --run
+
+import gui
+import scintilla
+import fs
+import subprocess
+import json
+
+class IdeState
+    lang: str
+    theme: str
+    cur_file: str
+    line: int
+    col: int
+
+    def __init__(self)
+        self.lang = "newpy"
+        self.theme = "dark"
+        self.cur_file = "sample.np"
+        self.line = 1
+        self.col = 1
+    end
+end
+
+st = IdeState()
+
+SAMPLE_NEWPY = """# Welcome to NewPy Mini-IDE (Pure Native Win32 gui.CodeEditor)
+# Try:
+#   - Click the gutter to toggle red breakpoint markers
+#   - Ctrl+Wheel to zoom font, Ctrl+/ to toggle comments
+#   - Ctrl+D to duplicate line, Alt+Up/Down to move lines
+#   - Click 'Check Syntax' in Run menu or Toolbar to see live squiggles!
+
+import math
+
+class Vec2
+    x: float
+    y: float
+
+    def __init__(self, x: float, y: float)
+        self.x = x
+        self.y = y
+    end
+
+    def length(self) -> float
+        return math.sqrt(self.x * self.x + self.y * self.y)
+    end
+end
+
+def fib(n: int) -> int
+    if n <= 1
+        return n
+    end
+    return fib(n - 1) + fib(n - 2)
+end
+
+v = Vec2(3.0, 4.0)
+nums = [fib(i) for i in range(8)]
+print(f"Length = {v.length()}, Fib = {nums}")
+"""
+
+SAMPLE_PYTHON = """# Python syntax highlighting demo
+from dataclasses import dataclass
+
+@dataclass
+class Task:
+    title: str
+    priority: int = 1
+
+def summary(tasks: list[Task]) -> str:
+    \"\"\"Multiline triple-quoted docstring
+    spans across multiple lines cleanly.\"\"\"
+    top = [t.title for t in tasks if t.priority >= 2]
+    return f"High priority ({len(top)}): " + ", ".join(top)
+"""
+
+SAMPLE_C = """/* C/C++ syntax highlighting with block comments */
+#include <stdio.h>
+#include <stdint.h>
+
+typedef struct {
+    int64_t x;
+    int64_t y;
+} Point;
+
+int main(void) {
+    Point p = { 42, 0xFF };
+    // Line comment
+    printf("Point(%lld, %lld)\\n", p.x, p.y);
+    return 0;
+}
+"""
+
+SAMPLE_SQL = """-- SQL syntax highlighting demo
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    score REAL DEFAULT 0.0
+);
+
+SELECT name, score
+FROM users
+WHERE score >= 90.0
+ORDER BY score DESC
+LIMIT 10;
+"""
+
+SAMPLE_JSON = """{
+  "name": "newpy-mini-ide",
+  "version": "1.0.0",
+  "native": true,
+  "dependencies": null,
+  "themes": ["dark", "light", "monokai", "dracula", "nord"],
+  "tabSize": 4
+}
+"""
+
+SAMPLE_HTML = """<!-- HTML / XML syntax highlighting demo -->
+<div class="card" data-role="preview">
+  <h2>NewPy Native UI &amp; CodeEditor</h2>
+  <p style="color: #569cd6">Zero external DLLs &mdash; single native .exe!</p>
+</div>
+"""
+
+win = gui.Window("NewPy Mini-IDE — Native Syntax-Coloring CodeEditor", width=1060, height=700)
+win.set_icon(gui.stock_icon("app"))
+
+# Status bar
+sb = win.statusbar()
+
+def update_status() -> void
+    sci_tag = "Scintilla.dll Ready" if scintilla.is_available() else "Built-in Native Engine"
+    sb.set_text(f"  {st.cur_file}  |  Ln {st.line}, Col {st.col}  |  Lang: {st.lang}  |  Theme: {st.theme}  |  {sci_tag}")
+end
+
+# Layout: Splitter (left explorer | right editor + output)
+main_split = win.splitter(x=0, y=32, w=1060, h=642, vertical=True, split_pos=210)
+win.anchor(main_split.hwnd(), left=True, top=True, right=True, bottom=True)
+
+left_pane = main_split.left()
+left_pane.label("Workspace Samples", x=8, y=6, w=190, h=20)
+tree = left_pane.treeview(x=6, y=28, w=196, h=606)
+left_pane.anchor(tree.handle, left=True, top=True, right=True, bottom=True)
+
+il = gui.ImageList(16)
+i_folder = il.add_icon(gui.stock_icon("folder"))
+i_file   = il.add_icon(gui.stock_icon("file"))
+tree.set_image_list(il)
+
+root_node = tree.add_root("samples/", i_folder)
+tree.add_child(root_node, "sample.np", i_file)
+tree.add_child(root_node, "script.py", i_file)
+tree.add_child(root_node, "native.c", i_file)
+tree.add_child(root_node, "query.sql", i_file)
+tree.add_child(root_node, "config.json", i_file)
+tree.add_child(root_node, "widget.html", i_file)
+tree.expand(root_node)
+
+right_pane = main_split.right()
+right_split = right_pane.panel(x=0, y=0, w=846, h=642)
+right_pane.anchor(right_split.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# Top editor (height 470) + bottom diagnostics output (height 164)
+ed = right_split.code_editor(x=4, y=4, w=838, h=468)
+right_split.anchor(ed.hwnd(), left=True, top=True, right=True, bottom=True)
+
+right_split.label("Diagnostics & Output", x=8, y=478, w=220, h=20)
+out_box = right_split.textarea(text="Ready. Click 'Check Syntax' to run live newpyc --check --json diagnostics.", x=4, y=500, w=838, h=136)
+right_split.anchor(out_box.handle, left=True, top=False, right=True, bottom=True)
+
+# Initialize editor with NewPy sample + a sample breakpoint marker
+ed.set_language("newpy")
+ed.set_theme("dark")
+ed.set_font("Consolas", 11)
+ed.set_text(SAMPLE_NEWPY)
+ed.set_marker(25, 1)  # red breakpoint dot on def fib
+
+def on_cursor(ln: int, col: int) -> void
+    st.line = ln
+    st.col = col
+    update_status()
+end
+
+def on_gutter(ln: int) -> void
+    mk = ed.get_marker(ln)
+    if mk != 0
+        out_box.set_value(f"Breakpoint set on line {ln}")
+    else
+        out_box.set_value(f"Breakpoint cleared on line {ln}")
+    end
+end
+
+def on_tree_select(name: str) -> void
+    ed.clear_diagnostics()
+    if name == "sample.np"
+        st.lang = "newpy"
+        st.cur_file = name
+        ed.set_language("newpy")
+        ed.set_text(SAMPLE_NEWPY)
+        ed.set_marker(25, 1)
+    elif name == "script.py"
+        st.lang = "python"
+        st.cur_file = name
+        ed.set_language("python")
+        ed.set_text(SAMPLE_PYTHON)
+    elif name == "native.c"
+        st.lang = "c"
+        st.cur_file = name
+        ed.set_language("c")
+        ed.set_text(SAMPLE_C)
+    elif name == "query.sql"
+        st.lang = "sql"
+        st.cur_file = name
+        ed.set_language("sql")
+        ed.set_text(SAMPLE_SQL)
+    elif name == "config.json"
+        st.lang = "json"
+        st.cur_file = name
+        ed.set_language("json")
+        ed.set_text(SAMPLE_JSON)
+    elif name == "widget.html"
+        st.lang = "html"
+        st.cur_file = name
+        ed.set_language("html")
+        ed.set_text(SAMPLE_HTML)
+    end
+    update_status()
+end
+
+def check_syntax(_: int) -> void
+    ed.clear_diagnostics()
+    if st.lang != "newpy"
+        out_box.set_value(f"Syntax checker targets NewPy (.np). Current language: {st.lang}")
+        return
+    end
+    tmp_path = "build\\ide_check_tmp.np"
+    fs.write_text(tmp_path, ed.text())
+    res = subprocess.run(["build\\newpyc.exe", tmp_path, "--check", "--json"])
+    if res.ok()
+        out_box.set_value("Check passed: 0 errors, 0 warnings!")
+        return
+    end
+    raw = res.stdout.strip()
+    if raw == ""
+        raw = res.stderr.strip()
+    end
+    lines_out: list[str] = []
+    try
+        parsed = json.parse(raw)
+        diags_v = json.get(parsed, "diagnostics")
+        if diags_v != None
+            arr = json.as_array(diags_v)
+            if arr != None
+                for item in arr
+                    ln = json.get_int(item, "line", 1)
+                    col = json.get_int(item, "col", 1)
+                    msg = json.get_str(item, "message", "Error")
+                    ed.add_diagnostic(ln, col, col + 6, 1, msg)
+                    lines_out.append(f"Line {ln}, Col {col}: {msg}")
+                end
+            end
+        end
+    catch err
+        lines_out.append(raw)
+    end
+    if len(lines_out) == 0
+        lines_out.append(raw)
+    end
+    out_box.set_value("\r\n".join(lines_out))
+end
+
+def open_file(_: int) -> void
+    p = gui.open_file_dialog("Open Source File", "NewPy (*.np)|*.np|All Files (*.*)|*.*")
+    if p != None
+        ed.clear_diagnostics()
+        ed.set_text(fs.read_text(p))
+        st.cur_file = p
+        if p.endswith(".py")
+            st.lang = "python"
+        elif p.endswith(".c") or p.endswith(".cpp") or p.endswith(".h")
+            st.lang = "c"
+        elif p.endswith(".js") or p.endswith(".ts")
+            st.lang = "js"
+        elif p.endswith(".json")
+            st.lang = "json"
+        elif p.endswith(".sql")
+            st.lang = "sql"
+        elif p.endswith(".html") or p.endswith(".xml")
+            st.lang = "html"
+        else
+            st.lang = "newpy"
+        end
+        ed.set_language(st.lang)
+        update_status()
+    end
+end
+
+def save_file(_: int) -> void
+    p = gui.save_file_dialog("Save Source File", "NewPy (*.np)|*.np|All Files (*.*)|*.*")
+    if p != None
+        fs.write_text(p, ed.text())
+        st.cur_file = p
+        out_box.set_value(f"Saved: {p}")
+        update_status()
+    end
+end
+
+def on_ctrl_s() -> void
+    save_file(0)
+end
+
+def set_theme_dark(_: int) -> void
+    st.theme = "dark"
+    ed.set_theme("dark")
+    update_status()
+end
+def set_theme_light(_: int) -> void
+    st.theme = "light"
+    ed.set_theme("light")
+    update_status()
+end
+def set_theme_monokai(_: int) -> void
+    st.theme = "monokai"
+    ed.set_theme("monokai")
+    update_status()
+end
+def set_theme_dracula(_: int) -> void
+    st.theme = "dracula"
+    ed.set_theme("dracula")
+    update_status()
+end
+def set_theme_nord(_: int) -> void
+    st.theme = "nord"
+    ed.set_theme("nord")
+    update_status()
+end
+
+def cycle_theme(_: int) -> void
+    if st.theme == "dark"
+        set_theme_light(0)
+    elif st.theme == "light"
+        set_theme_monokai(0)
+    elif st.theme == "monokai"
+        set_theme_dracula(0)
+    elif st.theme == "dracula"
+        set_theme_nord(0)
+    else
+        set_theme_dark(0)
+    end
+end
+
+def do_undo(_: int) -> void
+    ed.undo()
+end
+def do_redo(_: int) -> void
+    ed.redo()
+end
+def do_find_def(_: int) -> void
+    ln = ed.find("def")
+    out_box.set_value(f"Found 'def' on line {ln}" if ln > 0 else "Not found")
+end
+def do_demo_diag(_: int) -> void
+    ed.add_diagnostic(3, 1, 16, 2, "Sample warning squiggle")
+    ed.add_diagnostic(10, 5, 18, 1, "Sample error squiggle")
+    out_box.set_value("Added demo error & warning squiggles on lines 3 and 10.")
+end
+def do_clear_diag(_: int) -> void
+    ed.clear_diagnostics()
+    out_box.set_value("Diagnostics cleared.")
+end
+def do_exit(_: int) -> void
+    win.close()
+end
+
+# Menus
+m_file = win.menu("File")
+m_file.item("Open...", fn_ptr(open_file))
+m_file.item("Save As...", fn_ptr(save_file))
+m_file.separator()
+m_file.item("Exit", fn_ptr(do_exit))
+
+m_edit = win.menu("Edit")
+m_edit.item("Undo\tCtrl+Z", fn_ptr(do_undo))
+m_edit.item("Redo\tCtrl+Y", fn_ptr(do_redo))
+m_edit.separator()
+m_edit.item("Find 'def'", fn_ptr(do_find_def))
+
+m_theme = win.menu("Theme")
+m_theme.item("Dark+ (VS Code)", fn_ptr(set_theme_dark))
+m_theme.item("Light+ (VS Code)", fn_ptr(set_theme_light))
+m_theme.item("Monokai", fn_ptr(set_theme_monokai))
+m_theme.item("Dracula", fn_ptr(set_theme_dracula))
+m_theme.item("Nord", fn_ptr(set_theme_nord))
+
+m_run = win.menu("Run")
+m_run.item("Check Syntax (newpyc --check)", fn_ptr(check_syntax))
+m_run.item("Show Demo Squiggles", fn_ptr(do_demo_diag))
+m_run.item("Clear Diagnostics", fn_ptr(do_clear_diag))
+
+# Toolbar
+tb = win.toolbar()
+tb_il = gui.ImageList(16)
+ic_open  = tb_il.add_icon(gui.stock_icon("folder"))
+ic_save  = tb_il.add_icon(gui.stock_icon("save"))
+ic_check = tb_il.add_icon(gui.stock_icon("info"))
+ic_find  = tb_il.add_icon(gui.stock_icon("find"))
+ic_theme = tb_il.add_icon(gui.stock_icon("settings"))
+tb.set_image_list(tb_il)
+tb.add_button("Open", ic_open, fn_ptr(open_file))
+tb.add_button("Save", ic_save, fn_ptr(save_file))
+tb.add_separator()
+tb.add_button("Check", ic_check, fn_ptr(check_syntax))
+tb.add_button("Find", ic_find, fn_ptr(do_find_def))
+tb.add_button("Theme", ic_theme, fn_ptr(cycle_theme))
+
+# Wire callbacks
+tree.on_select(fn_ptr(on_tree_select))
+ed.on_cursor(fn_ptr(on_cursor))
+ed.on_gutter_click(fn_ptr(on_gutter))
+ed.on_save(fn_ptr(on_ctrl_s))
+
+update_status()
+ed.focus()
+win.run()

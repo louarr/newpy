@@ -140,6 +140,43 @@ extern
     def np_gui_kill_timer(hwnd: ptr, timer_id: int) -> void
     def np_gui_get_control_id(hwnd: ptr) -> int
 
+    def np_gui_codeedit_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_codeedit_hwnd(ce: ptr) -> ptr
+    def np_gui_codeedit_set_text(ce: ptr, text: str) -> void
+    def np_gui_codeedit_get_text(ce: ptr) -> str
+    def np_gui_codeedit_line_count(ce: ptr) -> int
+    def np_gui_codeedit_get_line(ce: ptr, line: int) -> str
+    def np_gui_codeedit_set_language(ce: ptr, lang: str) -> void
+    def np_gui_codeedit_set_custom_keywords(ce: ptr, kw_pipe: str, types_pipe: str, line_comment: str) -> void
+    def np_gui_codeedit_set_theme(ce: ptr, theme: str) -> void
+    def np_gui_codeedit_set_color(ce: ptr, role: str, rgb: int) -> void
+    def np_gui_codeedit_set_font(ce: ptr, family: str, size: int) -> void
+    def np_gui_codeedit_set_tab_size(ce: ptr, n: int) -> void
+    def np_gui_codeedit_set_read_only(ce: ptr, ro: int) -> void
+    def np_gui_codeedit_set_line_numbers(ce: ptr, show: int) -> void
+    def np_gui_codeedit_goto_line(ce: ptr, line: int, col: int) -> void
+    def np_gui_codeedit_cursor_line(ce: ptr) -> int
+    def np_gui_codeedit_cursor_col(ce: ptr) -> int
+    def np_gui_codeedit_selected_text(ce: ptr) -> str
+    def np_gui_codeedit_insert_text(ce: ptr, text: str) -> void
+    def np_gui_codeedit_undo(ce: ptr) -> void
+    def np_gui_codeedit_redo(ce: ptr) -> void
+    def np_gui_codeedit_copy(ce: ptr) -> void
+    def np_gui_codeedit_cut(ce: ptr) -> void
+    def np_gui_codeedit_paste(ce: ptr) -> void
+    def np_gui_codeedit_select_all(ce: ptr) -> void
+    def np_gui_codeedit_set_marker(ce: ptr, line: int, kind: int) -> void
+    def np_gui_codeedit_get_marker(ce: ptr, line: int) -> int
+    def np_gui_codeedit_clear_markers(ce: ptr) -> void
+    def np_gui_codeedit_add_diagnostic(ce: ptr, line: int, col_start: int, col_end: int, severity: int, msg: str) -> void
+    def np_gui_codeedit_clear_diagnostics(ce: ptr) -> void
+    def np_gui_codeedit_find_next(ce: ptr, query: str) -> int
+    def np_gui_codeedit_clear_search(ce: ptr) -> void
+    def np_gui_codeedit_on_change(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_on_cursor(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_on_gutter_click(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_on_save(ce: ptr, cb: ptr) -> void
+
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
@@ -689,6 +726,162 @@ class CustomControl
     end
 end
 
+class CodeEditor
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return np_gui_codeedit_hwnd(self.handle)
+    end
+
+    def set_text(self, text: str) -> void
+        np_gui_codeedit_set_text(self.handle, text)
+    end
+
+    def text(self) -> str
+        return np_gui_codeedit_get_text(self.handle)
+    end
+
+    def line_count(self) -> int
+        return np_gui_codeedit_line_count(self.handle)
+    end
+
+    def get_line(self, line: int) -> str
+        return np_gui_codeedit_get_line(self.handle, line)
+    end
+
+    def set_language(self, lang: str) -> void
+        np_gui_codeedit_set_language(self.handle, lang)
+    end
+
+    def set_custom_keywords(self, keywords: list[str], types: list[str] = [], line_comment: str = "#") -> void
+        np_gui_codeedit_set_custom_keywords(self.handle, "|".join(keywords), "|".join(types), line_comment)
+    end
+
+    def set_theme(self, theme: str) -> void
+        np_gui_codeedit_set_theme(self.handle, theme)
+    end
+
+    def set_color(self, role: str, rgb: int) -> void
+        np_gui_codeedit_set_color(self.handle, role, rgb)
+    end
+
+    def set_font(self, family: str, size: int = 11) -> void
+        np_gui_codeedit_set_font(self.handle, family, size)
+    end
+
+    def set_tab_size(self, n: int) -> void
+        np_gui_codeedit_set_tab_size(self.handle, n)
+    end
+
+    def set_read_only(self, read_only: bool) -> void
+        np_gui_codeedit_set_read_only(self.handle, 1 if read_only else 0)
+    end
+
+    def set_show_line_numbers(self, show: bool) -> void
+        np_gui_codeedit_set_line_numbers(self.handle, 1 if show else 0)
+    end
+
+    def goto_line(self, line: int, col: int = 1) -> void
+        np_gui_codeedit_goto_line(self.handle, line, col)
+    end
+
+    def cursor_line(self) -> int
+        return np_gui_codeedit_cursor_line(self.handle)
+    end
+
+    def cursor_col(self) -> int
+        return np_gui_codeedit_cursor_col(self.handle)
+    end
+
+    def selected_text(self) -> str
+        return np_gui_codeedit_selected_text(self.handle)
+    end
+
+    def insert_text(self, text: str) -> void
+        np_gui_codeedit_insert_text(self.handle, text)
+    end
+
+    def undo(self) -> void
+        np_gui_codeedit_undo(self.handle)
+    end
+
+    def redo(self) -> void
+        np_gui_codeedit_redo(self.handle)
+    end
+
+    def copy(self) -> void
+        np_gui_codeedit_copy(self.handle)
+    end
+
+    def cut(self) -> void
+        np_gui_codeedit_cut(self.handle)
+    end
+
+    def paste(self) -> void
+        np_gui_codeedit_paste(self.handle)
+    end
+
+    def select_all(self) -> void
+        np_gui_codeedit_select_all(self.handle)
+    end
+
+    def set_marker(self, line: int, kind: int = 1) -> void
+        np_gui_codeedit_set_marker(self.handle, line, kind)
+    end
+
+    def get_marker(self, line: int) -> int
+        return np_gui_codeedit_get_marker(self.handle, line)
+    end
+
+    def clear_markers(self) -> void
+        np_gui_codeedit_clear_markers(self.handle)
+    end
+
+    def add_diagnostic(self, line: int, col_start: int, col_end: int, severity: int = 1, message: str = "") -> void
+        np_gui_codeedit_add_diagnostic(self.handle, line, col_start, col_end, severity, message)
+    end
+
+    def clear_diagnostics(self) -> void
+        np_gui_codeedit_clear_diagnostics(self.handle)
+    end
+
+    def find(self, query: str) -> int
+        return np_gui_codeedit_find_next(self.handle, query)
+    end
+
+    def find_next(self) -> int
+        return np_gui_codeedit_find_next(self.handle, "")
+    end
+
+    def clear_search(self) -> void
+        np_gui_codeedit_clear_search(self.handle)
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_gui_codeedit_on_change(self.handle, cb)
+    end
+
+    def on_cursor(self, cb: ptr) -> void
+        np_gui_codeedit_on_cursor(self.handle, cb)
+    end
+
+    def on_gutter_click(self, cb: ptr) -> void
+        np_gui_codeedit_on_gutter_click(self.handle, cb)
+    end
+
+    def on_save(self, cb: ptr) -> void
+        np_gui_codeedit_on_save(self.handle, cb)
+    end
+
+    def focus(self) -> void
+        np_gui_focus(self.hwnd())
+    end
+
+    def invalidate(self) -> void
+        np_gui_invalidate(self.hwnd())
+    end
+end
+
 class Panel
     handle: ptr
 
@@ -760,6 +953,10 @@ class Panel
 
     def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
         return Canvas(np_gui_canvas_new(self.handle, x, y, w, h))
+    end
+
+    def code_editor(self, x: int, y: int, w: int, h: int) -> CodeEditor
+        return CodeEditor(np_gui_codeedit_new(self.handle, x, y, w, h))
     end
 
     def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl
@@ -937,6 +1134,10 @@ class Window
 
     def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
         return Canvas(np_gui_canvas_new(self.handle, x, y, w, h))
+    end
+
+    def code_editor(self, x: int, y: int, w: int, h: int) -> CodeEditor
+        return CodeEditor(np_gui_codeedit_new(self.handle, x, y, w, h))
     end
 
     def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl

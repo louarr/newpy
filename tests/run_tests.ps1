@@ -2919,6 +2919,93 @@ print("m24_25_26_ok")
     "m24_25_26_ok"
 )
 
+# Milestone 27: Native gui.CodeEditor & optional std/scintilla engine
+Run-Inline "m27_code_editor_and_scintilla" @"
+import gui
+import scintilla
+
+win = gui.Window("CodeEditor Test", width=640, height=420)
+ed = win.code_editor(x=0, y=0, w=620, h=380)
+ed.set_language("newpy")
+ed.set_theme("dark")
+ed.set_font("Consolas", 11)
+ed.set_tab_size(4)
+ed.set_text("def add(a: int, b: int) -> int\n    return a + b\nend")
+
+assert(ed.line_count() == 3)
+assert(ed.get_line(1) == "def add(a: int, b: int) -> int")
+assert(ed.get_line(2) == "    return a + b")
+
+# Goto + insert + undo + redo
+ed.goto_line(3, 4)
+assert(ed.cursor_line() == 3 and ed.cursor_col() == 4)
+ed.insert_text("\n# trailing")
+assert(ed.line_count() == 4)
+ed.undo()
+assert(ed.line_count() == 3)
+ed.redo()
+assert(ed.line_count() == 4)
+
+# Selection & search
+found_ln = ed.find("return")
+assert(found_ln == 2)
+assert(ed.selected_text() == "return")
+ed.clear_search()
+
+# Markers & diagnostics
+ed.set_marker(2, 1)
+assert(ed.get_marker(2) == 1)
+ed.clear_markers()
+assert(ed.get_marker(2) == 0)
+ed.add_diagnostic(2, 5, 11, 1, "test error")
+ed.clear_diagnostics()
+
+# Themes, custom keywords & languages
+ed.set_theme("light")
+ed.set_theme("monokai")
+ed.set_theme("dracula")
+ed.set_theme("nord")
+ed.set_color("keyword", 0xFF79C6)
+ed.set_language("python")
+ed.set_language("c")
+ed.set_language("js")
+ed.set_language("json")
+ed.set_language("sql")
+ed.set_language("html")
+ed.set_custom_keywords(["fn", "let"], ["i64", "str"], "//")
+ed.set_read_only(True)
+ed.set_show_line_numbers(False)
+
+# Optional std/scintilla API availability check (zero-crash if DLL absent)
+sci_avail = scintilla.is_available()
+sci_path = scintilla.dll_path()
+if sci_avail
+    sci = scintilla.create(win.handle, 0, 0, 200, 100)
+    assert(sci.is_valid())
+    sci.set_language("newpy")
+    sci.set_theme("dark")
+    sci.set_text("x = 1\ny = 2")
+    assert(sci.line_count() == 2)
+end
+
+win.close()
+print("m27_ok")
+"@ @(
+    "m27_ok"
+)
+
+# Compile-check the Mini-IDE showcase example
+$CodeEdDemo = Join-Path $Root "examples\native_code_editor_demo.np"
+$CodeEdExe  = Join-Path $TmpDir "native_code_editor_demo.exe"
+& $Compiler $CodeEdDemo -o $CodeEdExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $CodeEdExe)) {
+    Write-Host "[PASS] example: native_code_editor_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_code_editor_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

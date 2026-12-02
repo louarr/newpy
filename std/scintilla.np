@@ -1,0 +1,187 @@
+# NewPy Standard Library: scintilla
+# Optional dynamic Scintilla.dll / SciLexer.dll code editor control for std/gui.
+# Zero compile-time dependency; shares NewPy's built-in incremental syntax
+# highlighter via SCLEX_CONTAINER so NewPy/Python/C/JS/JSON/SQL/HTML work
+# even with bare Scintilla.dll (no Lexilla.dll required).
+
+extern
+    def np_sci_load(dll_path: str) -> int
+    def np_sci_is_available() -> int
+    def np_sci_dll_path() -> str
+    def np_sci_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_sci_hwnd(ed: ptr) -> ptr
+    def np_sci_is_valid(ed: ptr) -> int
+    def np_sci_send(ed: ptr, msg: int, wp: int, lp: int) -> int
+    def np_sci_set_text(ed: ptr, text: str) -> void
+    def np_sci_get_text(ed: ptr) -> str
+    def np_sci_line_count(ed: ptr) -> int
+    def np_sci_set_language(ed: ptr, lang: str) -> void
+    def np_sci_set_theme(ed: ptr, theme: str) -> void
+    def np_sci_set_font(ed: ptr, family: str, size: int) -> void
+    def np_sci_set_tab_size(ed: ptr, n: int) -> void
+    def np_sci_set_read_only(ed: ptr, ro: int) -> void
+    def np_sci_goto_line(ed: ptr, line: int) -> void
+    def np_sci_cursor_line(ed: ptr) -> int
+    def np_sci_cursor_col(ed: ptr) -> int
+    def np_sci_undo(ed: ptr) -> void
+    def np_sci_redo(ed: ptr) -> void
+    def np_sci_copy(ed: ptr) -> void
+    def np_sci_cut(ed: ptr) -> void
+    def np_sci_paste(ed: ptr) -> void
+    def np_sci_select_all(ed: ptr) -> void
+    def np_sci_set_marker(ed: ptr, line: int, kind: int) -> void
+    def np_sci_clear_markers(ed: ptr) -> void
+    def np_sci_add_diagnostic(ed: ptr, line: int, col_start: int, col_end: int, severity: int) -> void
+    def np_sci_clear_diagnostics(ed: ptr) -> void
+    def np_sci_on_change(ed: ptr, cb: ptr) -> void
+    def np_sci_on_cursor(ed: ptr, cb: ptr) -> void
+    def np_sci_on_gutter_click(ed: ptr, cb: ptr) -> void
+end
+
+# Common Scintilla message IDs for raw send() escape hatch
+SCI_GETLENGTH       = 2006
+SCI_GETCURRENTPOS   = 2008
+SCI_GETLINECOUNT    = 2154
+SCI_SETZOOM         = 2373
+SCI_GETZOOM         = 2374
+SCI_SETWRAPMODE     = 2268
+SCI_SETVIEWWS       = 2021
+SCI_SETVIEWEOL      = 2356
+SCI_SETEOLMODE      = 2031
+SCI_SETTABWIDTH     = 2036
+
+def load(dll_path: str = "") -> bool
+    return np_sci_load(dll_path) != 0
+end
+
+def is_available() -> bool
+    return np_sci_is_available() != 0
+end
+
+def dll_path() -> str
+    return np_sci_dll_path()
+end
+
+class ScintillaEditor
+    handle: ptr
+
+    def is_valid(self) -> bool
+        return np_sci_is_valid(self.handle) != 0
+    end
+
+    def hwnd(self) -> ptr
+        return np_sci_hwnd(self.handle)
+    end
+
+    def send(self, msg: int, wp: int = 0, lp: int = 0) -> int
+        return np_sci_send(self.handle, msg, wp, lp)
+    end
+
+    def set_text(self, text: str) -> void
+        np_sci_set_text(self.handle, text)
+    end
+
+    def text(self) -> str
+        return np_sci_get_text(self.handle)
+    end
+
+    def line_count(self) -> int
+        return np_sci_line_count(self.handle)
+    end
+
+    def set_language(self, lang: str) -> void
+        np_sci_set_language(self.handle, lang)
+    end
+
+    def set_theme(self, theme: str) -> void
+        np_sci_set_theme(self.handle, theme)
+    end
+
+    def set_font(self, family: str, size: int = 11) -> void
+        np_sci_set_font(self.handle, family, size)
+    end
+
+    def set_tab_size(self, n: int) -> void
+        np_sci_set_tab_size(self.handle, n)
+    end
+
+    def set_read_only(self, read_only: bool) -> void
+        np_sci_set_read_only(self.handle, 1 if read_only else 0)
+    end
+
+    def set_word_wrap(self, enabled: bool) -> void
+        np_sci_send(self.handle, SCI_SETWRAPMODE, 1 if enabled else 0, 0)
+    end
+
+    def set_zoom(self, zoom: int) -> void
+        np_sci_send(self.handle, SCI_SETZOOM, zoom, 0)
+    end
+
+    def goto_line(self, line: int) -> void
+        np_sci_goto_line(self.handle, line)
+    end
+
+    def cursor_line(self) -> int
+        return np_sci_cursor_line(self.handle)
+    end
+
+    def cursor_col(self) -> int
+        return np_sci_cursor_col(self.handle)
+    end
+
+    def undo(self) -> void
+        np_sci_undo(self.handle)
+    end
+
+    def redo(self) -> void
+        np_sci_redo(self.handle)
+    end
+
+    def copy(self) -> void
+        np_sci_copy(self.handle)
+    end
+
+    def cut(self) -> void
+        np_sci_cut(self.handle)
+    end
+
+    def paste(self) -> void
+        np_sci_paste(self.handle)
+    end
+
+    def select_all(self) -> void
+        np_sci_select_all(self.handle)
+    end
+
+    def set_marker(self, line: int, kind: int = 1) -> void
+        np_sci_set_marker(self.handle, line, kind)
+    end
+
+    def clear_markers(self) -> void
+        np_sci_clear_markers(self.handle)
+    end
+
+    def add_diagnostic(self, line: int, col_start: int, col_end: int, severity: int = 1) -> void
+        np_sci_add_diagnostic(self.handle, line, col_start, col_end, severity)
+    end
+
+    def clear_diagnostics(self) -> void
+        np_sci_clear_diagnostics(self.handle)
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_sci_on_change(self.handle, cb)
+    end
+
+    def on_cursor(self, cb: ptr) -> void
+        np_sci_on_cursor(self.handle, cb)
+    end
+
+    def on_gutter_click(self, cb: ptr) -> void
+        np_sci_on_gutter_click(self.handle, cb)
+    end
+end
+
+def create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> ScintillaEditor
+    return ScintillaEditor(np_sci_new(parent_handle, x, y, w, h))
+end

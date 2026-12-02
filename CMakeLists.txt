@@ -15,6 +15,8 @@ add_library(newpy_rt STATIC
     runtime/newpy_gui.c
     runtime/newpy_htmllite.c
     runtime/newpy_canvas.c
+    runtime/newpy_codeedit.c
+    runtime/newpy_scintilla.c
     runtime/newpy_subprocess.c
     runtime/newpy_py.c
 )
