@@ -438,6 +438,7 @@ struct MatchPattern {
 struct MatchArm {
     SourceLoc loc;
     MatchPattern pattern;
+    ExprPtr guard; // optional `if <cond>` guard
     std::vector<StmtPtr> body;
 };
 

@@ -132,6 +132,7 @@ struct TypedProgram {
     std::vector<TypedFuncWrapper> func_wrappers;
     std::vector<TypedFunc> functions;
     std::vector<StmtPtr> top_level_stmts;
+    std::vector<CompileError> warnings;
 
     // Optional auto-invoked `def main()` when there are no top-level executable statements
     std::string entry_main_symbol;
@@ -156,6 +157,7 @@ private:
         std::unordered_map<std::string, TypePtr> narrowed_vars; // var -> unwrapped inner T when proven non-None
         std::unordered_map<std::string, std::pair<std::string, TypePtr>> var_aliases; // match bind name -> {unique local slot, T}
         std::unordered_set<std::string> declared_globals; // names declared with 'global x' in this function
+        std::unordered_set<std::string> used_vars;        // locals/params read at least once
     };
 
     struct FuncSig {
@@ -322,6 +324,8 @@ private:
     int lambda_counter_ = 0;
     std::unordered_map<std::string, TypedFuncWrapper> func_wrapper_map_;
     std::vector<std::string> func_wrapper_order_;
+    std::vector<CompileError> errors_;
+    std::vector<CompileError> warnings_;
 };
 
 } // namespace newpy

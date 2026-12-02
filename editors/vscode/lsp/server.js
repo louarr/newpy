@@ -15,7 +15,7 @@ const KEYWORDS = [
   'while', 'for', 'in', 'break', 'continue', 'return', 'pass',
   'match', 'case', 'try', 'catch', 'raise', 'import', 'from', 'as',
   'extern', 'export', 'and', 'or', 'not', 'is', 'fn', 'lambda',
-  'global', 'defer', 'with', 'True', 'False', 'None', 'self'
+  'global', 'defer', 'with', 'trait', 'True', 'False', 'None', 'self'
 ];
 
 const TYPES = [
@@ -32,7 +32,7 @@ const BUILTINS = [
 ];
 
 const STDLIB_MODULES = [
-  'cli', 'csv', 'datetime', 'db', 'encoding', 'ffi', 'fs', 'gui', 'http',
+  'cli', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
   'io', 'json', 'math', 'net', 'os', 'path', 'pdf', 'py', 'random', 're',
   'scintilla', 'soup', 'subprocess', 'sys', 'thread', 'time', 'toml',
   'tui', 'ui', 'webview', 'zip'
@@ -42,7 +42,9 @@ const MODULE_MEMBERS = {
   http: ['get', 'post', 'put', 'patch', 'delete', 'head', 'post_json', 'put_json', 'patch_json', 'post_form', 'post_multipart', 'download', 'client', 'parse_url', 'url_encode', 'url_decode', 'build_query', 'parse_query', 'basic_auth_header', 'bearer_auth_header', 'read_request', 'write_response', 'text_response', 'html_response', 'json_response'],
   net: ['tcp_listen', 'tcp_connect', 'udp_bind', 'udp_open', 'poll_readable', 'resolve', 'resolve_one', 'hostname', 'is_ipv4', 'is_ipv6', 'join_host_port', 'split_host_port'],
   pdf: ['is_available', 'load_library', 'open', 'open_bytes'],
-  fs: ['read_text', 'write_text', 'read_bytes', 'write_bytes', 'exists', 'remove', 'mkdir', 'list_dir'],
+  fs: ['read_text', 'write_text', 'read_bytes', 'write_bytes', 'exists', 'remove', 'mkdir', 'mkdir_all', 'listdir', 'walk', 'walk_files', 'glob', 'remove_all', 'temp_dir', 'temp_file', 'must_mkdir', 'must_remove', 'must_rename', 'must_copy_file'],
+  err: ['Error', 'parse', 'is_kind', 'format'],
+  thread: ['spawn', 'spawn_fn', 'Thread', 'Mutex', 'Channel', 'IntChannel', 'StrChannel', 'current_id', 'cpu_count', 'sleep_ms'],
   json: ['parse', 'stringify', 'get_str', 'get_int', 'get_bool'],
   zip: ['open', 'create', 'compress_files', 'extract_all'],
   gui: ['Window', 'Canvas', 'HtmlLite', 'CodeEditor', 'DockHost', 'rgb', 'rgba', 'alert', 'open_file_dialog', 'save_file_dialog', 'open_folder_dialog', 'stock_icon'],

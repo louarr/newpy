@@ -31,6 +31,14 @@
       {
         "command": "newpy.runFile",
         "title": "NewPy: Run Current File"
+      },
+      {
+        "command": "newpy.formatFile",
+        "title": "NewPy: Format Current File"
+      },
+      {
+        "command": "newpy.runTests",
+        "title": "NewPy: Run Project Tests"
       }
     ],
     "configuration": {

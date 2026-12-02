@@ -139,6 +139,18 @@
 ### Milestone 26: Dynamic CPython Bridge (`std/py`)
 - **Zero-static-dependency CPython loader** (`runtime/newpy_py.c`, `std/py.np`): Dynamically loads installed `python3xx.dll` / `libpython3.so` using Stable ABI exports (`py.is_available`, `py.init`, `py.exec`, `py.eval`, `py.import_module`, `PyObj` attribute access, calls, conversions, and `PyError` exception forwarding).
 
+### Milestone 27–28: Code Editor, ZIP, TUI, PDF & GUI Subsystem
+- **`std/scintilla` & `std/gui` polish**: Native code editor / Scintilla control, tabbed `DockHost` groups, `HtmlLite` & `Canvas` export polish, and `--windows` / `/SUBSYSTEM:WINDOWS` GUI executables.
+- **`std/zip`, `std/tui`, `std/pdf`**: Zero-dependency native PKZIP + DEFLATE (`std/zip`), diff-rendered terminal UI (`std/tui`), and dynamic PDFium wrapper (`std/pdf`).
+
+### Milestone 29: `defer`, `with`, `trait`, `set[T]` & Cross-Module Generics
+- **Deterministic resource management & traits**: `defer`, `with` context managers, `trait` bounds, `set[T]` collection type, `for k, v in dict`, and cross-module generic class imports (`from mod import GenericClass`).
+
+### Milestone 30: Developer Experience, Diagnostics & Stdlib Polish (Phases 1–4)
+- **CLI & Project Workflow (`src/main.cpp`)**: `newpyc fmt [paths...] [--check]`, `newpyc repl`, `newpyc doc [module] [--markdown]`, `newpyc clean`, `newpyc -e "<code>"`, `newpyc run <file.np>` (temp-dir output), safe `newpyc init`, portable `-O0` `newpyc test [filter] [--fail-fast]`, and richer `newpy.toml` (`include_dirs`, `link_dirs`, `link_libs`, `flags`, `debug`).
+- **Diagnostics (`src/common.hpp`, `src/parser.cpp`, `src/typechecker.cpp`)**: Multi-error collection in parser & typechecker (CLI + `--check --json`), `(did you mean '...'?)` typo suggestions for variables/fields/methods, and `--warn` / `--deny-warnings` unused-local diagnostics.
+- **Stdlib Polish (`std/fs.np`, `std/thread.np`, `std/err.np`)**: `fs.walk`, `fs.walk_files`, `fs.glob`, `fs.remove_all`, `fs.temp_dir`, `fs.temp_file`, raising `fs.must_*` helpers, generic `thread.Channel[T]` + closure-friendly `thread.spawn_fn`, and structured `std/err`.
+
 ---
 
 ## Build & Test Quick Reference
@@ -151,4 +163,4 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **140 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **175 passed, 0 failed** (`tests/run_tests.ps1`).

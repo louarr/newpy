@@ -130,3 +130,98 @@ class StrChannel
         np_chan_free(self.handle)
     end
 end
+
+class Channel[T]
+    mu: Mutex
+    items: list[T]
+    closed: bool
+
+    def __init__(self, initial: list[T])
+        self.mu = Mutex()
+        self.items = initial
+        self.closed = False
+    end
+
+    def send(self, val: T) -> void
+        self.mu.lock()
+        if self.closed
+            self.mu.unlock()
+            raise "ChannelError: send on closed channel"
+        end
+        self.items.append(val)
+        self.mu.unlock()
+    end
+
+    def try_recv(self) -> T?
+        self.mu.lock()
+        if len(self.items) > 0
+            v = self.items[0]
+            self.items = self.items[1:]
+            self.mu.unlock()
+            return v
+        end
+        self.mu.unlock()
+        return None
+    end
+
+    def recv(self) -> T?
+        while True
+            self.mu.lock()
+            if len(self.items) > 0
+                v = self.items[0]
+                self.items = self.items[1:]
+                self.mu.unlock()
+                return v
+            end
+            if self.closed
+                self.mu.unlock()
+                return None
+            end
+            self.mu.unlock()
+            sleep_ms(1)
+        end
+        return None
+    end
+
+    def len(self) -> int
+        self.mu.lock()
+        n = len(self.items)
+        self.mu.unlock()
+        return n
+    end
+
+    def close(self) -> void
+        self.mu.lock()
+        self.closed = True
+        self.mu.unlock()
+    end
+
+    def is_closed(self) -> bool
+        self.mu.lock()
+        c = self.closed
+        self.mu.unlock()
+        return c
+    end
+end
+
+_closure_mu = Mutex()
+_closures: dict[int, () -> void] = {}
+_next_closure_id: int = 1
+
+def _run_closure(cid: int) -> int
+    _closure_mu.lock()
+    f = _closures.pop(cid)
+    _closure_mu.unlock()
+    f()
+    return 0
+end
+
+def spawn_fn(f: () -> void) -> Thread
+    global _next_closure_id
+    _closure_mu.lock()
+    cid = _next_closure_id
+    _next_closure_id = _next_closure_id + 1
+    _closures[cid] = f
+    _closure_mu.unlock()
+    return spawn(fn_ptr(_run_closure), cid)
+end

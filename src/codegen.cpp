@@ -2694,6 +2694,16 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     if (pat.kind == PatternKind::BindVar) {
                         store_binding(pat.resolved_var_bind_name, subj_val, subj_ty);
                     }
+                    if (arm.guard) {
+                        std::string gv = emit_expr(*arm.guard);
+                        std::string gok = next_label("match.gok");
+                        emit("br i1 " + gv + ", label %" + gok + ", label %" + next_lbl);
+                        emit_label(gok);
+                        emit_stmts(arm.body);
+                        if (!block_terminated_) emit("br label %" + end_lbl);
+                        if (!is_last) emit_label(next_lbl);
+                        continue;
+                    }
                     emit_stmts(arm.body);
                     if (!block_terminated_) emit("br label %" + end_lbl);
                     break;
@@ -2761,6 +2771,12 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     }
                 }
 
+                if (arm.guard) {
+                    std::string gv = emit_expr(*arm.guard);
+                    std::string gok = next_label("match.gok");
+                    emit("br i1 " + gv + ", label %" + gok + ", label %" + next_lbl);
+                    emit_label(gok);
+                }
                 emit_stmts(arm.body);
                 if (!block_terminated_) emit("br label %" + end_lbl);
                 if (!is_last) emit_label(next_lbl);

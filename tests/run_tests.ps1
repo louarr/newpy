@@ -3787,6 +3787,226 @@ if ($LASTEXITCODE -ne 0 -and $diagOut -match '-->' -and $diagOut -match '\^' -an
     $Failed++
 }
 
+# 6. CLI usability: `newpyc doc`, `newpyc -e`, `std/fs` walk/remove_all/temp_dir, and typo suggestions
+$docListOut = & $Compiler doc 2>&1 | Out-String
+$docFsOut   = & $Compiler doc fs 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $docListOut -match "Available NewPy standard library modules" -and $docFsOut -match "def walk\(") {
+    Write-Host "[PASS] cli_doc_subcommand" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_doc_subcommand" -ForegroundColor Red
+    $Failed++
+}
+
+$evalOut = (& $Compiler -e "print(6 * 7)" 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -eq 0 -and $evalOut -eq "42") {
+    Write-Host "[PASS] cli_eval_flag" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_eval_flag (got: '$evalOut')" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "stdlib_fs_walk_remove_all_temp_dir" @"
+import fs
+import path
+
+td = fs.temp_dir()
+assert(len(td) > 0)
+root = path.join(td, "newpy_fs_walk_test_dir")
+fs.remove_all(root)
+assert(not fs.exists(root))
+
+sub = path.join(root, "sub")
+assert(fs.mkdir_all(sub))
+fs.write_text(path.join(root, "a.txt"), "hello")
+fs.write_text(path.join(sub, "b.txt"), "world")
+
+all_items = fs.walk(root)
+files_only = fs.walk_files(root)
+assert(len(all_items) == 3)
+assert(len(files_only) == 2)
+
+assert(fs.remove_all(root))
+assert(not fs.exists(root))
+print("fs_walk_ok")
+"@ @(
+    "fs_walk_ok"
+)
+
+Expect-CompileError "typo_suggestion_did_you_mean" @"
+counter = 10
+print(countr)
+"@ "did you mean 'counter'?"
+
+# Multi-error reporting (CLI + --check --json)
+$multiFile = Join-Path $TmpDir "multi_err.np"
+Set-Content -Path $multiFile -Value "a: int = `"bad`"`nb: str = 123" -Encoding UTF8
+$multiOut = & $Compiler --check --json $multiFile 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $multiOut -match '"line":1' -and $multiOut -match '"line":2') {
+    Write-Host "[PASS] multi_error_collection_json" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] multi_error_collection_json (got: $multiOut)" -ForegroundColor Red
+    $Failed++
+}
+
+# Generic Channel[T] + closure-friendly thread.spawn_fn
+Run-Inline "stdlib_thread_generic_channel_and_spawn_fn" @"
+from thread import Channel, spawn_fn
+
+seed: list[str] = []
+ch = Channel(seed)
+worker = fn() -> void
+    ch.send("hello")
+    ch.send("world")
+    ch.close()
+end
+t = spawn_fn(worker)
+t.join()
+
+v1 = ch.recv()
+v2 = ch.recv()
+v3 = ch.recv()
+assert(v1 == "hello")
+assert(v2 == "world")
+assert(v3 == None)
+print("generic_chan_spawn_fn_ok")
+"@ @(
+    "generic_chan_spawn_fn_ok"
+)
+
+# Phase 1: `newpyc fmt` and `newpyc repl`
+$fmtFile = Join-Path $TmpDir "fmt_test.np"
+Set-Content -Path $fmtFile -Value "def add(a: int, b: int) -> int`nreturn a + b`nend`n" -Encoding UTF8
+& $Compiler fmt --check $fmtFile *> $null
+$fmtCheckBefore = $LASTEXITCODE
+& $Compiler fmt $fmtFile *> $null
+& $Compiler fmt --check $fmtFile *> $null
+$fmtCheckAfter = $LASTEXITCODE
+$fmtContent = Get-Content -Path $fmtFile -Raw
+if ($fmtCheckBefore -ne 0 -and $fmtCheckAfter -eq 0 -and $fmtContent -match "    return a \+ b") {
+    Write-Host "[PASS] cli_fmt_and_check" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_fmt_and_check" -ForegroundColor Red
+    $Failed++
+}
+
+$replInput = "x = 21`nprint(x * 2)`n:quit`n"
+$replOut = ($replInput | & $Compiler repl 2>&1 | Out-String)
+if ($LASTEXITCODE -eq 0 -and $replOut -match "42") {
+    Write-Host "[PASS] cli_repl_session" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_repl_session (got: $replOut)" -ForegroundColor Red
+    $Failed++
+}
+
+# Phase 2: Method typo suggestions, --warn / --deny-warnings, and std/err
+Expect-CompileError "method_typo_suggestion" @"
+xs = [1, 2, 3]
+xs.apend(4)
+"@ "did you mean 'append'?"
+
+$warnFile = Join-Path $TmpDir "warn_unused.np"
+Set-Content -Path $warnFile -Value "def foo() -> int`n    unused_var = 99`n    return 1`nend`nprint(foo())`n" -Encoding UTF8
+$warnOut = & $Compiler --check --deny-warnings $warnFile 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $warnOut -match "unused local variable 'unused_var'") {
+    Write-Host "[PASS] compiler_warn_and_deny_warnings" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] compiler_warn_and_deny_warnings (got: $warnOut)" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "stdlib_err_structured" @"
+import err
+
+caught = ""
+try
+    raise err.format("IOError", "file not found")
+catch e
+    parsed = err.parse(e)
+    assert(parsed.is_kind("IOError"))
+    assert(parsed.message == "file not found")
+    assert(err.is_kind(e, "IOError"))
+    caught = str(parsed)
+end
+assert(caught == "IOError: file not found")
+print("std_err_ok")
+"@ @(
+    "std_err_ok"
+)
+
+# Phase 3: fs.glob, fs.temp_file, fs.must_*, and `newpyc doc --markdown`
+Run-Inline "stdlib_fs_glob_temp_and_must" @"
+import fs
+import path
+
+tf = fs.temp_file("newpy_p3_")
+assert(len(tf) > 0)
+fs.write_text(tf, "ok")
+assert(fs.exists(tf))
+fs.must_remove(tf)
+assert(not fs.exists(tf))
+
+raised = False
+try
+    fs.must_remove(tf)
+catch e
+    raised = e.startswith("IOError:")
+end
+assert(raised)
+
+root = path.join(fs.temp_dir(), "newpy_glob_test_dir")
+fs.remove_all(root)
+fs.mkdir_all(path.join(root, "sub"))
+fs.write_text(path.join(root, "a.np"), "1")
+fs.write_text(path.join(root, "b.txt"), "2")
+fs.write_text(path.join(path.join(root, "sub"), "c.np"), "3")
+
+np_files = fs.glob(root, "*.np")
+assert(len(np_files) == 2)
+fs.remove_all(root)
+print("fs_phase3_ok")
+"@ @(
+    "fs_phase3_ok"
+)
+
+$docMdOut = & $Compiler doc fs --markdown 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $docMdOut -match '## `std/fs`' -and $docMdOut -match 'def glob\(') {
+    Write-Host "[PASS] cli_doc_markdown" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_doc_markdown" -ForegroundColor Red
+    $Failed++
+}
+
+# Item 2: Match guards (`case x if cond`)
+Run-Inline "match_guards" @"
+def classify(n: int) -> str
+    match n
+        case x if x < 0
+            return "neg"
+        case 0
+            return "zero"
+        case x if x % 2 == 0
+            return "even"
+        case _
+            return "odd"
+    end
+end
+
+assert(classify(-5) == "neg")
+assert(classify(0) == "zero")
+assert(classify(4) == "even")
+assert(classify(7) == "odd")
+print("match_guards_ok")
+"@ @(
+    "match_guards_ok"
+)
+
 Write-Host ""
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {

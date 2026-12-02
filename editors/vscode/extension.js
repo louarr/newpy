@@ -4,9 +4,10 @@ const path = require('path');
 const fs = require('fs');
 
 const STDLIB_MODULES = [
-  'math', 'sys', 'os', 'path', 'time', 'random', 'fs',
-  'json', 'toml', 'csv', 'net', 'http', 'ffi', 're', 'db',
-  'datetime', 'encoding', 'cli', 'thread', 'webview', 'ui'
+  'cli', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
+  'io', 'json', 'math', 'net', 'os', 'path', 'pdf', 'py', 'random', 're',
+  'scintilla', 'soup', 'subprocess', 'sys', 'thread', 'time', 'toml',
+  'tui', 'ui', 'webview', 'zip'
 ];
 
 const BUILTIN_DOCS = {
@@ -39,7 +40,7 @@ function resolveCompiler(doc) {
 
 function collectSymbols(doc) {
   const symbols = new Map();
-  const re = /^\s*(def|class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)(.*)$/;
+  const re = /^\s*(def|class|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)(.*)$/;
   for (let i = 0; i < doc.lineCount; i++) {
     const text = doc.lineAt(i).text;
     const m = text.match(re);
@@ -133,7 +134,28 @@ function activate(context) {
       const compiler = resolveCompiler(editor.document);
       const term = vscode.window.createTerminal('NewPy');
       term.show();
-      term.sendText(`"${compiler}" "${editor.document.uri.fsPath}" --run`);
+      term.sendText(`"${compiler}" run "${editor.document.uri.fsPath}"`);
+    }),
+    vscode.commands.registerCommand('newpy.formatFile', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== 'newpy') return;
+      await editor.document.save();
+      const compiler = resolveCompiler(editor.document);
+      cp.execFile(compiler, ['fmt', editor.document.uri.fsPath], { timeout: 5000 }, (err, _stdout, stderr) => {
+        if (err) {
+          vscode.window.showErrorMessage(`NewPy format failed: ${stderr || err.message}`);
+        } else {
+          vscode.window.setStatusBarMessage('NewPy: Formatted file', 2500);
+        }
+      });
+    }),
+    vscode.commands.registerCommand('newpy.runTests', () => {
+      const editor = vscode.window.activeTextEditor;
+      const doc = editor ? editor.document : null;
+      const compiler = doc ? resolveCompiler(doc) : 'newpyc';
+      const term = vscode.window.createTerminal('NewPy Tests');
+      term.show();
+      term.sendText(`"${compiler}" test`);
     })
   );
 }

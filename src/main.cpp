@@ -32,29 +32,42 @@ static std::string json_escape(const std::string& s) {
 
 static void print_usage() {
     std::cout
-        << "NewPy Compiler (newpyc) - Python-like static language with 'end' blocks -> LLVM IR -> MSVC .exe/.dll\n\n"
+        << "NewPy Compiler (newpyc) - Python-like static language with 'end' blocks -> LLVM IR -> native binary\n\n"
         << "Usage:\n"
-        << "  newpyc <input.np> [options]\n\n"
+        << "  newpyc <input.np> [options]        Compile a single NewPy file\n"
+        << "  newpyc -e \"<code>\" [-- args...]    Compile and run an inline NewPy snippet\n"
+        << "  newpyc init [dir] [--force]        Scaffold a new project (newpy.toml, src/main.np, tests/)\n"
+        << "  newpyc build [options]             Build the project defined by newpy.toml\n"
+        << "  newpyc run [file.np] [-- args...]  Build & run the project, or a single .np file\n"
+        << "  newpyc test [filter] [options]     Discover and run tests/*_test.np (default -O0)\n"
+        << "  newpyc clean                       Remove the project target/ directory\n"
+        << "  newpyc doc [module]                List stdlib modules or show a module's public API\n"
+        << "  newpyc fmt [paths...] [--check]    Format NewPy source files (4-space indentation)\n"
+        << "  newpyc repl                        Start an interactive NewPy REPL session\n\n"
         << "Options:\n"
         << "  -o <path>          Output path (.exe/.dll on Windows, or .ll when --emit-ll is set)\n"
         << "  --shared, --dll    Build a shared library (.dll + import .lib on Windows, .so/.dylib on POSIX)\n"
         << "  --windows, --gui   Build a Windows GUI executable (/SUBSYSTEM:WINDOWS, no console window)\n"
         << "  --subsystem=<kind> Set Windows subsystem ('windows' or 'console', default: console)\n"
         << "  --emit-stub[=path] Emit an importable .np FFI stub alongside a --shared library\n"
+        << "  --check            Type-check only without emitting LLVM IR or linking\n"
+        << "  --json             Emit diagnostics as JSON (for editor / LSP integration)\n"
+        << "  --warn             Emit compiler warnings (e.g. unused local variables)\n"
+        << "  --deny-warnings    Treat compiler warnings as errors\n"
         << "  -I <dir>           Add a module search directory (checked before NEWPY_PATH and stdlib)\n"
         << "  -L <dir>           Add a library search directory for linking\n"
         << "  -l <lib>           Link an additional import library or native library\n"
-        << "  --emit-ll, -S     Emit LLVM IR (.ll) only without linking an executable\n"
-        << "  --keep-ll         Keep the generated .ll file alongside the executable\n"
-        << "  --keep-obj        Keep the intermediate object file\n"
-        << "  -g, --debug       Emit LLVM debug info (!dbg) and PDB/DWARF debug symbols\n"
-        << "  --target <triple> Override LLVM target triple (default: host target)\n"
-        << "  -O0/-O1/-O2/-O3   Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
-        << "  -r, --run         Run the compiled executable immediately after building\n"
-        << "  -- <args...>      Pass remaining arguments to the program when using --run\n"
-        << "  -V, --version     Show compiler version\n"
-        << "  -v, --verbose     Show toolchain discovery and linker commands\n"
-        << "  -h, --help        Show this help message\n";
+        << "  --emit-ll, -S      Emit LLVM IR (.ll) only without linking an executable\n"
+        << "  --keep-ll          Keep the generated .ll file alongside the executable\n"
+        << "  --keep-obj         Keep the intermediate object file\n"
+        << "  -g, --debug        Emit LLVM debug info (!dbg) and PDB/DWARF debug symbols\n"
+        << "  --target <triple>  Override LLVM target triple (default: host target)\n"
+        << "  -O0/-O1/-O2/-O3    Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
+        << "  -r, --run          Run the compiled executable immediately after building\n"
+        << "  -- <args...>       Pass remaining arguments to the program when using --run\n"
+        << "  -V, --version      Show compiler version\n"
+        << "  -v, --verbose      Show toolchain discovery and linker commands\n"
+        << "  -h, --help         Show this help message\n";
 }
 
 static std::string trim_str(const std::string& s) {
@@ -72,63 +85,522 @@ static std::string unquote_toml_str(const std::string& s) {
     return t;
 }
 
+static std::vector<std::string> parse_toml_str_list(const std::string& s) {
+    std::vector<std::string> out;
+    std::string t = trim_str(s);
+    if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+        t = t.substr(1, t.size() - 2);
+    }
+    std::stringstream ss(t);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        std::string v = unquote_toml_str(item);
+        if (!v.empty()) out.push_back(v);
+    }
+    return out;
+}
+
 struct ProjectManifest {
     std::string name = "app";
     std::string entry = "src/main.np";
     std::string subsystem = "console";
     int opt = 2;
+    bool debug = false;
+    std::vector<std::string> include_dirs;
+    std::vector<std::string> link_dirs;
+    std::vector<std::string> link_libs;
+    std::vector<std::string> flags;
 };
 
 static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
     std::ifstream in(path);
     if (!in) return false;
     std::string line;
+    std::string section;
+    fs::path manifest_dir = path.parent_path();
     while (std::getline(in, line)) {
         auto hash = line.find('#');
         if (hash != std::string::npos) line = line.substr(0, hash);
         line = trim_str(line);
-        if (line.empty() || line[0] == '[') continue;
+        if (line.empty()) continue;
+        if (line.front() == '[' && line.back() == ']') {
+            section = trim_str(line.substr(1, line.size() - 2));
+            continue;
+        }
         auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string key = trim_str(line.substr(0, eq));
-        std::string val = unquote_toml_str(line.substr(eq + 1));
+        std::string raw_val = trim_str(line.substr(eq + 1));
+        std::string val = unquote_toml_str(raw_val);
+        if (section == "dependencies") {
+            std::string dep_path_str;
+            if (!raw_val.empty() && raw_val.front() == '{') {
+                auto ppos = raw_val.find("path");
+                if (ppos != std::string::npos) {
+                    auto peq = raw_val.find('=', ppos);
+                    if (peq != std::string::npos) {
+                        std::string rest = trim_str(raw_val.substr(peq + 1));
+                        auto end_brace = rest.find_first_of(",}");
+                        if (end_brace != std::string::npos) rest = rest.substr(0, end_brace);
+                        dep_path_str = unquote_toml_str(rest);
+                    }
+                }
+            } else {
+                dep_path_str = val;
+            }
+            if (!dep_path_str.empty()) {
+                fs::path dp = fs::path(dep_path_str);
+                if (dp.is_relative() && !manifest_dir.empty()) dp = manifest_dir / dp;
+                fs::path dp_src = dp / "src";
+                if (fs::exists(dp_src) && fs::is_directory(dp_src)) {
+                    out.include_dirs.push_back(dp_src.string());
+                }
+                out.include_dirs.push_back(dp.string());
+                fs::path dp_target = dp / "target";
+                if (fs::exists(dp_target) && fs::is_directory(dp_target)) {
+                    out.link_dirs.push_back(dp_target.string());
+                }
+                out.link_dirs.push_back(dp.string());
+            }
+            continue;
+        }
         if (key == "name" && !val.empty()) out.name = val;
         else if (key == "entry" && !val.empty()) out.entry = val;
         else if (key == "subsystem" && !val.empty()) out.subsystem = val;
         else if (key == "opt" && !val.empty()) out.opt = std::atoi(val.c_str());
+        else if (key == "debug") out.debug = (val == "true" || val == "1");
+        else if (key == "include_dirs") out.include_dirs = parse_toml_str_list(raw_val);
+        else if (key == "link_dirs") out.link_dirs = parse_toml_str_list(raw_val);
+        else if (key == "link_libs") out.link_libs = parse_toml_str_list(raw_val);
+        else if (key == "flags") out.flags = parse_toml_str_list(raw_val);
     }
     return true;
 }
 
+static fs::path find_std_dir(const std::string& self_exe) {
+    fs::path exe_dir = fs::path(self_exe).parent_path();
+    fs::path cand1 = exe_dir / "std";
+    if (fs::exists(cand1) && fs::is_directory(cand1)) return cand1;
+    fs::path cand2 = exe_dir.parent_path() / "std";
+    if (fs::exists(cand2) && fs::is_directory(cand2)) return cand2;
+    fs::path cand3 = fs::current_path() / "std";
+    if (fs::exists(cand3) && fs::is_directory(cand3)) return cand3;
+    return {};
+}
+
+static void print_module_doc(const fs::path& mod_path, bool markdown) {
+    if (markdown) {
+        std::cout << "## `std/" << mod_path.stem().string() << "`\n\n```ruby\n";
+    }
+    std::ifstream in(mod_path);
+    std::string line;
+    bool in_extern = false;
+    bool in_type = false;
+    bool printed_header = false;
+    while (std::getline(in, line)) {
+        std::string trimmed = trim_str(line);
+        if (!printed_header && !trimmed.empty() && trimmed[0] == '#') {
+            std::cout << trimmed << "\n";
+            continue;
+        }
+        if (!trimmed.empty()) printed_header = true;
+
+        if (trimmed == "extern" || trimmed.rfind("extern ", 0) == 0 || trimmed.rfind("extern\"", 0) == 0) {
+            if (trimmed.find(" def ") == std::string::npos) {
+                in_extern = true;
+            }
+            continue;
+        }
+        if (in_extern) {
+            if (trimmed == "end") in_extern = false;
+            continue;
+        }
+
+        bool is_top_level = !line.empty() && line[0] != ' ' && line[0] != '\t';
+        if (is_top_level) {
+            if (trimmed == "end") {
+                in_type = false;
+                continue;
+            }
+            if (trimmed.rfind("class ", 0) == 0 || trimmed.rfind("enum ", 0) == 0 ||
+                trimmed.rfind("struct ", 0) == 0 || trimmed.rfind("trait ", 0) == 0) {
+                std::cout << "\n" << trimmed << "\n";
+                in_type = true;
+            } else if (trimmed.rfind("def ", 0) == 0) {
+                if (trimmed.rfind("def _", 0) != 0) {
+                    std::cout << trimmed << "\n";
+                }
+            }
+        } else if (in_type) {
+            if (trimmed.rfind("def ", 0) == 0 && (trimmed.rfind("def __", 0) == 0 || trimmed.rfind("def _", 0) != 0)) {
+                std::cout << "  " << trimmed << "\n";
+            }
+        }
+    }
+    if (markdown) {
+        std::cout << "```\n\n";
+    }
+}
+
+static int run_doc_command(const std::string& self_exe, int argc, char** argv) {
+    fs::path std_dir = find_std_dir(self_exe);
+    if (std_dir.empty()) {
+        std::cerr << "error: could not locate NewPy std/ directory\n";
+        return 1;
+    }
+    bool markdown = false;
+    std::string mod_name;
+    for (int k = 2; k < argc; ++k) {
+        std::string a = argv[k];
+        if (a == "--markdown" || a == "--md") markdown = true;
+        else if (!a.empty() && a[0] != '-') mod_name = a;
+    }
+
+    if (mod_name.empty()) {
+        std::vector<fs::path> mods;
+        for (const auto& entry : fs::directory_iterator(std_dir)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".np") {
+                mods.push_back(entry.path());
+            }
+        }
+        std::sort(mods.begin(), mods.end());
+        if (markdown) {
+            std::cout << "# NewPy Standard Library Reference\n\n";
+            for (const auto& m : mods) {
+                print_module_doc(m, true);
+            }
+            return 0;
+        }
+        std::cout << "Available NewPy standard library modules (" << mods.size() << "):\n\n";
+        for (const auto& m : mods) {
+            std::string name = m.stem().string();
+            std::string summary;
+            std::ifstream in(m);
+            std::string line;
+            if (std::getline(in, line)) {
+                std::string t = trim_str(line);
+                if (!t.empty() && t[0] == '#') {
+                    summary = trim_str(t.substr(1));
+                }
+            }
+            std::cout << "  " << name;
+            if (name.size() < 14) std::cout << std::string(14 - name.size(), ' ');
+            else std::cout << "  ";
+            std::cout << summary << "\n";
+        }
+        std::cout << "\nRun 'newpyc doc <module>' to view a module's public API (or '--markdown' for Markdown).\n";
+        return 0;
+    }
+
+    if (mod_name.size() > 3 && mod_name.substr(mod_name.size() - 3) == ".np") {
+        mod_name = mod_name.substr(0, mod_name.size() - 3);
+    }
+    fs::path mod_path = std_dir / (mod_name + ".np");
+    if (!fs::exists(mod_path)) {
+        std::cerr << "error: stdlib module '" << mod_name << "' not found in " << std_dir.string() << "\n";
+        return 1;
+    }
+
+    print_module_doc(mod_path, markdown);
+    return 0;
+}
+
+static std::string first_word(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_')) ++i;
+    return s.substr(0, i);
+}
+
+static bool line_opens_block(const std::string& trimmed) {
+    if (trimmed.empty() || trimmed[0] == '#') return false;
+    std::string w = first_word(trimmed);
+    if (w == "if" || w == "elif" || w == "else" || w == "while" || w == "for" ||
+        w == "class" || w == "struct" || w == "enum" || w == "match" || w == "case" ||
+        w == "try" || w == "catch" || w == "with" || w == "trait") {
+        // Single-line ternary `x = a if b else c` doesn't start with `if`
+        return true;
+    }
+    if (w == "def") return true;
+    if (w == "export") {
+        return trimmed.find(" def ") != std::string::npos;
+    }
+    if (w == "extern") {
+        // Single-line `extern ... def ...` does not open a block; `extern` / `extern "lib"` does
+        return trimmed.find(" def ") == std::string::npos;
+    }
+    // Multi-statement `fn(...) ...` (not single-line `=>`)
+    if (trimmed.find("= fn(") != std::string::npos && trimmed.find("=>") == std::string::npos) {
+        return true;
+    }
+    return false;
+}
+
+static std::string format_newpy_source(const std::string& src) {
+    std::istringstream in(src);
+    std::ostringstream out;
+    std::string line;
+    int indent = 0;
+    bool in_triple_dq = false;
+    bool in_triple_sq = false;
+    bool in_match_case = false;
+
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        if (in_triple_dq || in_triple_sq) {
+            out << line << "\n";
+            if (in_triple_dq && line.find("\"\"\"") != std::string::npos) in_triple_dq = false;
+            if (in_triple_sq && line.find("'''") != std::string::npos) in_triple_sq = false;
+            continue;
+        }
+
+        std::string trimmed = trim_str(line);
+        if (trimmed.empty()) {
+            out << "\n";
+            continue;
+        }
+
+        std::string w = first_word(trimmed);
+        if (w == "end") {
+            if (in_match_case && indent > 0) {
+                indent--;
+                in_match_case = false;
+            }
+            if (indent > 0) indent--;
+        } else if (w == "elif" || w == "else" || w == "catch") {
+            if (indent > 0) indent--;
+        } else if (w == "case") {
+            if (in_match_case && indent > 0) indent--;
+            in_match_case = true;
+        }
+
+        for (int i = 0; i < indent; ++i) out << "    ";
+        out << trimmed << "\n";
+
+        // Track triple-quoted multiline strings opened on this line
+        size_t pos_dq = trimmed.find("\"\"\"");
+        if (pos_dq != std::string::npos && trimmed.find("\"\"\"", pos_dq + 3) == std::string::npos) {
+            in_triple_dq = true;
+        }
+        size_t pos_sq = trimmed.find("'''");
+        if (pos_sq != std::string::npos && trimmed.find("'''", pos_sq + 3) == std::string::npos) {
+            in_triple_sq = true;
+        }
+
+        if (line_opens_block(trimmed)) {
+            // Skip indenting trait method declarations (`def foo(...) -> T` with no body)
+            // Keep simple heuristic: `def` inside `trait` is a signature unless body follows, handled naturally
+            indent++;
+        }
+    }
+    return out.str();
+}
+
+static int run_fmt_command(int argc, char** argv) {
+    bool check_only = false;
+    std::vector<fs::path> targets;
+    for (int k = 2; k < argc; ++k) {
+        std::string a = argv[k];
+        if (a == "--check") check_only = true;
+        else if (!a.empty() && a[0] != '-') targets.emplace_back(a);
+    }
+    if (targets.empty()) {
+        targets.push_back(fs::current_path());
+    }
+
+    std::vector<fs::path> files;
+    for (const auto& t : targets) {
+        if (fs::is_regular_file(t)) {
+            files.push_back(t);
+        } else if (fs::is_directory(t)) {
+            for (const auto& entry : fs::recursive_directory_iterator(t)) {
+                if (entry.is_regular_file() && entry.path().extension() == ".np") {
+                    std::string p = entry.path().string();
+                    if (p.find("build") != std::string::npos || p.find("target") != std::string::npos) continue;
+                    files.push_back(entry.path());
+                }
+            }
+        } else {
+            std::cerr << "error: path not found: " << t.string() << "\n";
+            return 1;
+        }
+    }
+
+    int changed = 0;
+    for (const auto& f : files) {
+        std::ifstream in(f, std::ios::binary);
+        if (!in) continue;
+        std::string orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string formatted = format_newpy_source(orig);
+        // Normalize CRLF for comparison
+        std::string orig_lf;
+        orig_lf.reserve(orig.size());
+        for (char c : orig) if (c != '\r') orig_lf.push_back(c);
+        if (orig_lf != formatted) {
+            changed++;
+            if (check_only) {
+                std::cout << "Needs formatting: " << f.string() << "\n";
+            } else {
+                std::ofstream out(f, std::ios::binary);
+                out << formatted;
+                std::cout << "Formatted: " << f.string() << "\n";
+            }
+        }
+    }
+    if (check_only && changed > 0) {
+        std::cerr << changed << " file(s) need formatting.\n";
+        return 1;
+    }
+    if (!check_only && changed == 0) {
+        std::cout << "All " << files.size() << " file(s) already formatted.\n";
+    }
+    return 0;
+}
+
+static int run_repl_command(const std::string& self_exe) {
+    std::cout << "NewPy REPL (type ':help' for commands, ':quit' to exit)\n";
+    std::vector<std::string> history_stmts;
+    std::error_code ec;
+    fs::path tmp_dir = fs::temp_directory_path(ec) / "newpy_repl";
+    fs::create_directories(tmp_dir, ec);
+    fs::path repl_src = tmp_dir / "session.np";
+#ifdef _WIN32
+    fs::path repl_exe = tmp_dir / "session.exe";
+#else
+    fs::path repl_exe = tmp_dir / "session";
+#endif
+
+    std::string pending;
+    int depth = 0;
+    std::string line;
+    while (true) {
+        std::cout << (depth > 0 ? "... " : ">>> ") << std::flush;
+        if (!std::getline(std::cin, line)) break;
+        std::string trimmed = trim_str(line);
+        if (depth == 0) {
+            if (trimmed.empty()) continue;
+            if (trimmed == ":quit" || trimmed == ":q" || trimmed == "exit") break;
+            if (trimmed == ":reset") {
+                history_stmts.clear();
+                std::cout << "(session cleared)\n";
+                continue;
+            }
+            if (trimmed == ":help") {
+                std::cout << "Commands:\n  :help   Show this help\n  :reset  Clear session definitions\n  :quit   Exit REPL\n";
+                continue;
+            }
+        }
+
+        std::string w = first_word(trimmed);
+        if (w == "end" && depth > 0) depth--;
+        else if (line_opens_block(trimmed) && w != "elif" && w != "else" && w != "catch" && w != "case") depth++;
+
+        pending += line + "\n";
+        if (depth > 0) continue;
+
+        std::string snippet = pending;
+        pending.clear();
+
+        // Build full session source: prior defs/assignments + current snippet
+        std::ostringstream full;
+        for (const auto& h : history_stmts) full << h;
+        full << snippet;
+
+        {
+            std::ofstream out(repl_src, std::ios::binary);
+            out << full.str();
+        }
+
+        std::string cl = "\"" + self_exe + "\" \"" + repl_src.string() + "\" -O0 -o \"" + repl_exe.string() + "\" --run";
+#ifdef _WIN32
+        int rc = std::system(("\"" + cl + "\"").c_str());
+#else
+        int rc = std::system(cl.c_str());
+#endif
+        if (rc == 0) {
+            // Persist declarations & assignments (skip bare print(...) calls so they don't replay)
+            std::string sw = first_word(trim_str(snippet));
+            if (sw == "def" || sw == "class" || sw == "struct" || sw == "enum" ||
+                sw == "trait" || sw == "import" || sw == "from" ||
+                (snippet.find('=') != std::string::npos && sw != "print")) {
+                history_stmts.push_back(snippet);
+            }
+        }
+    }
+    return 0;
+}
+
 static int run_subcommand(const std::string& self_exe, const std::string& cmd, int argc, char** argv) {
+    if (cmd == "doc") {
+        return run_doc_command(self_exe, argc, argv);
+    }
+    if (cmd == "fmt") {
+        return run_fmt_command(argc, argv);
+    }
+    if (cmd == "repl") {
+        return run_repl_command(self_exe);
+    }
+
     if (cmd == "init") {
-        fs::path root = (argc >= 3) ? fs::path(argv[2]) : fs::current_path();
+        fs::path root = fs::current_path();
+        bool force = false;
+        for (int k = 2; k < argc; ++k) {
+            std::string a = argv[k];
+            if (a == "--force" || a == "-f") force = true;
+            else if (a[0] != '-') root = fs::path(a);
+        }
         std::string proj_name = root.filename().string();
         if (proj_name.empty()) proj_name = "newpy_app";
         fs::create_directories(root / "src");
         fs::create_directories(root / "tests");
 
-        std::ofstream mf(root / "newpy.toml");
-        mf << "[package]\n"
-           << "name = \"" << proj_name << "\"\n"
-           << "version = \"0.1.0\"\n"
-           << "entry = \"src/main.np\"\n"
-           << "opt = 2\n";
+        auto write_if_missing = [&](const fs::path& p, const std::string& content) {
+            if (!force && fs::exists(p)) {
+                std::cout << "Skipped existing " << p.filename().string() << " (use --force to overwrite)\n";
+                return;
+            }
+            std::ofstream f(p);
+            f << content;
+        };
 
-        std::ofstream main_f(root / "src" / "main.np");
-        main_f << "# " << proj_name << " entry point\n\n"
-               << "def greet(who: str) -> str\n"
-               << "    return f\"Hello from {who}!\"\n"
-               << "end\n\n"
-               << "print(greet(\"" << proj_name << "\"))\n";
+        write_if_missing(root / "newpy.toml",
+            "[package]\n"
+            "name = \"" + proj_name + "\"\n"
+            "version = \"0.1.0\"\n"
+            "entry = \"src/main.np\"\n"
+            "opt = 2\n");
 
-        std::ofstream test_f(root / "tests" / "basic_test.np");
-        test_f << "# Basic unit test\n"
-               << "assert(2 + 2 == 4)\n"
-               << "print(\"basic_test ok\")\n";
+        write_if_missing(root / "src" / "main.np",
+            "# " + proj_name + " entry point\n\n"
+            "def greet(who: str) -> str\n"
+            "    return f\"Hello from {who}!\"\n"
+            "end\n\n"
+            "print(greet(\"" + proj_name + "\"))\n");
+
+        write_if_missing(root / "tests" / "basic_test.np",
+            "# Basic unit test\n"
+            "assert(2 + 2 == 4)\n"
+            "print(\"basic_test ok\")\n");
 
         std::cout << "Initialized NewPy project '" << proj_name << "' in " << root.string() << "\n";
         return 0;
+    }
+
+    // Convenience: `newpyc run <file.np> [-- args...]` works even without newpy.toml
+    if (cmd == "run" && argc >= 3) {
+        std::string arg2 = argv[2];
+        if (arg2.size() > 3 && arg2.substr(arg2.size() - 3) == ".np") {
+            std::string cl = "\"" + self_exe + "\" \"" + arg2 + "\" --run";
+            for (int k = 3; k < argc; ++k) {
+                cl += " \"" + std::string(argv[k]) + "\"";
+            }
+#ifdef _WIN32
+            int rc = std::system(("\"" + cl + "\"").c_str());
+#else
+            int rc = std::system(cl.c_str());
+#endif
+            return rc == 0 ? 0 : 1;
+        }
     }
 
     fs::path manifest_path = fs::current_path() / "newpy.toml";
@@ -136,6 +608,23 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         std::cerr << "error: 'newpy.toml' not found in current directory (run 'newpyc init' first)\n";
         return 1;
     }
+
+    if (cmd == "clean") {
+        fs::path target_dir = fs::current_path() / "target";
+        if (fs::exists(target_dir)) {
+            std::error_code ec;
+            fs::remove_all(target_dir, ec);
+            if (ec) {
+                std::cerr << "error: failed to remove target/: " << ec.message() << "\n";
+                return 1;
+            }
+            std::cout << "Removed " << target_dir.string() << "\n";
+        } else {
+            std::cout << "Nothing to clean (target/ does not exist).\n";
+        }
+        return 0;
+    }
+
     ProjectManifest pm;
     load_project_manifest(manifest_path, pm);
 
@@ -148,7 +637,9 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         fs::path out_exe = target_dir / pm.name;
 #endif
         int eff_opt = pm.opt;
-        bool eff_debug = false;
+        bool eff_debug = pm.debug;
+        if (eff_debug && pm.opt == 2) eff_opt = 0;
+        std::string extra_flags;
         for (int k = 2; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--") break;
@@ -157,12 +648,20 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             else if (a == "-O2") eff_opt = 2;
             else if (a == "-O3" || a == "--release") eff_opt = 3;
             else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; }
+            else if (a == "-v" || a == "--verbose" || a == "--keep-ll" || a == "--keep-obj") {
+                extra_flags += " " + a;
+            }
         }
         std::string quoted_self = "\"" + self_exe + "\"";
         std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(eff_opt) +
                          " -o \"" + out_exe.string() + "\"";
+        for (const auto& d : pm.include_dirs) cl += " -I \"" + d + "\"";
+        for (const auto& d : pm.link_dirs) cl += " -L \"" + d + "\"";
+        for (const auto& l : pm.link_libs) cl += " -l \"" + l + "\"";
+        for (const auto& fl : pm.flags) cl += " " + fl;
         if (eff_debug) cl += " -g";
         if (pm.subsystem == "windows" || pm.subsystem == "gui") cl += " --windows";
+        cl += extra_flags;
         if (cmd == "run") {
             cl += " --run";
             for (int k = 2; k < argc; ++k) {
@@ -190,12 +689,26 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             std::cout << "No tests/ directory found.\n";
             return 0;
         }
+        std::string filter;
+        int eff_opt = 0;
+        bool fail_fast = false;
+        for (int k = 2; k < argc; ++k) {
+            std::string a = argv[k];
+            if (a == "--fail-fast") fail_fast = true;
+            else if (a == "-O0") eff_opt = 0;
+            else if (a == "-O1") eff_opt = 1;
+            else if (a == "-O2") eff_opt = 2;
+            else if (a == "-O3" || a == "--release") eff_opt = 3;
+            else if (!a.empty() && a[0] != '-') filter = a;
+        }
         std::vector<fs::path> test_files;
         for (const auto& entry : fs::directory_iterator(tests_dir)) {
             if (!entry.is_regular_file()) continue;
             std::string fn = entry.path().filename().string();
             if (fn.size() > 8 && fn.substr(fn.size() - 8) == "_test.np") {
-                test_files.push_back(entry.path());
+                if (filter.empty() || fn.find(filter) != std::string::npos) {
+                    test_files.push_back(entry.path());
+                }
             }
         }
         std::sort(test_files.begin(), test_files.end());
@@ -204,8 +717,16 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         fs::create_directories(target_tests);
         for (const auto& tf : test_files) {
             std::string stem = tf.stem().string();
+#ifdef _WIN32
             fs::path out_exe = target_tests / (stem + ".exe");
-            std::string cl = "\"" + self_exe + "\" \"" + tf.string() + "\" -I src -o \"" + out_exe.string() + "\" --run";
+#else
+            fs::path out_exe = target_tests / stem;
+#endif
+            std::string cl = "\"" + self_exe + "\" \"" + tf.string() + "\" -I src -O" + std::to_string(eff_opt) +
+                             " -o \"" + out_exe.string() + "\" --run";
+            for (const auto& d : pm.include_dirs) cl += " -I \"" + d + "\"";
+            for (const auto& d : pm.link_dirs) cl += " -L \"" + d + "\"";
+            for (const auto& l : pm.link_libs) cl += " -l \"" + l + "\"";
 #ifdef _WIN32
             int rc = std::system(("\"" + cl + "\"").c_str());
 #else
@@ -217,6 +738,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             } else {
                 std::cout << "[FAIL] " << tf.filename().string() << "\n";
                 failed++;
+                if (fail_fast) break;
             }
         }
         std::cout << "Test summary: " << passed << " passed, " << failed << " failed\n";
@@ -234,7 +756,9 @@ int main(int argc, char** argv) {
     }
 
     std::string first_arg = argv[1];
-    if (first_arg == "init" || first_arg == "build" || first_arg == "run" || first_arg == "test") {
+    if (first_arg == "init" || first_arg == "build" || first_arg == "run" ||
+        first_arg == "test" || first_arg == "clean" || first_arg == "doc" ||
+        first_arg == "fmt" || first_arg == "repl") {
         return run_subcommand(fs::absolute(argv[0]).string(), first_arg, argc, argv);
     }
 
@@ -243,6 +767,10 @@ int main(int argc, char** argv) {
     bool opt_specified = false;
     bool check_only = false;
     bool json_diagnostics = false;
+    bool show_warnings = false;
+    bool deny_warnings = false;
+    std::string eval_code;
+    bool has_eval = false;
     fs::path output_arg;
 
     for (int i = 1; i < argc; ++i) {
@@ -250,6 +778,14 @@ int main(int argc, char** argv) {
         if (arg == "-h" || arg == "--help") {
             print_usage();
             return 0;
+        } else if (arg == "-e" || arg == "--eval") {
+            if (i + 1 >= argc) {
+                std::cerr << "error: expected code string after '" << arg << "'\n";
+                return 1;
+            }
+            eval_code = argv[++i];
+            has_eval = true;
+            opts.run_after_build = true;
         } else if (arg == "--emit-ll" || arg == "-S") {
             opts.emit_ll_only = true;
         } else if (arg == "--check") {
@@ -259,6 +795,11 @@ int main(int argc, char** argv) {
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
+        } else if (arg == "--warn") {
+            show_warnings = true;
+        } else if (arg == "--deny-warnings") {
+            show_warnings = true;
+            deny_warnings = true;
         } else if (arg == "--shared" || arg == "--dll") {
             opts.shared_lib = true;
         } else if (arg == "--windows" || arg == "--gui" || arg == "--subsystem=windows") {
@@ -349,6 +890,27 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (has_eval) {
+        if (!opts.input_path.empty()) {
+            std::cerr << "error: cannot combine '-e/--eval' with an input file\n";
+            return 1;
+        }
+        std::error_code ec;
+        fs::path tmp_dir = fs::temp_directory_path(ec) / "newpy_run";
+        fs::create_directories(tmp_dir, ec);
+        fs::path eval_path = tmp_dir / "eval_snippet.np";
+        std::ofstream ef(eval_path, std::ios::binary);
+        if (!ef) {
+            std::cerr << "error: cannot create temporary eval file\n";
+            return 1;
+        }
+        ef << eval_code << "\n";
+        opts.input_path = eval_path;
+        if (!opt_specified) {
+            opts.opt_level = 0;
+        }
+    }
+
     if (opts.input_path.empty()) {
         std::cerr << "error: no input file specified\n";
         return 1;
@@ -403,7 +965,16 @@ int main(int argc, char** argv) {
             opts.output_ll_path.replace_extension(".ll");
         }
     } else {
-        opts.output_exe_path = opts.input_path;
+        fs::path base_out = opts.input_path;
+        if (opts.run_after_build && !opts.shared_lib && !opts.emit_ll_only && !opts.keep_ll && !opts.keep_obj) {
+            std::error_code ec;
+            fs::path tmp_dir = fs::temp_directory_path(ec) / "newpy_run";
+            if (!ec) {
+                fs::create_directories(tmp_dir, ec);
+                base_out = tmp_dir / opts.input_path.filename();
+            }
+        }
+        opts.output_exe_path = base_out;
         if (opts.shared_lib) {
 #ifdef _WIN32
             opts.output_exe_path.replace_extension(".dll");
@@ -419,7 +990,7 @@ int main(int argc, char** argv) {
             opts.output_exe_path.replace_extension("");
 #endif
         }
-        opts.output_ll_path = opts.input_path;
+        opts.output_ll_path = base_out;
         opts.output_ll_path.replace_extension(".ll");
     }
 
@@ -431,6 +1002,16 @@ int main(int argc, char** argv) {
         // 4. Static type-check, type inference, and cross-module resolution
         TypeChecker checker;
         TypedProgram typed = checker.check(graph);
+
+        if (show_warnings && !typed.warnings.empty()) {
+            for (const auto& w : typed.warnings) {
+                std::cerr << "warning: " << w.raw_message << "\n  --> " << w.loc.to_string() << "\n";
+            }
+            if (deny_warnings) {
+                std::cerr << "error: aborting due to " << typed.warnings.size() << " warning(s) (--deny-warnings)\n";
+                return 1;
+            }
+        }
 
         auto add_unique = [](std::vector<std::string>& vec, const std::string& val) {
             if (!val.empty() && std::find(vec.begin(), vec.end(), val) == vec.end()) {
@@ -651,6 +1232,34 @@ int main(int argc, char** argv) {
             return run_executable(opts.output_exe_path, opts.run_args);
         }
         return 0;
+    } catch (const CompileErrorList& list) {
+        if (json_diagnostics) {
+            std::cout << "[";
+            for (size_t i = 0; i < list.errors.size(); ++i) {
+                const auto& err = list.errors[i];
+                if (i > 0) std::cout << ",";
+                std::cout << "{\"file\":\"" << json_escape(err.loc.file)
+                          << "\",\"line\":" << err.loc.line
+                          << ",\"col\":" << err.loc.col
+                          << ",\"message\":\"" << json_escape(err.what()) << "\"}";
+            }
+            std::cout << "]\n";
+            return 1;
+        }
+        for (size_t i = 0; i < list.errors.size(); ++i) {
+            const auto& err = list.errors[i];
+            std::string src;
+            auto it = graph.sources.find(err.loc.file);
+            if (it != graph.sources.end()) {
+                src = it->second;
+            }
+            if (i > 0) std::cerr << "\n";
+            std::cerr << format_compile_error(err, src) << "\n";
+        }
+        if (list.errors.size() > 1) {
+            std::cerr << "\nerror: aborting due to " << list.errors.size() << " previous errors\n";
+        }
+        return 1;
     } catch (const CompileError& err) {
         if (json_diagnostics) {
             std::cout << "[{\"file\":\"" << json_escape(err.loc.file)

@@ -27,6 +27,14 @@ struct CompileError : public std::runtime_error {
           raw_message(msg) {}
 };
 
+struct CompileErrorList : public std::runtime_error {
+    std::vector<CompileError> errors;
+
+    explicit CompileErrorList(std::vector<CompileError> errs)
+        : std::runtime_error(errs.empty() ? "compilation failed" : errs[0].what()),
+          errors(std::move(errs)) {}
+};
+
 inline std::string format_compile_error(const CompileError& err, const std::string& source) {
     std::ostringstream out;
     out << "error: " << err.raw_message << "\n";
@@ -96,6 +104,43 @@ inline std::string format_compile_error(const CompileError& err, const std::stri
         << " " << lnum << " | " << display_line << "\n"
         << " " << pad << " | " << caret_pad << "^";
     return out.str();
+}
+
+inline size_t edit_distance(const std::string& a, const std::string& b) {
+    const size_t m = a.size(), n = b.size();
+    std::vector<size_t> prev(n + 1), cur(n + 1);
+    for (size_t j = 0; j <= n; ++j) prev[j] = j;
+    for (size_t i = 1; i <= m; ++i) {
+        cur[0] = i;
+        for (size_t j = 1; j <= n; ++j) {
+            size_t cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            size_t del = prev[j] + 1;
+            size_t ins = cur[j - 1] + 1;
+            size_t sub = prev[j - 1] + cost;
+            cur[j] = (del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub));
+        }
+        prev.swap(cur);
+    }
+    return prev[n];
+}
+
+inline std::string suggest_closest(const std::string& target, const std::vector<std::string>& candidates) {
+    if (target.size() < 2) return {};
+    size_t max_dist = target.size() <= 4 ? 1 : 2;
+    size_t best_dist = max_dist + 1;
+    std::string best;
+    for (const auto& c : candidates) {
+        if (c == target || c.empty()) continue;
+        size_t d = edit_distance(target, c);
+        if (d < best_dist) {
+            best_dist = d;
+            best = c;
+        }
+    }
+    if (!best.empty()) {
+        return " (did you mean '" + best + "'?)";
+    }
+    return {};
 }
 
 } // namespace newpy

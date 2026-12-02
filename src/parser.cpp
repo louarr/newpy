@@ -64,10 +64,22 @@ void Parser::expect_stmt_end() {
 
 Program Parser::parse_program() {
     Program prog;
+    std::vector<CompileError> errors;
     skip_separators();
     while (!check(TokenKind::Eof)) {
-        prog.statements.push_back(parse_stmt());
+        try {
+            prog.statements.push_back(parse_stmt());
+        } catch (const CompileError& e) {
+            errors.push_back(e);
+            if (errors.size() >= 20) break;
+            while (!check(TokenKind::Eof) && !check(TokenKind::Newline) && !check(TokenKind::Semicolon)) {
+                advance();
+            }
+        }
         skip_separators();
+    }
+    if (!errors.empty()) {
+        throw CompileErrorList(std::move(errors));
     }
     return prog;
 }
@@ -680,6 +692,9 @@ StmtPtr Parser::parse_match_stmt() {
             throw CompileError(peek().loc, "expected pattern after 'case'");
         }
 
+        if (match(TokenKind::KwIf)) {
+            arm.guard = parse_expr();
+        }
         if (check(TokenKind::Colon)) {
             throw CompileError(peek().loc, "NewPy 'case' headers do not use ':'");
         }
@@ -1679,6 +1694,7 @@ StmtPtr clone_stmt(const Stmt& s) {
                 MatchArm carm;
                 carm.loc = arm.loc;
                 carm.pattern = arm.pattern;
+                if (arm.guard) carm.guard = clone_expr(*arm.guard);
                 carm.body = clone_stmts(arm.body);
                 out.arms.push_back(std::move(carm));
             }

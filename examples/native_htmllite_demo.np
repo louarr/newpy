@@ -38,7 +38,7 @@ def write_sample_bmp(path: str) -> void
     fs.write_bytes(path, hdr + bytes(pixels))
 end
 
-logo_path = "newpy_htmllite_logo.bmp"
+logo_path = "assets/newpy_htmllite_logo.bmp"
 write_sample_bmp(logo_path)
 
 win = gui.Window("NewPy HtmlLite (Zero-WebView2 Native Renderer)", width=820, height=620)

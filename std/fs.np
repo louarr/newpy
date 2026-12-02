@@ -1,5 +1,8 @@
 # NewPy Standard Library: fs (files and directories)
 
+import os
+import path as _path
+
 extern
     def np_fs_append_file(path: str, content: str) -> void
     def np_fs_exists(path: str) -> bool
@@ -127,4 +130,137 @@ end
 
 def write_bytes(path: str, data: bytes) -> void
     np_fs_write_raw(path, data.ptr(), len(data))
+end
+
+def _walk_collect(dir_path: str, files_only: bool, out: list[str]) -> void
+    entries = listdir(dir_path)
+    for name in entries
+        full = _path.join(dir_path, name)
+        if is_dir(full)
+            if not files_only
+                out.append(full)
+            end
+            _walk_collect(full, files_only, out)
+        else
+            out.append(full)
+        end
+    end
+end
+
+def walk(root: str) -> list[str]
+    out: list[str] = []
+    if is_dir(root)
+        _walk_collect(root, False, out)
+    end
+    return out
+end
+
+def walk_files(root: str) -> list[str]
+    out: list[str] = []
+    if is_dir(root)
+        _walk_collect(root, True, out)
+    end
+    return out
+end
+
+def remove_all(target: str) -> bool
+    if not exists(target)
+        return False
+    end
+    if is_dir(target)
+        for name in listdir(target)
+            remove_all(_path.join(target, name))
+        end
+        return rmdir(target)
+    end
+    return remove(target)
+end
+
+def temp_dir() -> str
+    t = os.getenv("TEMP")
+    if t != None and len(t) > 0
+        return t
+    end
+    t2 = os.getenv("TMP")
+    if t2 != None and len(t2) > 0
+        return t2
+    end
+    t3 = os.getenv("TMPDIR")
+    if t3 != None and len(t3) > 0
+        return t3
+    end
+    return "/tmp"
+end
+
+_temp_seq: int = 0
+
+def temp_file(prefix: str = "newpy_") -> str
+    global _temp_seq
+    _temp_seq = _temp_seq + 1
+    fname = f"{prefix}{os.pid()}_{_temp_seq}.tmp"
+    return _path.join(temp_dir(), fname)
+end
+
+def _wildcard_match(pattern: str, text: str) -> bool
+    pi = 0
+    ti = 0
+    star_idx = -1
+    match_idx = 0
+    plen = len(pattern)
+    tlen = len(text)
+    while ti < tlen
+        if pi < plen and (pattern[pi] == "?" or pattern[pi] == text[ti])
+            pi = pi + 1
+            ti = ti + 1
+        elif pi < plen and pattern[pi] == "*"
+            star_idx = pi
+            match_idx = ti
+            pi = pi + 1
+        elif star_idx != -1
+            pi = star_idx + 1
+            match_idx = match_idx + 1
+            ti = match_idx
+        else
+            return False
+        end
+    end
+    while pi < plen and pattern[pi] == "*"
+        pi = pi + 1
+    end
+    return pi == plen
+end
+
+def glob(root: str, pattern: str) -> list[str]
+    out: list[str] = []
+    for full in walk_files(root)
+        base = _path.basename(full)
+        if _wildcard_match(pattern, base)
+            out.append(full)
+        end
+    end
+    return out
+end
+
+def must_mkdir(path: str) -> void
+    if not mkdir(path)
+        raise f"IOError: failed to create directory '{path}'"
+    end
+end
+
+def must_remove(path: str) -> void
+    if not remove(path)
+        raise f"IOError: failed to remove file '{path}'"
+    end
+end
+
+def must_rename(src: str, dst: str) -> void
+    if not rename(src, dst)
+        raise f"IOError: failed to rename '{src}' to '{dst}'"
+    end
+end
+
+def must_copy_file(src: str, dst: str) -> void
+    if not copy_file(src, dst)
+        raise f"IOError: failed to copy '{src}' to '{dst}'"
+    end
 end

@@ -1,0 +1,35 @@
+# NewPy Standard Library: err (Structured Error parsing & formatting)
+
+class Error
+    kind: str
+    message: str
+
+    def __str__(self) -> str
+        if len(self.kind) == 0
+            return self.message
+        end
+        return f"{self.kind}: {self.message}"
+    end
+
+    def is_kind(self, expected: str) -> bool
+        return self.kind == expected
+    end
+end
+
+def parse(raw: str) -> Error
+    idx = raw.find(":")
+    if idx > 0
+        k = raw[:idx].strip()
+        m = raw[idx + 1:].strip()
+        return Error(k, m)
+    end
+    return Error("Error", raw)
+end
+
+def is_kind(raw: str, expected: str) -> bool
+    return parse(raw).kind == expected
+end
+
+def format(kind: str, message: str) -> str
+    return f"{kind}: {message}"
+end

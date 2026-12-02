@@ -187,6 +187,25 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         std::string key = instantiate_generic_class(cur_mod_, annot.name, targs, annot.loc);
         return wrap_opt(te_.t_class(key));
     }
+    auto imp_gcit = cur.imported_symbols.find(annot.name);
+    if (imp_gcit != cur.imported_symbols.end()) {
+        int tid = imp_gcit->second.first;
+        const std::string& orig = imp_gcit->second.second;
+        auto tgcit = mod_states_[tid].generic_classes.find(orig);
+        if (tgcit != mod_states_[tid].generic_classes.end()) {
+            const ClassDecl* gcls = tgcit->second;
+            if (annot.type_args.size() != gcls->type_params.size()) {
+                throw CompileError(annot.loc, "generic class '" + annot.name + "' expects " +
+                    std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                    std::to_string(annot.type_args.size()));
+            }
+            std::vector<TypePtr> targs;
+            targs.reserve(annot.type_args.size());
+            for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            std::string key = instantiate_generic_class(tid, orig, targs, annot.loc);
+            return wrap_opt(te_.t_class(key));
+        }
+    }
 
     auto geit = cur.generic_enums.find(annot.name);
     if (geit != cur.generic_enums.end()) {
@@ -610,13 +629,12 @@ void TypeChecker::reorder_kwargs(
         throw CompileError(loc, callee_desc + " takes at most " + std::to_string(nparams) +
             " argument(s), got " + std::to_string(call.args.size() + call.kwargs.size()));
     }
-    std::vector<ExprPtr> ordered(nparams);
-    std::vector<bool> filled(nparams, false);
-    for (size_t i = 0; i < call.args.size(); ++i) {
-        ordered[i] = std::move(call.args[i]);
-        filled[i] = true;
-    }
-    for (auto& [kw, val] : call.kwargs) {
+    // Validate all keyword arguments before moving any AST nodes
+    std::vector<int> kw_indices;
+    kw_indices.reserve(call.kwargs.size());
+    std::vector<bool> filled_check(nparams, false);
+    for (size_t i = 0; i < call.args.size(); ++i) filled_check[i] = true;
+    for (const auto& [kw, val] : call.kwargs) {
         int found = -1;
         for (size_t i = 0; i < nparams; ++i) {
             if (param_names[i] == kw) {
@@ -625,13 +643,25 @@ void TypeChecker::reorder_kwargs(
             }
         }
         if (found < 0) {
-            throw CompileError(val->loc, callee_desc + " got an unexpected keyword argument '" + kw + "'");
+            throw CompileError(val ? val->loc : loc, callee_desc + " got an unexpected keyword argument '" + kw + "'");
         }
-        if (filled[static_cast<size_t>(found)]) {
-            throw CompileError(val->loc, callee_desc + " got multiple values for argument '" + kw + "'");
+        if (filled_check[static_cast<size_t>(found)]) {
+            throw CompileError(val ? val->loc : loc, callee_desc + " got multiple values for argument '" + kw + "'");
         }
-        ordered[static_cast<size_t>(found)] = std::move(val);
-        filled[static_cast<size_t>(found)] = true;
+        filled_check[static_cast<size_t>(found)] = true;
+        kw_indices.push_back(found);
+    }
+
+    std::vector<ExprPtr> ordered(nparams);
+    std::vector<bool> filled(nparams, false);
+    for (size_t i = 0; i < call.args.size(); ++i) {
+        ordered[i] = std::move(call.args[i]);
+        filled[i] = true;
+    }
+    for (size_t k = 0; k < call.kwargs.size(); ++k) {
+        size_t idx = static_cast<size_t>(kw_indices[k]);
+        ordered[idx] = std::move(call.kwargs[k].second);
+        filled[idx] = true;
     }
     call.kwargs.clear();
     // Ensure all non-defaulted parameters are supplied (or leave trailing defaults to fill_default_args)
@@ -1126,8 +1156,10 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 for (const auto& item : fimp->items) {
                     bool exists = target.func_decls.count(item.name) > 0 ||
                                   target.class_decls.count(item.name) > 0 ||
+                                  target.generic_classes.count(item.name) > 0 ||
                                   target.struct_decls.count(item.name) > 0 ||
                                   target.enum_decls.count(item.name) > 0 ||
+                                  target.generic_enums.count(item.name) > 0 ||
                                   target.extern_funcs.count(item.name) > 0 ||
                                   target.global_scope.vars.count(item.name) > 0;
                     if (!exists) {
@@ -1258,6 +1290,10 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         }
     }
 
+    if (!errors_.empty()) {
+        throw CompileErrorList(errors_);
+    }
+
     // Pass 7: Finalize all types and verify no unresolved TypeVars remain
     finalize_stmts(all_top_level);
     for (auto& fn : typed_funcs_) {
@@ -1335,6 +1371,10 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     out.top_level_stmts = std::move(all_top_level);
     out.entry_main_symbol = entry_main_sym;
     out.entry_main_return_type = entry_main_ret;
+    out.warnings = std::move(warnings_);
+    if (!errors_.empty()) {
+        throw CompileErrorList(errors_);
+    }
     return out;
 }
 
@@ -1656,6 +1696,10 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
 
     std::vector<TypedVar> locals;
     for (const auto& vname : fn_scope.var_order) {
+        if (!vname.empty() && vname[0] != '_' && vname != "self" &&
+            !fn_scope.used_vars.count(vname) && !fn_scope.captured_vars.count(vname)) {
+            warnings_.emplace_back(decl.loc, "unused local variable '" + vname + "' in function '" + decl.name + "'");
+        }
         locals.push_back(TypedVar{vname, te_.resolve(fn_scope.vars[vname]), ""});
     }
 
@@ -1680,7 +1724,14 @@ void TypeChecker::check_stmts(
     bool& saw_return
 ) {
     for (auto& s : stmts) {
-        check_stmt(*s, scope, expected_ret, in_loop, saw_return);
+        try {
+            check_stmt(*s, scope, expected_ret, in_loop, saw_return);
+        } catch (const CompileError& e) {
+            errors_.push_back(e);
+            if (errors_.size() >= 20) {
+                throw CompileErrorList(errors_);
+            }
+        }
     }
 }
 
@@ -2296,10 +2347,10 @@ void TypeChecker::check_stmt(
                     case PatternKind::BindVar: {
                         const std::string& bname = pat.bindings[0];
                         if (subj_ty->kind == TypeKind::Optional) {
-                            covered_some = true;
+                            if (!arm.guard) covered_some = true;
                             pat.resolved_var_bind_name = make_slot(bname, te_.resolve(subj_ty->elem));
                         } else {
-                            has_catchall = true;
+                            if (!arm.guard) has_catchall = true;
                             pat.resolved_var_bind_name = make_slot(bname, subj_ty);
                         }
                         break;
@@ -2375,6 +2426,10 @@ void TypeChecker::check_stmt(
                     }
                 }
 
+                if (arm.guard) {
+                    TypePtr gty = te_.resolve(check_expr(*arm.guard, scope));
+                    te_.unify(te_.t_bool(), gty, arm.guard->loc, "match guard must be 'bool'");
+                }
                 check_stmts(arm.body, scope, expected_ret, in_loop, saw_return);
                 scope.var_aliases = std::move(saved_aliases);
                 scope.narrowed_vars = std::move(saved_narrow);
@@ -2671,6 +2726,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
         } else if constexpr (std::is_same_v<T, VarExpr>) {
             VarLookupResult vres = lookup_var_recursive(n.name, scope);
             if (vres.type) {
+                scope.used_vars.insert(n.name);
                 n.resolved_global_symbol = vres.global_sym;
                 n.resolved_local_name = vres.local_name;
                 n.unwrap_optional = vres.unwrap_optional;
@@ -2707,7 +2763,12 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                     return te_.t_func(ext.param_types, ext.return_type);
                 }
             }
-            throw CompileError(expr.loc, "undefined variable '" + n.name + "'");
+            std::vector<std::string> cands;
+            for (const auto& kv : scope.vars) cands.push_back(kv.first);
+            for (const auto& kv : cur.global_scope.vars) cands.push_back(kv.first);
+            for (const auto& kv : cur.func_decls) cands.push_back(kv.first);
+            for (const auto& kv : cur.imported_symbols) cands.push_back(kv.first);
+            throw CompileError(expr.loc, "undefined variable '" + n.name + "'" + suggest_closest(n.name, cands));
         } else if constexpr (std::is_same_v<T, ListLitExpr>) {
             if (n.elements.empty()) {
                 return te_.t_list(te_.fresh_var());
@@ -3202,7 +3263,9 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         return tst.fields[i].type;
                     }
                 }
-                throw CompileError(expr.loc, "struct '" + tst.display_name + "' has no field '" + n.member + "'");
+                std::vector<std::string> fnames;
+                for (const auto& f : tst.fields) fnames.push_back(f.name);
+                throw CompileError(expr.loc, "struct '" + tst.display_name + "' has no field '" + n.member + "'" + suggest_closest(n.member, fnames));
             }
             if (obj_ty->kind != TypeKind::Class) {
                 throw CompileError(expr.loc, "type '" + te_.to_string(obj_ty) + "' has no field '" + n.member + "'");
@@ -3214,7 +3277,9 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                     return tcls.fields[i].type;
                 }
             }
-            throw CompileError(expr.loc, "class '" + tcls.display_name + "' has no field '" + n.member + "'");
+            std::vector<std::string> fnames;
+            for (const auto& f : tcls.fields) fnames.push_back(f.name);
+            throw CompileError(expr.loc, "class '" + tcls.display_name + "' has no field '" + n.member + "'" + suggest_closest(n.member, fnames));
         } else if constexpr (std::is_same_v<T, TernaryExpr>) {
             TypePtr cty = te_.resolve(check_expr(*n.cond, scope));
             te_.unify(te_.t_bool(), cty, n.cond->loc, "conditional expression condition must be 'bool'");
@@ -3666,7 +3731,8 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 call.builtin_name = "set_" + mem->member;
                 return te_.t_set(te_.resolve(elem_ty));
             }
-            throw CompileError(loc, "set has no method '" + mem->member + "'");
+            throw CompileError(loc, "set has no method '" + mem->member + "'" +
+                suggest_closest(mem->member, {"add", "remove", "discard", "clear", "len", "copy"}));
         }
 
         if (obj_ty->kind == TypeKind::Dict) {
@@ -3723,7 +3789,11 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     return finish_indirect_call(tcls.fields[i].type);
                 }
             }
-            throw CompileError(loc, "class '" + tcls.display_name + "' has no method or field '" + mem->member + "'");
+            std::vector<std::string> mcands;
+            for (const auto& kv : class_methods_[obj_ty->class_name]) mcands.push_back(kv.first);
+            for (const auto& f : tcls.fields) mcands.push_back(f.name);
+            throw CompileError(loc, "class '" + tcls.display_name + "' has no method or field '" + mem->member + "'" +
+                suggest_closest(mem->member, mcands));
         }
 
         throw CompileError(loc, "type '" + te_.to_string(obj_ty) + "' has no method '" + mem->member + "'");
@@ -3797,6 +3867,46 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         }
         std::string key = instantiate_generic_class(cur_mod_, name, inferred_targs, loc);
         return check_class_constructor(call, key, name, loc, scope);
+    }
+    auto imp_gc_call = cur.imported_symbols.find(name);
+    if (imp_gc_call != cur.imported_symbols.end()) {
+        int tid = imp_gc_call->second.first;
+        const std::string& orig = imp_gc_call->second.second;
+        if (mod_states_[tid].generic_classes.count(orig)) {
+            const ClassDecl* gcls = mod_states_[tid].generic_classes.at(orig);
+            std::unordered_map<std::string, TypePtr> tv_map;
+            std::vector<TypePtr> inferred_targs;
+            for (const auto& tp : gcls->type_params) {
+                TypePtr tv = te_.fresh_var();
+                tv_map[tp] = tv;
+                inferred_targs.push_back(tv);
+            }
+            TypeParamGuard tp_guard(active_type_params_);
+            active_type_params_ = tv_map;
+            const FuncDecl* init_m = nullptr;
+            for (const auto& m : gcls->methods) {
+                if (m.name == "__init__") { init_m = &m; break; }
+            }
+            for (size_t i = 0; i < call.args.size(); ++i) {
+                TypePtr at = te_.resolve(check_expr(*call.args[i], scope));
+                ModGuard mg(cur_mod_, tid);
+                if (init_m && i + 1 < init_m->params.size() && init_m->params[i + 1].type_annot.has_value()) {
+                    TypePtr pt = resolve_annot(*init_m->params[i + 1].type_annot);
+                    te_.unify(pt, at, call.args[i]->loc, "generic constructor '" + name + "'");
+                } else if (!init_m && i < gcls->fields.size() && gcls->fields[i].type_annot.has_value()) {
+                    TypePtr ft = resolve_annot(*gcls->fields[i].type_annot);
+                    te_.unify(ft, at, call.args[i]->loc, "generic constructor '" + name + "'");
+                }
+            }
+            for (auto& ta : inferred_targs) {
+                ta = te_.resolve(ta);
+                if (te_.contains_typevar(ta)) {
+                    throw CompileError(loc, "cannot infer type argument for generic class '" + name + "'");
+                }
+            }
+            std::string key = instantiate_generic_class(tid, orig, inferred_targs, loc);
+            return check_class_constructor(call, key, name, loc, scope);
+        }
     }
     if (cur.struct_keys.count(name)) {
         return check_struct_constructor(call, cur.struct_keys.at(name), name, loc, scope);
@@ -3909,7 +4019,8 @@ TypePtr TypeChecker::check_bytes_method(
         call.builtin_name = "bytes_len";
         return te_.t_int();
     }
-    throw CompileError(loc, "bytes has no method '" + mem.member + "'");
+    throw CompileError(loc, "bytes has no method '" + mem.member + "'" +
+        suggest_closest(mem.member, {"append", "extend", "to_str", "to_hex", "ptr", "len"}));
 }
 
 TypePtr TypeChecker::check_extern_call(
@@ -4037,7 +4148,8 @@ TypePtr TypeChecker::check_list_method(
         call.builtin_name = "list_sort";
         return te_.t_void();
     }
-    throw CompileError(loc, "list has no method '" + mem.member + "'");
+    throw CompileError(loc, "list has no method '" + mem.member + "'" +
+        suggest_closest(mem.member, {"append", "pop", "clear", "extend", "len", "reverse", "copy", "sort"}));
 }
 
 TypePtr TypeChecker::check_dict_method(
@@ -4107,7 +4219,8 @@ TypePtr TypeChecker::check_dict_method(
         call.builtin_name = "dict_items";
         return te_.t_list(te_.t_tuple({te_.resolve(dict_ty->key_type), te_.resolve(dict_ty->val_type)}));
     }
-    throw CompileError(loc, "dict has no method '" + mem.member + "'");
+    throw CompileError(loc, "dict has no method '" + mem.member + "'" +
+        suggest_closest(mem.member, {"keys", "values", "items", "get", "pop", "clear", "len"}));
 }
 
 TypePtr TypeChecker::check_str_method(
@@ -4840,6 +4953,7 @@ void TypeChecker::finalize_stmts(std::vector<StmtPtr>& stmts) {
             } else if constexpr (std::is_same_v<T, MatchStmt>) {
                 finalize_expr(*n.subject);
                 for (auto& arm : n.arms) {
+                    if (arm.guard) finalize_expr(*arm.guard);
                     finalize_stmts(arm.body);
                 }
             } else if constexpr (std::is_same_v<T, RaiseStmt>) {

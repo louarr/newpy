@@ -24,8 +24,8 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 - **Classes & Methods**: Fields with annotations or inferred defaults, automatic positional constructors, methods with `self`, and object mutation.
 - **Exception Handling (`try`/`catch`/`raise`)**: Colon-free `try ... catch [err] ... end` blocks and `raise msg` catching both user exceptions and recoverable runtime errors (`IOError`, `IndexError`, `KeyError`, `ZeroDivisionError`, `ValueError`, `AssertionError`).
 - **Binary `bytes` & File I/O**: Mutable GC-managed `bytes` (`b"...\x00\xff"`, `bytes(...)`, `bytes_from_hex()`, indexing/slicing, `+`, `in`, `.append`, `.extend`, `.to_str`, `.to_hex`, `.ptr()`, plus `fs.read_bytes` / `fs.write_bytes`).
-- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
-- **Built-in Standard Library (`std`)**: Built-in modules `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `random`, `json`, `toml`, `csv`, `net`, `http`, `ffi`, `re`, and `db` shipped in `std/` (keeping core Python-like globals `print`, `len`, `str`, `int`, `float`, `bool`, `abs`, `min`, `max`, `assert`, `range`, `enumerate`, `zip`, `map`, `filter`, `sort`, `input`, `chr`, `ord`, `bytes`, `bytes_from_hex`, `sizeof`, `addr_of`, `fn_ptr`, plus backwards-compatible `sqrt`, `args`, `exit`, `read_file`, `write_file`, `file_exists`, `gc_collect`, `gc_stats`).
+- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), keyword arguments, list/dict comprehensions, ternary `a if cond else b`, null-coalescing `??`, `defer`, `with` context managers, `trait`, generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
+- **Built-in Standard Library (`std`)**: 30 built-in modules shipped in `std/` — `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `datetime`, `random`, `encoding`, `cli`, `json`, `toml`, `csv`, `re`, `zip`, `pdf`, `soup`, `net`, `http`, `db`, `thread`, `subprocess`, `ffi`, `py`, `tui`, `gui`, `webview`, `ui`, and `scintilla` (run `newpyc doc` to list all modules and `newpyc doc <module>` to inspect any module's public API).
 - **Package Imports & Native Module Ecosystem**: Directory packages (`pkg/init.np` / `pkg/__init__.np`), `-I <dir>` and `NEWPY_PATH` module search paths, automatic `-L` and local DLL staging next to compiled executables, and `--emit-stub` auto-generated `.np` bindings when building `--shared` DLLs.
 - **C / DLL Interop, Structs & Callbacks**: Consume both static import libraries (`extern "kernel32.lib"`) and dynamically loaded DLLs/shared libraries (`extern "kernel32.dll"`) with grouped `extern ... end` blocks, `as` symbol aliases, calling conventions (`"C"`/`"cdecl"`, `"stdcall"`/`"winapi"`, `"fastcall"`, `"vectorcall"`, `"win64"`, `"sysv64"`), C FFI boundary types (`i8`–`u64`, `f32`, `f64`, `bool`, `str`, `ptr`, `void`, `null_ptr()`), C-ABI `struct Name ... end` definitions (with fixed arrays `T[N]`, `sizeof()`, `addr_of()`, `.from_ptr()`, `.write_to()`, by-value & `sret` struct passing), `std/ffi` typed `Buffer` helpers, and C-callable callbacks via `fn_ptr()`.
 - **Building Shared Libraries (`export def` + `--shared`)**: Export functions from NewPy with `export ["cc"] def name(...) [as alias]` and build native `.dll` + `.lib` (or `.so`/`.dylib`) with `--shared`/`--dll`, `-L`, and `-l`.
@@ -73,6 +73,20 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 ## Usage
 
 ```powershell
+# Quick-run a single .np file (compiles to temp dir without cluttering source dir)
+.\build\newpyc.exe run examples\hello.np
+
+# Project workflow (newpy.toml)
+.\build\newpyc.exe init my_app
+.\build\newpyc.exe build
+.\build\newpyc.exe run -- arg1 arg2
+.\build\newpyc.exe test [filter]
+.\build\newpyc.exe clean
+
+# Browse the standard library API
+.\build\newpyc.exe doc
+.\build\newpyc.exe doc fs
+
 # Compile to native Windows .exe and run immediately
 .\build\newpyc.exe examples\type_inference.np -o build\type_inference.exe --run
 
