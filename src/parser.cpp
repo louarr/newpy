@@ -117,6 +117,8 @@ StmtPtr Parser::parse_stmt() {
             return parse_defer_stmt();
         case TokenKind::KwWith:
             return parse_with_stmt();
+        case TokenKind::KwTrait:
+            return parse_trait_decl();
         case TokenKind::KwImport:
             return parse_import_stmt();
         case TokenKind::KwFrom:
@@ -256,10 +258,19 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
     SourceLoc loc = expect(TokenKind::KwDef, "expected 'def'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected function name after 'def'");
     std::vector<std::string> type_params;
+    std::vector<std::pair<std::string, std::vector<std::string>>> type_bounds;
     if (match(TokenKind::LBracket)) {
         while (true) {
             Token tp = expect(TokenKind::Ident, "expected type parameter name");
             type_params.push_back(tp.text);
+            if (match(TokenKind::Colon)) {
+                std::vector<std::string> bnds;
+                bnds.push_back(expect(TokenKind::Ident, "expected trait name after ':'").text);
+                while (match(TokenKind::Plus)) {
+                    bnds.push_back(expect(TokenKind::Ident, "expected trait name after '+'").text);
+                }
+                type_bounds.push_back({tp.text, std::move(bnds)});
+            }
             if (!match(TokenKind::Comma)) break;
         }
         expect(TokenKind::RBracket, "expected ']' after type parameters");
@@ -314,6 +325,7 @@ StmtPtr Parser::parse_func_decl(bool is_method, const std::string& owner_class,
     fn.loc = loc;
     fn.name = name_tok.text;
     fn.type_params = std::move(type_params);
+    fn.type_bounds = std::move(type_bounds);
     fn.params = std::move(params);
     fn.return_annot = std::move(ret_annot);
     fn.is_method = is_method;
@@ -439,10 +451,19 @@ StmtPtr Parser::parse_class_decl() {
     SourceLoc loc = expect(TokenKind::KwClass, "expected 'class'").loc;
     Token name_tok = expect(TokenKind::Ident, "expected class name after 'class'");
     std::vector<std::string> type_params;
+    std::vector<std::pair<std::string, std::vector<std::string>>> type_bounds;
     if (match(TokenKind::LBracket)) {
         while (true) {
             Token tp = expect(TokenKind::Ident, "expected type parameter name");
             type_params.push_back(tp.text);
+            if (match(TokenKind::Colon)) {
+                std::vector<std::string> bnds;
+                bnds.push_back(expect(TokenKind::Ident, "expected trait name after ':'").text);
+                while (match(TokenKind::Plus)) {
+                    bnds.push_back(expect(TokenKind::Ident, "expected trait name after '+'").text);
+                }
+                type_bounds.push_back({tp.text, std::move(bnds)});
+            }
             if (!match(TokenKind::Comma)) break;
         }
         expect(TokenKind::RBracket, "expected ']' after type parameters");
@@ -456,6 +477,7 @@ StmtPtr Parser::parse_class_decl() {
     cls.loc = loc;
     cls.name = name_tok.text;
     cls.type_params = std::move(type_params);
+    cls.type_bounds = std::move(type_bounds);
 
     while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
         if (check(TokenKind::KwDef)) {
@@ -1686,6 +1708,9 @@ StmtPtr clone_stmt(const Stmt& s) {
             out.var_name = n.var_name;
             out.body = clone_stmts(n.body);
             return std::make_unique<Stmt>(s.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, TraitDecl>) {
+            TraitDecl out = n;
+            return std::make_unique<Stmt>(s.loc, std::move(out));
         }
     }, s.node);
 }
@@ -1756,6 +1781,53 @@ StmtPtr Parser::parse_with_stmt() {
     expect(TokenKind::KwEnd, "expected 'end' to close 'with' block");
     expect_stmt_end();
     return std::make_unique<Stmt>(loc, std::move(ws));
+}
+
+StmtPtr Parser::parse_trait_decl() {
+    SourceLoc loc = expect(TokenKind::KwTrait, "expected 'trait'").loc;
+    Token name_tok = expect(TokenKind::Ident, "expected trait name after 'trait'");
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy trait headers do not use ':' (close with 'end')");
+    }
+    skip_separators();
+    TraitDecl td;
+    td.name = name_tok.text;
+    while (!check(TokenKind::KwEnd) && !check(TokenKind::Eof)) {
+        if (check(TokenKind::KwPass)) {
+            advance();
+            expect_stmt_end();
+        } else if (check(TokenKind::KwDef)) {
+            SourceLoc mloc = advance().loc;
+            TraitMethodSig ms;
+            ms.loc = mloc;
+            ms.name = expect(TokenKind::Ident, "expected method name in 'trait'").text;
+            expect(TokenKind::LParen, "expected '(' after trait method name");
+            if (!check(TokenKind::RParen)) {
+                while (true) {
+                    Param p;
+                    p.loc = peek().loc;
+                    p.name = expect(TokenKind::Ident, "expected parameter name in trait method").text;
+                    if (match(TokenKind::Colon)) {
+                        p.type_annot = parse_type_annot();
+                    }
+                    ms.params.push_back(std::move(p));
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RParen, "expected ')' after trait method parameters");
+            if (match(TokenKind::Arrow)) {
+                ms.return_annot = parse_type_annot();
+            }
+            expect_stmt_end();
+            td.methods.push_back(std::move(ms));
+        } else {
+            throw CompileError(peek().loc, "expected 'def' method signature or 'end' inside 'trait'");
+        }
+        skip_separators();
+    }
+    expect(TokenKind::KwEnd, "expected 'end' to close 'trait'");
+    expect_stmt_end();
+    return std::make_unique<Stmt>(loc, std::move(td));
 }
 
 } // namespace newpy

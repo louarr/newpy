@@ -403,6 +403,7 @@ Token Lexer::lex_ident_or_keyword() {
         {"global", TokenKind::KwGlobal},
         {"defer", TokenKind::KwDefer},
         {"with", TokenKind::KwWith},
+        {"trait", TokenKind::KwTrait},
     };
 
     SourceLoc loc = current_loc();

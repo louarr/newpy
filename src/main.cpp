@@ -147,9 +147,21 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
 #else
         fs::path out_exe = target_dir / pm.name;
 #endif
+        int eff_opt = pm.opt;
+        bool eff_debug = false;
+        for (int k = 2; k < argc; ++k) {
+            std::string a = argv[k];
+            if (a == "--") break;
+            if (a == "-O0") eff_opt = 0;
+            else if (a == "-O1") eff_opt = 1;
+            else if (a == "-O2") eff_opt = 2;
+            else if (a == "-O3" || a == "--release") eff_opt = 3;
+            else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; }
+        }
         std::string quoted_self = "\"" + self_exe + "\"";
-        std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(pm.opt) +
+        std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(eff_opt) +
                          " -o \"" + out_exe.string() + "\"";
+        if (eff_debug) cl += " -g";
         if (pm.subsystem == "windows" || pm.subsystem == "gui") cl += " --windows";
         if (cmd == "run") {
             cl += " --run";

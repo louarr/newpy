@@ -178,6 +178,7 @@ private:
         std::unordered_map<std::string, const EnumDecl*> enum_decls;
         std::unordered_map<std::string, const EnumDecl*> generic_enums;
         std::unordered_map<std::string, std::string> enum_keys; // local enum name -> unique key
+        std::unordered_map<std::string, const TraitDecl*> trait_decls;
         std::unordered_map<std::string, TypedExternFunc> extern_funcs;
         std::vector<std::string> extern_order;
         Scope global_scope;
@@ -196,6 +197,12 @@ private:
         int owner_mod,
         const std::string& name,
         const std::vector<TypePtr>& type_args,
+        const SourceLoc& loc
+    );
+    void check_trait_bounds(
+        int owner_mod,
+        const std::vector<std::pair<std::string, std::vector<std::string>>>& bounds,
+        const std::unordered_map<std::string, TypePtr>& bindings,
         const SourceLoc& loc
     );
     std::string instantiate_generic_enum(

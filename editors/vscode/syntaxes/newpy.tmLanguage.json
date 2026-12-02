@@ -36,7 +36,7 @@
       "patterns": [
         {
           "name": "keyword.control.newpy",
-          "match": "\\b(def|class|struct|enum|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
+          "match": "\\b(def|class|struct|enum|trait|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
         }
       ]
     },

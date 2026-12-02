@@ -2821,7 +2821,7 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
             } else {
                 block_terminated_ = true;
             }
-        } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+        } else if constexpr (std::is_same_v<T, GlobalStmt> || std::is_same_v<T, TraitDecl>) {
             // Resolved in TypeChecker; no runtime code needed
         } else if constexpr (std::is_same_v<T, DeferStmt>) {
             if (n.stmt) {

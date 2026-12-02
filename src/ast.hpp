@@ -338,6 +338,7 @@ struct FuncDecl {
     SourceLoc loc;
     std::string name;
     std::vector<std::string> type_params;
+    std::vector<std::pair<std::string, std::vector<std::string>>> type_bounds;
     std::vector<Param> params;
     std::optional<TypeAnnot> return_annot;
     std::vector<StmtPtr> body;
@@ -376,6 +377,7 @@ struct ClassDecl {
     SourceLoc loc;
     std::string name;
     std::vector<std::string> type_params;
+    std::vector<std::pair<std::string, std::vector<std::string>>> type_bounds;
     std::vector<FieldDecl> fields;
     std::vector<FuncDecl> methods;
 };
@@ -456,6 +458,18 @@ struct TryStmt {
     std::string resolved_catch_local;
 };
 
+struct TraitMethodSig {
+    SourceLoc loc;
+    std::string name;
+    std::vector<Param> params;
+    std::optional<TypeAnnot> return_annot;
+};
+
+struct TraitDecl {
+    std::string name;
+    std::vector<TraitMethodSig> methods;
+};
+
 struct GlobalStmt {
     std::vector<std::string> names;
 };
@@ -498,6 +512,7 @@ struct Stmt {
         GlobalStmt,
         DeferStmt,
         WithStmt,
+        TraitDecl,
         ImportStmt,
         FromImportStmt
     > node;

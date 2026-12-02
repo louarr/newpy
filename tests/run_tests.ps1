@@ -3665,6 +3665,101 @@ print("set_and_kv_ok")
     "set_and_kv_ok"
 )
 
+# Traits & generic constraints + with block on stdlib resources (net, db, zip)
+Run-Inline "traits_and_with_stdlib_resources" @"
+import net
+import db
+import zip
+import fs
+
+# 1. Traits & generic bounds (single & multiple bounds, generic function + generic class)
+trait Printable
+    def to_str(self) -> str
+end
+
+trait Named
+    def label(self) -> str
+end
+
+class Item
+    title: str
+    val: int
+
+    def to_str(self) -> str
+        return f"{self.title}={self.val}"
+    end
+
+    def label(self) -> str
+        return self.title
+    end
+end
+
+def format_item[T: Printable + Named](x: T) -> str
+    return x.label() + ":" + x.to_str()
+end
+
+class Wrapper[T: Printable]
+    inner: T
+
+    def describe(self) -> str
+        return "[" + self.inner.to_str() + "]"
+    end
+end
+
+it = Item("score", 42)
+assert(format_item(it) == "score:score=42")
+w: Wrapper[Item] = Wrapper(it)
+assert(w.describe() == "[score=42]")
+
+# 2. with block on std/net, std/db, std/zip
+with net.tcp_listen("127.0.0.1", 0) as srv
+    port = srv.local_port()
+    with net.tcp_connect("127.0.0.1", port) as cli
+        with srv.accept() as conn
+            cli.send_str("ping")
+            assert(conn.recv_str(16) == "ping")
+        end
+    end
+end
+
+with db.open(":memory:") as dconn
+    dconn.execute("CREATE TABLE t (x INTEGER)")
+    dconn.execute("INSERT INTO t VALUES (7)")
+    rows = dconn.query("SELECT x FROM t")
+    assert(len(rows) == 1)
+end
+
+zpath = "build/test_out/with_zip_test.zip"
+with zip.create(zpath) as zw
+    zw.add_text("hello.txt", "from-with")
+end
+with zip.open(zpath) as zr
+    assert(zr.read_text("hello.txt") == "from-with")
+end
+fs.remove(zpath)
+
+print("traits_and_with_ok")
+"@ @(
+    "traits_and_with_ok"
+)
+
+Expect-CompileError "trait_bound_unsatisfied_rejected" @"
+trait Printable
+    def to_str(self) -> str
+end
+
+class Plain
+    x: int
+end
+
+def show[T: Printable](v: T) -> str
+    return v.to_str()
+end
+
+p = Plain(1)
+print(show(p))
+"@ "does not satisfy trait 'Printable'"
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8

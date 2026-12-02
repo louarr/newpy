@@ -40,6 +40,7 @@ private:
     StmtPtr parse_global_stmt();
     StmtPtr parse_defer_stmt();
     StmtPtr parse_with_stmt();
+    StmtPtr parse_trait_decl();
     StmtPtr parse_import_stmt();
     StmtPtr parse_from_import_stmt();
     StmtPtr parse_return_stmt();

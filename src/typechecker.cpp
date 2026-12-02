@@ -868,7 +868,12 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         ms.global_scope.is_global = true;
 
         for (const auto& stmt : lm.ast.statements) {
-            if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
+            if (auto* td = std::get_if<TraitDecl>(&stmt->node)) {
+                if (ms.trait_decls.count(td->name)) {
+                    throw CompileError(stmt->loc, "duplicate trait declaration '" + td->name + "'");
+                }
+                ms.trait_decls[td->name] = td;
+            } else if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
                 if (ms.class_decls.count(cls->name) || ms.generic_classes.count(cls->name) ||
                     ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name) || ms.generic_enums.count(cls->name)) {
                     throw CompileError(cls->loc, "duplicate type definition '" + cls->name + "'");
@@ -1340,6 +1345,51 @@ struct TypeParamGuard {
     ~TypeParamGuard() { ref = std::move(saved); }
 };
 
+void TypeChecker::check_trait_bounds(
+    int owner_mod,
+    const std::vector<std::pair<std::string, std::vector<std::string>>>& bounds,
+    const std::unordered_map<std::string, TypePtr>& bindings,
+    const SourceLoc& loc
+) {
+    if (bounds.empty()) return;
+    for (const auto& [tp_name, trait_names] : bounds) {
+        auto bit = bindings.find(tp_name);
+        if (bit == bindings.end()) continue;
+        TypePtr concrete = te_.resolve(bit->second);
+        for (const auto& tname : trait_names) {
+            const TraitDecl* td = nullptr;
+            auto it = mod_states_[owner_mod].trait_decls.find(tname);
+            if (it != mod_states_[owner_mod].trait_decls.end()) {
+                td = it->second;
+            } else {
+                auto cit = mod_states_[cur_mod_].trait_decls.find(tname);
+                if (cit != mod_states_[cur_mod_].trait_decls.end()) td = cit->second;
+            }
+            if (!td) {
+                throw CompileError(loc, "unknown trait '" + tname + "' in bound for type parameter '" + tp_name + "'");
+            }
+            for (const auto& req : td->methods) {
+                if (concrete->kind != TypeKind::Class) {
+                    throw CompileError(loc, "type '" + te_.to_string(concrete) +
+                        "' does not satisfy trait '" + tname + "': missing method '" + req.name + "'");
+                }
+                auto cmit = class_methods_.find(concrete->class_name);
+                if (cmit == class_methods_.end() || !cmit->second.count(req.name)) {
+                    throw CompileError(loc, "type '" + te_.to_string(concrete) +
+                        "' does not satisfy trait '" + tname + "': missing method '" + req.name + "'");
+                }
+                const FuncDecl* impl = cmit->second.at(req.name);
+                if (impl->params.size() != req.params.size()) {
+                    throw CompileError(loc, "type '" + te_.to_string(concrete) +
+                        "' does not satisfy trait '" + tname + "': method '" + req.name +
+                        "' expects " + std::to_string(req.params.size()) + " parameter(s), got " +
+                        std::to_string(impl->params.size()));
+                }
+            }
+        }
+    }
+}
+
 std::string TypeChecker::instantiate_generic_class(
     int owner_mod,
     const std::string& name,
@@ -1368,6 +1418,7 @@ std::string TypeChecker::instantiate_generic_class(
         active_type_params_[gcls->type_params[i]] = resolved;
         bindings[gcls->type_params[i]] = resolved;
     }
+    check_trait_bounds(owner_mod, gcls->type_bounds, bindings, loc);
     class_type_bindings_[mangled] = bindings;
 
     auto cloned_cls = std::make_unique<ClassDecl>();
@@ -1542,6 +1593,9 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
             }
             concrete_params.push_back(actual);
         }
+    }
+    if (!decl.type_bounds.empty()) {
+        check_trait_bounds(owner_mod, decl.type_bounds, active_type_params_, call_loc);
     }
 
     // Build deterministic mangled symbol name
@@ -2392,6 +2446,8 @@ void TypeChecker::check_stmt(
             if (try_ret && catch_ret) {
                 saw_return = true;
             }
+        } else if constexpr (std::is_same_v<T, TraitDecl>) {
+            // Registered in collect_top_level_decls; compile-time only
         } else if constexpr (std::is_same_v<T, GlobalStmt>) {
             if (!scope.is_global) {
                 const auto& gvars = mod_states_[cur_mod_].global_scope.vars;
@@ -4791,7 +4847,9 @@ void TypeChecker::finalize_stmts(std::vector<StmtPtr>& stmts) {
             } else if constexpr (std::is_same_v<T, TryStmt>) {
                 finalize_stmts(n.try_body);
                 finalize_stmts(n.catch_body);
-            } else if constexpr (std::is_same_v<T, GlobalStmt>) {
+            } else if constexpr (std::is_same_v<T, TraitDecl>) {
+            // Registered in collect_top_level_decls; compile-time only
+        } else if constexpr (std::is_same_v<T, GlobalStmt>) {
                 // no-op
             } else if constexpr (std::is_same_v<T, DeferStmt>) {
                 if (n.stmt) {
