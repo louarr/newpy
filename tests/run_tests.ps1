@@ -3399,6 +3399,108 @@ print("htmllite_polish_ok")
     "htmllite_polish_ok"
 )
 
+# Polished std/http end-to-end test (URL/query, auth, Client, ServerRequest/ServerResponse)
+Run-Inline "stdlib_http_polished" @"
+import http
+import net
+import json
+import fs
+import thread
+
+# 1. URL & query parsing/building
+u = http.parse_url("https://api.example.com:8443/v1/items?q=hello+world&tag=a%26b#top")
+assert(u.scheme == "https" and u.host == "api.example.com" and u.port == 8443)
+assert(u.path == "/v1/items" and u.fragment == "top")
+qp = u.query_params()
+assert(qp["q"] == "hello world" and qp["tag"] == "a&b")
+assert(http.url_decode("foo%20bar+baz") == "foo bar baz")
+assert(http.append_query("http://x/p", {"a": "1"}) == "http://x/p?a=1")
+assert(http.append_query("http://x/p?k=0", {"a": "1"}) == "http://x/p?k=0&a=1")
+assert(http.status_text(200) == "OK" and http.status_text(404) == "Not Found")
+assert(http.basic_auth_header("user", "pass") == "Basic dXNlcjpwYXNz")
+assert(http.bearer_auth_header("tok123") == "Bearer tok123")
+
+# 2. Localhost HTTP/1.1 server + http.Client end-to-end
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+
+def serve_five() -> void
+    for i in range(5)
+        conn = srv.accept()
+        req = http.read_request(conn)
+        if req.path == "/echo"
+            out = json.Json.Object({
+                "method": json.Json.Str(req.method),
+                "auth": json.Json.Str(req.header("authorization")),
+                "q": json.Json.Str(req.query_params()["name"]),
+                "body": json.Json.Str(req.body)
+            })
+            resp = http.json_response(out)
+            resp.set_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly")
+            http.write_response(conn, resp)
+        elif req.path == "/whoami"
+            http.write_response(conn, http.text_response(req.header("cookie")))
+        elif req.path == "/upload"
+            ct = req.header("content-type")
+            ok_mp = ct.startswith("multipart/form-data; boundary=") and req.body.find("name=\"title\"") >= 0 and req.body.find("demo") >= 0 and req.body.find("filename=\"hello.txt\"") >= 0 and req.body.find("file-bytes") >= 0
+            if ok_mp
+                http.write_response(conn, http.text_response("upload_ok"))
+            else
+                http.write_response(conn, http.text_response("upload_bad", 400))
+            end
+        elif req.path == "/file"
+            http.write_response(conn, http.text_response("hello-download"))
+        else
+            http.write_response(conn, http.text_response("nope", 404))
+        end
+        conn.close()
+    end
+    srv.close()
+end
+
+t = thread.spawn(fn_ptr(serve_five))
+cli = http.client(f"http://127.0.0.1:{port}")
+cli.set_bearer("secret-tok")
+
+r1 = cli.post_form("/echo?name=NewPy", {"k": "v"})
+assert(r1.ok and r1.status == 200 and r1.reason() == "OK")
+j1 = r1.json()
+assert(json.get_str(j1, "method") == "POST")
+assert(json.get_str(j1, "auth") == "Bearer secret-tok")
+assert(json.get_str(j1, "q") == "NewPy")
+assert(json.get_str(j1, "body") == "k=v")
+assert(cli.get_cookie("sid") == "abc123")
+
+# Cookie persistence across requests
+r_ck = cli.get("/whoami")
+assert(r_ck.ok and r_ck.body.find("sid=abc123") >= 0)
+
+# Multipart/form-data file upload
+f1 = http.form_file("file", "hello.txt", b"file-bytes", "text/plain")
+r_up = cli.post_multipart("/upload", {"title": "demo"}, [f1])
+assert(r_up.ok and r_up.body == "upload_ok")
+
+dl_path = "build/test_out/http_dl_test.txt"
+r2 = cli.download("/file", dl_path)
+assert(r2.ok and fs.read_text(dl_path) == "hello-download")
+fs.remove(dl_path)
+
+r3 = cli.get("/missing")
+assert(not r3.ok and r3.is_client_error() and r3.status == 404)
+raised = False
+try
+    r3.raise_for_status()
+catch err
+    raised = True
+end
+assert(raised)
+
+t.join()
+print("http_polish_ok")
+"@ @(
+    "http_polish_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8
