@@ -3379,6 +3379,114 @@ void np_net_udp_info_close(void* h) {
     free(h);
 }
 
+/* --- Polished Socket Helpers (select, timeout accept, peek, options, IP utils) --- */
+
+int64_t np_net_wait_ready(int64_t fd, int64_t writable, int64_t timeout_ms) {
+    np_sock_t s = np_require_sock(fd, "wait_ready");
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(s, &fds);
+    struct timeval tv;
+    struct timeval* ptv = NULL;
+    if (timeout_ms >= 0) {
+        tv.tv_sec = (long)(timeout_ms / 1000);
+        tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
+        ptv = &tv;
+    }
+    int nfds = 0;
+#ifndef _WIN32
+    nfds = (int)s + 1;
+#endif
+    int r = writable ? select(nfds, NULL, &fds, NULL, ptv)
+                     : select(nfds, &fds, NULL, NULL, ptv);
+    if (r < 0) {
+        np_throwf("NetError: select failed (err=%d)", np_net_last_err());
+    }
+    return (r > 0 && FD_ISSET(s, &fds)) ? 1 : 0;
+}
+
+int64_t np_net_tcp_accept_timeout(int64_t listen_fd, int64_t timeout_ms) {
+    if (!np_net_wait_ready(listen_fd, 0, timeout_ms)) {
+        return -1;
+    }
+    return np_net_tcp_accept(listen_fd);
+}
+
+int64_t np_net_tcp_peek(int64_t fd, void* dst, int64_t max_bytes) {
+    np_sock_t s = np_require_sock(fd, "peek");
+    if (max_bytes <= 0) return 0;
+    int cap = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
+    int got;
+    while (1) {
+        got = (int)recv(s, (char*)(dst ? dst : ""), cap, MSG_PEEK);
+        if (got >= 0) return (int64_t)got;
+        int err = np_net_last_err();
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (np_err_is_timeout(err)) {
+            np_throw("NetError: TCP peek timed out");
+        }
+        np_throwf("NetError: TCP peek failed (err=%d)", err);
+    }
+}
+
+void np_net_set_keepalive(int64_t fd, int8_t enabled) {
+    np_sock_t s = np_require_sock(fd, "set_keepalive");
+    int v = enabled ? 1 : 0;
+    if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char*)&v, sizeof(v)) != 0) {
+        np_throwf("NetError: set_keepalive failed (err=%d)", np_net_last_err());
+    }
+}
+
+void np_net_set_broadcast(int64_t fd, int8_t enabled) {
+    np_sock_t s = np_require_sock(fd, "set_broadcast");
+    int v = enabled ? 1 : 0;
+    if (setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char*)&v, sizeof(v)) != 0) {
+        np_throwf("NetError: set_broadcast failed (err=%d)", np_net_last_err());
+    }
+}
+
+void np_net_set_nonblocking(int64_t fd, int8_t enabled) {
+    np_sock_t s = np_require_sock(fd, "set_nonblocking");
+#ifdef _WIN32
+    u_long mode = enabled ? 1 : 0;
+    if (ioctlsocket(s, FIONBIO, &mode) != 0) {
+        np_throwf("NetError: set_nonblocking failed (err=%d)", np_net_last_err());
+    }
+#else
+    int flags = fcntl(s, F_GETFL, 0);
+    if (flags < 0) np_throwf("NetError: fcntl F_GETFL failed (err=%d)", np_net_last_err());
+    if (enabled) flags |= O_NONBLOCK;
+    else flags &= ~O_NONBLOCK;
+    if (fcntl(s, F_SETFL, flags) != 0) {
+        np_throwf("NetError: set_nonblocking failed (err=%d)", np_net_last_err());
+    }
+#endif
+}
+
+char* np_net_hostname(void) {
+    np_net_ensure_init();
+    char buf[256];
+    memset(buf, 0, sizeof(buf));
+    if (gethostname(buf, sizeof(buf) - 1) != 0) {
+        np_throwf("NetError: gethostname failed (err=%d)", np_net_last_err());
+    }
+    return np_strdup_gc(buf);
+}
+
+int8_t np_net_is_ipv4(const char* s) {
+    if (!s || !*s) return 0;
+    struct in_addr addr;
+    return inet_pton(AF_INET, s, &addr) == 1 ? 1 : 0;
+}
+
+int8_t np_net_is_ipv6(const char* s) {
+    if (!s || !*s) return 0;
+    struct in6_addr addr;
+    return inet_pton(AF_INET6, s, &addr) == 1 ? 1 : 0;
+}
+
 /* --- HTTP Client --- */
 
 typedef struct NpHttpResponse {

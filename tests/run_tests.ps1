@@ -3302,6 +3302,77 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $CanvasExe)) {
     $Failed++
 }
 
+# Polished std/net end-to-end test
+Run-Inline "stdlib_net_polished" @"
+import net
+
+# 1. Hostname, IPv4/IPv6 checks, host:port join/split
+assert(len(net.hostname()) > 0)
+assert(net.is_ipv4("127.0.0.1") and not net.is_ipv4("::1") and not net.is_ipv4("not-an-ip"))
+assert(net.is_ipv6("::1") and net.is_ipv6("2001:db8::1") and not net.is_ipv6("127.0.0.1"))
+assert(net.join_host_port("127.0.0.1", 8080) == "127.0.0.1:8080")
+assert(net.join_host_port("::1", 8080) == "[::1]:8080")
+h1, p1 = net.split_host_port("127.0.0.1:8080")
+h2, p2 = net.split_host_port("[::1]:9000")
+assert(h1 == "127.0.0.1" and p1 == 8080)
+assert(h2 == "::1" and p2 == 9000)
+assert(len(net.resolve_one("localhost")) > 0)
+
+# 2. accept_timeout (None on timeout, TcpStream on connect) + peek + recv_exact + recv_until + poll
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+nobody = srv.accept_timeout(20)
+assert(nobody == None)
+
+cli = net.tcp_connect("127.0.0.1", port)
+cli.set_keepalive(True)
+cli.set_nodelay(True)
+conn_opt = srv.accept_timeout(500)
+assert(conn_opt != None)
+if conn_opt != None
+    cli.send_str("HEAD / HTTP/1.1\r\n\r\nBODY1234")
+    assert(conn_opt.wait_readable(500))
+    ready = net.poll_readable([conn_opt.fd(), srv.fd()], 100)
+    assert(len(ready) == 1 and ready[0] == conn_opt.fd())
+
+    # Peek does not consume bytes
+    pk = conn_opt.peek(4)
+    assert(pk.to_str() == "HEAD")
+    hdr = conn_opt.recv_until(b"\r\n\r\n")
+    assert(hdr.to_str() == "HEAD / HTTP/1.1\r\n\r\n")
+    body = conn_opt.recv_exact(8)
+    assert(body.to_str() == "BODY1234")
+
+    # recv_exact raises NetError on unexpected EOF
+    cli.close()
+    caught_eof = False
+    try
+        ignored = conn_opt.recv_exact(4)
+    catch err
+        assert("NetError" in err)
+        caught_eof = True
+    end
+    assert(caught_eof)
+    conn_opt.close()
+end
+srv.close()
+
+# 3. UDP broadcast option, wait_readable, recv_str_from
+u1 = net.udp_bind("127.0.0.1", 0)
+u2 = net.udp_open()
+u2.set_broadcast(True)
+u2.send_str_to("net-polish-udp", "127.0.0.1", u1.local_port())
+assert(u1.wait_readable(500))
+msg, rhost, rport = u1.recv_str_from()
+assert(msg == "net-polish-udp" and rport > 0)
+u1.close()
+u2.close()
+
+print("net_polish_ok")
+"@ @(
+    "net_polish_ok"
+)
+
 # Circular import detection
 Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
 Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8
