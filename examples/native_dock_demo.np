@@ -33,7 +33,7 @@ tv.add_child(src_d, "app.np", ICO_FILE)
 tv.add_child(root, "README.html", ICO_FILE)
 tv.expand(root)
 tv.expand(src_d)
-p_exp.anchor(tv.handle, left=True, top=True, right=True, bottom=True)
+p_exp.fill(tv.handle)
 
 p_outl = dock.add_tab_pane(0, "Outline")
 tv_sym = p_outl.treeview(x=0, y=0, w=226, h=500)
@@ -43,7 +43,7 @@ tv_sym.add_child(s_root, "class AppState", ICO_FILE)
 tv_sym.add_child(s_root, "def main() -> void", ICO_FILE)
 tv_sym.add_child(s_root, "def build_ui() -> void", ICO_FILE)
 tv_sym.expand(s_root)
-p_outl.anchor(tv_sym.handle, left=True, top=True, right=True, bottom=True)
+p_outl.fill(tv_sym.handle)
 
 # ---- RIGHT TABBED GROUP (idx 2: Properties, idx 3: Toolbox) ----
 p_prop = dock.add_pane("Properties", side="right", size=260)
@@ -57,7 +57,7 @@ pg.add_choice("Opt Level", ["-O0", "-O1", "-O2", "-O3"], selected="-O2")
 pg.add_bool("Debug Info", True)
 pg.add_category("Editor")
 pg.add_choice("Theme", ["dark", "light", "monokai", "dracula", "nord"], selected="dark")
-p_prop.anchor(pg.hwnd(), left=True, top=True, right=True, bottom=True)
+p_prop.fill(pg.hwnd())
 
 p_tool = dock.add_pane("Toolbox", side="right", size=260)
 p_tool.label("Quick Dock Actions", x=12, y=12, w=220, h=22)
@@ -82,17 +82,17 @@ p_tool.button("Float Output Pane", x=12, y=118, w=200, h=30, on_click=fn_ptr(act
 # ---- BOTTOM TABBED GROUP (idx 4: Output, idx 5: Problems, idx 6: Terminal) ----
 p_out = dock.add_pane("Output", side="bottom", size=160)
 out_ta = p_out.textarea("[newpyc] Build succeeded (0 warnings, 0 errors).\r\n[dock] Tabbed groups active on Left, Right, Bottom, and Center.", x=0, y=0, w=600, h=110)
-p_out.anchor(out_ta.handle, left=True, top=True, right=True, bottom=True)
+p_out.fill(out_ta.handle)
 
 p_prob = dock.add_pane("Problems", side="bottom", size=160)
 prob_tbl = p_prob.table(["Severity", "File", "Line", "Message"], x=0, y=0, w=600, h=110)
 prob_tbl.add_row(["Info", "main.np", "1", "All static types verified"])
 prob_tbl.add_row(["Warning", "app.np", "14", "Unused local variable 'tmp'"])
-p_prob.anchor(prob_tbl.handle, left=True, top=True, right=True, bottom=True)
+p_prob.fill(prob_tbl.handle)
 
 p_term = dock.add_pane("Terminal", side="bottom", size=160)
-term_ta = p_term.textarea("PS C:\\Users\\louar\\projects\\newpy> newpyc build\r\nCompiled native binary -> build\\app.exe (142 tests passing)\r\n", x=0, y=0, w=600, h=110)
-p_term.anchor(term_ta.handle, left=True, top=True, right=True, bottom=True)
+term_ta = p_term.textarea("PS C:\\Users\\louar\\projects\\newpy> newpyc build\r\nCompiled native binary -> build\\app.exe (144 tests passing)\r\n", x=0, y=0, w=600, h=110)
+p_term.fill(term_ta.handle)
 
 # ---- CENTER DOCUMENT TABBED GROUP (idx 7: main.np, idx 8: app.np, idx 9: Docs) ----
 p_doc1 = dock.add_pane("main.np", side="center")
@@ -110,7 +110,7 @@ def main() -> void
     win.run()
 end
 """)
-p_doc1.anchor(ed1.hwnd(), left=True, top=True, right=True, bottom=True)
+p_doc1.fill(ed1.hwnd())
 
 p_doc2 = dock.add_pane("app.np", side="center")
 ed2 = p_doc2.code_editor(x=0, y=0, w=600, h=420)
@@ -127,7 +127,7 @@ class AppState
     end
 end
 """)
-p_doc2.anchor(ed2.hwnd(), left=True, top=True, right=True, bottom=True)
+p_doc2.fill(ed2.hwnd())
 
 p_doc3 = dock.add_pane("Docs", side="center")
 hl = p_doc3.html_lite(x=0, y=0, w=600, h=420)
@@ -141,7 +141,7 @@ hl.set_html("""<div style="padding:14px; font-family:Segoe UI;">
   <li><b>Middle-click</b> a tab (or click <b>x</b>) to close it; reopen from the <b>View</b> menu.</li>
 </ul>
 </div>""")
-p_doc3.anchor(hl.hwnd(), left=True, top=True, right=True, bottom=True)
+p_doc3.fill(hl.hwnd())
 
 # Keep main.np active initially
 dock.select_pane(7)

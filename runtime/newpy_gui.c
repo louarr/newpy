@@ -405,7 +405,7 @@ void* np_gui_table(void* wh, int64_t x, int64_t y, int64_t width, int64_t height
                              WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL,
                              (int)x, (int)y, (int)width, (int)height,
                              w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
-    ListView_SetExtendedListViewStyle(h, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    ListView_SetExtendedListViewStyle(h, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     np_gui_apply_font(w, h);
 
     if (cols_pipe && cols_pipe[0]) {
@@ -481,6 +481,7 @@ void* np_gui_treeview(void* wh, int64_t x, int64_t y, int64_t width, int64_t hei
                              (int)x, (int)y, (int)width, (int)height,
                              w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
     np_gui_apply_font(w, h);
+    SendMessageW(h, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
     return (void*)h;
 }
 
@@ -623,6 +624,30 @@ void np_gui_set_anchor(void* wh, void* ch, int64_t flags) {
     a->init_cw = crc.right - crc.left;
     a->init_ch = crc.bottom - crc.top;
     a->flags = (int)flags;
+    a->next = w->anchors;
+    w->anchors = a;
+}
+
+void np_gui_fill(void* wh, void* ch) {
+    if (!wh || !ch) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND ctrl = (HWND)ch;
+    RECT crc;
+    GetClientRect(w->hwnd, &crc);
+    int cw = crc.right - crc.left;
+    int chh = crc.bottom - crc.top;
+    if (cw < 10) cw = 10;
+    if (chh < 10) chh = 10;
+    SetWindowPos(ctrl, NULL, 0, 0, cw, chh, SWP_NOZORDER | SWP_NOACTIVATE);
+    NpGuiAnchorEntry* a = (NpGuiAnchorEntry*)calloc(1, sizeof(NpGuiAnchorEntry));
+    a->hwnd = ctrl;
+    a->x = 0;
+    a->y = 0;
+    a->w = cw;
+    a->h = chh;
+    a->init_cw = cw;
+    a->init_ch = chh;
+    a->flags = 15; /* L | T | R | B */
     a->next = w->anchors;
     w->anchors = a;
 }
@@ -874,7 +899,7 @@ static LRESULT CALLBACK np_gui_panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                     else if (a->flags & 8) ny = a->y + dy;
                     if (nw < 10) nw = 10;
                     if (nh < 10) nh = 10;
-                    MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
+                    SetWindowPos(a->hwnd, NULL, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
                 }
             }
             return 0;
@@ -1298,30 +1323,32 @@ static void np_gui_dock_layout(NpGuiDockHost* dh) {
         z->zone_rc.left = zx; z->zone_rc.top = zy;
         z->zone_rc.right = zx + zw; z->zone_rc.bottom = zy + zh;
 
-        ShowWindow(z->header, SW_SHOW);
-        MoveWindow(z->header, zx, zy, zw, hdr_h, TRUE);
-        MoveWindow(z->btn_close, zw - 22, 2, 20, 20, TRUE);
-        MoveWindow(z->btn_float, zw - 44, 2, 20, 20, TRUE);
-        InvalidateRect(z->header, NULL, TRUE);
+        SetWindowPos(z->header, NULL, zx, zy, zw, hdr_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+        SetWindowPos(z->btn_close, NULL, zw - 22, 2, 20, 20, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        SetWindowPos(z->btn_float, NULL, zw - 44, 2, 20, 20, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        InvalidateRect(z->header, NULL, FALSE);
 
         int content_h = zh - hdr_h - (show_tabs ? tab_h : 0);
         if (content_h < 20) content_h = 20;
 
         for (int k = 0; k < cnt; ++k) {
             NpGuiDockPane* p = dh->panes[members[k]];
+            /* Always keep every tab's content panel synced to zone bounds so inactive tabs size cleanly */
+            SetWindowPos(p->content->hwnd, NULL, zx, zy + hdr_h, zw, content_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
             if (members[k] == z->active_pane) {
-                MoveWindow(p->content->hwnd, zx, zy + hdr_h, zw, content_h, TRUE);
+                int was_vis = IsWindowVisible(p->content->hwnd);
                 ShowWindow(p->content->hwnd, SW_SHOW);
-                RedrawWindow(p->content->hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                if (!was_vis) {
+                    RedrawWindow(p->content->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                }
             } else {
                 ShowWindow(p->content->hwnd, SW_HIDE);
             }
         }
 
         if (show_tabs) {
-            MoveWindow(z->tabbar, zx, zy + hdr_h + content_h, zw, tab_h, TRUE);
-            ShowWindow(z->tabbar, SW_SHOW);
-            InvalidateRect(z->tabbar, NULL, TRUE);
+            SetWindowPos(z->tabbar, NULL, zx, zy + hdr_h + content_h, zw, tab_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+            InvalidateRect(z->tabbar, NULL, FALSE);
         } else {
             ShowWindow(z->tabbar, SW_HIDE);
         }
@@ -1349,20 +1376,22 @@ static void np_gui_dock_layout(NpGuiDockHost* dh) {
         if (!found) cz->active_pane = cmembers[0];
 
         if (dh->center) ShowWindow(dh->center->hwnd, SW_HIDE);
-        MoveWindow(cz->tabbar, left, top, cw, tab_h, TRUE);
-        MoveWindow(cz->btn_close, cw - 22, 2, 20, 20, TRUE);
-        MoveWindow(cz->btn_float, cw - 44, 2, 20, 20, TRUE);
-        ShowWindow(cz->tabbar, SW_SHOW);
-        InvalidateRect(cz->tabbar, NULL, TRUE);
+        SetWindowPos(cz->tabbar, NULL, left, top, cw, tab_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+        SetWindowPos(cz->btn_close, NULL, cw - 22, 2, 20, 20, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        SetWindowPos(cz->btn_float, NULL, cw - 44, 2, 20, 20, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        InvalidateRect(cz->tabbar, NULL, FALSE);
 
         int doc_h = ch - tab_h;
         if (doc_h < 20) doc_h = 20;
         for (int k = 0; k < ccnt; ++k) {
             NpGuiDockPane* p = dh->panes[cmembers[k]];
+            SetWindowPos(p->content->hwnd, NULL, left, top + tab_h, cw, doc_h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
             if (cmembers[k] == cz->active_pane) {
-                MoveWindow(p->content->hwnd, left, top + tab_h, cw, doc_h, TRUE);
+                int was_vis = IsWindowVisible(p->content->hwnd);
                 ShowWindow(p->content->hwnd, SW_SHOW);
-                RedrawWindow(p->content->hwnd, NULL, NULL, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                if (!was_vis) {
+                    RedrawWindow(p->content->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                }
             } else {
                 ShowWindow(p->content->hwnd, SW_HIDE);
             }
@@ -1371,10 +1400,11 @@ static void np_gui_dock_layout(NpGuiDockHost* dh) {
         cz->active_pane = -1;
         ShowWindow(cz->tabbar, SW_HIDE);
         if (dh->center) {
-            MoveWindow(dh->center->hwnd, left, top, cw, ch, TRUE);
-            ShowWindow(dh->center->hwnd, SW_SHOW);
+            SetWindowPos(dh->center->hwnd, NULL, left, top, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
         }
     }
+    /* Repaint thin resize grips without erasing child windows */
+    InvalidateRect(dh->hwnd, NULL, FALSE);
 }
 
 static LRESULT CALLBACK np_gui_overlay_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1680,21 +1710,34 @@ static LRESULT CALLBACK np_gui_dock_hdr_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 np_gui_dock_float_pane(p);
             }
             return 0;
+        case WM_ERASEBKGND:
+            return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
+            HDC paint_dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            HBRUSH br = CreateSolidBrush(RGB(224, 232, 242));
-            FillRect(hdc, &rc, br);
-            DeleteObject(br);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(30, 41, 59));
-            if (z && z->host && z->host->font) SelectObject(hdc, z->host->font);
-            wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "");
-            RECT trc = rc; trc.left += 8; trc.right -= 48;
-            DrawTextW(hdc, wt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            free(wt);
+            int w = rc.right - rc.left, h = rc.bottom - rc.top;
+            if (w > 0 && h > 0) {
+                HDC hdc = CreateCompatibleDC(paint_dc);
+                HBITMAP bmp = CreateCompatibleBitmap(paint_dc, w, h);
+                HBITMAP old_bmp = (HBITMAP)SelectObject(hdc, bmp);
+                HBRUSH br = CreateSolidBrush(RGB(224, 232, 242));
+                FillRect(hdc, &rc, br);
+                DeleteObject(br);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, RGB(30, 41, 59));
+                HFONT old_f = (z && z->host && z->host->font) ? (HFONT)SelectObject(hdc, z->host->font) : NULL;
+                wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "");
+                RECT trc = rc; trc.left += 8; trc.right -= 48;
+                DrawTextW(hdc, wt, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                free(wt);
+                if (old_f) SelectObject(hdc, old_f);
+                BitBlt(paint_dc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+                SelectObject(hdc, old_bmp);
+                DeleteObject(bmp);
+                DeleteDC(hdc);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -1785,83 +1828,95 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                 }
             }
             return 0;
+        case WM_ERASEBKGND:
+            return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
+            HDC paint_dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            int is_top = (z && z->side == 4);
+            int w = rc.right - rc.left, h = rc.bottom - rc.top;
+            if (w > 0 && h > 0) {
+                HDC hdc = CreateCompatibleDC(paint_dc);
+                HBITMAP bmp = CreateCompatibleBitmap(paint_dc, w, h);
+                HBITMAP old_bmp = (HBITMAP)SelectObject(hdc, bmp);
+                int is_top = (z && z->side == 4);
 
-            HBRUSH bg = CreateSolidBrush(RGB(232, 236, 242));
-            FillRect(hdc, &rc, bg);
-            DeleteObject(bg);
+                HBRUSH bg = CreateSolidBrush(RGB(232, 236, 242));
+                FillRect(hdc, &rc, bg);
+                DeleteObject(bg);
 
-            /* Subtle separator line along the edge touching content */
-            HPEN sep = CreatePen(PS_SOLID, 1, RGB(196, 204, 216));
-            HPEN old_pen = (HPEN)SelectObject(hdc, sep);
-            int ly = is_top ? (rc.bottom - 1) : 0;
-            MoveToEx(hdc, 0, ly, NULL);
-            LineTo(hdc, rc.right, ly);
-            SelectObject(hdc, old_pen);
-            DeleteObject(sep);
+                /* Subtle separator line along the edge touching content */
+                HPEN sep = CreatePen(PS_SOLID, 1, RGB(196, 204, 216));
+                HPEN old_pen = (HPEN)SelectObject(hdc, sep);
+                int ly = is_top ? (rc.bottom - 1) : 0;
+                MoveToEx(hdc, 0, ly, NULL);
+                LineTo(hdc, rc.right, ly);
+                SelectObject(hdc, old_pen);
+                DeleteObject(sep);
 
-            if (z && z->host) {
-                int max_x = is_top ? (rc.right - 48) : (rc.right - 2);
-                int avail = max_x - 2;
-                int x = 2;
-                int avg_w = (z->tab_count > 0) ? (avail / z->tab_count) : 100;
-                if (avg_w < 54) avg_w = 54;
-                if (avg_w > 135) avg_w = 135;
+                if (z && z->host) {
+                    int max_x = is_top ? (rc.right - 48) : (rc.right - 2);
+                    int avail = max_x - 2;
+                    int x = 2;
+                    int avg_w = (z->tab_count > 0) ? (avail / z->tab_count) : 100;
+                    if (avg_w < 54) avg_w = 54;
+                    if (avg_w > 135) avg_w = 135;
 
-                SetBkMode(hdc, TRANSPARENT);
-                for (int i = 0; i < z->tab_count; ++i) {
-                    int pi = z->tab_panes[i];
-                    NpGuiDockPane* p = z->host->panes[pi];
-                    int active = (pi == z->active_pane);
+                    SetBkMode(hdc, TRANSPARENT);
+                    for (int i = 0; i < z->tab_count; ++i) {
+                        int pi = z->tab_panes[i];
+                        NpGuiDockPane* p = z->host->panes[pi];
+                        int active = (pi == z->active_pane);
 
-                    wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "Tab");
-                    SelectObject(hdc, active && z->host->bold_font ? z->host->bold_font : z->host->font);
-                    SIZE sz = { 0, 0 };
-                    GetTextExtentPoint32W(hdc, wt, (int)wcslen(wt), &sz);
-                    int tw = sz.cx + 20;
-                    if (tw < 56) tw = 56;
-                    if (tw > avg_w) tw = avg_w;
-                    if (x + tw > max_x) tw = max_x - x;
-                    if (tw < 20) { free(wt); z->tab_rects[i] = (RECT){0,0,0,0}; continue; }
+                        wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "Tab");
+                        SelectObject(hdc, active && z->host->bold_font ? z->host->bold_font : z->host->font);
+                        SIZE sz = { 0, 0 };
+                        GetTextExtentPoint32W(hdc, wt, (int)wcslen(wt), &sz);
+                        int tw = sz.cx + 20;
+                        if (tw < 56) tw = 56;
+                        if (tw > avg_w) tw = avg_w;
+                        if (x + tw > max_x) tw = max_x - x;
+                        if (tw < 20) { free(wt); z->tab_rects[i] = (RECT){0,0,0,0}; continue; }
 
-                    RECT trc = { x, is_top ? 2 : 0, x + tw, is_top ? rc.bottom : (rc.bottom - 2) };
-                    z->tab_rects[i] = trc;
+                        RECT trc = { x, is_top ? 2 : 0, x + tw, is_top ? rc.bottom : (rc.bottom - 2) };
+                        z->tab_rects[i] = trc;
 
-                    HBRUSH tb = CreateSolidBrush(active ? RGB(255, 255, 255) : RGB(218, 224, 232));
-                    FillRect(hdc, &trc, tb);
-                    DeleteObject(tb);
+                        HBRUSH tb = CreateSolidBrush(active ? RGB(255, 255, 255) : RGB(218, 224, 232));
+                        FillRect(hdc, &trc, tb);
+                        DeleteObject(tb);
 
-                    /* Accent bar on active tab */
-                    if (active) {
-                        RECT acc = is_top
-                            ? (RECT){ trc.left, trc.top, trc.right, trc.top + 2 }
-                            : (RECT){ trc.left, trc.bottom - 2, trc.right, trc.bottom };
-                        HBRUSH ab = CreateSolidBrush(RGB(2, 132, 199));
-                        FillRect(hdc, &acc, ab);
-                        DeleteObject(ab);
+                        /* Accent bar on active tab */
+                        if (active) {
+                            RECT acc = is_top
+                                ? (RECT){ trc.left, trc.top, trc.right, trc.top + 2 }
+                                : (RECT){ trc.left, trc.bottom - 2, trc.right, trc.bottom };
+                            HBRUSH ab = CreateSolidBrush(RGB(2, 132, 199));
+                            FillRect(hdc, &acc, ab);
+                            DeleteObject(ab);
+                        }
+
+                        /* Tab border */
+                        HPEN bpen = CreatePen(PS_SOLID, 1, active ? RGB(170, 182, 198) : RGB(200, 208, 218));
+                        HPEN op = (HPEN)SelectObject(hdc, bpen);
+                        MoveToEx(hdc, trc.left, trc.top, NULL);
+                        LineTo(hdc, trc.left, trc.bottom - 1);
+                        MoveToEx(hdc, trc.right - 1, trc.top, NULL);
+                        LineTo(hdc, trc.right - 1, trc.bottom - 1);
+                        SelectObject(hdc, op);
+                        DeleteObject(bpen);
+
+                        SetTextColor(hdc, active ? RGB(15, 23, 42) : RGB(71, 85, 105));
+                        RECT text_rc = trc; text_rc.left += 6; text_rc.right -= 6;
+                        DrawTextW(hdc, wt, -1, &text_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                        free(wt);
+                        x += tw + 2;
                     }
-
-                    /* Tab border */
-                    HPEN bpen = CreatePen(PS_SOLID, 1, active ? RGB(170, 182, 198) : RGB(200, 208, 218));
-                    HPEN op = (HPEN)SelectObject(hdc, bpen);
-                    MoveToEx(hdc, trc.left, trc.top, NULL);
-                    LineTo(hdc, trc.left, trc.bottom - 1);
-                    MoveToEx(hdc, trc.right - 1, trc.top, NULL);
-                    LineTo(hdc, trc.right - 1, trc.bottom - 1);
-                    SelectObject(hdc, op);
-                    DeleteObject(bpen);
-
-                    SetTextColor(hdc, active ? RGB(15, 23, 42) : RGB(71, 85, 105));
-                    RECT text_rc = trc; text_rc.left += 6; text_rc.right -= 6;
-                    DrawTextW(hdc, wt, -1, &text_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                    free(wt);
-                    x += tw + 2;
                 }
+                BitBlt(paint_dc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+                SelectObject(hdc, old_bmp);
+                DeleteObject(bmp);
+                DeleteDC(hdc);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -1920,6 +1975,8 @@ static LRESULT CALLBACK np_gui_dockhost_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 else if (z->side == 3) z->size = y - z->origin;
                 else z->size = z->origin - y;
                 np_gui_dock_layout(dh);
+                /* Flush dirty paints synchronously (without RDW_ERASE) to prevent motion-blur smearing */
+                RedrawWindow(hwnd, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
             }
             return 0;
         case WM_LBUTTONUP:
@@ -1928,6 +1985,16 @@ static LRESULT CALLBACK np_gui_dockhost_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 ReleaseCapture();
             }
             return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            /* Because dh->hwnd has WS_CLIPCHILDREN, FillRect paints only the thin resize grips */
+            FillRect(hdc, &ps.rcPaint, (HBRUSH)(COLOR_3DFACE + 1));
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         case WM_SIZE:
             np_gui_dock_layout(dh);
             return 0;
@@ -1953,7 +2020,7 @@ void* np_gui_dock_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t hei
         RegisterClassW(&wc);
 
         memset(&wc, 0, sizeof(wc));
-        wc.style = CS_DBLCLKS;
+        wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = np_gui_dock_hdr_wndproc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.lpszClassName = hcls;
@@ -1994,7 +2061,7 @@ void* np_gui_dock_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t hei
         z->drag_pane_idx = -1;
 
         if (s < 4) {
-            z->header = CreateWindowExW(0, hcls, L"", WS_CHILD,
+            z->header = CreateWindowExW(0, hcls, L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                         0, 0, 100, 24, dh->hwnd, NULL, GetModuleHandleW(NULL), NULL);
             SetWindowLongPtrW(z->header, GWLP_USERDATA, (LONG_PTR)z);
             z->btn_float = CreateWindowExW(0, L"BUTTON", L"^", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -2005,7 +2072,7 @@ void* np_gui_dock_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t hei
             SendMessageW(z->btn_close, WM_SETFONT, (WPARAM)dh->font, TRUE);
         }
 
-        z->tabbar = CreateWindowExW(0, tcls, L"", WS_CHILD,
+        z->tabbar = CreateWindowExW(0, tcls, L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                                     0, 0, 100, 24, dh->hwnd, NULL, GetModuleHandleW(NULL), NULL);
         SetWindowLongPtrW(z->tabbar, GWLP_USERDATA, (LONG_PTR)z);
         if (s == 4) {
@@ -2024,6 +2091,8 @@ void* np_gui_dock_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t hei
     tmp.hwnd = dh->hwnd;
     tmp.font = dh->font;
     dh->center = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 0, (int)width, (int)height, 1);
+    SetWindowLongPtrW(dh->center->hwnd, GWL_STYLE,
+                      GetWindowLongPtrW(dh->center->hwnd, GWL_STYLE) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
     np_gui_dock_layout(dh);
     return dh;
 }
@@ -2053,6 +2122,8 @@ void* np_gui_dock_add_pane(void* dhh, const char* title, const char* side, int64
     tmp.hwnd = dh->hwnd;
     tmp.font = dh->font;
     p->content = (NpGuiWindow*)np_gui_panel_new(&tmp, 0, 24, 100, 100, 1);
+    SetWindowLongPtrW(p->content->hwnd, GWL_STYLE,
+                      GetWindowLongPtrW(p->content->hwnd, GWL_STYLE) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 
     dh->panes[dh->count++] = p;
     /* Keep first pane active if zone already had panes, else activate new pane */
@@ -2204,12 +2275,14 @@ static void np_gui_pg_layout(NpGuiPropGrid* pg) {
         int y = i * pg->row_h;
         NpGuiPropItem* it = &pg->items[i];
         if (it->kind == 1 && it->editor) {
-            MoveWindow(it->editor, val_x, y + 1, val_w, pg->row_h - 2, TRUE);
+            SetWindowPos(it->editor, NULL, val_x, y + 1, val_w, pg->row_h - 2, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            InvalidateRect(it->editor, NULL, FALSE);
         } else if (it->kind == 2 && it->editor) {
-            MoveWindow(it->editor, val_x, y + 1, val_w, 160, TRUE);
+            SetWindowPos(it->editor, NULL, val_x, y + 1, val_w, 160, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            InvalidateRect(it->editor, NULL, FALSE);
         }
     }
-    InvalidateRect(pg->hwnd, NULL, TRUE);
+    InvalidateRect(pg->hwnd, NULL, FALSE);
 }
 
 static LRESULT CALLBACK np_gui_pg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2268,49 +2341,61 @@ static LRESULT CALLBACK np_gui_pg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_SIZE:
             np_gui_pg_layout(pg);
             return 0;
+        case WM_ERASEBKGND:
+            return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC hdc = BeginPaint(hwnd, &ps);
+            HDC paint_dc = BeginPaint(hwnd, &ps);
             RECT rc;
             GetClientRect(hwnd, &rc);
-            FillRect(hdc, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
-            if (pg) {
-                HPEN pen = CreatePen(PS_SOLID, 1, RGB(218, 224, 232));
-                HPEN old_pen = (HPEN)SelectObject(hdc, pen);
-                SetBkMode(hdc, TRANSPARENT);
-                for (int i = 0; i < pg->count; ++i) {
-                    int y = i * pg->row_h;
-                    NpGuiPropItem* it = &pg->items[i];
-                    RECT rrow = { 0, y, rc.right, y + pg->row_h };
-                    if (it->kind == 0) {
-                        HBRUSH cbr = CreateSolidBrush(RGB(232, 238, 246));
-                        FillRect(hdc, &rrow, cbr);
-                        DeleteObject(cbr);
-                        SelectObject(hdc, pg->bold_font ? pg->bold_font : pg->font);
-                        SetTextColor(hdc, RGB(30, 41, 59));
-                        RECT tr = { 8, y, rc.right - 4, y + pg->row_h };
-                        wchar_t* wk = np_gui_u8_to_w(it->key);
-                        DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                        free(wk);
-                    } else {
-                        RECT kbg = { 0, y, pg->split_x, y + pg->row_h };
-                        HBRUSH kbr = CreateSolidBrush(RGB(248, 250, 252));
-                        FillRect(hdc, &kbg, kbr);
-                        DeleteObject(kbr);
-                        SelectObject(hdc, pg->font);
-                        SetTextColor(hdc, RGB(51, 65, 85));
-                        RECT tr = { 10, y, pg->split_x - 4, y + pg->row_h };
-                        wchar_t* wk = np_gui_u8_to_w(it->key);
-                        DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                        free(wk);
-                        MoveToEx(hdc, pg->split_x, y, NULL);
-                        LineTo(hdc, pg->split_x, y + pg->row_h);
+            int w = rc.right - rc.left, h = rc.bottom - rc.top;
+            if (w > 0 && h > 0) {
+                HDC hdc = CreateCompatibleDC(paint_dc);
+                HBITMAP bmp = CreateCompatibleBitmap(paint_dc, w, h);
+                HBITMAP old_bmp = (HBITMAP)SelectObject(hdc, bmp);
+                FillRect(hdc, &rc, (HBRUSH)GetStockObject(WHITE_BRUSH));
+                if (pg) {
+                    HPEN pen = CreatePen(PS_SOLID, 1, RGB(218, 224, 232));
+                    HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+                    SetBkMode(hdc, TRANSPARENT);
+                    for (int i = 0; i < pg->count; ++i) {
+                        int y = i * pg->row_h;
+                        NpGuiPropItem* it = &pg->items[i];
+                        RECT rrow = { 0, y, rc.right, y + pg->row_h };
+                        if (it->kind == 0) {
+                            HBRUSH cbr = CreateSolidBrush(RGB(232, 238, 246));
+                            FillRect(hdc, &rrow, cbr);
+                            DeleteObject(cbr);
+                            SelectObject(hdc, pg->bold_font ? pg->bold_font : pg->font);
+                            SetTextColor(hdc, RGB(30, 41, 59));
+                            RECT tr = { 8, y, rc.right - 4, y + pg->row_h };
+                            wchar_t* wk = np_gui_u8_to_w(it->key);
+                            DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                            free(wk);
+                        } else {
+                            RECT kbg = { 0, y, pg->split_x, y + pg->row_h };
+                            HBRUSH kbr = CreateSolidBrush(RGB(248, 250, 252));
+                            FillRect(hdc, &kbg, kbr);
+                            DeleteObject(kbr);
+                            SelectObject(hdc, pg->font);
+                            SetTextColor(hdc, RGB(51, 65, 85));
+                            RECT tr = { 10, y, pg->split_x - 4, y + pg->row_h };
+                            wchar_t* wk = np_gui_u8_to_w(it->key);
+                            DrawTextW(hdc, wk, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                            free(wk);
+                            MoveToEx(hdc, pg->split_x, y, NULL);
+                            LineTo(hdc, pg->split_x, y + pg->row_h);
+                        }
+                        MoveToEx(hdc, 0, y + pg->row_h - 1, NULL);
+                        LineTo(hdc, rc.right, y + pg->row_h - 1);
                     }
-                    MoveToEx(hdc, 0, y + pg->row_h - 1, NULL);
-                    LineTo(hdc, rc.right, y + pg->row_h - 1);
+                    SelectObject(hdc, old_pen);
+                    DeleteObject(pen);
                 }
-                SelectObject(hdc, old_pen);
-                DeleteObject(pen);
+                BitBlt(paint_dc, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+                SelectObject(hdc, old_bmp);
+                DeleteObject(bmp);
+                DeleteDC(hdc);
             }
             EndPaint(hwnd, &ps);
             return 0;
@@ -2327,6 +2412,7 @@ void* np_gui_pg_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t heigh
     if (!reg) {
         WNDCLASSW wc;
         memset(&wc, 0, sizeof(wc));
+        wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = np_gui_pg_wndproc;
         wc.hInstance = GetModuleHandleW(NULL);
         wc.lpszClassName = cls;
@@ -2681,6 +2767,7 @@ int64_t np_gui_slider_get(void* c) { (void)c; return 0; }
 void np_gui_set_enabled(void* c, int64_t e) { (void)c;(void)e; }
 void np_gui_set_visible(void* c, int64_t v) { (void)c;(void)v; }
 void np_gui_set_anchor(void* w, void* c, int64_t f) { (void)w;(void)c;(void)f; }
+void np_gui_fill(void* w, void* c) { (void)w;(void)c; }
 void* np_gui_menu_add_popup(void* w, const char* t) { (void)w;(void)t; return NULL; }
 void np_gui_menu_add_item(void* w, void* p, const char* l, void* f) { (void)w;(void)p;(void)l;(void)f; }
 void np_gui_menu_add_sep(void* p) { (void)p; }

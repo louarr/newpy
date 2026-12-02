@@ -36,6 +36,7 @@ extern
     def np_gui_set_enabled(ctrl: ptr, en: int) -> void
     def np_gui_set_visible(ctrl: ptr, vis: int) -> void
     def np_gui_set_anchor(win: ptr, ctrl: ptr, flags: int) -> void
+    def np_gui_fill(win: ptr, ctrl: ptr) -> void
     def np_gui_menu_add_popup(win: ptr, title: str) -> ptr
     def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> void
     def np_gui_menu_add_sep(popup: ptr) -> void
@@ -981,6 +982,10 @@ class Panel
         flags = (1 if left else 0) + (2 if top else 0) + (4 if right else 0) + (8 if bottom else 0)
         np_gui_set_anchor(self.handle, ctrl_handle, flags)
     end
+
+    def fill(self, ctrl_handle: ptr) -> void
+        np_gui_fill(self.handle, ctrl_handle)
+    end
 end
 
 class Splitter
@@ -1213,6 +1218,10 @@ class Window
             flags += 8
         end
         np_gui_set_anchor(self.handle, ctrl_handle, flags)
+    end
+
+    def fill(self, ctrl_handle: ptr) -> void
+        np_gui_fill(self.handle, ctrl_handle)
     end
 
     def close(self) -> void
