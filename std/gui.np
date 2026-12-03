@@ -4,6 +4,8 @@ extern
     def np_gui_window_new(title: str, width: int, height: int) -> ptr
     def np_gui_window_set_title(win: ptr, title: str) -> void
     def np_gui_window_close(win: ptr) -> void
+    def np_gui_window_get_rect(win: ptr, which: int) -> int
+    def np_gui_window_set_rect(win: ptr, x: int, y: int, w: int, h: int) -> void
     def np_gui_window_run(win: ptr) -> void
     def np_gui_clipboard_set(text: str) -> void
     def np_gui_clipboard_get() -> str
@@ -25,8 +27,16 @@ extern
     def np_gui_window_on_drop_files(win: ptr, cb: ptr) -> void
     def np_gui_window_add_shortcut(win: ptr, ctrl: int, shift: int, alt: int, vk: int, cb: ptr) -> void
     def np_gui_popup_menu_new(win: ptr) -> ptr
+    def np_gui_menu_add_submenu(parent: ptr, label: str) -> ptr
+    def np_gui_menu_clear(menu: ptr) -> void
     def np_gui_menu_popup(win: ptr, menu: ptr, x: int, y: int) -> void
+    def np_gui_completion_popup(win: ptr, x: int, y: int, items_nl: str, cb: ptr) -> void
+    def np_gui_completion_hide(win: ptr) -> void
     def np_gui_color_dialog(initial_rgb: int) -> int
+    def np_gui_dialog_new(owner: ptr, title: str, width: int, height: int, resizable: int) -> ptr
+    def np_gui_dialog_show(dlg: ptr) -> void
+    def np_gui_dialog_show_modal(dlg: ptr) -> int
+    def np_gui_dialog_end_modal(dlg: ptr, result: int) -> void
 
     def np_gui_label(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_button(win: ptr, text: str, x: int, y: int, w: int, h: int, on_click: ptr) -> ptr
@@ -103,6 +113,7 @@ extern
     def np_gui_dock_float_pane_idx(dh: ptr, idx: int) -> void
     def np_gui_dock_dock_pane(dh: ptr, idx: int, side: str) -> void
     def np_gui_dock_pane_count(dh: ptr) -> int
+    def np_gui_dock_get_zone_size(dh: ptr, side: str) -> int
     def np_gui_dock_active_pane(dh: ptr, side: str) -> int
     def np_gui_dock_on_tab_change(dh: ptr, cb: ptr) -> void
     def np_gui_dock_center(dh: ptr) -> ptr
@@ -227,6 +238,8 @@ extern
     def np_gui_codeedit_goto_line(ce: ptr, line: int, col: int) -> void
     def np_gui_codeedit_cursor_line(ce: ptr) -> int
     def np_gui_codeedit_cursor_col(ce: ptr) -> int
+    def np_gui_codeedit_caret_screen_x(ce: ptr) -> int
+    def np_gui_codeedit_caret_screen_y(ce: ptr) -> int
     def np_gui_codeedit_selected_text(ce: ptr) -> str
     def np_gui_codeedit_insert_text(ce: ptr, text: str) -> void
     def np_gui_codeedit_undo(ce: ptr) -> void
@@ -246,9 +259,13 @@ extern
     def np_gui_codeedit_on_cursor(ce: ptr, cb: ptr) -> void
     def np_gui_codeedit_on_gutter_click(ce: ptr, cb: ptr) -> void
     def np_gui_codeedit_on_save(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_on_hover(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_show_tooltip(ce: ptr, text: str) -> void
+    def np_gui_codeedit_show_caret_tooltip(ce: ptr, text: str) -> void
 
     def np_dialog_alert(title: str, message: str) -> void
     def np_dialog_confirm(title: str, message: str) -> int
+    def np_dialog_yes_no_cancel(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
     def np_dialog_save_file(title: str, filter: str) -> str
     def np_dialog_open_folder(title: str) -> str
@@ -329,6 +346,10 @@ end
 
 def confirm(title: str, message: str) -> bool
     return np_dialog_confirm(title, message) != 0
+end
+
+def yes_no_cancel(title: str, message: str) -> int
+    return np_dialog_yes_no_cancel(title, message)
 end
 
 def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
@@ -651,6 +672,14 @@ class Menu
 
     def separator(self) -> void
         np_gui_menu_add_sep(self.handle)
+    end
+
+    def submenu(self, label: str) -> Menu
+        return Menu(self.win_handle, np_gui_menu_add_submenu(self.handle, label))
+    end
+
+    def clear(self) -> void
+        np_gui_menu_clear(self.handle)
     end
 
     def popup(self, x: int = -1, y: int = -1) -> void
@@ -1216,6 +1245,14 @@ class CodeEditor
         return np_gui_codeedit_cursor_col(self.handle)
     end
 
+    def caret_screen_x(self) -> int
+        return np_gui_codeedit_caret_screen_x(self.handle)
+    end
+
+    def caret_screen_y(self) -> int
+        return np_gui_codeedit_caret_screen_y(self.handle)
+    end
+
     def selected_text(self) -> str
         return np_gui_codeedit_selected_text(self.handle)
     end
@@ -1294,6 +1331,18 @@ class CodeEditor
 
     def on_save(self, cb: ptr) -> void
         np_gui_codeedit_on_save(self.handle, cb)
+    end
+
+    def on_hover(self, cb: ptr) -> void
+        np_gui_codeedit_on_hover(self.handle, cb)
+    end
+
+    def show_tooltip(self, text: str) -> void
+        np_gui_codeedit_show_tooltip(self.handle, text)
+    end
+
+    def show_caret_tooltip(self, text: str) -> void
+        np_gui_codeedit_show_caret_tooltip(self.handle, text)
     end
 
     def focus(self) -> void
@@ -1480,6 +1529,10 @@ class DockHost
         return np_gui_dock_pane_count(self.handle)
     end
 
+    def zone_size(self, side: str) -> int
+        return np_gui_dock_get_zone_size(self.handle, side)
+    end
+
     def active_pane(self, side: str) -> int
         return np_gui_dock_active_pane(self.handle, side)
     end
@@ -1500,8 +1553,12 @@ end
 class Window
     handle: ptr
 
-    def __init__(self, title: str, width: int = 760, height: int = 480)
-        self.handle = np_gui_window_new(title, width, height)
+    def __init__(self, title: str, width: int = 760, height: int = 480, _handle: ptr = None)
+        if _handle != None
+            self.handle = _handle
+        else
+            self.handle = np_gui_window_new(title, width, height)
+        end
     end
 
     def hwnd(self) -> ptr
@@ -1510,6 +1567,26 @@ class Window
 
     def set_title(self, title: str) -> void
         np_gui_window_set_title(self.handle, title)
+    end
+
+    def x(self) -> int
+        return np_gui_window_get_rect(self.handle, 0)
+    end
+
+    def y(self) -> int
+        return np_gui_window_get_rect(self.handle, 1)
+    end
+
+    def width(self) -> int
+        return np_gui_window_get_rect(self.handle, 2)
+    end
+
+    def height(self) -> int
+        return np_gui_window_get_rect(self.handle, 3)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_window_set_rect(self.handle, x, y, w, h)
     end
 
     def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
@@ -1699,6 +1776,31 @@ class Window
 
     def popup_menu(self) -> Menu
         return Menu(self.handle, np_gui_popup_menu_new(self.handle))
+    end
+
+    def completion_popup(self, items: list[str], x: int, y: int, on_pick: ptr) -> void
+        np_gui_completion_popup(self.handle, x, y, "\n".join(items), on_pick)
+    end
+
+    def completion_hide(self) -> void
+        np_gui_completion_hide(self.handle)
+    end
+
+    def dialog(self, title: str, width: int = 400, height: int = 260, resizable: bool = False) -> Window
+        dh = np_gui_dialog_new(self.handle, title, width, height, 1 if resizable else 0)
+        return Window(title, width, height, dh)
+    end
+
+    def show(self) -> void
+        np_gui_dialog_show(self.handle)
+    end
+
+    def show_modal(self) -> int
+        return np_gui_dialog_show_modal(self.handle)
+    end
+
+    def end_modal(self, result: int = 0) -> void
+        np_gui_dialog_end_modal(self.handle, result)
     end
 
     def close(self) -> void

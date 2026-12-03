@@ -23,21 +23,27 @@ def parse_diagnostics(raw: str) -> list[DiagItem]
     end
     try
         parsed = json.parse(raw)
-        diags_v = json.get(parsed, "diagnostics")
-        if diags_v != None
-            arr = json.as_array(diags_v)
-            if arr != None
-                for item in arr
-                    ln = json.get_int(item, "line", 1)
-                    col = json.get_int(item, "col", 1)
-                    msg = json.get_str(item, "message", "Error")
-                    sev = json.get_str(item, "severity", "error")
-                    sev_num = 2 if sev == "warning" else 1
-                    out.append(DiagItem(sev, sev_num, ln, col, msg))
-                end
+        arr = json.as_array(parsed)
+        if arr == None
+            diags_v = json.get(parsed, "diagnostics")
+            if diags_v != None
+                arr = json.as_array(diags_v)
+            end
+        end
+        if arr != None
+            for item in arr
+                ln = json.get_int(item, "line", 1)
+                col = json.get_int(item, "col", 1)
+                msg = json.get_str(item, "message", "Error")
+                sev = json.get_str(item, "severity", "error")
+                sev_num = 2 if sev == "warning" else 1
+                out.append(DiagItem(sev, sev_num, ln, col, msg))
             end
         end
     catch err
+        out.append(DiagItem("error", 1, 1, 1, raw))
+    end
+    if len(out) == 0 and raw != ""
         out.append(DiagItem("error", 1, 1, 1, raw))
     end
     return out

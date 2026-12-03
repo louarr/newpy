@@ -9,7 +9,7 @@ import runner
 import explorer
 import lsp
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 st = state.IdeState()
 
@@ -27,31 +27,31 @@ dock = win.dock_host(x=4, y=36, w=1192, h=712)
 win.anchor(dock.hwnd(), left=True, top=True, right=True, bottom=True)
 
 # Pane 0 — Left: Explorer
-p_exp = dock.add_pane("Explorer", side="left", size=240)
+p_exp = dock.add_pane("Explorer", side="left", size=st.settings.left_w)
 PANE_EXPLORER = dock.pane_count() - 1
 tv = p_exp.treeview(x=0, y=0, w=236, h=600)
 tv.set_image_list(il)
 p_exp.fill(tv.handle)
 
 # Pane 1 & 2 — Bottom: Output Console + Problems Panel
-p_out = dock.add_pane("Output", side="bottom", size=180)
+p_out = dock.add_pane("Output", side="bottom", size=st.settings.bottom_h)
 PANE_OUTPUT = dock.pane_count() - 1
 out_ta = p_out.textarea("Ready.\r\n", x=0, y=0, w=800, h=160)
 p_out.fill(out_ta.handle)
 
-p_prob = dock.add_pane("Problems", side="bottom", size=180)
+p_prob = dock.add_pane("Problems", side="bottom", size=st.settings.bottom_h)
 PANE_PROBLEMS = dock.pane_count() - 1
 prob_tbl = p_prob.table(["Severity", "File", "Line", "Message"], x=0, y=0, w=800, h=160)
 p_prob.fill(prob_tbl.handle)
 
 # Pane 3 & 4 — Right: Outline + Stdlib Docs
-p_outl = dock.add_pane("Outline", side="right", size=260)
+p_outl = dock.add_pane("Outline", side="right", size=st.settings.right_w)
 PANE_OUTLINE = dock.pane_count() - 1
 tv_sym = p_outl.treeview(x=0, y=0, w=256, h=600)
 tv_sym.set_image_list(il)
 p_outl.fill(tv_sym.handle)
 
-p_docs = dock.add_pane("Docs", side="right", size=260)
+p_docs = dock.add_pane("Docs", side="right", size=st.settings.right_w)
 PANE_DOCS = dock.pane_count() - 1
 doc_in = p_docs.input("io", x=6, y=6, w=160, h=24)
 doc_ta = p_docs.textarea("Enter a stdlib module (e.g. io, fs, gui) and click Lookup.\r\nLeave blank to list all modules.", x=6, y=36, w=248, h=640)
@@ -148,7 +148,25 @@ end
 p_docs.button("Lookup", x=172, y=6, w=76, h=24, on_click=fn_ptr(on_lookup_doc))
 
 def save_ide_config() -> void
-    config.save_workspace(st.workspace)
+    st.settings.workspace = st.workspace
+    st.settings.theme = st.theme
+    st.settings.win_x = win.x()
+    st.settings.win_y = win.y()
+    st.settings.win_w = win.width()
+    st.settings.win_h = win.height()
+    lw = dock.zone_size("left")
+    rw = dock.zone_size("right")
+    bh = dock.zone_size("bottom")
+    if lw >= 100
+        st.settings.left_w = lw
+    end
+    if rw >= 100
+        st.settings.right_w = rw
+    end
+    if bh >= 80
+        st.settings.bottom_h = bh
+    end
+    config.save_settings(st.settings)
 end
 
 def save_tab(idx: int) -> str
@@ -165,6 +183,7 @@ def save_tab(idx: int) -> str
         st.tab_paths[idx] = p
     end
     fs.write_text(p, st.tab_editors[idx].text())
+    st.tab_dirty[idx] = False
     sb.set_text(f"Saved | {p}")
     return p
 end
@@ -174,9 +193,28 @@ def save_all_open_files() -> void
     while i < len(st.tab_paths)
         if st.tab_open[i] and st.tab_paths[i] != ""
             fs.write_text(st.tab_paths[i], st.tab_editors[i].text())
+            st.tab_dirty[i] = False
         end
         i = i + 1
     end
+end
+
+def confirm_close_tab(idx: int) -> bool
+    if idx < 0 or idx >= len(st.tab_open)
+        return True
+    end
+    if not st.tab_open[idx] or not st.tab_dirty[idx]
+        return True
+    end
+    name = path.basename(st.tab_paths[idx]) if st.tab_paths[idx] != "" else "Untitled"
+    r = gui.yes_no_cancel("Unsaved Changes", f"Save changes to {name}?")
+    if r == 1
+        saved = save_tab(idx)
+        return saved != ""
+    elif r == 0
+        return True
+    end
+    return False
 end
 
 def check_file(fpath: str, ed: gui.CodeEditor) -> void
@@ -230,15 +268,18 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
     p_ed = dock.add_pane(title, side="center")
     pane_idx = dock.pane_count() - 1
     ed = p_ed.code_editor(x=0, y=0, w=800, h=500)
-    ed.set_language("newpy")
+    ed.set_language(explorer.detect_language(fpath))
     ed.set_theme(st.theme)
     ed.set_text(content)
     ed.on_save(fn_ptr(on_editor_save))
+    ed.on_change(fn_ptr(on_editor_change))
+    ed.on_hover(fn_ptr(on_editor_hover))
     p_ed.fill(ed.hwnd())
     st.tab_panes.append(pane_idx)
     st.tab_paths.append(fpath)
     st.tab_editors.append(ed)
     st.tab_open.append(True)
+    st.tab_dirty.append(False)
     dock.select_pane(pane_idx)
     ed.focus()
     refresh_outline()
@@ -246,6 +287,12 @@ end
 
 def open_file_path(fpath: str) -> void
     if fpath == "" or fs.is_dir(fpath)
+        return
+    end
+    if not explorer.is_supported_file(fpath)
+        msg = f"Unsupported file type: {path.basename(fpath)}"
+        sb.set_text(msg)
+        set_output(msg + "\r\n")
         return
     end
     i = 0
@@ -267,6 +314,8 @@ def open_file_path(fpath: str) -> void
         title = fpath
     end
     add_editor_tab(title, fpath, content)
+    st.settings.recent_files = config.add_recent(st.settings.recent_files, fpath)
+    save_ide_config()
     sb.set_text(f"Opened | {fpath}")
     set_output(f"Opened {fpath}\r\n")
 end
@@ -276,7 +325,11 @@ def on_close_tab(_: int) -> void
     if idx < 0 or idx >= len(st.tab_panes)
         return
     end
+    if not confirm_close_tab(idx)
+        return
+    end
     st.tab_open[idx] = False
+    st.tab_dirty[idx] = False
     dock.close_pane(st.tab_panes[idx])
     refresh_outline()
     sb.set_text("Closed tab")
@@ -395,10 +448,121 @@ def on_open_folder(_: int) -> void
     d = gui.open_folder_dialog("Open Workspace Folder") ?? ""
     if d != ""
         st.workspace = d
+        st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
         save_ide_config()
         refresh_explorer()
         sb.set_text(f"Workspace | {d}")
     end
+end
+
+def open_recent_file_slot(slot: int) -> void
+    if slot >= 0 and slot < len(st.settings.recent_files)
+        p = st.settings.recent_files[slot]
+        if fs.exists(p)
+            open_file_path(p)
+        end
+    end
+end
+
+def open_recent_folder_slot(slot: int) -> void
+    if slot >= 0 and slot < len(st.settings.recent_folders)
+        d = st.settings.recent_folders[slot]
+        if fs.is_dir(d)
+            st.workspace = d
+            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
+            save_ide_config()
+            refresh_explorer()
+            sb.set_text(f"Workspace | {d}")
+        end
+    end
+end
+
+def _rf0(_: int) -> void
+    open_recent_file_slot(0)
+end
+def _rf1(_: int) -> void
+    open_recent_file_slot(1)
+end
+def _rf2(_: int) -> void
+    open_recent_file_slot(2)
+end
+def _rf3(_: int) -> void
+    open_recent_file_slot(3)
+end
+def _rf4(_: int) -> void
+    open_recent_file_slot(4)
+end
+def _rf5(_: int) -> void
+    open_recent_file_slot(5)
+end
+def _rf6(_: int) -> void
+    open_recent_file_slot(6)
+end
+def _rf7(_: int) -> void
+    open_recent_file_slot(7)
+end
+
+def _rd0(_: int) -> void
+    open_recent_folder_slot(0)
+end
+def _rd1(_: int) -> void
+    open_recent_folder_slot(1)
+end
+def _rd2(_: int) -> void
+    open_recent_folder_slot(2)
+end
+def _rd3(_: int) -> void
+    open_recent_folder_slot(3)
+end
+def _rd4(_: int) -> void
+    open_recent_folder_slot(4)
+end
+def _rd5(_: int) -> void
+    open_recent_folder_slot(5)
+end
+def _rd6(_: int) -> void
+    open_recent_folder_slot(6)
+end
+def _rd7(_: int) -> void
+    open_recent_folder_slot(7)
+end
+
+def _rf_cb(i: int) -> ptr
+    if i == 0
+        return fn_ptr(_rf0)
+    elif i == 1
+        return fn_ptr(_rf1)
+    elif i == 2
+        return fn_ptr(_rf2)
+    elif i == 3
+        return fn_ptr(_rf3)
+    elif i == 4
+        return fn_ptr(_rf4)
+    elif i == 5
+        return fn_ptr(_rf5)
+    elif i == 6
+        return fn_ptr(_rf6)
+    end
+    return fn_ptr(_rf7)
+end
+
+def _rd_cb(i: int) -> ptr
+    if i == 0
+        return fn_ptr(_rd0)
+    elif i == 1
+        return fn_ptr(_rd1)
+    elif i == 2
+        return fn_ptr(_rd2)
+    elif i == 3
+        return fn_ptr(_rd3)
+    elif i == 4
+        return fn_ptr(_rd4)
+    elif i == 5
+        return fn_ptr(_rd5)
+    elif i == 6
+        return fn_ptr(_rd6)
+    end
+    return fn_ptr(_rd7)
 end
 
 def on_new_project(_: int) -> void
@@ -538,6 +702,7 @@ def apply_theme(name: str) -> void
         st.tab_editors[i].set_theme(name)
         i = i + 1
     end
+    save_ide_config()
     sb.set_text(f"Theme | {name}")
 end
 
@@ -609,29 +774,113 @@ def on_hover_info(_: int) -> void
     end
 end
 
-def on_complete(_: int) -> void
+def on_comp_pick(picked: str) -> void
+    st.comp_active = False
+    if picked == ""
+        return
+    end
+    suf = picked[len(st.comp_prefix):]
+    idx = active_tab_index()
+    if idx >= 0 and idx < len(st.tab_editors)
+        st.tab_editors[idx].insert_text(suf)
+        st.tab_editors[idx].focus()
+    end
+end
+
+def _show_filtered_completions(ed: gui.CodeEditor, prefix: str, silent_empty: bool) -> void
+    matches: list[str] = []
+    for item in st.comp_all_items
+        if prefix == "" or item.startswith(prefix)
+            matches.append(item)
+        end
+    end
+    if len(matches) == 0
+        st.comp_active = False
+        win.completion_hide()
+        if not silent_empty
+            sb.set_text("LSP: No completions")
+        end
+        return
+    end
+    st.comp_prefix = prefix
+    st.comp_active = True
+    ed.show_tooltip("")
+    sb.set_text(f"LSP: {len(matches)} completion(s) (Tab/Enter to accept, Esc to cancel)")
+    win.completion_popup(matches, ed.caret_screen_x(), ed.caret_screen_y(), fn_ptr(on_comp_pick))
+end
+
+def trigger_completion(silent_empty: bool) -> void
     idx = active_tab_index()
     if idx < 0 or idx >= len(st.tab_editors)
         return
     end
     ed = st.tab_editors[idx]
     fpath = st.tab_paths[idx]
-    prefix = lsp.word_at(ed.text(), ed.cursor_line(), ed.cursor_col())
-    items = lsp.lsp_complete(st.compiler, fpath, ed.text(), ed.cursor_line(), ed.cursor_col())
-    matches: list[str] = []
-    for item in items
-        if prefix == "" or item.startswith(prefix)
-            matches.append(item)
-        end
-    end
-    if len(matches) == 0
-        sb.set_text("LSP: No completions")
+    ln = ed.cursor_line()
+    col = ed.cursor_col()
+    src = ed.text()
+    prefix = lsp.completion_prefix(src, ln, col)
+    st.comp_all_items = lsp.lsp_complete(st.compiler, fpath, src, ln, col)
+    _show_filtered_completions(ed, prefix, silent_empty)
+end
+
+def on_complete(_: int) -> void
+    trigger_completion(False)
+end
+
+def on_editor_hover(ln: int, col: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
         return
     end
-    joined = ", ".join(matches)
-    set_output(f"[LSP Completions for '{prefix}']\r\n{joined}\r\n")
-    sb.set_text(f"LSP: {len(matches)} completion(s)")
-    dock.show_pane(PANE_OUTPUT)
+    ed = st.tab_editors[idx]
+    fpath = st.tab_paths[idx]
+    info = lsp.lsp_hover(st.compiler, fpath, ed.text(), ln, col)
+    if info != ""
+        clean = info.replace("```newpy\n", "").replace("\n```", "").replace("\n", " ")
+        sb.set_text(f"Hover | {clean}")
+        ed.show_tooltip(clean)
+    end
+end
+
+def on_editor_change() -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    st.tab_dirty[idx] = True
+    ed = st.tab_editors[idx]
+    ln = ed.cursor_line()
+    col = ed.cursor_col()
+    src = ed.text()
+    ch = lsp.char_before_caret(src, ln, col)
+    if ch == "."
+        key = f"{idx}:{ln}:{col}"
+        if key != st.last_dot_key
+            st.last_dot_key = key
+            trigger_completion(True)
+        end
+        return
+    end
+    if ch == "(" or ch == ","
+        sig = lsp.lsp_signature_help(st.compiler, st.tab_paths[idx], src, ln, col)
+        if sig != ""
+            ed.show_caret_tooltip(sig)
+            sb.set_text(f"Sig | {sig}")
+        end
+    elif ch == ")"
+        ed.show_caret_tooltip("")
+    end
+    st.last_dot_key = ""
+    if st.comp_active
+        if lsp.is_ident_char(ch)
+            prefix = lsp.completion_prefix(src, ln, col)
+            _show_filtered_completions(ed, prefix, True)
+        else
+            st.comp_active = False
+            win.completion_hide()
+        end
+    end
 end
 
 def on_find(_: int) -> void
@@ -671,24 +920,54 @@ end
 
 # Menu Bar
 m_file = win.menu("File")
-m_file.item("New Tab", fn_ptr(on_new))
+m_file.item("New Tab\tCtrl+N", fn_ptr(on_new))
 m_file.item("New File...", fn_ptr(on_new_file))
-m_file.item("Open File...", fn_ptr(on_open))
+m_file.item("Open File...\tCtrl+O", fn_ptr(on_open))
 m_file.item("Open Folder...", fn_ptr(on_open_folder))
+m_rec_files = m_file.submenu("Recent Files")
+m_rec_folders = m_file.submenu("Recent Folders")
 m_file.item("New Project...", fn_ptr(on_new_project))
+
+def _noop_menu(_: int) -> void
+end
+
+def rebuild_recent_menus() -> void
+    m_rec_files.clear()
+    if len(st.settings.recent_files) == 0
+        m_rec_files.item("(Empty)", fn_ptr(_noop_menu))
+    else
+        i = 0
+        while i < len(st.settings.recent_files) and i < 8
+            m_rec_files.item(st.settings.recent_files[i], _rf_cb(i))
+            i = i + 1
+        end
+    end
+    m_rec_folders.clear()
+    if len(st.settings.recent_folders) == 0
+        m_rec_folders.item("(Empty)", fn_ptr(_noop_menu))
+    else
+        i = 0
+        while i < len(st.settings.recent_folders) and i < 8
+            m_rec_folders.item(st.settings.recent_folders[i], _rd_cb(i))
+            i = i + 1
+        end
+    end
+end
+
+rebuild_recent_menus()
 m_file.separator()
-m_file.item("Save", fn_ptr(on_save))
-m_file.item("Save All", fn_ptr(on_save_all))
-m_file.item("Close Tab", fn_ptr(on_close_tab))
+m_file.item("Save\tCtrl+S", fn_ptr(on_save))
+m_file.item("Save All\tCtrl+Shift+S", fn_ptr(on_save_all))
+m_file.item("Close Tab\tCtrl+W", fn_ptr(on_close_tab))
 m_file.separator()
 m_file.item("Exit", fn_ptr(on_exit))
 
 m_edit = win.menu("Edit")
-m_edit.item("Find...", fn_ptr(on_find))
-m_edit.item("Go to Definition (LSP)", fn_ptr(on_goto_def))
-m_edit.item("Hover / Docs at Cursor (LSP)", fn_ptr(on_hover_info))
-m_edit.item("Autocomplete (LSP)", fn_ptr(on_complete))
-m_edit.item("Format File (newpyc fmt)", fn_ptr(on_format))
+m_edit.item("Find...\tCtrl+F", fn_ptr(on_find))
+m_edit.item("Go to Definition (LSP)\tF12", fn_ptr(on_goto_def))
+m_edit.item("Hover / Docs at Cursor (LSP)\tCtrl+K", fn_ptr(on_hover_info))
+m_edit.item("Autocomplete (LSP)\tCtrl+Space", fn_ptr(on_complete))
+m_edit.item("Format File (newpyc fmt)\tCtrl+Shift+F", fn_ptr(on_format))
 m_edit.separator()
 m_edit.item("Theme: Dark", fn_ptr(on_theme_dark))
 m_edit.item("Theme: Light", fn_ptr(on_theme_light))
@@ -697,13 +976,30 @@ m_edit.item("Theme: Dracula", fn_ptr(on_theme_dracula))
 m_edit.item("Theme: Nord", fn_ptr(on_theme_nord))
 
 m_proj = win.menu("Project")
-m_proj.item("Check Syntax", fn_ptr(on_check))
-m_proj.item("Build", fn_ptr(on_build))
-m_proj.item("Run", fn_ptr(on_run))
-m_proj.item("Stop", fn_ptr(on_stop))
+m_proj.item("Check Syntax\tCtrl+Shift+C", fn_ptr(on_check))
+m_proj.item("Build\tCtrl+B", fn_ptr(on_build))
+m_proj.item("Run\tF5", fn_ptr(on_run))
+m_proj.item("Stop\tShift+F5", fn_ptr(on_stop))
 m_proj.separator()
-m_proj.item("Run Tests", fn_ptr(on_test))
+m_proj.item("Run Tests\tCtrl+T", fn_ptr(on_test))
 m_proj.item("Clean", fn_ptr(on_clean))
+
+# Keyboard Shortcuts
+win.add_shortcut(78, fn_ptr(on_new), ctrl=True)
+win.add_shortcut(79, fn_ptr(on_open), ctrl=True)
+win.add_shortcut(83, fn_ptr(on_save), ctrl=True)
+win.add_shortcut(83, fn_ptr(on_save_all), ctrl=True, shift=True)
+win.add_shortcut(87, fn_ptr(on_close_tab), ctrl=True)
+win.add_shortcut(70, fn_ptr(on_find), ctrl=True)
+win.add_shortcut(123, fn_ptr(on_goto_def))
+win.add_shortcut(75, fn_ptr(on_hover_info), ctrl=True)
+win.add_shortcut(32, fn_ptr(on_complete), ctrl=True)
+win.add_shortcut(70, fn_ptr(on_format), ctrl=True, shift=True)
+win.add_shortcut(67, fn_ptr(on_check), ctrl=True, shift=True)
+win.add_shortcut(66, fn_ptr(on_build), ctrl=True)
+win.add_shortcut(116, fn_ptr(on_run))
+win.add_shortcut(116, fn_ptr(on_stop), shift=True)
+win.add_shortcut(84, fn_ptr(on_test), ctrl=True)
 
 m_view = win.menu("View")
 m_view.item("Explorer", fn_ptr(on_show_explorer))
@@ -725,17 +1021,37 @@ tb.add_button("New", -1, fn_ptr(on_new))
 tb.add_button("Open", -1, fn_ptr(on_open))
 tb.add_button("Save", -1, fn_ptr(on_save))
 tb.add_button("Close Tab", -1, fn_ptr(on_close_tab))
+tb.add_separator()
 tb.add_button("Check", -1, fn_ptr(on_check))
 tb.add_button("Format", -1, fn_ptr(on_format))
+tb.add_separator()
 tb.add_button("Build", -1, fn_ptr(on_build))
 tb.add_button("Run", -1, fn_ptr(on_run))
 tb.add_button("Stop", -1, fn_ptr(on_stop))
 tb.add_button("Test", -1, fn_ptr(on_test))
+
+def on_window_close() -> int
+    i = 0
+    while i < len(st.tab_open)
+        if not confirm_close_tab(i)
+            return 0
+        end
+        i = i + 1
+    end
+    save_ide_config()
+    return 1
+end
+
+win.on_close(fn_ptr(on_window_close))
 
 def on_tab_changed(_: int) -> void
     refresh_outline()
 end
 
 dock.on_tab_change(fn_ptr(on_tab_changed))
+
+if st.settings.win_x >= 0 and st.settings.win_y >= 0
+    win.set_bounds(st.settings.win_x, st.settings.win_y, st.settings.win_w, st.settings.win_h)
+end
 
 win.run()

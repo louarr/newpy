@@ -62,3 +62,39 @@ def resolve_label(st: state.IdeState, label: str) -> str
     end
     return ""
 end
+
+def is_supported_file(fpath: str) -> bool
+    low = path.basename(fpath).lower()
+    if low == "makefile" or low == "cmakelists.txt" or low == ".gitignore" or low == "license" or low == "readme"
+        return True
+    end
+    exts = [
+        ".np", ".toml", ".json", ".md", ".txt", ".c", ".h", ".cpp", ".hpp",
+        ".py", ".js", ".ts", ".html", ".htm", ".css", ".sql", ".xml",
+        ".yml", ".yaml", ".ps1", ".sh", ".bat", ".ini", ".cfg", ".csv"
+    ]
+    for ext in exts
+        if low.endswith(ext)
+            return True
+        end
+    end
+    return False
+end
+
+def detect_language(fpath: str) -> str
+    low = fpath.lower()
+    if low.endswith(".py")
+        return "python"
+    elif low.endswith(".c") or low.endswith(".h") or low.endswith(".cpp") or low.endswith(".hpp")
+        return "c"
+    elif low.endswith(".js") or low.endswith(".ts")
+        return "js"
+    elif low.endswith(".json")
+        return "json"
+    elif low.endswith(".sql")
+        return "sql"
+    elif low.endswith(".html") or low.endswith(".htm") or low.endswith(".xml")
+        return "html"
+    end
+    return "newpy"
+end

@@ -1,5 +1,10 @@
 # NewPy Project Rules
 
+## Working Efficiently
+- Inspect exact APIs/signatures in code before writing new calls (avoid guess-and-recompile loops).
+- Batch independent file reads, edits, and checks in parallel.
+- Keep responses concise and changes focused on the user's request.
+
 ## Versioning & Releases
 - Bump the version on **every code commit** (compiler, runtime, stdlib, or VS Code extension); skip bumping on docs/CI-only commits:
   - **Compiler (`newpyc`)** in `src/main.cpp` (`-V` / `--version`):

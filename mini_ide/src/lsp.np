@@ -145,6 +145,65 @@ def is_ident_char(ch: str) -> bool
     return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
 end
 
+def lsp_signature_help(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
+    resp = _query_lsp(compiler, fpath, src, "textDocument/signatureHelp", line_1, col_1)
+    if resp == ""
+        return ""
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return ""
+        end
+        sigs_v = json.get(res_v, "signatures")
+        if sigs_v == None
+            return ""
+        end
+        arr = json.as_array(sigs_v)
+        if arr != None and len(arr) > 0
+            return json.get_str(arr[0], "label", "")
+        end
+    catch err
+    end
+    return ""
+end
+
+def char_before_caret(src: str, line_1: int, col_1: int) -> str
+    lines = src.split("\n")
+    idx = line_1 - 1
+    if idx < 0 or idx >= len(lines)
+        return ""
+    end
+    line = lines[idx]
+    c = col_1 - 1
+    if c <= 0 or c > len(line)
+        return ""
+    end
+    return line[c - 1:c]
+end
+
+def completion_prefix(src: str, line_1: int, col_1: int) -> str
+    lines = src.split("\n")
+    idx = line_1 - 1
+    if idx < 0 or idx >= len(lines)
+        return ""
+    end
+    line = lines[idx]
+    c = col_1 - 1
+    if c < 0
+        c = 0
+    end
+    if c > len(line)
+        c = len(line)
+    end
+    start = c
+    while start > 0 and is_ident_char(line[start - 1:start])
+        start = start - 1
+    end
+    return line[start:c]
+end
+
 def word_at(src: str, line_1: int, col_1: int) -> str
     lines = src.split("\n")
     idx = line_1 - 1

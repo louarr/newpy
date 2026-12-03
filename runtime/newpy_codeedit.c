@@ -216,6 +216,12 @@ typedef struct CeEditor {
     CeInt2Cb on_cursor;
     CeIntCb on_gutter_click;
     CeVoidCb on_save;
+    CeInt2Cb on_hover;
+    int hover_x;
+    int hover_y;
+    int hover_pending;
+    int sig_tip_active;
+    HWND hover_tip;
 } CeEditor;
 
 /* =========================================================================
@@ -1786,6 +1792,17 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_TIMER:
+            if (ed && wp == 99) {
+                KillTimer(hwnd, 99);
+                if (ed->hover_pending && !ed->sig_tip_active && ed->on_hover &&
+                    GetForegroundWindow() == GetAncestor(hwnd, GA_ROOT)) {
+                    ed->hover_pending = 0;
+                    int ln, col;
+                    ce_point_to_pos(ed, ed->hover_x, ed->hover_y, &ln, &col);
+                    ed->on_hover((int64_t)(ln + 1), (int64_t)(col + 1));
+                }
+                return 0;
+            }
             if (ed && wp == CE_CARET_TIMER) {
                 ed->caret_visible = !ed->caret_visible;
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -1845,6 +1862,21 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_MOUSEMOVE:
+            if (ed) {
+                int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+                if (abs(mx - ed->hover_x) > 4 || abs(my - ed->hover_y) > 4) {
+                    ed->sig_tip_active = 0;
+                    if (ed->hover_tip && IsWindowVisible(ed->hover_tip)) {
+                        ShowWindow(ed->hover_tip, SW_HIDE);
+                    }
+                    if (!ed->dragging && ed->on_hover) {
+                        ed->hover_x = mx;
+                        ed->hover_y = my;
+                        ed->hover_pending = 1;
+                        SetTimer(hwnd, 99, 350, NULL);
+                    }
+                }
+            }
             if (ed && ed->dragging) {
                 int px = GET_X_LPARAM(lp), py = GET_Y_LPARAM(lp);
                 int ln, col;
@@ -1853,6 +1885,14 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ce_ensure_caret_visible(ed);
                 ce_notify_cursor(ed);
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        case WM_MOUSEHOVER:
+            if (ed && ed->on_hover) {
+                int px = GET_X_LPARAM(lp), py = GET_Y_LPARAM(lp);
+                int ln, col;
+                ce_point_to_pos(ed, px, py, &ln, &col);
+                ed->on_hover((int64_t)(ln + 1), (int64_t)(col + 1));
             }
             return 0;
         case WM_LBUTTONUP:
@@ -2333,6 +2373,40 @@ int64_t np_gui_codeedit_cursor_col(void* p) {
     return ed ? (int64_t)(ed->cur_col + 1) : 1;
 }
 
+int64_t np_gui_codeedit_caret_screen_x(void* p) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed || !ed->hwnd) return -1;
+    int gutter = ce_calc_gutter(ed);
+    int text_x0 = gutter + 6;
+    int cx = text_x0 + ce_col_to_visual(ed, ed->cur_line, ed->cur_col) * ed->char_w - ed->scroll_x;
+    POINT pt;
+    pt.x = cx;
+    pt.y = 0;
+    HWND root = GetAncestor(ed->hwnd, GA_ROOT);
+    if (root) {
+        MapWindowPoints(ed->hwnd, root, &pt, 1);
+    } else {
+        ClientToScreen(ed->hwnd, &pt);
+    }
+    return (int64_t)pt.x;
+}
+
+int64_t np_gui_codeedit_caret_screen_y(void* p) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed || !ed->hwnd) return -1;
+    int cy = (ed->cur_line - ed->scroll_y) * ed->line_h + ed->line_h;
+    POINT pt;
+    pt.x = 0;
+    pt.y = cy;
+    HWND root = GetAncestor(ed->hwnd, GA_ROOT);
+    if (root) {
+        MapWindowPoints(ed->hwnd, root, &pt, 1);
+    } else {
+        ClientToScreen(ed->hwnd, &pt);
+    }
+    return (int64_t)pt.y;
+}
+
 char* np_gui_codeedit_selected_text(void* p) {
     CeEditor* ed = (CeEditor*)p;
     if (!ed) return ce_strdup_gc("");
@@ -2475,6 +2549,77 @@ void np_gui_codeedit_on_change(void* p, void* cb)       { CeEditor* ed = (CeEdit
 void np_gui_codeedit_on_cursor(void* p, void* cb)       { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_cursor = (CeInt2Cb)cb; }
 void np_gui_codeedit_on_gutter_click(void* p, void* cb) { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_gutter_click = (CeIntCb)cb; }
 void np_gui_codeedit_on_save(void* p, void* cb)         { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_save = (CeVoidCb)cb; }
+void np_gui_codeedit_on_hover(void* p, void* cb)        { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_hover = (CeInt2Cb)cb; }
+
+static void ce_show_tooltip_at(CeEditor* ed, const char* text, int client_x, int client_y) {
+    if (!ed || !ed->hwnd) return;
+    if (!text || !text[0]) {
+        if (ed->hover_tip && IsWindow(ed->hover_tip)) ShowWindow(ed->hover_tip, SW_HIDE);
+        return;
+    }
+    if (!ed->hover_tip || !IsWindow(ed->hover_tip)) {
+        ed->hover_tip = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"",
+            WS_POPUP | WS_BORDER | SS_CENTER | SS_NOPREFIX,
+            0, 0, 200, 24, ed->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+        if (!ed->hover_tip) return;
+        if (ed->font) SendMessageW(ed->hover_tip, WM_SETFONT, (WPARAM)ed->font, TRUE);
+    }
+    int wlen = 0;
+    wchar_t* wt = ce_u8_to_w(text, (int)strlen(text), &wlen);
+    SetWindowTextW(ed->hover_tip, wt);
+    HDC hdc = GetDC(ed->hover_tip);
+    HFONT oldf = ed->font ? (HFONT)SelectObject(hdc, ed->font) : NULL;
+    SIZE single_sz = { 160, 20 };
+    GetTextExtentPoint32W(hdc, wt, (int)wcslen(wt), &single_sz);
+    RECT rc = { 0, 0, 560, 0 };
+    DrawTextW(hdc, wt, -1, &rc, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    if (oldf) SelectObject(hdc, oldf);
+    ReleaseDC(ed->hover_tip, hdc);
+    free(wt);
+
+    int is_single = (rc.bottom <= single_sz.cy + 4);
+    LONG_PTR st = GetWindowLongPtrW(ed->hover_tip, GWL_STYLE);
+    if (is_single) st |= SS_CENTERIMAGE;
+    else st &= ~SS_CENTERIMAGE;
+    SetWindowLongPtrW(ed->hover_tip, GWL_STYLE, st);
+
+    int tw = (int)rc.right + 24;
+    if (tw < 60) tw = 60;
+    if (tw > 584) tw = 584;
+    int th = (int)rc.bottom + 12;
+    if (th < 24) th = 24;
+    POINT pt;
+    pt.x = client_x;
+    pt.y = client_y;
+    ClientToScreen(ed->hwnd, &pt);
+    SetWindowPos(ed->hover_tip, HWND_TOPMOST, pt.x, pt.y, tw, th, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    ShowWindow(ed->hover_tip, SW_SHOWNOACTIVATE);
+    InvalidateRect(ed->hover_tip, NULL, TRUE);
+    UpdateWindow(ed->hover_tip);
+}
+
+void np_gui_codeedit_show_tooltip(void* p, const char* text) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed) return;
+    if (!text || !text[0]) {
+        if (ed->hwnd) KillTimer(ed->hwnd, 99);
+        ed->hover_pending = 0;
+    }
+    ce_show_tooltip_at(ed, text, ed->hover_x, ed->hover_y + ed->line_h);
+}
+
+void np_gui_codeedit_show_caret_tooltip(void* p, const char* text) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed) return;
+    if (ed->hwnd) KillTimer(ed->hwnd, 99);
+    ed->hover_pending = 0;
+    ed->sig_tip_active = (text && text[0]) ? 1 : 0;
+    int gutter = ce_calc_gutter(ed);
+    int cx = gutter + 6 + ce_col_to_visual(ed, ed->cur_line, ed->cur_col) * ed->char_w - ed->scroll_x;
+    int cy = (ed->cur_line - ed->scroll_y) * ed->line_h + ed->line_h;
+    ce_show_tooltip_at(ed, text, cx, cy);
+}
 
 #else
 /* Non-Windows stubs */
@@ -2497,6 +2642,8 @@ void np_gui_codeedit_set_line_numbers(void* p, int64_t s) { (void)p;(void)s; }
 void np_gui_codeedit_goto_line(void* p, int64_t l, int64_t c) { (void)p;(void)l;(void)c; }
 int64_t np_gui_codeedit_cursor_line(void* p) { (void)p; return 1; }
 int64_t np_gui_codeedit_cursor_col(void* p) { (void)p; return 1; }
+int64_t np_gui_codeedit_caret_screen_x(void* p) { (void)p; return -1; }
+int64_t np_gui_codeedit_caret_screen_y(void* p) { (void)p; return -1; }
 char* np_gui_codeedit_selected_text(void* p) { (void)p; return ce_strdup_gc(""); }
 void np_gui_codeedit_insert_text(void* p, const char* t) { (void)p;(void)t; }
 void np_gui_codeedit_undo(void* p) { (void)p; }
@@ -2516,4 +2663,7 @@ void np_gui_codeedit_on_change(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_cursor(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_gutter_click(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_save(void* p, void* c) { (void)p;(void)c; }
+void np_gui_codeedit_on_hover(void* p, void* c) { (void)p;(void)c; }
+void np_gui_codeedit_show_tooltip(void* p, const char* t) { (void)p;(void)t; }
+void np_gui_codeedit_show_caret_tooltip(void* p, const char* t) { (void)p;(void)t; }
 #endif

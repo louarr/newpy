@@ -4,6 +4,7 @@ import subprocess
 import config
 
 class IdeState
+    settings: config.IdeSettings
     workspace: str
     compiler: str
     theme: str
@@ -13,6 +14,7 @@ class IdeState
     tab_paths: list[str]
     tab_editors: list[gui.CodeEditor]
     tab_open: list[bool]
+    tab_dirty: list[bool]
     prob_files: list[str]
     prob_lines: list[int]
     prob_cols: list[int]
@@ -22,17 +24,23 @@ class IdeState
     running_proc: subprocess.Popen?
     running_label: str
     find_in: gui.Input?
+    comp_prefix: str
+    comp_active: bool
+    comp_all_items: list[str]
+    last_dot_key: str
 
     def __init__(self)
-        self.workspace = config.load_workspace(os.getcwd())
+        self.settings = config.load_settings(os.getcwd())
+        self.workspace = self.settings.workspace
         self.compiler = config.resolve_newpyc()
-        self.theme = "dark"
+        self.theme = self.settings.theme
         self.tree_labels = []
         self.tree_paths = []
         self.tab_panes = []
         self.tab_paths = []
         self.tab_editors = []
         self.tab_open = []
+        self.tab_dirty = []
         self.prob_files = []
         self.prob_lines = []
         self.prob_cols = []
@@ -42,5 +50,9 @@ class IdeState
         self.running_proc = None
         self.running_label = ""
         self.find_in = None
+        self.comp_prefix = ""
+        self.comp_active = False
+        self.comp_all_items = []
+        self.last_dot_key = ""
     end
 end

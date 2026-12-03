@@ -93,8 +93,14 @@ typedef struct NpGuiWindow {
     int next_id;
     int min_w;
     int min_h;
+    HWND owner_hwnd;
+    int is_dialog;
+    int modal_active;
+    int64_t modal_result;
     NpGuiCloseFn on_close_fn;
     NpGuiStrFn on_drop_fn;
+    HWND comp_lb;
+    NpGuiStrFn comp_cb;
     NpGuiCmdEntry* cmds;
     NpGuiAnchorEntry* anchors;
 } NpGuiWindow;
@@ -293,7 +299,20 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
-            PostQuitMessage(0);
+            if (w && w->is_dialog) {
+                w->modal_active = 0;
+                if (w->owner_hwnd) {
+                    EnableWindow(w->owner_hwnd, TRUE);
+                    SetForegroundWindow(w->owner_hwnd);
+                }
+                if (w->font) {
+                    DeleteObject(w->font);
+                    w->font = NULL;
+                }
+                w->hwnd = NULL;
+            } else {
+                PostQuitMessage(0);
+            }
             return 0;
         default:
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -361,6 +380,44 @@ void np_gui_window_close(void* wh) {
     PostMessageW(w->hwnd, WM_CLOSE, 0, 0);
 }
 
+int64_t np_gui_window_get_rect(void* wh, int64_t which) {
+    if (!wh) return 0;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    RECT rc;
+    if (!GetWindowRect(w->hwnd, &rc)) return 0;
+    if (which == 0) return (int64_t)rc.left;
+    if (which == 1) return (int64_t)rc.top;
+    if (which == 2) return (int64_t)(rc.right - rc.left);
+    return (int64_t)(rc.bottom - rc.top);
+}
+
+void np_gui_window_set_rect(void* wh, int64_t x, int64_t y, int64_t wi, int64_t hi) {
+    if (!wh) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    if (wi < 200) wi = 200;
+    if (hi < 150) hi = 150;
+    MoveWindow(w->hwnd, (int)x, (int)y, (int)wi, (int)hi, TRUE);
+}
+
+static void np_gui_comp_accept(NpGuiWindow* w) {
+    if (!w || !w->comp_lb || !IsWindow(w->comp_lb)) return;
+    int sel = (int)SendMessageW(w->comp_lb, LB_GETCURSEL, 0, 0);
+    char* picked = NULL;
+    if (sel >= 0) {
+        int tlen = (int)SendMessageW(w->comp_lb, LB_GETTEXTLEN, (WPARAM)sel, 0);
+        if (tlen > 0) {
+            wchar_t* wbuf = (wchar_t*)calloc((size_t)tlen + 1, sizeof(wchar_t));
+            SendMessageW(w->comp_lb, LB_GETTEXT, (WPARAM)sel, (LPARAM)wbuf);
+            picked = np_gui_w_to_u8_gc(wbuf);
+            free(wbuf);
+        }
+    }
+    ShowWindow(w->comp_lb, SW_HIDE);
+    if (picked && w->comp_cb) {
+        w->comp_cb(picked);
+    }
+}
+
 void np_gui_window_run(void* wh) {
     if (!wh) return;
     NpGuiWindow* w = (NpGuiWindow*)wh;
@@ -368,10 +425,156 @@ void np_gui_window_run(void* wh) {
     UpdateWindow(w->hwnd);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (w->comp_lb && IsWindowVisible(w->comp_lb)) {
+            if (msg.message == WM_KEYDOWN) {
+                if (msg.wParam == VK_DOWN || msg.wParam == VK_UP) {
+                    int cnt = (int)SendMessageW(w->comp_lb, LB_GETCOUNT, 0, 0);
+                    int sel = (int)SendMessageW(w->comp_lb, LB_GETCURSEL, 0, 0);
+                    if (cnt > 0) {
+                        if (msg.wParam == VK_DOWN) sel = (sel + 1) % cnt;
+                        else sel = (sel <= 0) ? (cnt - 1) : (sel - 1);
+                        SendMessageW(w->comp_lb, LB_SETCURSEL, (WPARAM)sel, 0);
+                    }
+                    continue;
+                }
+                if (msg.wParam == VK_TAB || msg.wParam == VK_RETURN) {
+                    np_gui_comp_accept(w);
+                    continue;
+                }
+                if (msg.wParam == VK_ESCAPE) {
+                    ShowWindow(w->comp_lb, SW_HIDE);
+                    continue;
+                }
+            } else if (msg.message == WM_LBUTTONDBLCLK && msg.hwnd == w->comp_lb) {
+                np_gui_comp_accept(w);
+                continue;
+            } else if (msg.message == WM_LBUTTONDOWN && msg.hwnd != w->comp_lb) {
+                ShowWindow(w->comp_lb, SW_HIDE);
+            }
+        }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            HWND root_hwnd = GetAncestor(msg.hwnd, GA_ROOT);
+            if (root_hwnd == w->hwnd) {
+                int mods = ((GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0) |
+                           ((GetKeyState(VK_SHIFT) & 0x8000) ? 2 : 0) |
+                           ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
+                int vk = (int)msg.wParam;
+                int handled = 0;
+                for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                    if (e->kind == 9 && e->id == vk && e->code == mods && e->fn) {
+                        e->fn((int64_t)vk);
+                        handled = 1;
+                        break;
+                    }
+                }
+                if (handled) continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     if (w->font) DeleteObject(w->font);
+}
+
+void* np_gui_dialog_new(void* owner_wh, const char* title, int64_t width, int64_t height, int64_t resizable) {
+    np_gui_init_once();
+    static int reg = 0;
+    const wchar_t* cls_name = L"NewPyNativeGuiWindow";
+    if (!reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = cls_name;
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassW(&wc);
+        reg = 1;
+    }
+
+    NpGuiWindow* owner = (NpGuiWindow*)owner_wh;
+    HWND owner_hwnd = owner ? owner->hwnd : NULL;
+
+    NpGuiWindow* w = (NpGuiWindow*)calloc(1, sizeof(NpGuiWindow));
+    if (!w) np_throw("MemoryError: out of memory allocating native dialog");
+    w->root = w;
+    w->next_id = 1000;
+    w->is_dialog = 1;
+    w->owner_hwnd = owner_hwnd;
+    w->font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+
+    DWORD style = resizable ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU);
+    RECT adj = { 0, 0, (LONG)width, (LONG)height };
+    AdjustWindowRectEx(&adj, style, FALSE, WS_EX_DLGMODALFRAME);
+    int win_w = adj.right - adj.left;
+    int win_h = adj.bottom - adj.top;
+    int pos_x = CW_USEDEFAULT;
+    int pos_y = CW_USEDEFAULT;
+    if (owner_hwnd) {
+        RECT orct;
+        if (GetWindowRect(owner_hwnd, &orct)) {
+            pos_x = orct.left + ((orct.right - orct.left) - win_w) / 2;
+            pos_y = orct.top + ((orct.bottom - orct.top) - win_h) / 2;
+        }
+    }
+
+    wchar_t* wt = np_gui_u8_to_w(title ? title : "Dialog");
+    w->hwnd = CreateWindowExW(
+        WS_EX_DLGMODALFRAME, cls_name, wt, style,
+        pos_x, pos_y, win_w, win_h,
+        owner_hwnd, NULL, GetModuleHandleW(NULL), NULL
+    );
+    free(wt);
+    if (!w->hwnd) {
+        free(w);
+        np_throw("GuiError: failed to create Win32 dialog");
+    }
+    SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, (LONG_PTR)w);
+    return w;
+}
+
+void np_gui_dialog_show(void* dh) {
+    if (!dh) return;
+    NpGuiWindow* w = (NpGuiWindow*)dh;
+    if (!w->hwnd) return;
+    ShowWindow(w->hwnd, SW_SHOW);
+    UpdateWindow(w->hwnd);
+}
+
+int64_t np_gui_dialog_show_modal(void* dh) {
+    if (!dh) return 0;
+    NpGuiWindow* w = (NpGuiWindow*)dh;
+    if (!w->hwnd) return 0;
+    if (w->owner_hwnd) {
+        EnableWindow(w->owner_hwnd, FALSE);
+    }
+    w->modal_active = 1;
+    w->modal_result = 0;
+    ShowWindow(w->hwnd, SW_SHOW);
+    UpdateWindow(w->hwnd);
+
+    MSG msg;
+    while (w->modal_active && w->hwnd && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (w->owner_hwnd) {
+        EnableWindow(w->owner_hwnd, TRUE);
+        SetForegroundWindow(w->owner_hwnd);
+    }
+    return w->modal_result;
+}
+
+void np_gui_dialog_end_modal(void* dh, int64_t result) {
+    if (!dh) return;
+    NpGuiWindow* w = (NpGuiWindow*)dh;
+    w->modal_result = result;
+    w->modal_active = 0;
+    if (w->hwnd) {
+        PostMessageW(w->hwnd, WM_CLOSE, 0, 0);
+    }
 }
 
 void* np_gui_label(void* wh, const char* text, int64_t x, int64_t y, int64_t width, int64_t height) {
@@ -589,8 +792,31 @@ void np_gui_tree_clear(void* tvh) {
 }
 
 char* np_dialog_open_folder(const char* title) {
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     wchar_t* wt = np_gui_u8_to_w(title ? title : "Select Folder");
+    IFileOpenDialog* pfd = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void**)&pfd);
+    if (SUCCEEDED(hr) && pfd) {
+        DWORD opts = 0;
+        pfd->lpVtbl->GetOptions(pfd, &opts);
+        pfd->lpVtbl->SetOptions(pfd, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+        pfd->lpVtbl->SetTitle(pfd, wt);
+        char* result = np_gui_strdup_gc("");
+        if (SUCCEEDED(pfd->lpVtbl->Show(pfd, NULL))) {
+            IShellItem* psi = NULL;
+            if (SUCCEEDED(pfd->lpVtbl->GetResult(pfd, &psi)) && psi) {
+                PWSTR pszPath = NULL;
+                if (SUCCEEDED(psi->lpVtbl->GetDisplayName(psi, SIGDN_FILESYSPATH, &pszPath)) && pszPath) {
+                    result = np_gui_w_to_u8_gc(pszPath);
+                    CoTaskMemFree(pszPath);
+                }
+                psi->lpVtbl->Release(psi);
+            }
+        }
+        pfd->lpVtbl->Release(pfd);
+        free(wt);
+        return result;
+    }
     BROWSEINFOW bi;
     memset(&bi, 0, sizeof(bi));
     bi.lpszTitle = wt;
@@ -2321,6 +2547,18 @@ int64_t np_gui_dock_pane_count(void* dhh) {
     return dhh ? (int64_t)((NpGuiDockHost*)dhh)->count : 0;
 }
 
+int64_t np_gui_dock_get_zone_size(void* dhh, const char* side) {
+    if (!dhh) return 0;
+    NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
+    int s = np_gui_dock_parse_side(side);
+    for (int i = 0; i < dh->count; ++i) {
+        if (dh->panes[i] && dh->panes[i]->side == s && !dh->panes[i]->closed && !dh->panes[i]->floating) {
+            return (int64_t)dh->panes[i]->size;
+        }
+    }
+    return 0;
+}
+
 int64_t np_gui_dock_active_pane(void* dhh, const char* side) {
     if (!dhh) return -1;
     NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
@@ -3013,6 +3251,22 @@ void* np_gui_popup_menu_new(void* wh) {
     return (void*)CreatePopupMenu();
 }
 
+void* np_gui_menu_add_submenu(void* parent_hmenu, const char* label) {
+    if (!parent_hmenu) return NULL;
+    HMENU sub = CreatePopupMenu();
+    wchar_t* wl = np_gui_u8_to_w(label ? label : "");
+    AppendMenuW((HMENU)parent_hmenu, MF_POPUP, (UINT_PTR)sub, wl);
+    free(wl);
+    return (void*)sub;
+}
+
+void np_gui_menu_clear(void* hmenu) {
+    if (!hmenu) return;
+    while (GetMenuItemCount((HMENU)hmenu) > 0) {
+        DeleteMenu((HMENU)hmenu, 0, MF_BYPOSITION);
+    }
+}
+
 void np_gui_menu_popup(void* wh, void* hmenu, int64_t x, int64_t y) {
     if (!wh || !hmenu) return;
     NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
@@ -3026,6 +3280,81 @@ void np_gui_menu_popup(void* wh, void* hmenu, int64_t x, int64_t y) {
     }
     SetForegroundWindow(w->hwnd);
     TrackPopupMenu((HMENU)hmenu, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, w->hwnd, NULL);
+}
+
+void np_gui_completion_hide(void* wh) {
+    if (!wh) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    if (w->comp_lb && IsWindow(w->comp_lb)) {
+        ShowWindow(w->comp_lb, SW_HIDE);
+    }
+}
+
+int64_t np_dialog_yes_no_cancel(const char* title, const char* msg) {
+    wchar_t* wt = np_gui_u8_to_w(title ? title : "Confirm");
+    wchar_t* wm = np_gui_u8_to_w(msg ? msg : "");
+    int r = MessageBoxW(NULL, wm, wt, MB_YESNOCANCEL | MB_ICONQUESTION);
+    free(wt);
+    free(wm);
+    if (r == IDYES) return 1;
+    if (r == IDNO) return 0;
+    return -1;
+}
+
+void np_gui_completion_popup(void* wh, int64_t x, int64_t y, const char* items_nl, void* on_pick_fn) {
+    if (!wh || !items_nl || !items_nl[0] || !on_pick_fn) {
+        np_gui_completion_hide(wh);
+        return;
+    }
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    POINT pt;
+    if (x < 0 && y < 0) {
+        GetCursorPos(&pt);
+    } else {
+        pt.x = (LONG)x;
+        pt.y = (LONG)y;
+        ClientToScreen(w->hwnd, &pt);
+    }
+    if (!w->comp_lb || !IsWindow(w->comp_lb)) {
+        w->comp_lb = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LISTBOX", L"",
+            WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+            pt.x, pt.y, 230, 180, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+        if (!w->comp_lb) return;
+        if (w->font) SendMessageW(w->comp_lb, WM_SETFONT, (WPARAM)w->font, TRUE);
+    }
+    w->comp_cb = (NpGuiStrFn)on_pick_fn;
+    SendMessageW(w->comp_lb, LB_RESETCONTENT, 0, 0);
+
+    int count = 0;
+    const char* p = items_nl;
+    while (*p) {
+        const char* nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0) {
+            char* tmp = (char*)malloc(len + 1);
+            memcpy(tmp, p, len);
+            tmp[len] = '\0';
+            wchar_t* wt = np_gui_u8_to_w(tmp);
+            SendMessageW(w->comp_lb, LB_ADDSTRING, 0, (LPARAM)wt);
+            free(wt);
+            free(tmp);
+            count++;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (count == 0) {
+        ShowWindow(w->comp_lb, SW_HIDE);
+        return;
+    }
+
+    int item_h = (int)SendMessageW(w->comp_lb, LB_GETITEMHEIGHT, 0, 0);
+    if (item_h < 16) item_h = 18;
+    int vis = count < 10 ? count : 10;
+    int h = vis * item_h + 6;
+    SendMessageW(w->comp_lb, LB_SETCURSEL, 0, 0);
+    SetWindowPos(w->comp_lb, HWND_TOPMOST, pt.x, pt.y, 230, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 int64_t np_gui_color_dialog(int64_t initial_rgb) {
@@ -3060,6 +3389,8 @@ int64_t np_gui_color_dialog(int64_t initial_rgb) {
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
 void np_gui_window_close(void* w) { (void)w; }
+int64_t np_gui_window_get_rect(void* w, int64_t k) { (void)w;(void)k; return 0; }
+void np_gui_window_set_rect(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)x;(void)y;(void)wi;(void)hi; }
 void np_gui_window_run(void* w) { (void)w; }
 void* np_gui_label(void* w, const char* t, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)t;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
 void* np_gui_button(void* w, const char* t, int64_t x, int64_t y, int64_t wi, int64_t hi, void* f) { (void)w;(void)t;(void)x;(void)y;(void)wi;(void)hi;(void)f; return NULL; }
@@ -3131,6 +3462,7 @@ void np_gui_dock_close_pane(void* d, int64_t i) { (void)d;(void)i; }
 void np_gui_dock_float_pane_idx(void* d, int64_t i) { (void)d;(void)i; }
 void np_gui_dock_dock_pane(void* d, int64_t i, const char* s) { (void)d;(void)i;(void)s; }
 int64_t np_gui_dock_pane_count(void* d) { (void)d; return 0; }
+int64_t np_gui_dock_get_zone_size(void* d, const char* s) { (void)d;(void)s; return 0; }
 int64_t np_gui_dock_active_pane(void* d, const char* s) { (void)d;(void)s; return -1; }
 void np_gui_dock_on_tab_change(void* d, void* f) { (void)d;(void)f; }
 void* np_gui_dock_center(void* d) { (void)d; return NULL; }
@@ -3191,6 +3523,15 @@ void np_gui_set_tooltip(void* w, void* c, const char* t) { (void)w;(void)c;(void
 void np_gui_window_on_drop_files(void* w, void* f) { (void)w;(void)f; }
 void np_gui_window_add_shortcut(void* w, int64_t c, int64_t s, int64_t a, int64_t vk, void* f) { (void)w;(void)c;(void)s;(void)a;(void)vk;(void)f; }
 void* np_gui_popup_menu_new(void* w) { (void)w; return NULL; }
+void* np_gui_menu_add_submenu(void* p, const char* l) { (void)p;(void)l; return NULL; }
+void np_gui_menu_clear(void* m) { (void)m; }
 void np_gui_menu_popup(void* w, void* m, int64_t x, int64_t y) { (void)w;(void)m;(void)x;(void)y; }
+void np_gui_completion_popup(void* w, int64_t x, int64_t y, const char* it, void* f) { (void)w;(void)x;(void)y;(void)it;(void)f; }
+void np_gui_completion_hide(void* w) { (void)w; }
+int64_t np_dialog_yes_no_cancel(const char* t, const char* m) { (void)t;(void)m; return -1; }
 int64_t np_gui_color_dialog(int64_t rgb) { (void)rgb; return -1; }
+void* np_gui_dialog_new(void* o, const char* t, int64_t w, int64_t h, int64_t r) { (void)o;(void)t;(void)w;(void)h;(void)r; return NULL; }
+void np_gui_dialog_show(void* d) { (void)d; }
+int64_t np_gui_dialog_show_modal(void* d) { (void)d; return 0; }
+void np_gui_dialog_end_modal(void* d, int64_t r) { (void)d;(void)r; }
 #endif

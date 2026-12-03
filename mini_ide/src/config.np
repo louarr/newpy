@@ -39,23 +39,149 @@ def config_path() -> str
     return path.join(path.dirname(sys.exe_path()), ".newpy-ide.json")
 end
 
-def save_workspace(workspace: str) -> void
-    ws_esc = workspace.replace("\\", "\\\\").replace("\"", "\\\"")
-    fs.write_text(config_path(), "{\"workspace\": \"" + ws_esc + "\"}")
+def _esc(s: str) -> str
+    return s.replace("\\", "\\\\").replace("\"", "\\\"")
 end
 
-def load_workspace(default_ws: str) -> str
+def _json_str_array(items: list[str]) -> str
+    parts: list[str] = []
+    for it in items
+        parts.append("\"" + _esc(it) + "\"")
+    end
+    return "[" + ", ".join(parts) + "]"
+end
+
+class IdeSettings
+    workspace: str
+    theme: str
+    win_x: int
+    win_y: int
+    win_w: int
+    win_h: int
+    left_w: int
+    right_w: int
+    bottom_h: int
+    recent_files: list[str]
+    recent_folders: list[str]
+
+    def __init__(self, default_ws: str)
+        self.workspace = default_ws
+        self.theme = "dark"
+        self.win_x = -1
+        self.win_y = -1
+        self.win_w = 1200
+        self.win_h = 780
+        self.left_w = 240
+        self.right_w = 260
+        self.bottom_h = 180
+        self.recent_files = []
+        self.recent_folders = []
+    end
+end
+
+def add_recent(items: list[str], value: str, max_items: int = 8) -> list[str]
+    if value == ""
+        return items
+    end
+    out: list[str] = [value]
+    for it in items
+        if it != value and len(out) < max_items
+            out.append(it)
+        end
+    end
+    return out
+end
+
+def save_settings(cfg: IdeSettings) -> void
+    body = "{\n"
+    body = body + "  \"workspace\": \"" + _esc(cfg.workspace) + "\",\n"
+    body = body + "  \"theme\": \"" + _esc(cfg.theme) + "\",\n"
+    body = body + f"  \"win_x\": {cfg.win_x},\n"
+    body = body + f"  \"win_y\": {cfg.win_y},\n"
+    body = body + f"  \"win_w\": {cfg.win_w},\n"
+    body = body + f"  \"win_h\": {cfg.win_h},\n"
+    body = body + f"  \"left_w\": {cfg.left_w},\n"
+    body = body + f"  \"right_w\": {cfg.right_w},\n"
+    body = body + f"  \"bottom_h\": {cfg.bottom_h},\n"
+    body = body + "  \"recent_files\": " + _json_str_array(cfg.recent_files) + ",\n"
+    body = body + "  \"recent_folders\": " + _json_str_array(cfg.recent_folders) + "\n"
+    body = body + "}\n"
+    fs.write_text(config_path(), body)
+end
+
+def load_settings(default_ws: str) -> IdeSettings
+    cfg = IdeSettings(default_ws)
     p = config_path()
     if not fs.exists(p)
-        return default_ws
+        return cfg
     end
     try
         parsed = json.parse(fs.read_text(p))
         ws = json.get_str(parsed, "workspace", "")
         if ws != "" and fs.is_dir(ws)
-            return ws
+            cfg.workspace = ws
+        end
+        th = json.get_str(parsed, "theme", "")
+        if th != ""
+            cfg.theme = th
+        end
+        cfg.win_x = json.get_int(parsed, "win_x", -1)
+        cfg.win_y = json.get_int(parsed, "win_y", -1)
+        w = json.get_int(parsed, "win_w", 1200)
+        h = json.get_int(parsed, "win_h", 780)
+        if w >= 400
+            cfg.win_w = w
+        end
+        if h >= 300
+            cfg.win_h = h
+        end
+        lw = json.get_int(parsed, "left_w", 240)
+        rw = json.get_int(parsed, "right_w", 260)
+        bh = json.get_int(parsed, "bottom_h", 180)
+        if lw >= 100
+            cfg.left_w = lw
+        end
+        if rw >= 100
+            cfg.right_w = rw
+        end
+        if bh >= 80
+            cfg.bottom_h = bh
+        end
+        rf_v = json.get(parsed, "recent_files")
+        if rf_v != None
+            arr = json.as_array(rf_v)
+            if arr != None
+                for item in arr
+                    s = json.as_str(item) ?? ""
+                    if s != ""
+                        cfg.recent_files.append(s)
+                    end
+                end
+            end
+        end
+        rd_v = json.get(parsed, "recent_folders")
+        if rd_v != None
+            arr = json.as_array(rd_v)
+            if arr != None
+                for item in arr
+                    s = json.as_str(item) ?? ""
+                    if s != ""
+                        cfg.recent_folders.append(s)
+                    end
+                end
+            end
         end
     catch err
     end
-    return default_ws
+    return cfg
+end
+
+def save_workspace(workspace: str) -> void
+    cfg = load_settings(workspace)
+    cfg.workspace = workspace
+    save_settings(cfg)
+end
+
+def load_workspace(default_ws: str) -> str
+    return load_settings(default_ws).workspace
 end

@@ -228,11 +228,20 @@ struct SymbolDef {
 std::vector<SymbolDef> extract_symbols(const std::string& text) {
     std::vector<SymbolDef> syms;
     auto lines = split_lines(text);
+    bool in_extern = false;
     for (size_t i = 0; i < lines.size(); ++i) {
         std::string s = lines[i];
         size_t p = 0;
         while (p < s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
         s = s.substr(p);
+        if (s == "extern" || s.rfind("extern ", 0) == 0) {
+            in_extern = true;
+            continue;
+        }
+        if (in_extern) {
+            if (s == "end") in_extern = false;
+            continue;
+        }
         if (s.rfind("def ", 0) == 0) {
             size_t end = 4;
             while (end < s.size() && is_ident_char(s[end])) ++end;
@@ -248,6 +257,542 @@ std::vector<SymbolDef> extract_symbols(const std::string& text) {
         }
     }
     return syms;
+}
+
+std::vector<SymbolDef> extract_class_members(const std::string& text, const std::string& class_name) {
+    std::vector<SymbolDef> out;
+    auto lines = split_lines(text);
+    bool in_class = false;
+    int class_indent = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string& raw = lines[i];
+        size_t p = 0;
+        while (p < raw.size() && (raw[p] == ' ' || raw[p] == '\t')) ++p;
+        std::string s = raw.substr(p);
+        if (s.empty() || s[0] == '#') continue;
+
+        if (!in_class) {
+            std::string prefix = "class " + class_name;
+            if (s == prefix || s.rfind(prefix + " ", 0) == 0 || s.rfind(prefix + "(", 0) == 0) {
+                in_class = true;
+                class_indent = static_cast<int>(p);
+            }
+            continue;
+        }
+        if (static_cast<int>(p) <= class_indent && s == "end") {
+            break;
+        }
+        if (s.rfind("def ", 0) == 0) {
+            size_t end = 4;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 4) {
+                std::string mname = s.substr(4, end - 4);
+                if (mname != "__init__") {
+                    out.push_back({mname, s, static_cast<int>(i), 2});
+                }
+            }
+        } else {
+            size_t colon = s.find(':');
+            if (colon != std::string::npos && colon > 0) {
+                std::string fname = s.substr(0, colon);
+                bool ok = true;
+                for (char c : fname) {
+                    if (!is_ident_char(c)) { ok = false; break; }
+                }
+                if (ok && !fname.empty()) {
+                    out.push_back({fname, s, static_cast<int>(i), 5});
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::string find_dot_receiver(const std::string& text, int line0, int col0) {
+    auto lines = split_lines(text);
+    if (line0 < 0 || static_cast<size_t>(line0) >= lines.size()) return "";
+    const std::string& line = lines[static_cast<size_t>(line0)];
+    if (line.empty()) return "";
+    int c = std::clamp(col0, 0, static_cast<int>(line.size()));
+    while (c > 0 && is_ident_char(line[static_cast<size_t>(c - 1)])) --c;
+    if (c <= 0 || line[static_cast<size_t>(c - 1)] != '.') return "";
+    int end = c - 1;
+    int start = end;
+    while (start > 0 && is_ident_char(line[static_cast<size_t>(start - 1)])) --start;
+    if (start == end) return "";
+    return line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
+}
+
+bool read_file_text(const fs::path& p, std::string& out) {
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) return false;
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    out = oss.str();
+    return true;
+}
+
+std::string infer_var_class(const std::string& text, const std::string& var_name, int line0) {
+    auto lines = split_lines(text);
+    if (var_name == "self") {
+        for (int i = std::min(line0, static_cast<int>(lines.size()) - 1); i >= 0; --i) {
+            std::string s = lines[static_cast<size_t>(i)];
+            size_t p = 0;
+            while (p < s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            s = s.substr(p);
+            if (s.rfind("class ", 0) == 0) {
+                size_t end = 6;
+                while (end < s.size() && is_ident_char(s[end])) ++end;
+                return s.substr(6, end - 6);
+            }
+        }
+        return "";
+    }
+    for (const auto& raw : lines) {
+        size_t p = 0;
+        while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+        std::string s = raw.substr(p);
+        // Match: var_name = ClassName( or var_name = mod.ClassName(
+        std::string assign_pfx = var_name + " = ";
+        if (s.rfind(assign_pfx, 0) == 0) {
+            std::string rhs = s.substr(assign_pfx.size());
+            size_t lp = rhs.find('(');
+            if (lp != std::string::npos) {
+                std::string callee = rhs.substr(0, lp);
+                size_t dot = callee.rfind('.');
+                if (dot != std::string::npos) callee = callee.substr(dot + 1);
+                if (!callee.empty() && std::isupper(static_cast<unsigned char>(callee[0]))) {
+                    return callee;
+                }
+            }
+        }
+        // Match: var_name: ClassName
+        std::string annot_pfx = var_name + ": ";
+        if (s.rfind(annot_pfx, 0) == 0) {
+            std::string ty = s.substr(annot_pfx.size());
+            size_t dot = ty.rfind('.');
+            if (dot != std::string::npos) ty = ty.substr(dot + 1);
+            size_t end = 0;
+            while (end < ty.size() && is_ident_char(ty[end])) ++end;
+            if (end > 0) return ty.substr(0, end);
+        }
+    }
+    return "";
+}
+
+bool resolve_module_file(const std::string& uri, const std::string& mod_name, const std::string& self_exe, fs::path& out_path, std::string& out_src) {
+    std::error_code ec;
+    std::string doc_path = uri_to_path(uri);
+    if (!doc_path.empty()) {
+        fs::path cand = fs::path(doc_path).parent_path() / (mod_name + ".np");
+        if (fs::exists(cand, ec) && read_file_text(cand, out_src)) {
+            out_path = cand;
+            return true;
+        }
+    }
+    fs::path cand = fs::path(self_exe).parent_path() / "std" / (mod_name + ".np");
+    if (fs::exists(cand, ec) && read_file_text(cand, out_src)) {
+        out_path = cand;
+        return true;
+    }
+    return false;
+}
+
+std::string path_to_uri(const fs::path& p) {
+    std::string s = p.generic_string();
+    if (!s.empty() && s[0] != '/') return "file:///" + s;
+    return "file://" + s;
+}
+
+std::vector<SymbolDef> builtin_type_members(const std::string& type_name) {
+    if (type_name == "str") {
+        return {
+            {"split", "def split(self, sep: str = \"\") -> list[str]", 0, 2},
+            {"join", "def join(self, items: list[str]) -> str", 0, 2},
+            {"strip", "def strip(self) -> str", 0, 2},
+            {"lstrip", "def lstrip(self) -> str", 0, 2},
+            {"rstrip", "def rstrip(self) -> str", 0, 2},
+            {"replace", "def replace(self, old: str, new: str) -> str", 0, 2},
+            {"find", "def find(self, sub: str) -> int", 0, 2},
+            {"startswith", "def startswith(self, prefix: str) -> bool", 0, 2},
+            {"endswith", "def endswith(self, suffix: str) -> bool", 0, 2},
+            {"lower", "def lower(self) -> str", 0, 2},
+            {"upper", "def upper(self) -> str", 0, 2},
+            {"count", "def count(self, sub: str) -> int", 0, 2},
+            {"isdigit", "def isdigit(self) -> bool", 0, 2},
+            {"isalpha", "def isalpha(self) -> bool", 0, 2},
+            {"isalnum", "def isalnum(self) -> bool", 0, 2},
+            {"isspace", "def isspace(self) -> bool", 0, 2},
+            {"encode", "def encode(self) -> bytes", 0, 2},
+        };
+    }
+    if (type_name == "list") {
+        return {
+            {"append", "def append(self, item: T) -> void", 0, 2},
+            {"pop", "def pop(self, index: int = -1) -> T", 0, 2},
+            {"extend", "def extend(self, other: list[T]) -> void", 0, 2},
+            {"insert", "def insert(self, index: int, item: T) -> void", 0, 2},
+            {"remove", "def remove(self, item: T) -> void", 0, 2},
+            {"clear", "def clear(self) -> void", 0, 2},
+            {"reverse", "def reverse(self) -> void", 0, 2},
+            {"sort", "def sort(self) -> void", 0, 2},
+            {"index", "def index(self, item: T) -> int", 0, 2},
+            {"count", "def count(self, item: T) -> int", 0, 2},
+            {"copy", "def copy(self) -> list[T]", 0, 2},
+        };
+    }
+    if (type_name == "dict") {
+        return {
+            {"keys", "def keys(self) -> list[K]", 0, 2},
+            {"values", "def values(self) -> list[V]", 0, 2},
+            {"items", "def items(self) -> list[tuple[K, V]]", 0, 2},
+            {"get", "def get(self, key: K, default: V) -> V", 0, 2},
+            {"pop", "def pop(self, key: K) -> V", 0, 2},
+            {"clear", "def clear(self) -> void", 0, 2},
+            {"update", "def update(self, other: dict[K, V]) -> void", 0, 2},
+            {"setdefault", "def setdefault(self, key: K, default: V) -> V", 0, 2},
+            {"copy", "def copy(self) -> dict[K, V]", 0, 2},
+        };
+    }
+    if (type_name == "bytes") {
+        return {
+            {"decode", "def decode(self) -> str", 0, 2},
+            {"hex", "def hex(self) -> str", 0, 2},
+            {"find", "def find(self, sub: bytes) -> int", 0, 2},
+            {"startswith", "def startswith(self, prefix: bytes) -> bool", 0, 2},
+            {"endswith", "def endswith(self, suffix: bytes) -> bool", 0, 2},
+            {"slice", "def slice(self, start: int, end: int) -> bytes", 0, 2},
+        };
+    }
+    if (type_name == "set") {
+        return {
+            {"add", "def add(self, item: T) -> void", 0, 2},
+            {"remove", "def remove(self, item: T) -> void", 0, 2},
+            {"discard", "def discard(self, item: T) -> void", 0, 2},
+            {"clear", "def clear(self) -> void", 0, 2},
+            {"union", "def union(self, other: set[T]) -> set[T]", 0, 2},
+            {"intersection", "def intersection(self, other: set[T]) -> set[T]", 0, 2},
+            {"difference", "def difference(self, other: set[T]) -> set[T]", 0, 2},
+            {"copy", "def copy(self) -> set[T]", 0, 2},
+        };
+    }
+    return {};
+}
+
+std::vector<SymbolDef> extract_enclosing_params(const std::string& text, int line0) {
+    std::vector<SymbolDef> out;
+    auto lines = split_lines(text);
+    if (lines.empty()) return out;
+    int start_i = std::clamp(line0, 0, static_cast<int>(lines.size()) - 1);
+    int def_line = -1;
+    std::string def_header;
+    for (int i = start_i; i >= 0; --i) {
+        const std::string& raw = lines[static_cast<size_t>(i)];
+        size_t p = 0;
+        while (p < raw.size() && (raw[p] == ' ' || raw[p] == '\t')) ++p;
+        std::string s = raw.substr(p);
+        if (s.rfind("def ", 0) == 0) {
+            def_line = i;
+            def_header = s;
+            break;
+        }
+        if (p == 0 && s == "end" && i < start_i) {
+            break;
+        }
+    }
+    if (def_line < 0) return out;
+    size_t lp = def_header.find('(');
+    size_t rp = def_header.rfind(')');
+    if (lp == std::string::npos || rp == std::string::npos || rp <= lp + 1) return out;
+    std::string params_str = def_header.substr(lp + 1, rp - lp - 1);
+
+    std::vector<std::string> parts;
+    std::string cur;
+    int depth = 0;
+    for (char c : params_str) {
+        if (c == '[' || c == '(') ++depth;
+        else if ((c == ']' || c == ')') && depth > 0) --depth;
+        if (c == ',' && depth == 0) {
+            parts.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+
+    for (auto& part : parts) {
+        size_t s = 0;
+        while (s < part.size() && std::isspace(static_cast<unsigned char>(part[s]))) ++s;
+        size_t e = part.size();
+        while (e > s && std::isspace(static_cast<unsigned char>(part[e - 1]))) --e;
+        std::string trimmed = part.substr(s, e - s);
+        if (trimmed.empty() || trimmed == "self" || trimmed == "_") continue;
+        size_t id_end = 0;
+        while (id_end < trimmed.size() && is_ident_char(trimmed[id_end])) ++id_end;
+        if (id_end == 0) continue;
+        std::string pname = trimmed.substr(0, id_end);
+        if (pname == "self" || pname == "_") continue;
+        out.push_back({pname, trimmed, def_line, 6});
+    }
+    return out;
+}
+
+bool infer_receiver_type(const std::string& text, const std::string& var_name, int line0,
+                         std::string& out_mod, std::string& out_cls) {
+    out_mod.clear();
+    out_cls.clear();
+    if (var_name == "str" || var_name == "list" || var_name == "dict" ||
+        var_name == "bytes" || var_name == "set") {
+        out_cls = var_name;
+        return true;
+    }
+    auto lines = split_lines(text);
+    if (var_name == "self") {
+        for (int i = std::min(line0, static_cast<int>(lines.size()) - 1); i >= 0; --i) {
+            std::string s = lines[static_cast<size_t>(i)];
+            size_t p = 0;
+            while (p < s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+            s = s.substr(p);
+            if (s.rfind("class ", 0) == 0) {
+                size_t end = 6;
+                while (end < s.size() && is_ident_char(s[end])) ++end;
+                out_cls = s.substr(6, end - 6);
+                return !out_cls.empty();
+            }
+        }
+        return false;
+    }
+    for (const auto& raw : lines) {
+        size_t p = 0;
+        while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+        std::string s = raw.substr(p);
+
+        std::string assign_pfx = var_name + " = ";
+        if (s.rfind(assign_pfx, 0) == 0) {
+            std::string rhs = s.substr(assign_pfx.size());
+            size_t rp = 0;
+            while (rp < rhs.size() && std::isspace(static_cast<unsigned char>(rhs[rp]))) ++rp;
+            rhs = rhs.substr(rp);
+            if (!rhs.empty()) {
+                if (rhs[0] == '[') { out_cls = "list"; return true; }
+                if (rhs[0] == '{') { out_cls = "dict"; return true; }
+                if (rhs[0] == '"' || rhs.rfind("f\"", 0) == 0) { out_cls = "str"; return true; }
+                if (rhs.rfind("b\"", 0) == 0) { out_cls = "bytes"; return true; }
+            }
+            size_t lp = rhs.find('(');
+            if (lp != std::string::npos) {
+                std::string callee = rhs.substr(0, lp);
+                size_t dot = callee.rfind('.');
+                if (dot != std::string::npos) {
+                    std::string mod = callee.substr(0, dot);
+                    std::string cls = callee.substr(dot + 1);
+                    if (!cls.empty() && std::isupper(static_cast<unsigned char>(cls[0]))) {
+                        out_mod = mod;
+                        out_cls = cls;
+                        return true;
+                    }
+                } else if (!callee.empty() && std::isupper(static_cast<unsigned char>(callee[0]))) {
+                    out_cls = callee;
+                    return true;
+                }
+            }
+        }
+
+        std::string annot_pfx = var_name + ": ";
+        if (s.rfind(annot_pfx, 0) == 0) {
+            std::string ty = s.substr(annot_pfx.size());
+            size_t eq = ty.find('=');
+            if (eq != std::string::npos) ty = ty.substr(0, eq);
+            while (!ty.empty() && (ty.back() == ' ' || ty.back() == '?')) ty.pop_back();
+            if (ty.rfind("list[", 0) == 0 || ty == "list") { out_cls = "list"; return true; }
+            if (ty.rfind("dict[", 0) == 0 || ty == "dict") { out_cls = "dict"; return true; }
+            if (ty.rfind("set[", 0) == 0 || ty == "set") { out_cls = "set"; return true; }
+            if (ty == "str" || ty == "bytes") { out_cls = ty; return true; }
+            size_t dot = ty.rfind('.');
+            if (dot != std::string::npos) {
+                out_mod = ty.substr(0, dot);
+                ty = ty.substr(dot + 1);
+            }
+            size_t end = 0;
+            while (end < ty.size() && is_ident_char(ty[end])) ++end;
+            if (end > 0) {
+                out_cls = ty.substr(0, end);
+                return true;
+            }
+        }
+    }
+    for (const auto& pm : extract_enclosing_params(text, line0)) {
+        if (pm.name != var_name) continue;
+        size_t colon = pm.signature.find(':');
+        if (colon == std::string::npos) continue;
+        std::string ty = pm.signature.substr(colon + 1);
+        size_t eq = ty.find('=');
+        if (eq != std::string::npos) ty = ty.substr(0, eq);
+        size_t p = 0;
+        while (p < ty.size() && std::isspace(static_cast<unsigned char>(ty[p]))) ++p;
+        ty = ty.substr(p);
+        while (!ty.empty() && (ty.back() == ' ' || ty.back() == '?')) ty.pop_back();
+        if (ty.rfind("list[", 0) == 0 || ty == "list") { out_cls = "list"; return true; }
+        if (ty.rfind("dict[", 0) == 0 || ty == "dict") { out_cls = "dict"; return true; }
+        if (ty.rfind("set[", 0) == 0 || ty == "set") { out_cls = "set"; return true; }
+        if (ty == "str" || ty == "bytes") { out_cls = ty; return true; }
+        size_t dot = ty.rfind('.');
+        if (dot != std::string::npos) {
+            out_mod = ty.substr(0, dot);
+            ty = ty.substr(dot + 1);
+        }
+        size_t end = 0;
+        while (end < ty.size() && is_ident_char(ty[end])) ++end;
+        if (end > 0) {
+            out_cls = ty.substr(0, end);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string extract_return_type(const std::string& sig) {
+    size_t arrow = sig.rfind("->");
+    if (arrow == std::string::npos) return "";
+    std::string ty = sig.substr(arrow + 2);
+    size_t p = 0;
+    while (p < ty.size() && std::isspace(static_cast<unsigned char>(ty[p]))) ++p;
+    ty = ty.substr(p);
+    while (!ty.empty() && (std::isspace(static_cast<unsigned char>(ty.back())) || ty.back() == '?')) ty.pop_back();
+    if (ty.rfind("list[", 0) == 0 || ty == "list") return "list";
+    if (ty.rfind("dict[", 0) == 0 || ty == "dict") return "dict";
+    if (ty.rfind("set[", 0) == 0 || ty == "set") return "set";
+    size_t dot = ty.rfind('.');
+    if (dot != std::string::npos) ty = ty.substr(dot + 1);
+    size_t end = 0;
+    while (end < ty.size() && is_ident_char(ty[end])) ++end;
+    return ty.substr(0, end);
+}
+
+std::vector<SymbolDef> resolve_member_symbols(const std::string& uri, const std::string& text,
+                                              const std::string& recv, int line0,
+                                              const std::string& self_exe, int depth = 0) {
+    if (depth > 3) return {};
+    auto bi = builtin_type_members(recv);
+    if (!bi.empty()) return bi;
+
+    fs::path mod_path;
+    std::string mod_src;
+    if (resolve_module_file(uri, recv, self_exe, mod_path, mod_src)) {
+        std::vector<SymbolDef> out;
+        for (const auto& s : extract_symbols(mod_src)) {
+            if (!s.name.empty() && s.name[0] != '_') out.push_back(s);
+        }
+        return out;
+    }
+
+    std::string mod, cls;
+    if (infer_receiver_type(text, recv, line0, mod, cls)) {
+        auto cls_bi = builtin_type_members(cls);
+        if (!cls_bi.empty()) return cls_bi;
+        if (!mod.empty()) {
+            if (resolve_module_file(uri, mod, self_exe, mod_path, mod_src)) {
+                return extract_class_members(mod_src, cls);
+            }
+        }
+        auto local_m = extract_class_members(text, cls);
+        if (!local_m.empty()) return local_m;
+
+        for (const auto& raw : split_lines(text)) {
+            size_t p = 0;
+            while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+            std::string s = raw.substr(p);
+            if (s.rfind("import ", 0) == 0) {
+                std::string mname = s.substr(7);
+                size_t sp = mname.find(' ');
+                if (sp != std::string::npos) mname = mname.substr(0, sp);
+                if (resolve_module_file(uri, mname, self_exe, mod_path, mod_src)) {
+                    auto m = extract_class_members(mod_src, cls);
+                    if (!m.empty()) return m;
+                }
+            }
+        }
+    }
+
+    if (!recv.empty() && std::isupper(static_cast<unsigned char>(recv[0]))) {
+        auto local_m = extract_class_members(text, recv);
+        if (!local_m.empty()) return local_m;
+        for (const auto& raw : split_lines(text)) {
+            size_t p = 0;
+            while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+            std::string s = raw.substr(p);
+            if (s.rfind("import ", 0) == 0) {
+                std::string mname = s.substr(7);
+                size_t sp = mname.find(' ');
+                if (sp != std::string::npos) mname = mname.substr(0, sp);
+                if (resolve_module_file(uri, mname, self_exe, mod_path, mod_src)) {
+                    auto m = extract_class_members(mod_src, recv);
+                    if (!m.empty()) return m;
+                }
+            }
+        }
+    }
+
+    // Method-call return type inference: recv = base.method(...)
+    for (const auto& raw : split_lines(text)) {
+        size_t p = 0;
+        while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+        std::string s = raw.substr(p);
+        std::string assign_pfx = recv + " = ";
+        if (s.rfind(assign_pfx, 0) != 0) continue;
+        std::string rhs = s.substr(assign_pfx.size());
+        size_t lp = rhs.find('(');
+        if (lp == std::string::npos) continue;
+        std::string callee = rhs.substr(0, lp);
+        size_t dot = callee.rfind('.');
+        if (dot == std::string::npos || dot == 0) continue;
+        std::string base = callee.substr(0, dot);
+        std::string method = callee.substr(dot + 1);
+        if (base == recv) continue;
+        for (const auto& ms : resolve_member_symbols(uri, text, base, line0, self_exe, depth + 1)) {
+            if (ms.name == method) {
+                std::string ret = extract_return_type(ms.signature);
+                if (!ret.empty()) {
+                    return resolve_member_symbols(uri, text, ret, line0, self_exe, depth + 1);
+                }
+            }
+        }
+    }
+    return {};
+}
+
+std::string extract_init_signature(const std::string& text, const std::string& class_name) {
+    auto lines = split_lines(text);
+    bool in_class = false;
+    int class_indent = 0;
+    std::string cls_prefix = "class " + class_name;
+    for (const auto& raw : lines) {
+        size_t p = 0;
+        while (p < raw.size() && (raw[p] == ' ' || raw[p] == '\t')) ++p;
+        std::string s = raw.substr(p);
+        if (s.empty() || s[0] == '#') continue;
+        if (!in_class) {
+            if (s == cls_prefix || s.rfind(cls_prefix + " ", 0) == 0 || s.rfind(cls_prefix + "(", 0) == 0) {
+                in_class = true;
+                class_indent = static_cast<int>(p);
+            }
+            continue;
+        }
+        if (static_cast<int>(p) <= class_indent && s == "end") break;
+        if (s.rfind("def __init__(", 0) == 0) {
+            size_t lp = s.find('(');
+            size_t rp = s.rfind(')');
+            if (lp != std::string::npos && rp != std::string::npos && rp > lp) {
+                std::string params = s.substr(lp + 1, rp - lp - 1);
+                if (params.rfind("self, ", 0) == 0) params = params.substr(6);
+                else if (params == "self") params.clear();
+                return class_name + "(" + params + ")";
+            }
+            return class_name + "()";
+        }
+    }
+    return in_class ? ("class " + class_name) : "";
 }
 
 void publish_diagnostics(const std::string& uri, const std::string& text, const std::string& self_exe) {
@@ -335,8 +880,11 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"textDocumentSync\":1,"
                 "\"hoverProvider\":true,"
                 "\"definitionProvider\":true,"
+                "\"documentSymbolProvider\":true,"
+                "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
+                "\"callHierarchyProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.5.0\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.6.0\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -377,10 +925,60 @@ int run_lsp_server(const std::string& self_exe) {
             auto it = docs.find(uri);
             if (it != docs.end()) {
                 std::string sym = word_at(it->second, line0, col0);
-                for (const auto& s : extract_symbols(it->second)) {
-                    if (s.name == sym) {
-                        hover_text = "```newpy\n" + s.signature + "\n```";
-                        break;
+                std::string recv = find_dot_receiver(it->second, line0, col0);
+                if (!recv.empty() && !sym.empty()) {
+                    for (const auto& s : resolve_member_symbols(uri, it->second, recv, line0, self_exe)) {
+                        if (s.name == sym) {
+                            hover_text = "```newpy\n" + s.signature + "\n```";
+                            break;
+                        }
+                    }
+                }
+                if (hover_text.empty()) {
+                    for (const auto& s : extract_symbols(it->second)) {
+                        if (s.name == sym) {
+                            hover_text = "```newpy\n" + s.signature + "\n```";
+                            break;
+                        }
+                    }
+                }
+                if (hover_text.empty() && !sym.empty()) {
+                    for (const auto& pm : extract_enclosing_params(it->second, line0)) {
+                        if (pm.name == sym) {
+                            hover_text = "```newpy\n(param) " + pm.signature + "\n```";
+                            break;
+                        }
+                    }
+                }
+                if (hover_text.empty() && !sym.empty()) {
+                    static const char* kBuiltins[] = {
+                        "print", "len", "range", "int", "float", "str", "bool", "abs",
+                        "min", "max", "sum", "sort", "sorted", "map", "filter", "enumerate",
+                        "zip", "chr", "ord", "bytes", "assert", "fn_ptr", "sizeof", "input",
+                        "exit", "args", "gc_collect", "gc_stats", "open", "reversed", "any", "all"
+                    };
+                    for (const char* bi : kBuiltins) {
+                        if (sym == bi) {
+                            hover_text = "```newpy\n(builtin) " + sym + "\n```";
+                            break;
+                        }
+                    }
+                }
+                if (hover_text.empty() && !sym.empty()) {
+                    for (const auto& raw : split_lines(it->second)) {
+                        size_t p = 0;
+                        while (p < raw.size() && std::isspace(static_cast<unsigned char>(raw[p]))) ++p;
+                        std::string s = raw.substr(p);
+                        if (s == ("import " + sym) || s.rfind(" as " + sym, 0) != std::string::npos ||
+                            (s.rfind("import ", 0) == 0 && s.size() > 7 && s.substr(s.size() - sym.size()) == sym &&
+                             s.rfind(" as " + sym) == s.size() - sym.size() - 4)) {
+                            hover_text = "```newpy\nmodule " + sym + "\n```";
+                            break;
+                        }
+                        if (s.rfind(sym + ": ", 0) == 0 || s.rfind(sym + " = ", 0) == 0) {
+                            hover_text = "```newpy\n" + s + "\n```";
+                            break;
+                        }
                     }
                 }
             }
@@ -398,13 +996,38 @@ int run_lsp_server(const std::string& self_exe) {
             extract_json_int(msg, "line", line0);
             extract_json_int(msg, "character", col0);
             int def_line = -1;
+            std::string def_uri = uri;
             auto it = docs.find(uri);
             if (it != docs.end()) {
                 std::string sym = word_at(it->second, line0, col0);
-                for (const auto& s : extract_symbols(it->second)) {
-                    if (s.name == sym) {
-                        def_line = s.line0;
-                        break;
+                std::string recv = find_dot_receiver(it->second, line0, col0);
+                if (!recv.empty() && !sym.empty()) {
+                    fs::path mod_path;
+                    std::string mod_src;
+                    if (resolve_module_file(uri, recv, self_exe, mod_path, mod_src)) {
+                        for (const auto& s : extract_symbols(mod_src)) {
+                            if (s.name == sym) {
+                                def_line = s.line0;
+                                def_uri = path_to_uri(mod_path);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (def_line < 0) {
+                    for (const auto& s : extract_symbols(it->second)) {
+                        if (s.name == sym) {
+                            def_line = s.line0;
+                            break;
+                        }
+                    }
+                }
+                if (def_line < 0) {
+                    for (const auto& pm : extract_enclosing_params(it->second, line0)) {
+                        if (pm.name == sym) {
+                            def_line = pm.line0;
+                            break;
+                        }
                     }
                 }
             }
@@ -413,34 +1036,467 @@ int run_lsp_server(const std::string& self_exe) {
             } else {
                 std::ostringstream oss;
                 oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
-                    << ",\"result\":{\"uri\":\"" << json_escape(uri)
+                    << ",\"result\":{\"uri\":\"" << json_escape(def_uri)
                     << "\",\"range\":{\"start\":{\"line\":" << def_line << ",\"character\":0},"
                     << "\"end\":{\"line\":" << def_line << ",\"character\":0}}}}";
                 send_lsp_message(oss.str());
             }
-        } else if (method == "textDocument/completion" && has_id) {
+        } else if (method == "textDocument/documentSymbol" && has_id) {
             std::string uri;
             extract_json_string(msg, "uri", uri);
-            static const char* kKeywords[] = {
-                "def", "class", "end", "if", "elif", "else", "while", "for", "in",
-                "return", "import", "from", "as", "try", "catch", "raise", "match",
-                "enum", "extern", "True", "False", "None", "and", "or", "not"
-            };
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                bool first = true;
+                for (const auto& s : extract_symbols(it->second)) {
+                    if (!first) oss << ",";
+                    first = false;
+                    oss << "{\"name\":\"" << json_escape(s.name) << "\",\"kind\":" << s.kind
+                        << ",\"range\":{\"start\":{\"line\":" << s.line0 << ",\"character\":0},"
+                        << "\"end\":{\"line\":" << s.line0 << ",\"character\":0}},"
+                        << "\"selectionRange\":{\"start\":{\"line\":" << s.line0 << ",\"character\":0},"
+                        << "\"end\":{\"line\":" << s.line0 << ",\"character\":0}}}";
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "textDocument/signatureHelp" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            std::string sig;
+            int active_param = 0;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                auto lines = split_lines(it->second);
+                if (line0 >= 0 && static_cast<size_t>(line0) < lines.size()) {
+                    const std::string& line = lines[static_cast<size_t>(line0)];
+                    int c = std::clamp(col0, 0, static_cast<int>(line.size()));
+                    int depth = 0;
+                    int open_pos = -1;
+                    for (int i = c - 1; i >= 0; --i) {
+                        char ch = line[static_cast<size_t>(i)];
+                        if (ch == ')') ++depth;
+                        else if (ch == '(') {
+                            if (depth == 0) { open_pos = i; break; }
+                            --depth;
+                        } else if (ch == ',' && depth == 0) {
+                            ++active_param;
+                        }
+                    }
+                    if (open_pos > 0) {
+                        int end = open_pos;
+                        int start = end;
+                        while (start > 0 && is_ident_char(line[static_cast<size_t>(start - 1)])) --start;
+                        std::string callee = line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
+                        std::string recv;
+                        if (start > 1 && line[static_cast<size_t>(start - 1)] == '.') {
+                            int rend = start - 1;
+                            int rstart = rend;
+                            while (rstart > 0 && is_ident_char(line[static_cast<size_t>(rstart - 1)])) --rstart;
+                            recv = line.substr(static_cast<size_t>(rstart), static_cast<size_t>(rend - rstart));
+                        }
+                        if (!recv.empty()) {
+                            for (const auto& s : resolve_member_symbols(uri, it->second, recv, line0, self_exe)) {
+                                if (s.name == callee) {
+                                    if (s.kind == 5) {
+                                        fs::path mp;
+                                        std::string ms;
+                                        if (resolve_module_file(uri, recv, self_exe, mp, ms)) {
+                                            sig = extract_init_signature(ms, callee);
+                                        }
+                                    } else {
+                                        sig = s.signature;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if (sig.empty()) {
+                            for (const auto& s : extract_symbols(it->second)) {
+                                if (s.name == callee) {
+                                    sig = (s.kind == 5) ? extract_init_signature(it->second, callee) : s.signature;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (sig.empty()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":null}");
+            } else {
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                    << ",\"result\":{\"signatures\":[{\"label\":\"" << json_escape(sig)
+                    << "\"}],\"activeSignature\":0,\"activeParameter\":" << active_param << "}}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "textDocument/prepareCallHierarchy" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            int found_line = -1;
+            std::string found_name;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                std::string sym = word_at(it->second, line0, col0);
+                for (const auto& s : extract_symbols(it->second)) {
+                    if (s.name == sym) {
+                        found_name = s.name;
+                        found_line = s.line0;
+                        break;
+                    }
+                }
+            }
+            if (found_line < 0) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                    << ",\"result\":[{\"name\":\"" << json_escape(found_name)
+                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                    << "\",\"range\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
+                    << "\"end\":{\"line\":" << found_line << ",\"character\":0}},"
+                    << "\"selectionRange\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
+                    << "\"end\":{\"line\":" << found_line << ",\"character\":0}}}]}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "callHierarchy/incomingCalls" && has_id) {
+            std::string target_name, uri;
+            extract_json_string(msg, "name", target_name);
+            extract_json_string(msg, "uri", uri);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            auto it = docs.find(uri);
+            if (it != docs.end() && !target_name.empty()) {
+                auto lines = split_lines(it->second);
+                auto syms = extract_symbols(it->second);
+                std::string call_pat = target_name + "(";
+                bool first = true;
+                for (size_t si = 0; si < syms.size(); ++si) {
+                    if (syms[si].name == target_name) continue;
+                    int start_ln = syms[si].line0 + 1;
+                    int end_ln = (si + 1 < syms.size()) ? syms[si + 1].line0 : static_cast<int>(lines.size());
+                    for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                        size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
+                        if (pos != std::string::npos) {
+                            if (!first) oss << ",";
+                            first = false;
+                            oss << "{\"from\":{\"name\":\"" << json_escape(syms[si].name)
+                                << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                << "\",\"range\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
+                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}},"
+                                << "\"selectionRange\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
+                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}}},"
+                                << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
+                                << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + target_name.size()) << "}}]}";
+                            break;
+                        }
+                    }
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "callHierarchy/outgoingCalls" && has_id) {
+            std::string src_name, uri;
+            extract_json_string(msg, "name", src_name);
+            extract_json_string(msg, "uri", uri);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            auto it = docs.find(uri);
+            if (it != docs.end() && !src_name.empty()) {
+                auto lines = split_lines(it->second);
+                auto syms = extract_symbols(it->second);
+                int start_ln = -1, end_ln = static_cast<int>(lines.size());
+                for (size_t si = 0; si < syms.size(); ++si) {
+                    if (syms[si].name == src_name) {
+                        start_ln = syms[si].line0 + 1;
+                        if (si + 1 < syms.size()) end_ln = syms[si + 1].line0;
+                        break;
+                    }
+                }
+                if (start_ln >= 0) {
+                    bool first = true;
+                    for (const auto& callee : syms) {
+                        if (callee.name == src_name) continue;
+                        std::string call_pat = callee.name + "(";
+                        for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                            size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
+                            if (pos != std::string::npos) {
+                                if (!first) oss << ",";
+                                first = false;
+                                oss << "{\"to\":{\"name\":\"" << json_escape(callee.name)
+                                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                    << "\",\"range\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
+                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}},"
+                                    << "\"selectionRange\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
+                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}}},"
+                                    << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
+                                    << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + callee.name.size()) << "}}]}";
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "textDocument/completion" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+
+            std::vector<SymbolDef> members;
+            bool is_member_query = false;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                std::string recv = find_dot_receiver(it->second, line0, col0);
+                if (!recv.empty()) {
+                    is_member_query = true;
+                    members = resolve_member_symbols(uri, it->second, recv, line0, self_exe);
+                }
+            }
+
             std::ostringstream oss;
             oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
             bool first = true;
-            for (const char* kw : kKeywords) {
-                if (!first) oss << ",";
-                first = false;
-                oss << "{\"label\":\"" << kw << "\",\"kind\":14}";
-            }
-            auto it = docs.find(uri);
-            if (it != docs.end()) {
-                for (const auto& s : extract_symbols(it->second)) {
+            if (is_member_query) {
+                for (const auto& s : members) {
                     if (!first) oss << ",";
                     first = false;
                     oss << "{\"label\":\"" << json_escape(s.name) << "\",\"kind\":" << s.kind
                         << ",\"detail\":\"" << json_escape(s.signature) << "\"}";
+                }
+            } else {
+                static const char* kKeywords[] = {
+                    "def", "class", "end", "if", "elif", "else", "while", "for", "in",
+                    "return", "import", "from", "as", "try", "catch", "raise", "match",
+                    "enum", "extern", "struct", "trait", "impl", "with", "defer", "lambda",
+                    "True", "False", "None", "and", "or", "not", "break", "continue", "pass"
+                };
+                for (const char* kw : kKeywords) {
+                    if (!first) oss << ",";
+                    first = false;
+                    oss << "{\"label\":\"" << kw << "\",\"kind\":14}";
+                }
+                static const char* kBuiltins[] = {
+                    "print", "len", "range", "int", "float", "str", "bool", "abs",
+                    "min", "max", "sum", "sort", "sorted", "map", "filter", "enumerate",
+                    "zip", "chr", "ord", "bytes", "assert", "fn_ptr", "sizeof", "input",
+                    "exit", "args", "gc_collect", "gc_stats", "open", "reversed", "any", "all"
+                };
+                for (const char* bi : kBuiltins) {
+                    if (!first) oss << ",";
+                    first = false;
+                    oss << "{\"label\":\"" << bi << "\",\"kind\":3,\"detail\":\"builtin\"}";
+                }
+                if (it != docs.end()) {
+                    for (const auto& pm : extract_enclosing_params(it->second, line0)) {
+                        if (!first) oss << ",";
+                        first = false;
+                        oss << "{\"label\":\"" << json_escape(pm.name) << "\",\"kind\":6"
+                            << ",\"detail\":\"" << json_escape(pm.signature) << "\"}";
+                    }
+                    for (const auto& s : extract_symbols(it->second)) {
+                        if (!first) oss << ",";
+                        first = false;
+                        oss << "{\"label\":\"" << json_escape(s.name) << "\",\"kind\":" << s.kind
+                            << ",\"detail\":\"" << json_escape(s.signature) << "\"}";
+                    }
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "textDocument/signatureHelp" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            std::string sig;
+            int active_param = 0;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                auto lines = split_lines(it->second);
+                if (line0 >= 0 && static_cast<size_t>(line0) < lines.size()) {
+                    const std::string& line = lines[static_cast<size_t>(line0)];
+                    int c = std::clamp(col0, 0, static_cast<int>(line.size()));
+                    int depth = 0;
+                    int open_pos = -1;
+                    for (int i = c - 1; i >= 0; --i) {
+                        char ch = line[static_cast<size_t>(i)];
+                        if (ch == ')') ++depth;
+                        else if (ch == '(') {
+                            if (depth == 0) { open_pos = i; break; }
+                            --depth;
+                        } else if (ch == ',' && depth == 0) {
+                            ++active_param;
+                        }
+                    }
+                    if (open_pos > 0) {
+                        int end = open_pos;
+                        int start = end;
+                        while (start > 0 && is_ident_char(line[static_cast<size_t>(start - 1)])) --start;
+                        std::string callee = line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
+                        std::string recv;
+                        if (start > 1 && line[static_cast<size_t>(start - 1)] == '.') {
+                            int rend = start - 1;
+                            int rstart = rend;
+                            while (rstart > 0 && is_ident_char(line[static_cast<size_t>(rstart - 1)])) --rstart;
+                            recv = line.substr(static_cast<size_t>(rstart), static_cast<size_t>(rend - rstart));
+                        }
+                        if (!recv.empty()) {
+                            for (const auto& s : resolve_member_symbols(uri, it->second, recv, line0, self_exe)) {
+                                if (s.name == callee) {
+                                    if (s.kind == 5) {
+                                        fs::path mp;
+                                        std::string ms;
+                                        if (resolve_module_file(uri, recv, self_exe, mp, ms)) {
+                                            sig = extract_init_signature(ms, callee);
+                                        }
+                                    } else {
+                                        sig = s.signature;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if (sig.empty()) {
+                            for (const auto& s : extract_symbols(it->second)) {
+                                if (s.name == callee) {
+                                    sig = (s.kind == 5) ? extract_init_signature(it->second, callee) : s.signature;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (sig.empty()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":null}");
+            } else {
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                    << ",\"result\":{\"signatures\":[{\"label\":\"" << json_escape(sig)
+                    << "\"}],\"activeSignature\":0,\"activeParameter\":" << active_param << "}}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "textDocument/prepareCallHierarchy" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            int found_line = -1;
+            std::string found_name;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                std::string sym = word_at(it->second, line0, col0);
+                for (const auto& s : extract_symbols(it->second)) {
+                    if (s.name == sym) {
+                        found_name = s.name;
+                        found_line = s.line0;
+                        break;
+                    }
+                }
+            }
+            if (found_line < 0) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                    << ",\"result\":[{\"name\":\"" << json_escape(found_name)
+                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                    << "\",\"range\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
+                    << "\"end\":{\"line\":" << found_line << ",\"character\":0}},"
+                    << "\"selectionRange\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
+                    << "\"end\":{\"line\":" << found_line << ",\"character\":0}}}]}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "callHierarchy/incomingCalls" && has_id) {
+            std::string target_name, uri;
+            extract_json_string(msg, "name", target_name);
+            extract_json_string(msg, "uri", uri);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            auto it = docs.find(uri);
+            if (it != docs.end() && !target_name.empty()) {
+                auto lines = split_lines(it->second);
+                auto syms = extract_symbols(it->second);
+                std::string call_pat = target_name + "(";
+                bool first = true;
+                for (size_t si = 0; si < syms.size(); ++si) {
+                    if (syms[si].name == target_name) continue;
+                    int start_ln = syms[si].line0 + 1;
+                    int end_ln = (si + 1 < syms.size()) ? syms[si + 1].line0 : static_cast<int>(lines.size());
+                    for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                        size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
+                        if (pos != std::string::npos) {
+                            if (!first) oss << ",";
+                            first = false;
+                            oss << "{\"from\":{\"name\":\"" << json_escape(syms[si].name)
+                                << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                << "\",\"range\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
+                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}},"
+                                << "\"selectionRange\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
+                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}}},"
+                                << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
+                                << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + target_name.size()) << "}}]}";
+                            break;
+                        }
+                    }
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "callHierarchy/outgoingCalls" && has_id) {
+            std::string src_name, uri;
+            extract_json_string(msg, "name", src_name);
+            extract_json_string(msg, "uri", uri);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            auto it = docs.find(uri);
+            if (it != docs.end() && !src_name.empty()) {
+                auto lines = split_lines(it->second);
+                auto syms = extract_symbols(it->second);
+                int start_ln = -1, end_ln = static_cast<int>(lines.size());
+                for (size_t si = 0; si < syms.size(); ++si) {
+                    if (syms[si].name == src_name) {
+                        start_ln = syms[si].line0 + 1;
+                        if (si + 1 < syms.size()) end_ln = syms[si + 1].line0;
+                        break;
+                    }
+                }
+                if (start_ln >= 0) {
+                    bool first = true;
+                    for (const auto& callee : syms) {
+                        if (callee.name == src_name) continue;
+                        std::string call_pat = callee.name + "(";
+                        for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                            size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
+                            if (pos != std::string::npos) {
+                                if (!first) oss << ",";
+                                first = false;
+                                oss << "{\"to\":{\"name\":\"" << json_escape(callee.name)
+                                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                    << "\",\"range\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
+                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}},"
+                                    << "\"selectionRange\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
+                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}}},"
+                                    << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
+                                    << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + callee.name.size()) << "}}]}";
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             oss << "]}";
