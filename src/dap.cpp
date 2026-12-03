@@ -168,6 +168,7 @@ struct DbgHelpApi {
     using SymSetOptionsFn = DWORD (WINAPI*)(DWORD);
     using SymInitializeWFn = BOOL (WINAPI*)(HANDLE, PCWSTR, BOOL);
     using SymCleanupFn = BOOL (WINAPI*)(HANDLE);
+    using SymLoadModule64Fn = DWORD64 (WINAPI*)(HANDLE, HANDLE, PCSTR, PCSTR, DWORD64, DWORD);
     using SymGetLineFromName64Fn = BOOL (WINAPI*)(HANDLE, PCSTR, PCSTR, DWORD, PLONG, void*);
     using SymGetLineFromAddr64Fn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD, void*);
     using SymFromAddrFn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD64, void*);
@@ -175,6 +176,7 @@ struct DbgHelpApi {
     SymSetOptionsFn SymSetOptions = nullptr;
     SymInitializeWFn SymInitializeW = nullptr;
     SymCleanupFn SymCleanup = nullptr;
+    SymLoadModule64Fn SymLoadModule64 = nullptr;
     SymGetLineFromName64Fn SymGetLineFromName64 = nullptr;
     SymGetLineFromAddr64Fn SymGetLineFromAddr64 = nullptr;
     SymFromAddrFn SymFromAddr = nullptr;
@@ -186,10 +188,11 @@ struct DbgHelpApi {
         SymSetOptions = (SymSetOptionsFn)GetProcAddress(mod, "SymSetOptions");
         SymInitializeW = (SymInitializeWFn)GetProcAddress(mod, "SymInitializeW");
         SymCleanup = (SymCleanupFn)GetProcAddress(mod, "SymCleanup");
+        SymLoadModule64 = (SymLoadModule64Fn)GetProcAddress(mod, "SymLoadModule64");
         SymGetLineFromName64 = (SymGetLineFromName64Fn)GetProcAddress(mod, "SymGetLineFromName64");
         SymGetLineFromAddr64 = (SymGetLineFromAddr64Fn)GetProcAddress(mod, "SymGetLineFromAddr64");
         SymFromAddr = (SymFromAddrFn)GetProcAddress(mod, "SymFromAddr");
-        return SymSetOptions && SymInitializeW && SymCleanup &&
+        return SymSetOptions && SymInitializeW && SymCleanup && SymLoadModule64 &&
                SymGetLineFromName64 && SymGetLineFromAddr64 && SymFromAddr;
     }
 };
@@ -418,7 +421,16 @@ int run_dap_server(const std::string& self_exe) {
             st.running = true;
             if (st.dbg.load()) {
                 st.dbg.SymSetOptions(0x00000010 /* SYMOPT_LOAD_LINES */ | 0x00000002 /* SYMOPT_UNDNAME */);
-                st.sym_init = st.dbg.SymInitializeW(st.hProcess, nullptr, TRUE) != FALSE;
+                st.sym_init = st.dbg.SymInitializeW(st.hProcess, nullptr, FALSE) != FALSE;
+            }
+            DEBUG_EVENT ev{};
+            if (WaitForDebugEvent(&ev, 5000)) {
+                if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && st.sym_init) {
+                    st.dbg.SymLoadModule64(st.hProcess, ev.u.CreateProcessInfo.hFile, prog.c_str(), nullptr,
+                                           (DWORD64)ev.u.CreateProcessInfo.lpBaseOfImage, 0);
+                }
+                st.pending_ev = ev;
+                st.has_pending_event = true;
             }
             send_response(req_seq, cmd, true, "{}");
         } else if (cmd == "setBreakpoints") {
@@ -437,7 +449,15 @@ int run_dap_server(const std::string& self_exe) {
                     NpImageHlpLine64 ln{};
                     ln.SizeOfStruct = sizeof(NpImageHlpLine64);
                     LONG disp = 0;
-                    if (st.dbg.SymGetLineFromName64(st.hProcess, nullptr, src_path.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln)) {
+                    BOOL found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, src_path.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
+                    if (!found_ln) {
+                        size_t slash = src_path.find_last_of("\\/");
+                        if (slash != std::string::npos) {
+                            std::string base = src_path.substr(slash + 1);
+                            found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, base.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
+                        }
+                    }
+                    if (found_ln) {
                         BreakpointEntry bp;
                         bp.addr = ln.Address;
                         bp.file = src_path;

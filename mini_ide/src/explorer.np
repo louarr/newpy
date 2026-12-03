@@ -22,13 +22,13 @@ def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_pa
         full = path.join(dir_path, name)
         rel_lbl = name if rel_prefix == "" else rel_prefix + "/" + name
         if fs.is_dir(full)
-            node = tv.add_child(parent_node, rel_lbl, ico_folder)
-            st.tree_labels.append(rel_lbl)
+            node = tv.add_child(parent_node, name, ico_folder)
+            st.tree_labels.append(name)
             st.tree_paths.append(full)
             _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file)
         else
-            node = tv.add_child(parent_node, rel_lbl, ico_file)
-            st.tree_labels.append(rel_lbl)
+            node = tv.add_child(parent_node, name, ico_file)
+            st.tree_labels.append(name)
             st.tree_paths.append(full)
         end
     end

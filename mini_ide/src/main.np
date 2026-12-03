@@ -12,7 +12,7 @@ import lsp
 import recents
 import debug
 
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 
 st = state.IdeState()
 
@@ -291,13 +291,11 @@ def on_gutter_click(ln: int) -> void
     ed = st.tab_editors[idx]
     fpath = st.tab_paths[idx]
     cur = ed.get_marker(ln)
-    if cur == 0
-        ed.set_marker(ln, 1)
+    if cur != 0
         st.bp_files.append(fpath)
         st.bp_lines.append(ln)
         sb.set_text(f"Breakpoint set at line {ln}")
     else
-        ed.set_marker(ln, 0)
         nf: list[str] = []
         nl: list[int] = []
         i = 0
@@ -450,9 +448,6 @@ def start_async_compiler(args: list[str], cwd: str, label: str) -> void
 end
 
 def on_poll_proc() -> void
-    if st.running_proc == None
-        return
-    end
     p = st.running_proc
     if p != None
         chunk = p.read_available()
