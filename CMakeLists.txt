@@ -39,6 +39,7 @@ add_executable(newpyc
     src/typechecker.cpp
     src/codegen.cpp
     src/toolchain.cpp
+    src/lsp.cpp
     src/main.cpp
 )
 

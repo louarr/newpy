@@ -7,6 +7,8 @@
     - Bump **minor** (`0.x.0`) for new language features, CLI subcommands, or major stdlib/tooling milestones.
   - **VS Code Extension** in `editors/vscode/package.json` (`"version"`):
     - Bump **patch** on every `editors/vscode/` commit, **minor** for new commands or LSP capabilities.
+  - **Mini-IDE** in `mini_ide/newpy.toml` (`version`) and `mini_ide/src/main.np` (`APP_VERSION`):
+    - Bump **patch** on every `mini_ide/` commit, **minor** for new panels/features.
 - When cutting a release, tag `v<compiler-version>` and push both `main` and the tag.
 
 ## VS Code Extension Installation

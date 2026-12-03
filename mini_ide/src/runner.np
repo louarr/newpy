@@ -1,0 +1,42 @@
+import fs
+import subprocess
+import state
+
+def run_sync(st: state.IdeState, args: list[str], cwd: str, label: str) -> tuple[int, str]
+    if not fs.exists(st.compiler)
+        return (-1, f"Compiler not found at: {st.compiler}\r\n")
+    end
+    full_args = [st.compiler]
+    for a in args
+        full_args.append(a)
+    end
+    res = subprocess.run(full_args, cwd=cwd)
+    out = res.stdout + res.stderr
+    return (res.returncode, f"> {label}\r\n{out}\r\n[Exited with code {res.returncode}]\r\n")
+end
+
+def start_async(st: state.IdeState, args: list[str], cwd: str, label: str) -> str
+    if st.running_proc != None
+        return "A process is already running. Click Stop first.\r\n"
+    end
+    if not fs.exists(st.compiler)
+        return f"Compiler not found at: {st.compiler}\r\n"
+    end
+    full_args = [st.compiler]
+    for a in args
+        full_args.append(a)
+    end
+    st.running_label = label
+    st.running_proc = subprocess.Popen(full_args, cwd=cwd)
+    return f"> {label} (running in background... see console for live output)\r\n"
+end
+
+def stop_async(st: state.IdeState) -> str
+    p = st.running_proc
+    if p == None
+        return "No running process to stop.\r\n"
+    end
+    p.kill()
+    st.running_proc = None
+    return f"> {st.running_label}\r\n[Terminated by user]\r\n"
+end

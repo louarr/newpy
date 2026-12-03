@@ -1,0 +1,61 @@
+import fs
+import json
+import os
+import path
+import sys
+
+def resolve_newpyc() -> str
+    cwd = os.getcwd()
+    c1 = path.join(cwd, "build\\newpyc.exe")
+    if fs.exists(c1)
+        return c1
+    end
+    c2 = path.join(cwd, "..\\build\\newpyc.exe")
+    if fs.exists(c2)
+        return c2
+    end
+    d = path.dirname(sys.exe_path())
+    i = 0
+    while i < 5
+        cand1 = path.join(d, "newpyc.exe")
+        if fs.exists(cand1)
+            return cand1
+        end
+        cand2 = path.join(d, "build\\newpyc.exe")
+        if fs.exists(cand2)
+            return cand2
+        end
+        parent = path.dirname(d)
+        if parent == d or parent == ""
+            break
+        end
+        d = parent
+        i = i + 1
+    end
+    return "newpyc.exe"
+end
+
+def config_path() -> str
+    return path.join(path.dirname(sys.exe_path()), ".newpy-ide.json")
+end
+
+def save_workspace(workspace: str) -> void
+    ws_esc = workspace.replace("\\", "\\\\").replace("\"", "\\\"")
+    fs.write_text(config_path(), "{\"workspace\": \"" + ws_esc + "\"}")
+end
+
+def load_workspace(default_ws: str) -> str
+    p = config_path()
+    if not fs.exists(p)
+        return default_ws
+    end
+    try
+        parsed = json.parse(fs.read_text(p))
+        ws = json.get_str(parsed, "workspace", "")
+        if ws != "" and fs.is_dir(ws)
+            return ws
+        end
+    catch err
+    end
+    return default_ws
+end

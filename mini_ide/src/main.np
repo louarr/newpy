@@ -1,0 +1,741 @@
+import gui
+import fs
+import path
+import subprocess
+import config
+import diagnostics
+import state
+import runner
+import explorer
+import lsp
+
+APP_VERSION = "0.1.0"
+
+st = state.IdeState()
+
+win = gui.Window(f"NewPy Mini-IDE v{APP_VERSION}", width=1200, height=780)
+win.set_icon(gui.stock_icon("app"))
+
+il = gui.ImageList(16)
+ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
+ICO_FILE = il.add_icon(gui.stock_icon("file"))
+
+sb = win.statusbar()
+sb.set_text("Ready")
+
+dock = win.dock_host(x=4, y=36, w=1192, h=712)
+win.anchor(dock.hwnd(), left=True, top=True, right=True, bottom=True)
+
+# Pane 0 — Left: Explorer
+p_exp = dock.add_pane("Explorer", side="left", size=240)
+PANE_EXPLORER = dock.pane_count() - 1
+tv = p_exp.treeview(x=0, y=0, w=236, h=600)
+tv.set_image_list(il)
+p_exp.fill(tv.handle)
+
+# Pane 1 & 2 — Bottom: Output Console + Problems Panel
+p_out = dock.add_pane("Output", side="bottom", size=180)
+PANE_OUTPUT = dock.pane_count() - 1
+out_ta = p_out.textarea("Ready.\r\n", x=0, y=0, w=800, h=160)
+p_out.fill(out_ta.handle)
+
+p_prob = dock.add_pane("Problems", side="bottom", size=180)
+PANE_PROBLEMS = dock.pane_count() - 1
+prob_tbl = p_prob.table(["Severity", "File", "Line", "Message"], x=0, y=0, w=800, h=160)
+p_prob.fill(prob_tbl.handle)
+
+# Pane 3 & 4 — Right: Outline + Stdlib Docs
+p_outl = dock.add_pane("Outline", side="right", size=260)
+PANE_OUTLINE = dock.pane_count() - 1
+tv_sym = p_outl.treeview(x=0, y=0, w=256, h=600)
+tv_sym.set_image_list(il)
+p_outl.fill(tv_sym.handle)
+
+p_docs = dock.add_pane("Docs", side="right", size=260)
+PANE_DOCS = dock.pane_count() - 1
+doc_in = p_docs.input("io", x=6, y=6, w=160, h=24)
+doc_ta = p_docs.textarea("Enter a stdlib module (e.g. io, fs, gui) and click Lookup.\r\nLeave blank to list all modules.", x=6, y=36, w=248, h=640)
+p_docs.anchor(doc_in.handle, left=True, top=True, right=True, bottom=False)
+p_docs.anchor(doc_ta.handle, left=True, top=True, right=True, bottom=True)
+
+def set_output(text: str) -> void
+    out_ta.set_value(text)
+end
+
+def find_project_dir() -> str
+    return explorer.find_project_dir(st.workspace)
+end
+
+def active_tab_index() -> int
+    cur_pane = dock.active_pane("center")
+    i = 0
+    while i < len(st.tab_panes)
+        if st.tab_open[i] and st.tab_panes[i] == cur_pane
+            return i
+        end
+        i = i + 1
+    end
+    i = len(st.tab_panes) - 1
+    while i >= 0
+        if st.tab_open[i]
+            return i
+        end
+        i = i - 1
+    end
+    return -1
+end
+
+def refresh_outline() -> void
+    tv_sym.clear()
+    st.outline_labels = []
+    st.outline_lines = []
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    src = st.tab_editors[idx].text()
+    lines = src.split("\n")
+    root = tv_sym.add_root("Symbols", ICO_FOLDER)
+    ln = 1
+    for raw_line in lines
+        s = raw_line.strip()
+        if s.startswith("def ") or s.startswith("class ")
+            lbl = f"L{ln}: {s}"
+            tv_sym.add_child(root, lbl, ICO_FILE)
+            st.outline_labels.append(lbl)
+            st.outline_lines.append(ln)
+        end
+        ln = ln + 1
+    end
+    tv_sym.expand(root)
+end
+
+def on_outline_select(label: str) -> void
+    i = 0
+    while i < len(st.outline_labels)
+        if st.outline_labels[i] == label
+            idx = active_tab_index()
+            if idx >= 0 and idx < len(st.tab_editors)
+                st.tab_editors[idx].goto_line(st.outline_lines[i], 1)
+                st.tab_editors[idx].focus()
+            end
+            return
+        end
+        i = i + 1
+    end
+end
+
+tv_sym.on_select(fn_ptr(on_outline_select))
+
+def lookup_doc_module(mod: str) -> void
+    if not fs.exists(st.compiler)
+        doc_ta.set_value(f"Compiler not found: {st.compiler}")
+        return
+    end
+    full_args = [st.compiler, "doc"]
+    if mod != ""
+        full_args.append(mod)
+    end
+    res = subprocess.run(full_args, cwd=st.workspace)
+    doc_ta.set_value(res.stdout + res.stderr)
+    dock.show_pane(PANE_DOCS)
+end
+
+def on_lookup_doc(_: int) -> void
+    lookup_doc_module(doc_in.value().strip())
+end
+
+p_docs.button("Lookup", x=172, y=6, w=76, h=24, on_click=fn_ptr(on_lookup_doc))
+
+def save_ide_config() -> void
+    config.save_workspace(st.workspace)
+end
+
+def save_tab(idx: int) -> str
+    if idx < 0 or idx >= len(st.tab_editors)
+        return ""
+    end
+    p = st.tab_paths[idx]
+    if p == ""
+        chosen = gui.save_file_dialog("Save NewPy File", "NewPy Files (*.np)|*.np|All Files (*.*)|*.*") ?? ""
+        if chosen == ""
+            return ""
+        end
+        p = chosen
+        st.tab_paths[idx] = p
+    end
+    fs.write_text(p, st.tab_editors[idx].text())
+    sb.set_text(f"Saved | {p}")
+    return p
+end
+
+def save_all_open_files() -> void
+    i = 0
+    while i < len(st.tab_paths)
+        if st.tab_open[i] and st.tab_paths[i] != ""
+            fs.write_text(st.tab_paths[i], st.tab_editors[i].text())
+        end
+        i = i + 1
+    end
+end
+
+def check_file(fpath: str, ed: gui.CodeEditor) -> void
+    ed.clear_diagnostics()
+    prob_tbl.clear()
+    st.prob_files = []
+    st.prob_lines = []
+    st.prob_cols = []
+    if fpath == "" or not fs.exists(st.compiler)
+        return
+    end
+    run_cwd = path.dirname(fpath)
+    if run_cwd == ""
+        run_cwd = st.workspace
+    end
+    res = subprocess.run([st.compiler, fpath, "--check", "--json"], cwd=run_cwd)
+    if res.ok()
+        sb.set_text(f"Check passed | {path.basename(fpath)}")
+        return
+    end
+    raw = res.stdout.strip()
+    if raw == ""
+        raw = res.stderr.strip()
+    end
+    items = diagnostics.parse_diagnostics(raw)
+    count = 0
+    for d in items
+        ed.add_diagnostic(d.line, d.col, d.col + 6, d.sev_num, d.message)
+        prob_tbl.add_row([d.severity, path.basename(fpath), f"{d.line}:{d.col}", d.message])
+        st.prob_files.append(fpath)
+        st.prob_lines.append(d.line)
+        st.prob_cols.append(d.col)
+        count = count + 1
+    end
+    sb.set_text(f"Check: {count} problem(s) | {path.basename(fpath)}")
+end
+
+def on_editor_save() -> void
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p != ""
+        set_output(f"Saved {p}\r\n")
+        if idx >= 0 and idx < len(st.tab_editors)
+            check_file(p, st.tab_editors[idx])
+            refresh_outline()
+        end
+    end
+end
+
+def add_editor_tab(title: str, fpath: str, content: str) -> void
+    p_ed = dock.add_pane(title, side="center")
+    pane_idx = dock.pane_count() - 1
+    ed = p_ed.code_editor(x=0, y=0, w=800, h=500)
+    ed.set_language("newpy")
+    ed.set_theme(st.theme)
+    ed.set_text(content)
+    ed.on_save(fn_ptr(on_editor_save))
+    p_ed.fill(ed.hwnd())
+    st.tab_panes.append(pane_idx)
+    st.tab_paths.append(fpath)
+    st.tab_editors.append(ed)
+    st.tab_open.append(True)
+    dock.select_pane(pane_idx)
+    ed.focus()
+    refresh_outline()
+end
+
+def open_file_path(fpath: str) -> void
+    if fpath == "" or fs.is_dir(fpath)
+        return
+    end
+    i = 0
+    while i < len(st.tab_paths)
+        if st.tab_paths[i] == fpath
+            st.tab_open[i] = True
+            dock.show_pane(st.tab_panes[i])
+            dock.select_pane(st.tab_panes[i])
+            st.tab_editors[i].focus()
+            refresh_outline()
+            sb.set_text(f"Active | {fpath}")
+            return
+        end
+        i = i + 1
+    end
+    content = fs.read_text(fpath)
+    title = path.basename(fpath)
+    if title == ""
+        title = fpath
+    end
+    add_editor_tab(title, fpath, content)
+    sb.set_text(f"Opened | {fpath}")
+    set_output(f"Opened {fpath}\r\n")
+end
+
+def on_close_tab(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_panes)
+        return
+    end
+    st.tab_open[idx] = False
+    dock.close_pane(st.tab_panes[idx])
+    refresh_outline()
+    sb.set_text("Closed tab")
+end
+
+def on_problem_select(row: int) -> void
+    if row < 0 or row >= len(st.prob_files)
+        return
+    end
+    fpath = st.prob_files[row]
+    ln = st.prob_lines[row]
+    col = st.prob_cols[row]
+    open_file_path(fpath)
+    idx = active_tab_index()
+    if idx >= 0 and idx < len(st.tab_editors)
+        st.tab_editors[idx].goto_line(ln, col)
+        st.tab_editors[idx].focus()
+    end
+end
+
+prob_tbl.on_select(fn_ptr(on_problem_select))
+
+def refresh_explorer() -> void
+    explorer.refresh(st, tv, ICO_FOLDER, ICO_FILE)
+end
+
+def on_tree_select(label: str) -> void
+    p = explorer.resolve_label(st, label)
+    if p != "" and not fs.is_dir(p)
+        open_file_path(p)
+    end
+end
+
+tv.on_select(fn_ptr(on_tree_select))
+refresh_explorer()
+
+# Open initial welcome tab (or project main.np if in a project)
+init_main = path.join(st.workspace, "src\\main.np")
+if find_project_dir() != "" and fs.exists(init_main)
+    open_file_path(init_main)
+else
+    add_editor_tab("Untitled-1", "", """import io
+
+def main() -> void
+    io.println("Hello from NewPy Mini-IDE!")
+end
+
+main()
+""")
+end
+
+def run_compiler(args: list[str], cwd: str, label: str) -> void
+    sb.set_text(f"{label}...")
+    set_output(f"> {label}\r\n")
+    (code, out) = runner.run_sync(st, args, cwd, label)
+    set_output(out)
+    sb.set_text(f"{label} finished (exit {code})")
+    dock.show_pane(PANE_OUTPUT)
+end
+
+def start_async_compiler(args: list[str], cwd: str, label: str) -> void
+    msg = runner.start_async(st, args, cwd, label)
+    set_output(msg)
+    if st.running_proc != None
+        sb.set_text(f"Running: {label} (click Stop to terminate)")
+    end
+end
+
+def on_poll_proc() -> void
+    if st.running_proc == None
+        return
+    end
+    p = st.running_proc
+    if p != None
+        code = p.poll()
+        if code != None
+            st.running_proc = None
+            set_output(f"> {st.running_label}\r\n[Exited with code {code}]\r\n")
+            sb.set_text(f"{st.running_label} finished (exit {code})")
+        end
+    end
+end
+
+win.set_timer(200, fn_ptr(on_poll_proc))
+
+def on_stop(_: int) -> void
+    set_output(runner.stop_async(st))
+    sb.set_text("Stopped")
+end
+
+def on_new(_: int) -> void
+    st.untitled_seq = st.untitled_seq + 1
+    title = f"Untitled-{st.untitled_seq}"
+    add_editor_tab(title, "", "")
+    sb.set_text(f"New tab | {title}")
+end
+
+def on_new_file(_: int) -> void
+    p = gui.save_file_dialog("Create NewPy File", "NewPy Files (*.np)|*.np|All Files (*.*)|*.*") ?? ""
+    if p == ""
+        return
+    end
+    fs.write_text(p, "import io\n\ndef main() -> void\n    io.println(\"Hello!\")\nend\n\nmain()\n")
+    refresh_explorer()
+    open_file_path(p)
+end
+
+def on_open(_: int) -> void
+    p = gui.open_file_dialog("Open NewPy File", "NewPy Files (*.np)|*.np|All Files (*.*)|*.*") ?? ""
+    if p != ""
+        open_file_path(p)
+    end
+end
+
+def on_open_folder(_: int) -> void
+    d = gui.open_folder_dialog("Open Workspace Folder") ?? ""
+    if d != ""
+        st.workspace = d
+        save_ide_config()
+        refresh_explorer()
+        sb.set_text(f"Workspace | {d}")
+    end
+end
+
+def on_new_project(_: int) -> void
+    d = gui.open_folder_dialog("Select Folder for New Project") ?? ""
+    if d == ""
+        return
+    end
+    run_compiler(["init", d], d, f"newpyc init {d}")
+    st.workspace = d
+    save_ide_config()
+    refresh_explorer()
+    main_np = path.join(d, "src\\main.np")
+    if fs.exists(main_np)
+        open_file_path(main_np)
+    end
+end
+
+def on_save(_: int) -> void
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p != ""
+        set_output(f"Saved {p}\r\n")
+        if idx >= 0 and idx < len(st.tab_editors)
+            check_file(p, st.tab_editors[idx])
+            refresh_outline()
+        end
+    end
+end
+
+def on_save_all(_: int) -> void
+    save_all_open_files()
+    set_output("Saved all open files.\r\n")
+    sb.set_text("Saved all")
+end
+
+def on_check(_: int) -> void
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p == ""
+        set_output("Save cancelled.\r\n")
+        return
+    end
+    if idx >= 0 and idx < len(st.tab_editors)
+        check_file(p, st.tab_editors[idx])
+        dock.show_pane(PANE_PROBLEMS)
+    end
+end
+
+def on_format(_: int) -> void
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p == ""
+        set_output("Save cancelled.\r\n")
+        return
+    end
+    run_cwd = path.dirname(p)
+    if run_cwd == ""
+        run_cwd = st.workspace
+    end
+    run_compiler(["fmt", p], run_cwd, f"newpyc fmt {p}")
+    if idx >= 0 and idx < len(st.tab_editors)
+        st.tab_editors[idx].set_text(fs.read_text(p))
+        refresh_outline()
+    end
+end
+
+def on_build(_: int) -> void
+    proj = find_project_dir()
+    if proj != ""
+        save_all_open_files()
+        start_async_compiler(["build"], proj, f"newpyc build ({proj})")
+        return
+    end
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p == ""
+        set_output("Save cancelled.\r\n")
+        return
+    end
+    run_cwd = path.dirname(p)
+    if run_cwd == ""
+        run_cwd = st.workspace
+    end
+    start_async_compiler([p], run_cwd, f"newpyc {p}")
+end
+
+def on_run(_: int) -> void
+    proj = find_project_dir()
+    if proj != ""
+        save_all_open_files()
+        start_async_compiler(["run"], proj, f"newpyc run ({proj})")
+        return
+    end
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p == ""
+        set_output("Save cancelled.\r\n")
+        return
+    end
+    run_cwd = path.dirname(p)
+    if run_cwd == ""
+        run_cwd = st.workspace
+    end
+    start_async_compiler(["run", p], run_cwd, f"newpyc run {p}")
+end
+
+def on_test(_: int) -> void
+    proj = find_project_dir()
+    if proj == ""
+        set_output("No newpy.toml found in current workspace.\r\n")
+        return
+    end
+    save_all_open_files()
+    start_async_compiler(["test"], proj, f"newpyc test ({proj})")
+end
+
+def on_clean(_: int) -> void
+    proj = find_project_dir()
+    if proj == ""
+        set_output("No newpy.toml found in current workspace.\r\n")
+        return
+    end
+    run_compiler(["clean"], proj, f"newpyc clean ({proj})")
+    refresh_explorer()
+end
+
+def on_refresh(_: int) -> void
+    refresh_explorer()
+    refresh_outline()
+    sb.set_text(f"Refreshed | {st.workspace}")
+end
+
+def apply_theme(name: str) -> void
+    st.theme = name
+    i = 0
+    while i < len(st.tab_editors)
+        st.tab_editors[i].set_theme(name)
+        i = i + 1
+    end
+    sb.set_text(f"Theme | {name}")
+end
+
+def on_theme_dark(_: int) -> void
+    apply_theme("dark")
+end
+def on_theme_light(_: int) -> void
+    apply_theme("light")
+end
+def on_theme_monokai(_: int) -> void
+    apply_theme("monokai")
+end
+def on_theme_dracula(_: int) -> void
+    apply_theme("dracula")
+end
+def on_theme_nord(_: int) -> void
+    apply_theme("nord")
+end
+
+def do_find_next(_: int) -> void
+    fi = st.find_in
+    if fi == None
+        return
+    end
+    q = fi.value()
+    idx = active_tab_index()
+    if q != "" and idx >= 0 and idx < len(st.tab_editors)
+        st.tab_editors[idx].find(q)
+    end
+end
+
+def on_goto_def(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    ed = st.tab_editors[idx]
+    fpath = st.tab_paths[idx]
+    ln = lsp.lsp_definition(st.compiler, fpath, ed.text(), ed.cursor_line(), ed.cursor_col())
+    if ln > 0
+        ed.goto_line(ln, 1)
+        ed.focus()
+        sb.set_text(f"LSP Definition -> line {ln}")
+    else
+        sb.set_text("LSP: Definition not found")
+    end
+end
+
+def on_hover_info(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    ed = st.tab_editors[idx]
+    fpath = st.tab_paths[idx]
+    info = lsp.lsp_hover(st.compiler, fpath, ed.text(), ed.cursor_line(), ed.cursor_col())
+    if info != ""
+        sb.set_text("LSP Hover (see Output)")
+        set_output(f"[LSP Hover]\r\n{info}\r\n")
+        dock.show_pane(PANE_OUTPUT)
+    else
+        sym = lsp.word_at(ed.text(), ed.cursor_line(), ed.cursor_col())
+        if sym != ""
+            lookup_doc_module(sym)
+            sb.set_text(f"Docs lookup | {sym}")
+        else
+            sb.set_text("LSP: No hover info at cursor")
+        end
+    end
+end
+
+def on_complete(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    ed = st.tab_editors[idx]
+    fpath = st.tab_paths[idx]
+    prefix = lsp.word_at(ed.text(), ed.cursor_line(), ed.cursor_col())
+    items = lsp.lsp_complete(st.compiler, fpath, ed.text(), ed.cursor_line(), ed.cursor_col())
+    matches: list[str] = []
+    for item in items
+        if prefix == "" or item.startswith(prefix)
+            matches.append(item)
+        end
+    end
+    if len(matches) == 0
+        sb.set_text("LSP: No completions")
+        return
+    end
+    joined = ", ".join(matches)
+    set_output(f"[LSP Completions for '{prefix}']\r\n{joined}\r\n")
+    sb.set_text(f"LSP: {len(matches)} completion(s)")
+    dock.show_pane(PANE_OUTPUT)
+end
+
+def on_find(_: int) -> void
+    dlg = win.dialog("Find in File", width=360, height=110)
+    dlg.label("Search:", x=12, y=16, w=54, h=22)
+    q_in = dlg.input("", x=70, y=14, w=190, h=24)
+    st.find_in = q_in
+    dlg.button("Find Next", x=268, y=14, w=76, h=24, on_click=fn_ptr(do_find_next))
+    dlg.show()
+end
+
+def on_show_explorer(_: int) -> void
+    dock.show_pane(PANE_EXPLORER)
+end
+def on_show_output(_: int) -> void
+    dock.show_pane(PANE_OUTPUT)
+end
+def on_show_problems(_: int) -> void
+    dock.show_pane(PANE_PROBLEMS)
+end
+def on_show_outline(_: int) -> void
+    dock.show_pane(PANE_OUTLINE)
+end
+def on_show_docs(_: int) -> void
+    dock.show_pane(PANE_DOCS)
+end
+def on_list_docs(_: int) -> void
+    doc_in.set_value("")
+    lookup_doc_module("")
+end
+def on_about(_: int) -> void
+    gui.alert("NewPy Mini-IDE", f"NewPy Mini-IDE v{APP_VERSION}\nNative Win32 Dockable Mini-IDE built in NewPy.")
+end
+def on_exit(_: int) -> void
+    win.close()
+end
+
+# Menu Bar
+m_file = win.menu("File")
+m_file.item("New Tab", fn_ptr(on_new))
+m_file.item("New File...", fn_ptr(on_new_file))
+m_file.item("Open File...", fn_ptr(on_open))
+m_file.item("Open Folder...", fn_ptr(on_open_folder))
+m_file.item("New Project...", fn_ptr(on_new_project))
+m_file.separator()
+m_file.item("Save", fn_ptr(on_save))
+m_file.item("Save All", fn_ptr(on_save_all))
+m_file.item("Close Tab", fn_ptr(on_close_tab))
+m_file.separator()
+m_file.item("Exit", fn_ptr(on_exit))
+
+m_edit = win.menu("Edit")
+m_edit.item("Find...", fn_ptr(on_find))
+m_edit.item("Go to Definition (LSP)", fn_ptr(on_goto_def))
+m_edit.item("Hover / Docs at Cursor (LSP)", fn_ptr(on_hover_info))
+m_edit.item("Autocomplete (LSP)", fn_ptr(on_complete))
+m_edit.item("Format File (newpyc fmt)", fn_ptr(on_format))
+m_edit.separator()
+m_edit.item("Theme: Dark", fn_ptr(on_theme_dark))
+m_edit.item("Theme: Light", fn_ptr(on_theme_light))
+m_edit.item("Theme: Monokai", fn_ptr(on_theme_monokai))
+m_edit.item("Theme: Dracula", fn_ptr(on_theme_dracula))
+m_edit.item("Theme: Nord", fn_ptr(on_theme_nord))
+
+m_proj = win.menu("Project")
+m_proj.item("Check Syntax", fn_ptr(on_check))
+m_proj.item("Build", fn_ptr(on_build))
+m_proj.item("Run", fn_ptr(on_run))
+m_proj.item("Stop", fn_ptr(on_stop))
+m_proj.separator()
+m_proj.item("Run Tests", fn_ptr(on_test))
+m_proj.item("Clean", fn_ptr(on_clean))
+
+m_view = win.menu("View")
+m_view.item("Explorer", fn_ptr(on_show_explorer))
+m_view.item("Output", fn_ptr(on_show_output))
+m_view.item("Problems", fn_ptr(on_show_problems))
+m_view.item("Outline", fn_ptr(on_show_outline))
+m_view.item("Stdlib Docs", fn_ptr(on_show_docs))
+m_view.separator()
+m_view.item("Refresh", fn_ptr(on_refresh))
+
+m_help = win.menu("Help")
+m_help.item("List Stdlib Modules", fn_ptr(on_list_docs))
+m_help.separator()
+m_help.item("About", fn_ptr(on_about))
+
+# Real Toolbar
+tb = win.toolbar()
+tb.add_button("New", -1, fn_ptr(on_new))
+tb.add_button("Open", -1, fn_ptr(on_open))
+tb.add_button("Save", -1, fn_ptr(on_save))
+tb.add_button("Close Tab", -1, fn_ptr(on_close_tab))
+tb.add_button("Check", -1, fn_ptr(on_check))
+tb.add_button("Format", -1, fn_ptr(on_format))
+tb.add_button("Build", -1, fn_ptr(on_build))
+tb.add_button("Run", -1, fn_ptr(on_run))
+tb.add_button("Stop", -1, fn_ptr(on_stop))
+tb.add_button("Test", -1, fn_ptr(on_test))
+
+def on_tab_changed(_: int) -> void
+    refresh_outline()
+end
+
+dock.on_tab_change(fn_ptr(on_tab_changed))
+
+win.run()

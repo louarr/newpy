@@ -1,0 +1,181 @@
+import fs
+import json
+import subprocess
+
+def _json_escape(s: str) -> str
+    out = s.replace("\\", "\\\\")
+    out = out.replace("\"", "\\\"")
+    out = out.replace("\r", "\\r")
+    out = out.replace("\n", "\\n")
+    out = out.replace("\t", "\\t")
+    return out
+end
+
+def _frame(body: str) -> str
+    return f"Content-Length: {len(body)}\r\n\r\n{body}"
+end
+
+def _path_to_uri(fpath: str) -> str
+    if fpath == ""
+        return "file:///untitled.np"
+    end
+    return "file:///" + fpath.replace("\\", "/")
+end
+
+def _extract_response_by_id(raw: str, target_id: int) -> str
+    needle = f"\"id\":{target_id}"
+    idx = raw.find(needle)
+    if idx < 0
+        return ""
+    end
+    # Walk backwards to '{'
+    start = idx
+    while start > 0 and raw[start:start + 1] != "{"
+        start = start - 1
+    end
+    # Walk forward to next Content-Length: or end
+    tail = raw[idx:]
+    rel_stop = tail.find("Content-Length:")
+    stop = len(raw) if rel_stop < 0 else idx + rel_stop
+    return raw[start:stop].strip()
+end
+
+def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int, col_1: int) -> str
+    if not fs.exists(compiler)
+        return ""
+    end
+    uri = _path_to_uri(fpath)
+    esc_uri = _json_escape(uri)
+    esc_src = _json_escape(src)
+    ln0 = line_1 - 1
+    if ln0 < 0
+        ln0 = 0
+    end
+    col0 = col_1 - 1
+    if col0 < 0
+        col0 = 0
+    end
+
+    m1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
+    m2 = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":1,\"text\":\"" + esc_src + "\"}}}"
+    m3 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"" + req_method + "\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"},\"position\":{\"line\":" + f"{ln0}" + ",\"character\":" + f"{col0}" + "}}}"
+    m4 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}"
+    m5 = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"
+
+    payload = _frame(m1) + _frame(m2) + _frame(m3) + _frame(m4) + _frame(m5)
+    res = subprocess.run([compiler, "lsp"], input_text=payload)
+    return _extract_response_by_id(res.stdout, 2)
+end
+
+def lsp_hover(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
+    resp = _query_lsp(compiler, fpath, src, "textDocument/hover", line_1, col_1)
+    if resp == ""
+        return ""
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return ""
+        end
+        contents = json.get(res_v, "contents")
+        if contents == None
+            return ""
+        end
+        return json.get_str(contents, "value", "")
+    catch err
+    end
+    return ""
+end
+
+def lsp_definition(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> int
+    resp = _query_lsp(compiler, fpath, src, "textDocument/definition", line_1, col_1)
+    if resp == ""
+        return 0
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return 0
+        end
+        rng = json.get(res_v, "range")
+        if rng == None
+            return 0
+        end
+        st = json.get(rng, "start")
+        if st == None
+            return 0
+        end
+        return json.get_int(st, "line", -1) + 1
+    catch err
+    end
+    return 0
+end
+
+def lsp_complete(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> list[str]
+    out: list[str] = []
+    resp = _query_lsp(compiler, fpath, src, "textDocument/completion", line_1, col_1)
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v != None
+            arr = json.as_array(res_v)
+            if arr != None
+                for item in arr
+                    lbl = json.get_str(item, "label", "")
+                    if lbl != ""
+                        out.append(lbl)
+                    end
+                end
+            end
+        end
+    catch err
+    end
+    return out
+end
+
+def is_ident_char(ch: str) -> bool
+    if len(ch) == 0
+        return False
+    end
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
+end
+
+def word_at(src: str, line_1: int, col_1: int) -> str
+    lines = src.split("\n")
+    idx = line_1 - 1
+    if idx < 0 or idx >= len(lines)
+        return ""
+    end
+    line = lines[idx]
+    n = len(line)
+    if n == 0
+        return ""
+    end
+    c = col_1 - 1
+    if c < 0
+        c = 0
+    end
+    if c >= n
+        c = n - 1
+    end
+    if not is_ident_char(line[c:c + 1]) and c > 0
+        c = c - 1
+    end
+    if not is_ident_char(line[c:c + 1])
+        return ""
+    end
+    start = c
+    while start > 0 and is_ident_char(line[start - 1:start])
+        start = start - 1
+    end
+    stop = c + 1
+    while stop < n and is_ident_char(line[stop:stop + 1])
+        stop = stop + 1
+    end
+    return line[start:stop]
+end
