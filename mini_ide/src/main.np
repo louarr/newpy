@@ -1,5 +1,6 @@
 import gui
 import fs
+import json
 import path
 import subprocess
 import config
@@ -8,8 +9,10 @@ import state
 import runner
 import explorer
 import lsp
+import recents
+import debug
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 
 st = state.IdeState()
 
@@ -43,6 +46,11 @@ p_prob = dock.add_pane("Problems", side="bottom", size=st.settings.bottom_h)
 PANE_PROBLEMS = dock.pane_count() - 1
 prob_tbl = p_prob.table(["Severity", "File", "Line", "Message"], x=0, y=0, w=800, h=160)
 p_prob.fill(prob_tbl.handle)
+
+p_dbg = dock.add_pane("Debug", side="bottom", size=st.settings.bottom_h)
+PANE_DEBUG = dock.pane_count() - 1
+dbg_tbl = p_dbg.table(["Frame", "Function", "File", "Line"], x=0, y=0, w=800, h=160)
+p_dbg.fill(dbg_tbl.handle)
 
 # Pane 3 & 4 — Right: Outline + Stdlib Docs
 p_outl = dock.add_pane("Outline", side="right", size=st.settings.right_w)
@@ -169,6 +177,15 @@ def save_ide_config() -> void
     config.save_settings(st.settings)
 end
 
+def update_tab_title(idx: int) -> void
+    if idx < 0 or idx >= len(st.tab_panes)
+        return
+    end
+    base = path.basename(st.tab_paths[idx]) if st.tab_paths[idx] != "" else "Untitled"
+    title = ("*" + base) if st.tab_dirty[idx] else base
+    dock.set_pane_title(st.tab_panes[idx], title)
+end
+
 def save_tab(idx: int) -> str
     if idx < 0 or idx >= len(st.tab_editors)
         return ""
@@ -184,6 +201,7 @@ def save_tab(idx: int) -> str
     end
     fs.write_text(p, st.tab_editors[idx].text())
     st.tab_dirty[idx] = False
+    update_tab_title(idx)
     sb.set_text(f"Saved | {p}")
     return p
 end
@@ -194,6 +212,7 @@ def save_all_open_files() -> void
         if st.tab_open[i] and st.tab_paths[i] != ""
             fs.write_text(st.tab_paths[i], st.tab_editors[i].text())
             st.tab_dirty[i] = False
+            update_tab_title(i)
         end
         i = i + 1
     end
@@ -264,6 +283,37 @@ def on_editor_save() -> void
     end
 end
 
+def on_gutter_click(ln: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    ed = st.tab_editors[idx]
+    fpath = st.tab_paths[idx]
+    cur = ed.get_marker(ln)
+    if cur == 0
+        ed.set_marker(ln, 1)
+        st.bp_files.append(fpath)
+        st.bp_lines.append(ln)
+        sb.set_text(f"Breakpoint set at line {ln}")
+    else
+        ed.set_marker(ln, 0)
+        nf: list[str] = []
+        nl: list[int] = []
+        i = 0
+        while i < len(st.bp_lines)
+            if not (st.bp_files[i] == fpath and st.bp_lines[i] == ln)
+                nf.append(st.bp_files[i])
+                nl.append(st.bp_lines[i])
+            end
+            i = i + 1
+        end
+        st.bp_files = nf
+        st.bp_lines = nl
+        sb.set_text(f"Breakpoint removed at line {ln}")
+    end
+end
+
 def add_editor_tab(title: str, fpath: str, content: str) -> void
     p_ed = dock.add_pane(title, side="center")
     pane_idx = dock.pane_count() - 1
@@ -274,6 +324,7 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
     ed.on_save(fn_ptr(on_editor_save))
     ed.on_change(fn_ptr(on_editor_change))
     ed.on_hover(fn_ptr(on_editor_hover))
+    ed.on_gutter_click(fn_ptr(on_gutter_click))
     p_ed.fill(ed.hwnd())
     st.tab_panes.append(pane_idx)
     st.tab_paths.append(fpath)
@@ -404,11 +455,77 @@ def on_poll_proc() -> void
     end
     p = st.running_proc
     if p != None
+        chunk = p.read_available()
+        if chunk != ""
+            norm = chunk.replace("\r\n", "\n").replace("\n", "\r\n")
+            st.running_output = st.running_output + norm
+            set_output(st.running_output)
+        end
         code = p.poll()
         if code != None
+            tail = p.read_available()
+            if tail != ""
+                st.running_output = st.running_output + tail.replace("\r\n", "\n").replace("\n", "\r\n")
+            end
             st.running_proc = None
-            set_output(f"> {st.running_label}\r\n[Exited with code {code}]\r\n")
+            st.running_output = st.running_output + f"\r\n[Exited with code {code}]\r\n"
+            set_output(st.running_output)
             sb.set_text(f"{st.running_label} finished (exit {code})")
+            dock.show_pane(PANE_OUTPUT)
+        end
+    end
+    dp = st.dbg_proc
+    if dp != None
+        dchunk = dp.read_available()
+        if dchunk != ""
+            st.dbg_buf = st.dbg_buf + dchunk
+            if "\"event\":\"stopped\"" in st.dbg_buf
+                st.dbg_buf = ""
+                debug.send_req(st, "stackTrace", "{\"threadId\":1}")
+                sb.set_text("Debugger paused")
+                dock.show_pane(PANE_DEBUG)
+            elif "\"command\":\"stackTrace\"" in st.dbg_buf
+                raw_st = st.dbg_buf
+                st.dbg_buf = ""
+                dbg_tbl.clear()
+                jpos = raw_st.find("{\"seq\"")
+                if jpos >= 0
+                    try
+                        parsed = json.parse(raw_st[jpos:])
+                        body = json.get(parsed, "body")
+                        if body != None
+                            frames_v = json.get(body, "stackFrames")
+                            if frames_v != None
+                                arr = json.as_array(frames_v)
+                                if arr != None and len(arr) > 0
+                                    f0 = arr[0]
+                                    fn_name = json.get_str(f0, "name", "?")
+                                    ln_num = json.get_int(f0, "line", 0)
+                                    src_obj = json.get(f0, "source")
+                                    src_p = ""
+                                    if src_obj != None
+                                        src_p = json.get_str(src_obj, "path", "")
+                                    end
+                                    dbg_tbl.add_row(["#0", fn_name, path.basename(src_p), f"{ln_num}"])
+                                    if src_p != "" and fs.exists(src_p)
+                                        open_file_path(src_p)
+                                    end
+                                    tidx = active_tab_index()
+                                    if tidx >= 0 and tidx < len(st.tab_editors) and ln_num > 0
+                                        st.tab_editors[tidx].goto_line(ln_num, 1)
+                                        st.tab_editors[tidx].focus()
+                                    end
+                                end
+                            end
+                        end
+                    catch err
+                    end
+                end
+            elif "\"event\":\"terminated\"" in st.dbg_buf
+                st.dbg_buf = ""
+                debug.stop_session(st)
+                sb.set_text("Debug session terminated")
+            end
         end
     end
 end
@@ -848,7 +965,10 @@ def on_editor_change() -> void
     if idx < 0 or idx >= len(st.tab_editors)
         return
     end
-    st.tab_dirty[idx] = True
+    if not st.tab_dirty[idx]
+        st.tab_dirty[idx] = True
+        update_tab_title(idx)
+    end
     ed = st.tab_editors[idx]
     ln = ed.cursor_line()
     col = ed.cursor_col()
@@ -883,12 +1003,44 @@ def on_editor_change() -> void
     end
 end
 
+def do_replace_all(_: int) -> void
+    fi = st.find_in
+    ri = st.replace_in
+    if fi == None or ri == None
+        return
+    end
+    q = fi.value()
+    rep = ri.value()
+    idx = active_tab_index()
+    if q == "" or idx < 0 or idx >= len(st.tab_editors)
+        return
+    end
+    ed = st.tab_editors[idx]
+    src = ed.text()
+    updated = src.replace(q, rep)
+    if updated != src
+        ed.set_text(updated)
+        if not st.tab_dirty[idx]
+        st.tab_dirty[idx] = True
+        update_tab_title(idx)
+    end
+        update_tab_title(idx)
+        sb.set_text(f"Replaced all '{q}'")
+    else
+        sb.set_text(f"'{q}' not found")
+    end
+end
+
 def on_find(_: int) -> void
-    dlg = win.dialog("Find in File", width=360, height=110)
-    dlg.label("Search:", x=12, y=16, w=54, h=22)
-    q_in = dlg.input("", x=70, y=14, w=190, h=24)
+    dlg = win.dialog("Find / Replace", width=400, height=145)
+    dlg.label("Search:", x=12, y=16, w=60, h=22)
+    q_in = dlg.input("", x=76, y=14, w=210, h=24)
+    dlg.label("Replace:", x=12, y=50, w=60, h=22)
+    r_in = dlg.input("", x=76, y=48, w=210, h=24)
     st.find_in = q_in
-    dlg.button("Find Next", x=268, y=14, w=76, h=24, on_click=fn_ptr(do_find_next))
+    st.replace_in = r_in
+    dlg.button("Find Next", x=294, y=14, w=90, h=24, on_click=fn_ptr(do_find_next))
+    dlg.button("Replace All", x=294, y=48, w=90, h=24, on_click=fn_ptr(do_replace_all))
     dlg.show()
 end
 
@@ -900,6 +1052,9 @@ def on_show_output(_: int) -> void
 end
 def on_show_problems(_: int) -> void
     dock.show_pane(PANE_PROBLEMS)
+end
+def on_show_debug(_: int) -> void
+    dock.show_pane(PANE_DEBUG)
 end
 def on_show_outline(_: int) -> void
     dock.show_pane(PANE_OUTLINE)
@@ -928,30 +1083,8 @@ m_rec_files = m_file.submenu("Recent Files")
 m_rec_folders = m_file.submenu("Recent Folders")
 m_file.item("New Project...", fn_ptr(on_new_project))
 
-def _noop_menu(_: int) -> void
-end
-
 def rebuild_recent_menus() -> void
-    m_rec_files.clear()
-    if len(st.settings.recent_files) == 0
-        m_rec_files.item("(Empty)", fn_ptr(_noop_menu))
-    else
-        i = 0
-        while i < len(st.settings.recent_files) and i < 8
-            m_rec_files.item(st.settings.recent_files[i], _rf_cb(i))
-            i = i + 1
-        end
-    end
-    m_rec_folders.clear()
-    if len(st.settings.recent_folders) == 0
-        m_rec_folders.item("(Empty)", fn_ptr(_noop_menu))
-    else
-        i = 0
-        while i < len(st.settings.recent_folders) and i < 8
-            m_rec_folders.item(st.settings.recent_folders[i], _rd_cb(i))
-            i = i + 1
-        end
-    end
+    recents.rebuild_menus(m_rec_files, m_rec_folders, st.settings.recent_files, st.settings.recent_folders, _rf_cb, _rd_cb)
 end
 
 rebuild_recent_menus()
@@ -975,6 +1108,53 @@ m_edit.item("Theme: Monokai", fn_ptr(on_theme_monokai))
 m_edit.item("Theme: Dracula", fn_ptr(on_theme_dracula))
 m_edit.item("Theme: Nord", fn_ptr(on_theme_nord))
 
+def on_debug_start(_: int) -> void
+    idx = active_tab_index()
+    p = save_tab(idx)
+    if p == ""
+        return
+    end
+    dbg_exe = path.join(path.dirname(p), "debug_target.exe")
+    (code, out) = runner.run_sync(st, [p, "-g", "-o", dbg_exe], path.dirname(p), f"newpyc -g {p}")
+    set_output(out)
+    if code != 0
+        sb.set_text("Debug build failed")
+        return
+    end
+    bps: list[int] = []
+    i = 0
+    while i < len(st.bp_lines)
+        if st.bp_files[i] == p
+            bps.append(st.bp_lines[i])
+        end
+        i = i + 1
+    end
+    dbg_tbl.clear()
+    if debug.start_session(st, dbg_exe, p, bps)
+        sb.set_text("Debugging started")
+        dock.show_pane(PANE_DEBUG)
+    else
+        sb.set_text("Failed to start debugger")
+    end
+end
+
+def on_debug_continue(_: int) -> void
+    debug.send_req(st, "continue", "{\"threadId\":1}")
+end
+
+def on_debug_next(_: int) -> void
+    debug.send_req(st, "next", "{\"threadId\":1}")
+end
+
+def on_debug_step_in(_: int) -> void
+    debug.send_req(st, "stepIn", "{\"threadId\":1}")
+end
+
+def on_debug_stop(_: int) -> void
+    debug.stop_session(st)
+    sb.set_text("Debugging stopped")
+end
+
 m_proj = win.menu("Project")
 m_proj.item("Check Syntax\tCtrl+Shift+C", fn_ptr(on_check))
 m_proj.item("Build\tCtrl+B", fn_ptr(on_build))
@@ -983,6 +1163,14 @@ m_proj.item("Stop\tShift+F5", fn_ptr(on_stop))
 m_proj.separator()
 m_proj.item("Run Tests\tCtrl+T", fn_ptr(on_test))
 m_proj.item("Clean", fn_ptr(on_clean))
+
+m_dbg = win.menu("Debug")
+m_dbg.item("Start Debugging\tF9", fn_ptr(on_debug_start))
+m_dbg.item("Continue", fn_ptr(on_debug_continue))
+m_dbg.item("Step Over\tF10", fn_ptr(on_debug_next))
+m_dbg.item("Step Into\tF11", fn_ptr(on_debug_step_in))
+m_dbg.separator()
+m_dbg.item("Stop Debugging", fn_ptr(on_debug_stop))
 
 # Keyboard Shortcuts
 win.add_shortcut(78, fn_ptr(on_new), ctrl=True)
@@ -1000,11 +1188,15 @@ win.add_shortcut(66, fn_ptr(on_build), ctrl=True)
 win.add_shortcut(116, fn_ptr(on_run))
 win.add_shortcut(116, fn_ptr(on_stop), shift=True)
 win.add_shortcut(84, fn_ptr(on_test), ctrl=True)
+win.add_shortcut(120, fn_ptr(on_debug_start))
+win.add_shortcut(121, fn_ptr(on_debug_next))
+win.add_shortcut(122, fn_ptr(on_debug_step_in))
 
 m_view = win.menu("View")
 m_view.item("Explorer", fn_ptr(on_show_explorer))
 m_view.item("Output", fn_ptr(on_show_output))
 m_view.item("Problems", fn_ptr(on_show_problems))
+m_view.item("Debug", fn_ptr(on_show_debug))
 m_view.item("Outline", fn_ptr(on_show_outline))
 m_view.item("Stdlib Docs", fn_ptr(on_show_docs))
 m_view.separator()
@@ -1038,6 +1230,8 @@ def on_window_close() -> int
         end
         i = i + 1
     end
+    lsp.shutdown()
+    debug.stop_session(st)
     save_ide_config()
     return 1
 end
@@ -1048,7 +1242,27 @@ def on_tab_changed(_: int) -> void
     refresh_outline()
 end
 
+def on_drop_files(paths_nl: str) -> void
+    for raw in paths_nl.split("\n")
+        p = raw.strip()
+        if p == ""
+            continue
+        end
+        if fs.is_dir(p)
+            st.workspace = p
+            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, p)
+            save_ide_config()
+            rebuild_recent_menus()
+            refresh_explorer()
+            sb.set_text(f"Workspace | {p}")
+        else
+            open_file_path(p)
+        end
+    end
+end
+
 dock.on_tab_change(fn_ptr(on_tab_changed))
+win.on_drop_files(fn_ptr(on_drop_files))
 
 if st.settings.win_x >= 0 and st.settings.win_y >= 0
     win.set_bounds(st.settings.win_x, st.settings.win_y, st.settings.win_w, st.settings.win_h)

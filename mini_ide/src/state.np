@@ -23,11 +23,18 @@ class IdeState
     untitled_seq: int
     running_proc: subprocess.Popen?
     running_label: str
+    running_output: str
     find_in: gui.Input?
+    replace_in: gui.Input?
     comp_prefix: str
     comp_active: bool
     comp_all_items: list[str]
     last_dot_key: str
+    bp_files: list[str]
+    bp_lines: list[int]
+    dbg_proc: subprocess.Popen?
+    dbg_seq: int
+    dbg_buf: str
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -49,10 +56,17 @@ class IdeState
         self.untitled_seq = 1
         self.running_proc = None
         self.running_label = ""
+        self.running_output = ""
         self.find_in = None
+        self.replace_in = None
         self.comp_prefix = ""
         self.comp_active = False
         self.comp_all_items = []
         self.last_dot_key = ""
+        self.bp_files = []
+        self.bp_lines = []
+        self.dbg_proc = None
+        self.dbg_seq = 0
+        self.dbg_buf = ""
     end
 end

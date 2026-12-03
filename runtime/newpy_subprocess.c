@@ -184,25 +184,55 @@ void np_subproc_res_free(void* rh) {
 /* ---- Popen (async background child process) ---- */
 typedef struct NpPopen {
     HANDLE proc;
+    HANDLE in_w;
+    HANDLE out_r;
     DWORD pid;
     int closed;
 } NpPopen;
 
 void* np_subproc_spawn(const char* cmdline, const char* cwd) {
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+
+    HANDLE out_r = NULL, out_w = NULL;
+    HANDLE in_r = NULL, in_w = NULL;
+    if (!CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&in_r, &in_w, &sa, 0)) {
+        if (out_r) CloseHandle(out_r);
+        if (out_w) CloseHandle(out_w);
+        np_throw("SubprocessError: failed to create pipes");
+    }
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+
     STARTUPINFOW si;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = out_w;
+    si.hStdError = out_w;
+    si.hStdInput = in_r;
+
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
     wchar_t* wcmd = sp_u8_to_w(cmdline ? cmdline : "");
     wchar_t* wcwd = (cwd && cwd[0]) ? sp_u8_to_w(cwd) : NULL;
-    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, wcwd, &si, &pi);
+    BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, wcwd, &si, &pi);
     free(wcmd);
     if (wcwd) free(wcwd);
-    if (!ok) np_throw("SubprocessError: failed to spawn child process");
+    CloseHandle(out_w);
+    CloseHandle(in_r);
+    if (!ok) {
+        CloseHandle(out_r);
+        CloseHandle(in_w);
+        np_throw("SubprocessError: failed to spawn child process");
+    }
     CloseHandle(pi.hThread);
     NpPopen* p = (NpPopen*)calloc(1, sizeof(NpPopen));
     p->proc = pi.hProcess;
+    p->in_w = in_w;
+    p->out_r = out_r;
     p->pid = pi.dwProcessId;
     return p;
 }
@@ -233,6 +263,8 @@ int64_t np_subproc_wait(void* ph, int64_t timeout_ms) {
     DWORD code = 0;
     GetExitCodeProcess(p->proc, &code);
     CloseHandle(p->proc);
+    if (p->in_w) { CloseHandle(p->in_w); p->in_w = NULL; }
+    if (p->out_r) { CloseHandle(p->out_r); p->out_r = NULL; }
     p->closed = 1;
     return (int64_t)(int32_t)code;
 }
@@ -244,8 +276,40 @@ void np_subproc_kill(void* ph) {
         TerminateProcess(p->proc, 1);
         WaitForSingleObject(p->proc, 2000);
         CloseHandle(p->proc);
+        if (p->in_w) { CloseHandle(p->in_w); p->in_w = NULL; }
+        if (p->out_r) { CloseHandle(p->out_r); p->out_r = NULL; }
         p->closed = 1;
     }
+}
+
+int64_t np_subproc_write(void* ph, const char* text) {
+    if (!ph || !text) return -1;
+    NpPopen* p = (NpPopen*)ph;
+    if (p->closed || !p->in_w) return -1;
+    DWORD len = (DWORD)strlen(text);
+    DWORD written = 0;
+    if (!WriteFile(p->in_w, text, len, &written, NULL)) return -1;
+    return (int64_t)written;
+}
+
+char* np_subproc_read_available(void* ph) {
+    if (!ph) return sp_strdup_gc("", 0);
+    NpPopen* p = (NpPopen*)ph;
+    if (!p->out_r) return sp_strdup_gc("", 0);
+    DWORD avail = 0;
+    if (!PeekNamedPipe(p->out_r, NULL, 0, NULL, &avail, NULL) || avail == 0) {
+        return sp_strdup_gc("", 0);
+    }
+    char* buf = (char*)malloc((size_t)avail + 1);
+    if (!buf) return sp_strdup_gc("", 0);
+    DWORD got = 0;
+    if (!ReadFile(p->out_r, buf, avail, &got, NULL) || got == 0) {
+        free(buf);
+        return sp_strdup_gc("", 0);
+    }
+    char* res = sp_strdup_gc(buf, (size_t)got);
+    free(buf);
+    return res;
 }
 
 #else
@@ -279,4 +343,6 @@ int64_t np_subproc_pid(void* p) { (void)p; return -1; }
 int64_t np_subproc_poll(void* p) { (void)p; return 0; }
 int64_t np_subproc_wait(void* p, int64_t timeout_ms) { (void)p; (void)timeout_ms; return 0; }
 void np_subproc_kill(void* p) { (void)p; }
+int64_t np_subproc_write(void* p, const char* t) { (void)p;(void)t; return -1; }
+char* np_subproc_read_available(void* p) { (void)p; return sp_strdup_gc("", 0); }
 #endif

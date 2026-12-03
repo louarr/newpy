@@ -14,6 +14,8 @@ extern
     def np_subproc_poll(ph: ptr) -> int
     def np_subproc_wait(ph: ptr, timeout_ms: int) -> int
     def np_subproc_kill(ph: ptr) -> void
+    def np_subproc_write(ph: ptr, text: str) -> int
+    def np_subproc_read_available(ph: ptr) -> str
 end
 
 def _quote_arg(arg: str) -> str
@@ -105,6 +107,14 @@ class Popen
 
     def kill(self) -> void
         np_subproc_kill(self.handle)
+    end
+
+    def write(self, text: str) -> int
+        return np_subproc_write(self.handle, text)
+    end
+
+    def read_available(self) -> str
+        return np_subproc_read_available(self.handle)
     end
 
     def __exit__(self) -> void

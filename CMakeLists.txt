@@ -40,6 +40,7 @@ add_executable(newpyc
     src/codegen.cpp
     src/toolchain.cpp
     src/lsp.cpp
+    src/dap.cpp
     src/main.cpp
 )
 

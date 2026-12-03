@@ -1,3 +1,42 @@
-# Basic unit test
-assert(2 + 2 == 4)
-print("basic_test ok")
+import config
+import diagnostics
+import explorer
+import lsp
+
+def main() -> void
+    # 1. config.add_recent
+    rec: list[str] = []
+    rec = config.add_recent(rec, "a.np", 3)
+    rec = config.add_recent(rec, "b.np", 3)
+    rec = config.add_recent(rec, "a.np", 3)
+    assert(len(rec) == 2 and rec[0] == "a.np" and rec[1] == "b.np", "add_recent dedup")
+    rec = config.add_recent(rec, "c.np", 3)
+    rec = config.add_recent(rec, "d.np", 3)
+    assert(len(rec) == 3 and rec[0] == "d.np", "add_recent max limit")
+
+    # 2. diagnostics.parse_diagnostics
+    arr_json = "[{\"line\":3,\"col\":5,\"message\":\"err1\"}]"
+    d1 = diagnostics.parse_diagnostics(arr_json)
+    assert(len(d1) == 1 and d1[0].line == 3 and d1[0].col == 5, "parse array diagnostics")
+
+    obj_json = "{\"diagnostics\":[{\"line\":7,\"col\":2,\"severity\":\"warning\",\"message\":\"w1\"}]}"
+    d2 = diagnostics.parse_diagnostics(obj_json)
+    assert(len(d2) == 1 and d2[0].sev_num == 2 and d2[0].message == "w1", "parse object diagnostics")
+
+    d3 = diagnostics.parse_diagnostics("plain error")
+    assert(len(d3) == 1 and d3[0].message == "plain error", "parse plain fallback")
+
+    # 3. explorer.is_supported_file & detect_language
+    assert(explorer.is_supported_file("src/main.np"), ".np supported")
+    assert(not explorer.is_supported_file("target/app.exe"), ".exe unsupported")
+    assert(explorer.detect_language("test.py") == "python", "detect python")
+    assert(explorer.detect_language("main.np") == "newpy", "detect newpy")
+
+    # 4. lsp helpers
+    src = "io.prin\n"
+    assert(lsp.completion_prefix(src, 1, 8) == "prin", "completion_prefix")
+    assert(lsp.char_before_caret("io.", 1, 4) == ".", "char_before_caret")
+    assert(lsp.word_at("hello world", 1, 2) == "hello", "word_at")
+end
+
+main()

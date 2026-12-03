@@ -1,0 +1,57 @@
+import fs
+import json
+import subprocess
+import state
+
+def _esc(s: str) -> str
+    return s.replace("\\", "\\\\").replace("\"", "\\\"")
+end
+
+def _frame(body: str) -> str
+    return f"Content-Length: {len(body)}\r\n\r\n{body}"
+end
+
+def send_req(st: state.IdeState, cmd: str, args_json: str = "{}") -> void
+    p = st.dbg_proc
+    if p == None
+        return
+    end
+    st.dbg_seq = st.dbg_seq + 1
+    body = "{\"seq\":" + f"{st.dbg_seq}" + ",\"type\":\"request\",\"command\":\"" + cmd + "\",\"arguments\":" + args_json + "}"
+    p.write(_frame(body))
+end
+
+def start_session(st: state.IdeState, exe_path: str, bp_file: str, bp_lines: list[int]) -> bool
+    if not fs.exists(st.compiler) or not fs.exists(exe_path)
+        return False
+    end
+    stop_session(st)
+    st.dbg_seq = 0
+    st.dbg_buf = ""
+    p = subprocess.Popen([st.compiler, "dap"])
+    st.dbg_proc = p
+    send_req(st, "initialize", "{}")
+    send_req(st, "launch", "{\"program\":\"" + _esc(exe_path) + "\"}")
+    if bp_file != "" and len(bp_lines) > 0
+        ln_strs: list[str] = []
+        for ln in bp_lines
+            ln_strs.append(f"{ln}")
+        end
+        bp_args = "{\"source\":{\"path\":\"" + _esc(bp_file) + "\"},\"lines\":[" + ", ".join(ln_strs) + "]}"
+        send_req(st, "setBreakpoints", bp_args)
+    end
+    send_req(st, "configurationDone", "{}")
+    return True
+end
+
+def stop_session(st: state.IdeState) -> void
+    p = st.dbg_proc
+    if p != None
+        if p.poll() == None
+            send_req(st, "disconnect", "{}")
+            p.kill()
+        end
+        st.dbg_proc = None
+        st.dbg_buf = ""
+    end
+end

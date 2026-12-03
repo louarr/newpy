@@ -113,6 +113,7 @@ extern
     def np_gui_dock_float_pane_idx(dh: ptr, idx: int) -> void
     def np_gui_dock_dock_pane(dh: ptr, idx: int, side: str) -> void
     def np_gui_dock_pane_count(dh: ptr) -> int
+    def np_gui_dock_set_pane_title(dh: ptr, idx: int, title: str) -> void
     def np_gui_dock_get_zone_size(dh: ptr, side: str) -> int
     def np_gui_dock_active_pane(dh: ptr, side: str) -> int
     def np_gui_dock_on_tab_change(dh: ptr, cb: ptr) -> void
@@ -1527,6 +1528,10 @@ class DockHost
 
     def pane_count(self) -> int
         return np_gui_dock_pane_count(self.handle)
+    end
+
+    def set_pane_title(self, idx: int, title: str) -> void
+        np_gui_dock_set_pane_title(self.handle, idx, title)
     end
 
     def zone_size(self, side: str) -> int

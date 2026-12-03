@@ -2547,6 +2547,15 @@ int64_t np_gui_dock_pane_count(void* dhh) {
     return dhh ? (int64_t)((NpGuiDockHost*)dhh)->count : 0;
 }
 
+void np_gui_dock_set_pane_title(void* dhh, int64_t idx, const char* title) {
+    if (!dhh) return;
+    NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
+    if (idx < 0 || idx >= dh->count || !dh->panes[idx]) return;
+    free(dh->panes[idx]->title);
+    dh->panes[idx]->title = _strdup(title ? title : "");
+    InvalidateRect(dh->hwnd, NULL, FALSE);
+}
+
 int64_t np_gui_dock_get_zone_size(void* dhh, const char* side) {
     if (!dhh) return 0;
     NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
@@ -3462,6 +3471,7 @@ void np_gui_dock_close_pane(void* d, int64_t i) { (void)d;(void)i; }
 void np_gui_dock_float_pane_idx(void* d, int64_t i) { (void)d;(void)i; }
 void np_gui_dock_dock_pane(void* d, int64_t i, const char* s) { (void)d;(void)i;(void)s; }
 int64_t np_gui_dock_pane_count(void* d) { (void)d; return 0; }
+void np_gui_dock_set_pane_title(void* d, int64_t i, const char* t) { (void)d;(void)i;(void)t; }
 int64_t np_gui_dock_get_zone_size(void* d, const char* s) { (void)d;(void)s; return 0; }
 int64_t np_gui_dock_active_pane(void* d, const char* s) { (void)d;(void)s; return -1; }
 void np_gui_dock_on_tab_change(void* d, void* f) { (void)d;(void)f; }

@@ -1,0 +1,34 @@
+import gui
+
+def _noop_menu(_: int) -> void
+end
+
+def rebuild_menus(
+    m_rec_files: gui.Menu,
+    m_rec_folders: gui.Menu,
+    recent_files: list[str],
+    recent_folders: list[str],
+    rf_cb: (int) -> ptr,
+    rd_cb: (int) -> ptr
+) -> void
+    m_rec_files.clear()
+    if len(recent_files) == 0
+        m_rec_files.item("(Empty)", fn_ptr(_noop_menu))
+    else
+        i = 0
+        while i < len(recent_files) and i < 8
+            m_rec_files.item(recent_files[i], rf_cb(i))
+            i = i + 1
+        end
+    end
+    m_rec_folders.clear()
+    if len(recent_folders) == 0
+        m_rec_folders.item("(Empty)", fn_ptr(_noop_menu))
+    else
+        i = 0
+        while i < len(recent_folders) and i < 8
+            m_rec_folders.item(recent_folders[i], rd_cb(i))
+            i = i + 1
+        end
+    end
+end

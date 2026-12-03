@@ -1,6 +1,36 @@
 import fs
 import json
 import subprocess
+import time
+
+class _LspClient
+    proc: subprocess.Popen?
+    compiler: str
+    next_id: int
+    buf: str
+
+    def __init__(self)
+        self.proc = None
+        self.compiler = ""
+        self.next_id = 2
+        self.buf = ""
+    end
+end
+
+_client = _LspClient()
+
+def shutdown() -> void
+    p = _client.proc
+    if p != None
+        if p.poll() == None
+            p.write(_frame("{\"jsonrpc\":\"2.0\",\"id\":99999,\"method\":\"shutdown\"}") + _frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"))
+            time.sleep_ms(20)
+            p.kill()
+        end
+        _client.proc = None
+        _client.buf = ""
+    end
+end
 
 def _json_escape(s: str) -> str
     out = s.replace("\\", "\\\\")
@@ -40,6 +70,42 @@ def _extract_response_by_id(raw: str, target_id: int) -> str
     return raw[start:stop].strip()
 end
 
+def _ensure_client(compiler: str) -> bool
+    if not fs.exists(compiler)
+        return False
+    end
+    p = _client.proc
+    if p != None and p.poll() == None and _client.compiler == compiler
+        return True
+    end
+    shutdown()
+    _client.compiler = compiler
+    _client.next_id = 2
+    _client.buf = ""
+    proc = subprocess.Popen([compiler, "lsp"])
+    _client.proc = proc
+    init_msg = _frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    if proc.write(init_msg) < 0
+        shutdown()
+        return False
+    end
+    tries = 0
+    while tries < 60
+        chunk = proc.read_available()
+        if chunk != ""
+            _client.buf = _client.buf + chunk
+            resp = _extract_response_by_id(_client.buf, 1)
+            if resp != ""
+                _client.buf = ""
+                return True
+            end
+        end
+        time.sleep_ms(5)
+        tries = tries + 1
+    end
+    return True
+end
+
 def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int, col_1: int) -> str
     if not fs.exists(compiler)
         return ""
@@ -54,6 +120,33 @@ def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int
     col0 = col_1 - 1
     if col0 < 0
         col0 = 0
+    end
+
+    if _ensure_client(compiler)
+        p = _client.proc
+        if p != None
+            req_id = _client.next_id
+            _client.next_id = _client.next_id + 1
+            m_open = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":1,\"text\":\"" + esc_src + "\"}}}"
+            m_req = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{req_id}" + ",\"method\":\"" + req_method + "\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"},\"position\":{\"line\":" + f"{ln0}" + ",\"character\":" + f"{col0}" + "}}}"
+            _client.buf = ""
+            if p.write(_frame(m_open) + _frame(m_req)) >= 0
+                tries = 0
+                while tries < 120
+                    chunk = p.read_available()
+                    if chunk != ""
+                        _client.buf = _client.buf + chunk
+                        resp = _extract_response_by_id(_client.buf, req_id)
+                        if resp != ""
+                            _client.buf = ""
+                            return resp
+                        end
+                    end
+                    time.sleep_ms(5)
+                    tries = tries + 1
+                end
+            end
+        end
     end
 
     m1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"

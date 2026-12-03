@@ -27,8 +27,9 @@ def start_async(st: state.IdeState, args: list[str], cwd: str, label: str) -> st
         full_args.append(a)
     end
     st.running_label = label
+    st.running_output = f"> {label}\r\n"
     st.running_proc = subprocess.Popen(full_args, cwd=cwd)
-    return f"> {label} (running in background... see console for live output)\r\n"
+    return st.running_output
 end
 
 def stop_async(st: state.IdeState) -> str

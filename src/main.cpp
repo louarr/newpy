@@ -1,6 +1,7 @@
 #include "codegen.hpp"
 #include "common.hpp"
 #include "lsp.hpp"
+#include "dap.hpp"
 #include "module_loader.hpp"
 #include "toolchain.hpp"
 #include "typechecker.hpp"
@@ -45,7 +46,8 @@ static void print_usage() {
         << "  newpyc doc [module]                List stdlib modules or show a module's public API\n"
         << "  newpyc fmt [paths...] [--check]    Format NewPy source files (4-space indentation)\n"
         << "  newpyc repl                        Start an interactive NewPy REPL session\n"
-        << "  newpyc lsp                         Start the built-in LSP server over stdio\n\n"
+        << "  newpyc lsp                         Start the built-in LSP server over stdio\n"
+        << "  newpyc dap                         Start the built-in DAP debugger over stdio\n\n"
         << "Options:\n"
         << "  -o <path>          Output path (.exe/.dll on Windows, or .ll when --emit-ll is set)\n"
         << "  --shared, --dll    Build a shared library (.dll + import .lib on Windows, .so/.dylib on POSIX)\n"
@@ -545,6 +547,9 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     if (cmd == "lsp") {
         return newpy::run_lsp_server(self_exe);
     }
+    if (cmd == "dap") {
+        return newpy::run_dap_server(self_exe);
+    }
 
     if (cmd == "init") {
         fs::path root = fs::current_path();
@@ -801,7 +806,7 @@ int main(int argc, char** argv) {
     std::string first_arg = argv[1];
     if (first_arg == "init" || first_arg == "build" || first_arg == "run" ||
         first_arg == "test" || first_arg == "clean" || first_arg == "doc" ||
-        first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp") {
+        first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp" || first_arg == "dap") {
         return run_subcommand(fs::absolute(argv[0]).string(), first_arg, argc, argv);
     }
 
@@ -834,7 +839,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.6.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.7.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
