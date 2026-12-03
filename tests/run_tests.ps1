@@ -4306,6 +4306,142 @@ print("gui_p3_4_ok")
     "gui_p3_4_ok"
 )
 
+# Phase 4: string methods (lstrip, rstrip, count, isdigit, isalpha, splitlines) & explicit generic func calls
+Run-Inline "phase4_str_methods_and_generic_func_calls" @"
+def id_val[T](x: T) -> T
+    return x
+end
+
+assert(id_val[str]("hello") == "hello")
+assert(id_val[int](42) == 42)
+
+assert("  hi  ".lstrip() == "hi  ")
+assert("  hi  ".rstrip() == "  hi")
+assert("banana".count("na") == 2)
+assert("12345".isdigit())
+assert(not "12a45".isdigit())
+assert("Hello".isalpha())
+assert(not "Hello1".isalpha())
+
+lines = "a\nb\r\nc".splitlines()
+assert(len(lines) == 3 and lines[0] == "a" and lines[1] == "b" and lines[2] == "c")
+print("phase4_ok")
+"@ @(
+    "phase4_ok"
+)
+
+# Phase 1: assert(cond, msg) and caught exception trace restoration
+Run-Inline "phase1_assert_message" @"
+caught = ""
+try
+    assert(False, "must be positive")
+catch e
+    caught = e
+end
+assert("AssertionError" in caught and "must be positive" in caught)
+print("phase1_assert_ok")
+"@ @(
+    "phase1_assert_ok"
+)
+
+# Phase 1: unhandled exception prints Python-style call stack traceback
+$TraceSrc = Join-Path $TmpDir "phase1_trace.np"
+$TraceExe = Join-Path $TmpDir "phase1_trace.exe"
+Set-Content -Path $TraceSrc -Value @"
+def inner()
+    raise "boom_from_inner"
+end
+
+def outer()
+    inner()
+end
+
+outer()
+"@ -Encoding UTF8
+& $Compiler $TraceSrc -o $TraceExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $TraceExe)) {
+    Write-Host "[FAIL] phase1_unhandled_stack_trace (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $traceOut = & $TraceExe 2>&1 | Out-String
+    $traceRc = $LASTEXITCODE
+    if ($traceRc -ne 0 -and $traceOut -like "*Traceback (most recent call last):*" -and $traceOut -like "*in outer*" -and $traceOut -like "*in inner*" -and $traceOut -like "*boom_from_inner*") {
+        Write-Host "[PASS] phase1_unhandled_stack_trace" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] phase1_unhandled_stack_trace (rc=$traceRc out='$traceOut')" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Phase 2: streaming fs.File, first-class cli subcommands, and closure-friendly gui helpers
+Run-Inline "phase2_fs_cli_gui_powerups" @"
+import fs
+import cli
+import gui
+
+# 1. Streaming fs.File with context manager
+p = "build\\test_out\\phase2_stream.txt"
+with fs.open(p, "w") as wf
+    wf.write("alpha\n")
+    wf.write("beta\r\n")
+    wf.write("gamma")
+    wf.flush()
+end
+
+got: list[str] = []
+with fs.open(p, "r") as rf
+    while True
+        line = rf.read_line()
+        if line == None
+            break
+        end
+        got.append(line)
+    end
+end
+assert(len(got) == 3 and got[0] == "alpha" and got[1] == "beta" and got[2] == "gamma")
+
+# 2. First-class cli subcommands
+root_p = cli.CliParser()
+root_p.flag("verbose", "v", "Verbose output")
+build_p = cli.CliParser()
+build_p.flag("release", "r", "Release mode")
+build_p.option("out", "o", "app.exe", "Output path")
+root_p.subcommand("build", build_p, "Build the project")
+
+res = root_p.parse(["-v", "build", "--release", "-o", "out.exe", "main.np"])
+assert(res.has("verbose"))
+assert(res.sub_name == "build")
+sr = res.sub_result
+assert(sr != None)
+if sr != None
+    assert(sr.has("release"))
+    assert(sr.get("out") == "out.exe")
+    assert(sr.get_positional(0) == "main.np")
+end
+u = root_p.usage("tool")
+assert("Commands:" in u and "build" in u)
+
+# 3. Closure-friendly gui helpers
+win = gui.Window("Phase 2 GUI", 320, 200)
+btn = win.button_fn("Go", 10, 10, 80, 28, fn() -> void
+    print("clicked")
+end)
+tid = win.set_timer_fn(500, fn() -> void
+    print("tick")
+end)
+assert(tid > 0)
+win.kill_timer(tid)
+pm = win.popup_menu()
+pm.item_fn("Action", fn() -> void
+    print("menu")
+end)
+win.close()
+print("phase2_ok")
+"@ @(
+    "phase2_ok"
+)
+
 Write-Host ""
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {

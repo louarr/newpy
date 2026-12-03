@@ -209,8 +209,34 @@ static void np_gc_shutdown(void) {
 
 typedef struct NpTryNode {
     jmp_buf env;
+    int trace_depth;
     struct NpTryNode* prev;
 } NpTryNode;
+
+typedef struct NpTraceFrame {
+    const char* func;
+    const char* file;
+    int64_t line;
+} NpTraceFrame;
+
+#define NP_TRACE_MAX 128
+static NpTraceFrame g_trace_stack[NP_TRACE_MAX];
+static int g_trace_depth = 0;
+
+void np_trace_push(const char* func, const char* file, int64_t line) {
+    if (g_trace_depth < NP_TRACE_MAX) {
+        g_trace_stack[g_trace_depth].func = func ? func : "<unknown>";
+        g_trace_stack[g_trace_depth].file = file ? file : "<unknown>";
+        g_trace_stack[g_trace_depth].line = line;
+    }
+    g_trace_depth++;
+}
+
+void np_trace_pop(void) {
+    if (g_trace_depth > 0) {
+        g_trace_depth--;
+    }
+}
 
 static NpTryNode* g_try_top = NULL;
 static char* g_last_error = NULL;
@@ -429,6 +455,7 @@ void* np_try_push(void) {
         fprintf(stderr, "NewPy Runtime Error: out of memory pushing exception handler\n");
         exit(1);
     }
+    node->trace_depth = g_trace_depth;
     node->prev = g_try_top;
     g_try_top = node;
     return (void*)&node->env;
@@ -446,10 +473,24 @@ void np_throw(const char* msg) {
     if (g_try_top) {
         NpTryNode* node = g_try_top;
         jmp_buf env_copy;
+        g_trace_depth = node->trace_depth;
         g_try_top = node->prev;
         memcpy(&env_copy, &node->env, sizeof(jmp_buf));
         free(node);
         longjmp(env_copy, 1);
+    }
+    if (g_trace_depth > 0) {
+        fprintf(stderr, "Traceback (most recent call last):\n");
+        int count = g_trace_depth < NP_TRACE_MAX ? g_trace_depth : NP_TRACE_MAX;
+        for (int i = 0; i < count; i++) {
+            fprintf(stderr, "  File \"%s\", line %lld, in %s\n",
+                    g_trace_stack[i].file,
+                    (long long)g_trace_stack[i].line,
+                    g_trace_stack[i].func);
+        }
+        if (g_trace_depth > NP_TRACE_MAX) {
+            fprintf(stderr, "  ... (%d more frames)\n", g_trace_depth - NP_TRACE_MAX);
+        }
     }
     fprintf(stderr, "%s\n", g_last_error);
     exit(1);
@@ -1268,6 +1309,65 @@ char* np_str_strip(const char* s) {
     size_t end = len;
     while (end > start && isspace((unsigned char)s[end - 1])) end--;
     return np_str_dup_range(s + start, end - start);
+}
+
+char* np_str_lstrip(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    size_t start = 0;
+    while (start < len && isspace((unsigned char)s[start])) start++;
+    return np_str_dup_range(s + start, len - start);
+}
+
+char* np_str_rstrip(const char* s) {
+    if (!s) s = "";
+    size_t len = strlen(s);
+    while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
+    return np_str_dup_range(s, len);
+}
+
+int64_t np_str_count(const char* s, const char* sub) {
+    if (!s || !sub) return 0;
+    size_t slen = strlen(sub);
+    if (slen == 0) return (int64_t)strlen(s) + 1;
+    int64_t cnt = 0;
+    const char* p = s;
+    while ((p = strstr(p, sub)) != NULL) {
+        cnt++;
+        p += slen;
+    }
+    return cnt;
+}
+
+bool np_str_isdigit(const char* s) {
+    if (!s || !s[0]) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!isdigit((unsigned char)*p)) return false;
+    }
+    return true;
+}
+
+bool np_str_isalpha(const char* s) {
+    if (!s || !s[0]) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!isalpha((unsigned char)*p)) return false;
+    }
+    return true;
+}
+
+NpList* np_str_splitlines(const char* s) {
+    NpList* out = np_list_new(0);
+    if (!s || !s[0]) return out;
+    const char* p = s;
+    while (*p) {
+        const char* start = p;
+        while (*p && *p != '\n' && *p != '\r') p++;
+        char* line = np_str_dup_range(start, (size_t)(p - start));
+        np_list_push(out, (int64_t)(uintptr_t)line);
+        if (*p == '\r' && p[1] == '\n') p += 2;
+        else if (*p == '\n' || *p == '\r') p += 1;
+    }
+    return out;
 }
 
 char* np_str_upper(const char* s) {
@@ -2675,6 +2775,100 @@ void np_fs_write_raw(const char* path, const void* src, int64_t nbytes) {
         }
     }
     fclose(f);
+}
+
+typedef struct NpFileStream {
+    FILE* fp;
+    int eof;
+} NpFileStream;
+
+void* np_file_open(const char* path, const char* mode) {
+    if (!path) path = "";
+    if (!mode || !mode[0]) mode = "r";
+    FILE* f = fopen(path, mode);
+    if (!f) {
+        np_throwf("IOError: cannot open file '%s' with mode '%s'", path, mode);
+    }
+    NpFileStream* s = (NpFileStream*)calloc(1, sizeof(NpFileStream));
+    if (!s) {
+        fclose(f);
+        np_throw("IOError: out of memory opening file");
+    }
+    s->fp = f;
+    s->eof = 0;
+    return (void*)s;
+}
+
+char* np_file_read_line(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp) {
+        if (s) s->eof = 1;
+        return np_strdup_gc("");
+    }
+    size_t cap = 128;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+        s->eof = 1;
+        return np_strdup_gc("");
+    }
+    int ch = fgetc(s->fp);
+    if (ch == EOF) {
+        free(buf);
+        s->eof = 1;
+        return np_strdup_gc("");
+    }
+    while (ch != EOF && ch != '\n') {
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                s->eof = 1;
+                return np_strdup_gc("");
+            }
+            buf = nb;
+        }
+        buf[len++] = (char)ch;
+        ch = fgetc(s->fp);
+    }
+    if (len > 0 && buf[len - 1] == '\r') {
+        len--;
+    }
+    buf[len] = '\0';
+    char* out = np_strdup_gc(buf);
+    free(buf);
+    s->eof = 0;
+    return out;
+}
+
+bool np_file_eof(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    return (!s || s->eof != 0);
+}
+
+void np_file_write(void* h, const char* text) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp || !text) return;
+    size_t n = strlen(text);
+    if (n > 0) {
+        fwrite(text, 1, n, s->fp);
+    }
+}
+
+void np_file_flush(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (s && s->fp) fflush(s->fp);
+}
+
+void np_file_close(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s) return;
+    if (s->fp) {
+        fclose(s->fp);
+        s->fp = NULL;
+    }
+    free(s);
 }
 
 char* np_chr(int64_t code) {

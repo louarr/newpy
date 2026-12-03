@@ -2,6 +2,7 @@ const vscode = require('vscode');
 const cp = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const STDLIB_MODULES = [
   'cli', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
@@ -126,6 +127,43 @@ function activate(context) {
           items.push(new vscode.CompletionItem(name, kind));
         }
         return items;
+      }
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider('newpy', {
+      provideDocumentFormattingEdits(doc) {
+        const compiler = resolveCompiler(doc);
+        const original = doc.getText();
+        const tmpFile = path.join(os.tmpdir(), `newpy_fmt_${process.pid}_${Date.now()}.np`);
+        return new Promise((resolve) => {
+          try {
+            fs.writeFileSync(tmpFile, original, 'utf8');
+          } catch (_) {
+            resolve([]);
+            return;
+          }
+          cp.execFile(compiler, ['fmt', tmpFile], { timeout: 5000 }, (err) => {
+            let formatted = null;
+            try {
+              if (!err && fs.existsSync(tmpFile)) {
+                formatted = fs.readFileSync(tmpFile, 'utf8');
+              }
+            } catch (_) {
+              formatted = null;
+            } finally {
+              try { fs.unlinkSync(tmpFile); } catch (_) {}
+            }
+            if (formatted === null || formatted === original) {
+              resolve([]);
+              return;
+            }
+            const lastLine = Math.max(0, doc.lineCount - 1);
+            const fullRange = new vscode.Range(
+              new vscode.Position(0, 0),
+              doc.lineAt(lastLine).range.end
+            );
+            resolve([vscode.TextEdit.replace(fullRange, formatted)]);
+          });
+        });
       }
     }),
     vscode.commands.registerCommand('newpy.runFile', () => {

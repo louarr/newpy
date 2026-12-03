@@ -3944,6 +3944,24 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     // 5. Local module user-defined function
     auto fit = cur.func_decls.find(name);
     if (fit != cur.func_decls.end()) {
+        if (!call.type_args.empty()) {
+            const FuncDecl& fd = *fit->second;
+            if (call.type_args.size() != fd.type_params.size()) {
+                throw CompileError(loc, "function '" + name + "' expects " +
+                    std::to_string(fd.type_params.size()) + " type argument(s), got " +
+                    std::to_string(call.type_args.size()));
+            }
+            std::unordered_map<std::string, TypePtr> explicit_tp;
+            for (size_t i = 0; i < fd.type_params.size(); ++i) {
+                explicit_tp[fd.type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
+            }
+            TypeParamGuard tp_guard(active_type_params_);
+            active_type_params_ = explicit_tp;
+            std::vector<TypePtr> arg_types = check_decl_args(fd, cur_mod_, false, nullptr);
+            FuncSig sig = instantiate_function(fd, cur_mod_, arg_types, loc, &call.args, false);
+            call.resolved_callee_symbol = sig.symbol;
+            return te_.resolve(sig.return_type);
+        }
         std::vector<TypePtr> arg_types = check_decl_args(*fit->second, cur_mod_, false, nullptr);
         FuncSig sig = instantiate_function(*fit->second, cur_mod_, arg_types, loc, &call.args, false);
         call.resolved_callee_symbol = sig.symbol;
@@ -4317,7 +4335,40 @@ TypePtr TypeChecker::check_str_method(
         call.builtin_name = "str_join";
         return te_.t_str();
     }
-    throw CompileError(loc, "str has no method '" + mem.member + "'");
+    if (mem.member == "lstrip") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.lstrip' takes 0 arguments");
+        call.builtin_name = "str_lstrip";
+        return te_.t_str();
+    }
+    if (mem.member == "rstrip") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.rstrip' takes 0 arguments");
+        call.builtin_name = "str_rstrip";
+        return te_.t_str();
+    }
+    if (mem.member == "count") {
+        if (call.args.size() != 1) throw CompileError(loc, "'str.count' expects 1 'str' argument");
+        TypePtr at = te_.resolve(check_expr(*call.args[0], scope));
+        te_.unify(te_.t_str(), at, call.args[0]->loc, "str.count");
+        call.builtin_name = "str_count";
+        return te_.t_int();
+    }
+    if (mem.member == "isdigit") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.isdigit' takes 0 arguments");
+        call.builtin_name = "str_isdigit";
+        return te_.t_bool();
+    }
+    if (mem.member == "isalpha") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.isalpha' takes 0 arguments");
+        call.builtin_name = "str_isalpha";
+        return te_.t_bool();
+    }
+    if (mem.member == "splitlines") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.splitlines' takes 0 arguments");
+        call.builtin_name = "str_splitlines";
+        return te_.t_list(te_.t_str());
+    }
+    throw CompileError(loc, "str has no method '" + mem.member + "'" +
+        suggest_closest(mem.member, {"strip", "lstrip", "rstrip", "upper", "lower", "startswith", "endswith", "find", "replace", "split", "splitlines", "join", "count", "isdigit", "isalpha"}));
 }
 
 void TypeChecker::bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope) {

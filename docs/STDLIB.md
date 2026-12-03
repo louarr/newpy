@@ -1,0 +1,1476 @@
+# NewPy Standard Library Reference
+
+Auto-generated via `newpyc doc --markdown <module>`.
+
+## Modules
+
+- [cli](#cli)
+- [csv](#csv)
+- [datetime](#datetime)
+- [db](#db)
+- [encoding](#encoding)
+- [err](#err)
+- [ffi](#ffi)
+- [fs](#fs)
+- [gui](#gui)
+- [http](#http)
+- [io](#io)
+- [json](#json)
+- [math](#math)
+- [net](#net)
+- [os](#os)
+- [path](#path)
+- [pdf](#pdf)
+- [py](#py)
+- [random](#random)
+- [re](#re)
+- [scintilla](#scintilla)
+- [soup](#soup)
+- [subprocess](#subprocess)
+- [sys](#sys)
+- [thread](#thread)
+- [time](#time)
+- [toml](#toml)
+- [tui](#tui)
+- [ui](#ui)
+- [webview](#webview)
+- [zip](#zip)
+
+---
+
+## `std/cli`
+
+```ruby
+# NewPy Standard Library: cli (Command-Line Flag & Option Parser)
+
+class CliResult
+  def __init__(self, flags: dict[str, bool], options: dict[str, str], positionals: list[str], sub_name: str = "", sub_result: CliResult? = None)
+  def has(self, name: str) -> bool
+  def get(self, name: str, default_val: str = "") -> str
+  def get_int(self, name: str, default_val: int = 0) -> int
+  def get_float(self, name: str, default_val: float = 0.0) -> float
+  def get_positional(self, idx: int, default_val: str = "") -> str
+  def command(self) -> str
+  def sub_args(self) -> list[str]
+
+class CliParser
+  def __init__(self)
+  def subcommand(self, name: str, sub: CliParser, help: str = "") -> void
+  def flag(self, name: str, short: str = "", help: str = "") -> void
+  def option(self, name: str, short: str = "", default_val: str = "", help: str = "") -> void
+  def parse(self, argv: list[str]) -> CliResult
+  def usage(self, prog: str = "app") -> str
+```
+
+---
+
+## `std/csv`
+
+```ruby
+# NewPy Standard Library: csv (RFC 4180 CSV parser & serializer)
+def parse(text: str, delimiter: str = ",") -> list[list[str]]
+def parse_dicts(text: str, delimiter: str = ",") -> list[dict[str, str]]
+def stringify(rows: list[list[str]], delimiter: str = ",") -> str
+def load(path: str, delimiter: str = ",") -> list[list[str]]
+def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
+```
+
+---
+
+## `std/datetime`
+
+```ruby
+# NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
+
+class DateTime
+  def timestamp(self) -> int
+  def iso(self) -> str
+  def format(self, fmt: str) -> str
+  def add_seconds(self, secs: int) -> DateTime
+  def add_days(self, days: int) -> DateTime
+  def diff_seconds(self, other: DateTime) -> int
+  def __str__(self) -> str
+def from_timestamp(ts: int, utc: bool = True) -> DateTime
+def utcnow() -> DateTime
+def now() -> DateTime
+def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True) -> DateTime
+def parse_iso(s: str) -> DateTime
+```
+
+---
+
+## `std/db`
+
+```ruby
+# NewPy Standard Library: db (Dynamic SQLite3 Database)
+
+enum Value
+def Null() -> Value
+def Int(v: int) -> Value
+def Float(v: float) -> Value
+def Str(v: str) -> Value
+def Bytes(v: bytes) -> Value
+
+class Row
+  def at(self, idx: int) -> Value
+  def get(self, col: str) -> Value
+  def is_null(self, col: str) -> bool
+  def get_int(self, col: str, default: int = 0) -> int
+  def get_float(self, col: str, default: float = 0.0) -> float
+  def get_str(self, col: str, default: str = "") -> str
+  def get_bytes(self, col: str) -> bytes
+  def as_dict(self) -> dict[str, Value]
+
+class Connection
+  def is_open(self) -> bool
+  def close(self) -> void
+  def __exit__(self) -> void
+  def execute(self, sql: str, params: list[Value]? = None) -> int
+  def query(self, sql: str, params: list[Value]? = None) -> list[Row]
+  def query_one(self, sql: str, params: list[Value]? = None) -> Row?
+  def begin(self) -> void
+  def commit(self) -> void
+  def rollback(self) -> void
+  def last_insert_id(self) -> int
+  def changes(self) -> int
+  def scalar_int(self, sql: str, params: list[Value]? = None, default_val: int = 0) -> int
+  def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
+  def transaction(self, body: () -> void) -> void
+def open(path: str = ":memory:", lib_path: str = "") -> Connection
+```
+
+---
+
+## `std/encoding`
+
+```ruby
+# NewPy Standard Library: encoding (Base64, SHA-256, HMAC-SHA256, UUIDv4)
+def base64_encode(data: bytes) -> str
+def base64_decode(s: str) -> bytes
+def base64_encode_str(s: str) -> str
+def base64_decode_str(s: str) -> str
+def sha256_hex(data: bytes) -> str
+def sha256_bytes(data: bytes) -> bytes
+def sha256_str(s: str) -> str
+def hmac_sha256_hex(key: bytes, msg: bytes) -> str
+def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
+def uuid4() -> str
+```
+
+---
+
+## `std/err`
+
+```ruby
+# NewPy Standard Library: err (Structured Error parsing & formatting)
+
+class Error
+  def __str__(self) -> str
+  def is_kind(self, expected: str) -> bool
+def parse(raw: str) -> Error
+def is_kind(raw: str, expected: str) -> bool
+def format(kind: str, message: str) -> str
+```
+
+---
+
+## `std/ffi`
+
+```ruby
+# NewPy Standard Library: ffi (Raw pointers, typed buffers, C strings, and dynamic libs)
+def alloc(nbytes: int) -> ptr
+def realloc(p: ptr, nbytes: int) -> ptr
+def free(p: ptr) -> void
+def ptr_add(p: ptr, offset: int) -> ptr
+def ptr_diff(a: ptr, b: ptr) -> int
+def copy(dst: ptr, src: ptr, nbytes: int) -> void
+def zero(dst: ptr, nbytes: int) -> void
+def read_i8(p: ptr, offset: int = 0) -> int
+def read_u8(p: ptr, offset: int = 0) -> int
+def read_i16(p: ptr, offset: int = 0) -> int
+def read_u16(p: ptr, offset: int = 0) -> int
+def read_i32(p: ptr, offset: int = 0) -> int
+def read_u32(p: ptr, offset: int = 0) -> int
+def read_i64(p: ptr, offset: int = 0) -> int
+def read_u64(p: ptr, offset: int = 0) -> int
+def read_f32(p: ptr, offset: int = 0) -> float
+def read_f64(p: ptr, offset: int = 0) -> float
+def read_ptr(p: ptr, offset: int = 0) -> ptr
+def write_i8(p: ptr, val: int, offset: int = 0) -> void
+def write_u8(p: ptr, val: int, offset: int = 0) -> void
+def write_i16(p: ptr, val: int, offset: int = 0) -> void
+def write_u16(p: ptr, val: int, offset: int = 0) -> void
+def write_i32(p: ptr, val: int, offset: int = 0) -> void
+def write_u32(p: ptr, val: int, offset: int = 0) -> void
+def write_i64(p: ptr, val: int, offset: int = 0) -> void
+def write_u64(p: ptr, val: int, offset: int = 0) -> void
+def write_f32(p: ptr, val: float, offset: int = 0) -> void
+def write_f64(p: ptr, val: float, offset: int = 0) -> void
+def write_ptr(p: ptr, val: ptr, offset: int = 0) -> void
+def read_cstr(p: ptr, max_len: int = -1) -> str
+def write_cstr(p: ptr, s: str, cap: int) -> void
+def cstr_ptr(s: str) -> ptr
+def read_bytes(p: ptr, nbytes: int) -> bytes
+def write_bytes(p: ptr, data: bytes) -> void
+def dlopen(path: str) -> ptr
+def dlsym(lib: ptr, name: str) -> ptr
+def dlclose(lib: ptr) -> void
+
+class Buffer
+  def __init__(self, size: int)
+  def ptr(self, offset: int = 0) -> ptr
+  def len(self) -> int
+  def bytes(self) -> bytes
+  def read_i8(self, offset: int = 0) -> int
+  def read_u8(self, offset: int = 0) -> int
+  def read_i16(self, offset: int = 0) -> int
+  def read_u16(self, offset: int = 0) -> int
+  def read_i32(self, offset: int = 0) -> int
+  def read_u32(self, offset: int = 0) -> int
+  def read_i64(self, offset: int = 0) -> int
+  def read_u64(self, offset: int = 0) -> int
+  def read_f32(self, offset: int = 0) -> float
+  def read_f64(self, offset: int = 0) -> float
+  def read_ptr(self, offset: int = 0) -> ptr
+  def write_i8(self, val: int, offset: int = 0) -> void
+  def write_u8(self, val: int, offset: int = 0) -> void
+  def write_i16(self, val: int, offset: int = 0) -> void
+  def write_u16(self, val: int, offset: int = 0) -> void
+  def write_i32(self, val: int, offset: int = 0) -> void
+  def write_u32(self, val: int, offset: int = 0) -> void
+  def write_i64(self, val: int, offset: int = 0) -> void
+  def write_u64(self, val: int, offset: int = 0) -> void
+  def write_f32(self, val: float, offset: int = 0) -> void
+  def write_f64(self, val: float, offset: int = 0) -> void
+  def write_ptr(self, val: ptr, offset: int = 0) -> void
+  def read_cstr(self, offset: int = 0) -> str
+  def write_cstr(self, text: str, offset: int = 0) -> void
+def buffer(size: int) -> Buffer
+def from_bytes(data: bytes) -> Buffer
+def out_ptr() -> Buffer
+def out_i32() -> Buffer
+def out_i64() -> Buffer
+def out_f64() -> Buffer
+```
+
+---
+
+## `std/fs`
+
+```ruby
+# NewPy Standard Library: fs (files and directories)
+def read_text(path: str) -> str
+def read_file(path: str) -> str
+def read_lines(path: str) -> list[str]
+def write_text(path: str, content: str) -> void
+def write_file(path: str, content: str) -> void
+def append_text(path: str, content: str) -> void
+def exists(path: str) -> bool
+def file_exists(path: str) -> bool
+def is_file(path: str) -> bool
+def is_dir(path: str) -> bool
+def file_size(path: str) -> int
+def mkdir(path: str) -> bool
+def mkdir_all(path: str) -> bool
+def remove(path: str) -> bool
+def rmdir(path: str) -> bool
+def rename(src: str, dst: str) -> bool
+def copy_file(src: str, dst: str) -> bool
+def listdir(path: str) -> list[str]
+def read_bytes(path: str) -> bytes
+def write_bytes(path: str, data: bytes) -> void
+def walk(root: str) -> list[str]
+def walk_files(root: str) -> list[str]
+def remove_all(target: str) -> bool
+def temp_dir() -> str
+def temp_file(prefix: str = "newpy_") -> str
+def glob(root: str, pattern: str) -> list[str]
+def must_mkdir(path: str) -> void
+def must_remove(path: str) -> void
+def must_rename(src: str, dst: str) -> void
+def must_copy_file(src: str, dst: str) -> void
+
+class File
+  def __init__(self, handle: ptr)
+  def read_line(self) -> str?
+  def write(self, text: str) -> void
+  def flush(self) -> void
+  def close(self) -> void
+  def __exit__(self) -> void
+def open(path: str, mode: str = "r") -> File
+```
+
+---
+
+## `std/gui`
+
+```ruby
+# NewPy Standard Library: gui (Pure Native Win32 GUI — zero WebView2 dependency)
+def load_icon(path: str, size: int = 16) -> ptr
+def load_bitmap(path: str) -> ptr
+def stock_icon(name: str) -> ptr
+
+class ImageList
+  def __init__(self, size: int = 16)
+  def add_icon(self, icon: ptr) -> int
+
+class Toolbar
+  def set_image_list(self, il: ImageList) -> void
+  def add_button(self, text: str, icon_idx: int = -1, on_click: ptr = fn_ptr(_noop_click)) -> void
+  def add_separator(self) -> void
+
+class StatusBar
+  def set_text(self, text: str, part: int = 0) -> void
+def alert(title: str, message: str) -> void
+def clipboard_set(text: str) -> void
+def clipboard_get() -> str
+def color_dialog(initial_rgb: int = 0) -> int?
+def confirm(title: str, message: str) -> bool
+def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+def open_folder_dialog(title: str = "Select Folder") -> str?
+
+class Button
+  def hwnd(self) -> ptr
+  def set_text(self, text: str) -> void
+  def text(self) -> str
+  def set_enabled(self, enabled: bool) -> void
+  def set_visible(self, visible: bool) -> void
+  def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+  def focus(self) -> void
+
+class Label
+  def hwnd(self) -> ptr
+  def set_text(self, text: str) -> void
+  def text(self) -> str
+  def set_enabled(self, enabled: bool) -> void
+  def set_visible(self, visible: bool) -> void
+  def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+
+class Input
+  def hwnd(self) -> ptr
+  def value(self) -> str
+  def set_value(self, text: str) -> void
+  def set_placeholder(self, text: str) -> void
+  def set_enabled(self, enabled: bool) -> void
+  def set_visible(self, visible: bool) -> void
+  def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+  def focus(self) -> void
+
+class Checkbox
+  def is_checked(self) -> bool
+  def set_checked(self, checked: bool) -> void
+
+class Progress
+  def set_value(self, pct: int) -> void
+
+class Slider
+  def value(self) -> int
+
+class Table
+  def add_row(self, cells: list[str]) -> void
+  def clear(self) -> void
+  def selected_row(self) -> int
+  def on_select(self, cb: ptr) -> void
+
+class TreeView
+  def set_image_list(self, il: ImageList) -> void
+  def add_root(self, text: str, icon_idx: int = -1) -> ptr
+  def add_child(self, parent: ptr, text: str, icon_idx: int = -1) -> ptr
+  def expand(self, item: ptr) -> void
+  def clear(self) -> void
+  def on_select(self, cb: ptr) -> void
+
+class Menu
+  def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
+  def item_fn(self, label: str, on_click: () -> void) -> void
+  def separator(self) -> void
+  def popup(self, x: int = -1, y: int = -1) -> void
+
+class VStack
+  def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
+  def next_y(self, height: int) -> int
+
+class HStack
+  def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
+  def next_x(self, width: int) -> int
+
+class PropertyGrid
+  def add_category(self, name: str) -> void
+  def add_text(self, key: str, value: str = "") -> void
+  def add_choice(self, key: str, options: list[str], selected: str = "") -> void
+  def add_bool(self, key: str, value: bool = False) -> void
+  def get(self, key: str) -> str
+  def set(self, key: str, value: str) -> void
+  def on_change(self, cb: ptr) -> void
+  def hwnd(self) -> ptr
+
+class HtmlLite
+  def set_html(self, html: str) -> void
+  def set_css(self, css: str) -> void
+  def set_bg(self, r: int, g: int, b: int) -> void
+  def scroll_to_top(self) -> void
+  def scroll_to_y(self, y: int) -> void
+  def scroll_to_anchor(self, id: str) -> void
+  def scroll_y(self) -> int
+  def content_height(self) -> int
+  def set_base_dir(self, dir: str) -> void
+  def on_link(self, cb: ptr) -> void
+  def on_hover_link(self, cb: ptr) -> void
+  def set_zoom(self, scale: float) -> void
+  def get_zoom(self) -> float
+  def plain_text(self) -> str
+  def copy_text(self) -> void
+  def find(self, query: str) -> int
+  def find_next(self) -> int
+  def clear_find(self) -> void
+  def hwnd(self) -> ptr
+def rgba(r: int, g: int, b: int, a: int = 255) -> int
+def rgb(r: int, g: int, b: int) -> int
+
+class Canvas
+  def hwnd(self) -> ptr
+  def invalidate(self) -> void
+  def width(self) -> int
+  def height(self) -> int
+  def on_paint(self, cb: ptr) -> void
+  def on_mouse_down(self, cb: ptr) -> void
+  def on_mouse_up(self, cb: ptr) -> void
+  def on_mouse_move(self, cb: ptr) -> void
+  def on_mouse_wheel(self, cb: ptr) -> void
+  def on_double_click(self, cb: ptr) -> void
+  def on_mouse_leave(self, cb: ptr) -> void
+  def on_key_down(self, cb: ptr) -> void
+  def on_key_up(self, cb: ptr) -> void
+  def on_resize(self, cb: ptr) -> void
+  def start_animation(self, fps: int, on_tick: ptr) -> void
+  def stop_animation(self) -> void
+  def save(self) -> void
+  def restore(self) -> void
+  def translate(self, dx: float, dy: float) -> void
+  def rotate(self, degrees: float) -> void
+  def scale(self, sx: float, sy: float) -> void
+  def reset_transform(self) -> void
+  def clip_rect(self, x: float, y: float, w: float, h: float) -> void
+  def reset_clip(self) -> void
+  def set_antialias(self, enabled: bool) -> void
+  def clear(self, color: int) -> void
+  def set_stroke(self, color: int, width: float = 1.5) -> void
+  def set_dash(self, style: str = "solid") -> void
+  def set_line_cap(self, cap: str = "round") -> void
+  def set_line_join(self, join: str = "round") -> void
+  def set_fill(self, color: int) -> void
+  def set_linear_gradient(self, x1: float, y1: float, x2: float, y2: float, color1: int, color2: int) -> void
+  def set_font(self, family: str = "Segoe UI", size: float = 14.0, bold: bool = False, italic: bool = False) -> void
+  def point(self, x: float, y: float, radius: float = 3.0) -> void
+  def line(self, x1: float, y1: float, x2: float, y2: float) -> void
+  def rect(self, x: float, y: float, w: float, h: float, filled: bool = False, stroked: bool = True) -> void
+  def round_rect(self, x: float, y: float, w: float, h: float, radius: float = 10.0, filled: bool = False, stroked: bool = True) -> void
+  def ellipse(self, x: float, y: float, w: float, h: float, filled: bool = False, stroked: bool = True) -> void
+  def circle(self, cx: float, cy: float, r: float, filled: bool = False, stroked: bool = True) -> void
+  def arc(self, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float) -> void
+  def pie(self, x: float, y: float, w: float, h: float, start_deg: float, sweep_deg: float, filled: bool = True, stroked: bool = True) -> void
+  def bezier(self, x1: float, y1: float, cx1: float, cy1: float, cx2: float, cy2: float, x2: float, y2: float) -> void
+  def polyline(self, pts: list[tuple[float, float]], closed: bool = False, filled: bool = False) -> void
+  def curve(self, pts: list[tuple[float, float]], tension: float = 0.5) -> void
+  def closed_curve(self, pts: list[tuple[float, float]], tension: float = 0.5, filled: bool = False, stroked: bool = True) -> void
+  def text(self, s: str, x: float, y: float, color: int) -> void
+  def text_aligned(self, s: str, x: float, y: float, w: float, h: float, color: int, align: str = "left", valign: str = "top") -> void
+  def measure_text(self, s: str) -> tuple[float, float]
+  def draw_image(self, path: str, x: float, y: float, w: float = 0.0, h: float = 0.0) -> void
+  def save_bmp(self, path: str) -> bool
+def register_class(class_name: str, wndproc: ptr, bg_rgb: int = -1) -> bool
+def def_window_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+def send_message(hwnd: ptr, msg: int, wp: int = 0, lp: int = 0) -> int
+def send_message_ptr(hwnd: ptr, msg: int, wp: int, lp: ptr) -> int
+def post_message(hwnd: ptr, msg: int, wp: int = 0, lp: int = 0) -> void
+def subclass(hwnd: ptr, proc: ptr, subclass_id: int = 1) -> bool
+def def_subclass_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
+def remove_subclass(hwnd: ptr, subclass_id: int = 1) -> void
+
+class CustomControl
+  def hwnd(self) -> ptr
+  def id(self) -> int
+  def send_message(self, msg: int, wp: int = 0, lp: int = 0) -> int
+  def send_message_ptr(self, msg: int, wp: int, lp: ptr) -> int
+  def post_message(self, msg: int, wp: int = 0, lp: int = 0) -> void
+  def on_command(self, code: int, cb: ptr) -> void
+  def on_notify(self, code: int, cb: ptr) -> void
+  def notify_parent(self, code: int) -> int
+  def command_parent(self, code: int) -> int
+  def subclass(self, proc: ptr, subclass_id: int = 1) -> bool
+  def remove_subclass(self, subclass_id: int = 1) -> void
+  def text(self) -> str
+  def set_text(self, s: str) -> void
+  def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+  def set_enabled(self, enabled: bool) -> void
+  def set_visible(self, visible: bool) -> void
+  def invalidate(self) -> void
+  def focus(self) -> void
+  def set_timer(self, timer_id: int, ms: int) -> void
+  def kill_timer(self, timer_id: int) -> void
+
+class CodeEditor
+  def hwnd(self) -> ptr
+  def set_text(self, text: str) -> void
+  def text(self) -> str
+  def line_count(self) -> int
+  def get_line(self, line: int) -> str
+  def set_language(self, lang: str) -> void
+  def set_custom_keywords(self, keywords: list[str], types: list[str] = [], line_comment: str = "#") -> void
+  def set_theme(self, theme: str) -> void
+  def set_color(self, role: str, rgb: int) -> void
+  def set_font(self, family: str, size: int = 11) -> void
+  def set_tab_size(self, n: int) -> void
+  def set_read_only(self, read_only: bool) -> void
+  def set_show_line_numbers(self, show: bool) -> void
+  def goto_line(self, line: int, col: int = 1) -> void
+  def cursor_line(self) -> int
+  def cursor_col(self) -> int
+  def selected_text(self) -> str
+  def insert_text(self, text: str) -> void
+  def undo(self) -> void
+  def redo(self) -> void
+  def copy(self) -> void
+  def cut(self) -> void
+  def paste(self) -> void
+  def select_all(self) -> void
+  def set_marker(self, line: int, kind: int = 1) -> void
+  def get_marker(self, line: int) -> int
+  def clear_markers(self) -> void
+  def add_diagnostic(self, line: int, col_start: int, col_end: int, severity: int = 1, message: str = "") -> void
+  def clear_diagnostics(self) -> void
+  def find(self, query: str) -> int
+  def find_next(self) -> int
+  def clear_search(self) -> void
+  def on_change(self, cb: ptr) -> void
+  def on_cursor(self, cb: ptr) -> void
+  def on_gutter_click(self, cb: ptr) -> void
+  def on_save(self, cb: ptr) -> void
+  def focus(self) -> void
+  def invalidate(self) -> void
+
+class Panel
+  def hwnd(self) -> ptr
+  def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
+  def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
+  def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
+  def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
+  def textarea(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 72) -> Input
+  def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
+  def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
+  def progress(self, x: int, y: int, w: int = 220, h: int = 20, pct: int = 0) -> Progress
+  def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+  def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
+  def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
+  def groupbox(self, title: str, x: int, y: int, w: int, h: int) -> ptr
+  def panel(self, x: int, y: int, w: int, h: int, border: bool = False) -> Panel
+  def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
+  def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
+  def html_lite(self, x: int, y: int, w: int, h: int) -> HtmlLite
+  def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
+  def code_editor(self, x: int, y: int, w: int, h: int) -> CodeEditor
+  def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl
+  def dock_host(self, x: int, y: int, w: int, h: int) -> DockHost
+  def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
+  def fill(self, ctrl_handle: ptr) -> void
+
+class Splitter
+  def left(self) -> Panel
+  def right(self) -> Panel
+  def top(self) -> Panel
+  def bottom(self) -> Panel
+  def hwnd(self) -> ptr
+
+class Tabs
+  def page(self, idx: int) -> Panel
+  def hwnd(self) -> ptr
+
+class DockHost
+  def add_pane(self, title: str, side: str = "left", size: int = 220) -> Panel
+  def add_tab_pane(self, target_idx: int, title: str) -> Panel
+  def tabify(self, pane_idx: int, target_idx: int) -> void
+  def select_pane(self, idx: int) -> void
+  def show_pane(self, idx: int) -> void
+  def close_pane(self, idx: int) -> void
+  def float_pane(self, idx: int) -> void
+  def dock_pane(self, idx: int, side: str) -> void
+  def pane_count(self) -> int
+  def active_pane(self, side: str) -> int
+  def on_tab_change(self, cb: ptr) -> void
+  def center(self) -> Panel
+  def hwnd(self) -> ptr
+
+class Window
+  def __init__(self, title: str, width: int = 760, height: int = 480)
+  def hwnd(self) -> ptr
+  def set_title(self, title: str) -> void
+  def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
+  def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
+  def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
+  def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
+  def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
+  def progress(self, x: int, y: int, w: int = 220, h: int = 20, pct: int = 0) -> Progress
+  def textarea(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 72) -> Input
+  def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
+  def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+  def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
+  def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
+  def set_icon(self, icon: ptr) -> void
+  def toolbar(self) -> Toolbar
+  def statusbar(self) -> StatusBar
+  def image(self, img: ptr, x: int, y: int, w: int, h: int, is_icon: bool = False) -> ptr
+  def groupbox(self, title: str, x: int, y: int, w: int, h: int) -> ptr
+  def panel(self, x: int, y: int, w: int, h: int, border: bool = False) -> Panel
+  def splitter(self, x: int, y: int, w: int, h: int, vertical: bool = True, split_pos: int = 220) -> Splitter
+  def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
+  def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
+  def html_lite(self, x: int, y: int, w: int, h: int) -> HtmlLite
+  def canvas(self, x: int, y: int, w: int, h: int) -> Canvas
+  def code_editor(self, x: int, y: int, w: int, h: int) -> CodeEditor
+  def create_control(self, class_name: str, text: str = "", style: int = 0, ex_style: int = 0, x: int = 0, y: int = 0, w: int = 160, h: int = 28, ctrl_id: int = 0) -> CustomControl
+  def dock_host(self, x: int, y: int, w: int, h: int) -> DockHost
+  def menu(self, title: str) -> Menu
+  def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
+  def fill(self, ctrl_handle: ptr) -> void
+  def set_timer(self, interval_ms: int, cb: ptr) -> int
+  def set_timer_fn(self, interval_ms: int, cb: () -> void) -> int
+  def kill_timer(self, timer_id: int) -> void
+  def center_on_screen(self) -> void
+  def set_min_size(self, min_w: int, min_h: int) -> void
+  def maximize(self) -> void
+  def minimize(self) -> void
+  def restore(self) -> void
+  def set_dark_titlebar(self, enabled: bool = True) -> void
+  def on_close(self, cb: ptr) -> void
+  def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
+  def on_drop_files(self, cb: ptr) -> void
+  def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
+  def popup_menu(self) -> Menu
+  def close(self) -> void
+  def run(self) -> void
+```
+
+---
+
+## `std/http`
+
+```ruby
+# NewPy Standard Library: http (HTTP/HTTPS client, URL helpers, and lightweight HTTP/1.1 server)
+def status_text(code: int) -> str
+
+class Response
+  def text(self) -> str
+  def reason(self) -> str
+  def header(self, name: str, default: str = "") -> str
+  def content_type(self) -> str
+  def is_redirect(self) -> bool
+  def is_client_error(self) -> bool
+  def is_server_error(self) -> bool
+  def raise_for_status(self) -> Response
+  def save_to(self, path: str) -> void
+  def json(self) -> json.Json
+def url_encode(text: str) -> str
+def url_decode(text: str) -> str
+def build_query(params: dict[str, str]) -> str
+def parse_query(qs: str) -> dict[str, str]
+def append_query(url: str, params: dict[str, str]) -> str
+
+class Url
+  def query_params(self) -> dict[str, str]
+  def to_str(self) -> str
+def parse_url(url: str) -> Url
+def basic_auth_header(user: str, password: str) -> str
+def bearer_auth_header(token: str) -> str
+def request_bytes(
+def request(
+def get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def head(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def post_bytes(url: str, body: bytes, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def post_form(
+def post_json(
+def put_json(
+def patch_json(
+def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> json.Json
+def download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+
+class FormFile
+def form_file(field: str, filename: str, content: bytes, content_type: str = "application/octet-stream") -> FormFile
+def form_file_path(field: str, path: str, content_type: str = "application/octet-stream") -> FormFile
+def build_multipart(
+def post_multipart(
+
+class Client
+  def set_header(self, name: str, value: str) -> void
+  def set_bearer(self, token: str) -> void
+  def set_basic_auth(self, user: str, password: str) -> void
+  def set_cookie(self, name: str, value: str) -> void
+  def get_cookie(self, name: str, default: str = "") -> str
+  def clear_cookies(self) -> void
+  def request_bytes(self, method: str, path: str, body: bytes = b"", headers: dict[str, str]? = None) -> Response
+  def request(self, method: str, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
+  def get(self, path: str, headers: dict[str, str]? = None) -> Response
+  def delete(self, path: str, headers: dict[str, str]? = None) -> Response
+  def head(self, path: str, headers: dict[str, str]? = None) -> Response
+  def post(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
+  def put(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
+  def patch(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
+  def post_form(self, path: str, form: dict[str, str], headers: dict[str, str]? = None) -> Response
+  def post_multipart(
+  def post_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
+  def put_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
+  def patch_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
+  def get_json(self, path: str, headers: dict[str, str]? = None) -> json.Json
+  def download(self, path: str, dst_path: str, headers: dict[str, str]? = None) -> Response
+def client(base_url: str = "", timeout_ms: int = 30000) -> Client
+
+class ServerRequest
+  def header(self, name: str, default: str = "") -> str
+  def query_params(self) -> dict[str, str]
+  def json(self) -> json.Json
+
+class ServerResponse
+  def set_header(self, name: str, value: str) -> void
+  def to_bytes(self) -> bytes
+def text_response(body: str, status: int = 200) -> ServerResponse
+def html_response(body: str, status: int = 200) -> ServerResponse
+def json_response(data: json.Json, status: int = 200) -> ServerResponse
+def bytes_response(data: bytes, content_type: str = "application/octet-stream", status: int = 200) -> ServerResponse
+def redirect_response(location: str, status: int = 302) -> ServerResponse
+def read_request(conn: net.TcpStream) -> ServerRequest
+def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
+```
+
+---
+
+## `std/io`
+
+```ruby
+# NewPy Standard Library: io (streams and console I/O)
+def read_line() -> str
+def prompt(msg: str) -> str
+def read_all() -> str
+def write(s: str) -> void
+def writeln(s: str) -> void
+def ewrite(s: str) -> void
+def ewriteln(s: str) -> void
+def flush() -> void
+def eflush() -> void
+```
+
+---
+
+## `std/json`
+
+```ruby
+# NewPy Standard Library: json (RFC 8259 JSON parser, serializer & query helpers)
+
+enum Json
+
+class _JsonParser
+  def __init__(self, src: str)
+  def skip_ws(self) -> void
+  def expect_word(self, word: str) -> void
+  def parse_hex4(self) -> int
+  def parse_string(self) -> str
+  def parse_number(self) -> Json
+  def parse_array(self) -> Json
+  def parse_object(self) -> Json
+  def parse_value(self) -> Json
+def parse(text: str) -> Json
+def load(path: str) -> Json
+def stringify(val: Json, indent: int = 0) -> str
+def dump(path: str, val: Json, indent: int = 2) -> void
+def is_null(v: Json) -> bool
+def get(v: Json, key: str) -> Json?
+def at(v: Json, idx: int) -> Json?
+def as_str(v: Json) -> str?
+def as_int(v: Json) -> int?
+def as_float(v: Json) -> float?
+def as_bool(v: Json) -> bool?
+def as_array(v: Json) -> list[Json]?
+def as_object(v: Json) -> dict[str, Json]?
+def get_str(v: Json, key: str, default: str = "") -> str
+def get_int(v: Json, key: str, default: int = 0) -> int
+def get_float(v: Json, key: str, default: float = 0.0) -> float
+def get_bool(v: Json, key: str, default: bool = False) -> bool
+```
+
+---
+
+## `std/math`
+
+```ruby
+# NewPy Standard Library: math
+def sqrt(x: float) -> float
+def sin(x: float) -> float
+def cos(x: float) -> float
+def tan(x: float) -> float
+def asin(x: float) -> float
+def acos(x: float) -> float
+def atan(x: float) -> float
+def atan2(y: float, x: float) -> float
+def exp(x: float) -> float
+def log(x: float) -> float
+def log2(x: float) -> float
+def log10(x: float) -> float
+def floor(x: float) -> float
+def ceil(x: float) -> float
+def round(x: float) -> float
+def trunc(x: float) -> float
+def pow(x: float, y: float) -> float
+def hypot(x: float, y: float) -> float
+def fabs(x: float) -> float
+def isnan(x: float) -> bool
+def isinf(x: float) -> bool
+def degrees(rad: float) -> float
+def radians(deg: float) -> float
+def clamp(x, lo, hi)
+```
+
+---
+
+## `std/net`
+
+```ruby
+# NewPy Standard Library: net (TCP, UDP, DNS, Polling & Address Utilities)
+
+class TcpStream
+  def fd(self) -> int
+  def send(self, data: bytes) -> int
+  def send_all(self, data: bytes) -> void
+  def send_str(self, text: str) -> void
+  def recv(self, max_bytes: int = 4096) -> bytes
+  def peek(self, max_bytes: int = 4096) -> bytes
+  def recv_str(self, max_bytes: int = 4096) -> str
+  def recv_exact(self, nbytes: int) -> bytes
+  def recv_all(self, max_bytes: int = 16777216) -> bytes
+  def recv_until(self, delim: bytes, max_bytes: int = 65536) -> bytes
+  def recv_line(self, max_bytes: int = 65536) -> str
+  def wait_readable(self, timeout_ms: int = 0) -> bool
+  def wait_writable(self, timeout_ms: int = 0) -> bool
+  def set_timeout(self, timeout_ms: int) -> void
+  def set_nodelay(self, enabled: bool = True) -> void
+  def set_keepalive(self, enabled: bool = True) -> void
+  def set_nonblocking(self, enabled: bool = True) -> void
+  def shutdown_write(self) -> void
+  def shutdown_read(self) -> void
+  def local_addr(self) -> str
+  def local_port(self) -> int
+  def peer_addr(self) -> str
+  def peer_port(self) -> int
+  def is_open(self) -> bool
+  def close(self) -> void
+
+class TcpListener
+  def fd(self) -> int
+  def accept(self) -> TcpStream
+  def accept_timeout(self, timeout_ms: int) -> TcpStream?
+  def wait_readable(self, timeout_ms: int = 0) -> bool
+  def set_timeout(self, timeout_ms: int) -> void
+  def set_nonblocking(self, enabled: bool = True) -> void
+  def local_addr(self) -> str
+  def local_port(self) -> int
+  def is_open(self) -> bool
+  def close(self) -> void
+
+class UdpSocket
+  def fd(self) -> int
+  def send_to(self, data: bytes, host: str, port: int) -> int
+  def send_str_to(self, text: str, host: str, port: int) -> int
+  def recv_from(self, max_bytes: int = 65535) -> tuple[bytes, str, int]
+  def recv_str_from(self, max_bytes: int = 65535) -> tuple[str, str, int]
+  def wait_readable(self, timeout_ms: int = 0) -> bool
+  def set_timeout(self, timeout_ms: int) -> void
+  def set_broadcast(self, enabled: bool = True) -> void
+  def set_nonblocking(self, enabled: bool = True) -> void
+  def local_addr(self) -> str
+  def local_port(self) -> int
+  def is_open(self) -> bool
+  def close(self) -> void
+def tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> TcpStream
+def tcp_listen(host: str, port: int, backlog: int = 128) -> TcpListener
+def udp_bind(host: str, port: int) -> UdpSocket
+def udp_open() -> UdpSocket
+def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
+def resolve(host: str) -> list[str]
+def resolve_one(host: str) -> str
+def hostname() -> str
+def is_ipv4(addr: str) -> bool
+def is_ipv6(addr: str) -> bool
+def join_host_port(host: str, port: int) -> str
+def split_host_port(addr: str) -> tuple[str, int]
+```
+
+---
+
+## `std/os`
+
+```ruby
+# NewPy Standard Library: os
+def getenv(name: str) -> str?
+def setenv(name: str, value: str) -> bool
+def getcwd() -> str
+def chdir(dir: str) -> bool
+def system(cmd: str) -> int
+def pid() -> int
+def cpu_count() -> int
+def capture(cmd: str) -> tuple[int, str]
+def home_dir() -> str
+```
+
+---
+
+## `std/path`
+
+```ruby
+# NewPy Standard Library: path (pure path string manipulation)
+def is_abs(p: str) -> bool
+def join(a: str, b: str) -> str
+def basename(p: str) -> str
+def dirname(p: str) -> str
+def ext(p: str) -> str
+def stem(p: str) -> str
+def normalize(p: str) -> str
+def join_all(parts: list[str]) -> str
+```
+
+---
+
+## `std/pdf`
+
+```ruby
+# NewPy Standard Library: pdf (Dynamic PDFium wrapper — inspect members, extract/search text, render pages)
+# Requires pdfium.dll (Windows) / libpdfium.so (Linux) / libpdfium.dylib (macOS) at runtime.
+def is_available() -> bool
+def load_library(path: str) -> bool
+
+class Bookmark
+
+class TextRect
+
+class SearchMatch
+
+class Page
+  def width(self) -> float
+  def height(self) -> float
+  def char_count(self) -> int
+  def text(self) -> str
+  def text_range(self, start: int, count: int) -> str
+  def text_in_rect(self, left: float, top: float, right: float, bottom: float) -> str
+  def search(self, query: str, match_case: bool = False) -> list[int]
+  def search_matches(self, query: str, match_case: bool = False, whole_word: bool = False) -> list[SearchMatch]
+  def render_rgba(self, width: int, height: int, bg_r: int = 255, bg_g: int = 255, bg_b: int = 255) -> bytes
+  def render_bmp(self, path: str, dpi: int = 150) -> bool
+  def close(self) -> void
+
+class Document
+  def page_count(self) -> int
+  def meta(self, tag: str) -> str
+  def metadata(self) -> dict[str, str]
+  def bookmarks(self) -> list[Bookmark]
+  def page(self, index: int) -> Page
+  def extract_all_text(self, page_sep: str = "\n\n") -> str
+  def search(self, query: str, match_case: bool = False, whole_word: bool = False, max_results: int = 200) -> list[SearchMatch]
+  def close(self) -> void
+def open(path: str, password: str = "") -> Document
+def open_bytes(data: bytes, password: str = "") -> Document
+```
+
+---
+
+## `std/py`
+
+```ruby
+# NewPy Standard Library: py (Dynamic CPython Bridge — zero static dependency)
+def is_available() -> bool
+def init(dll_path: str = "") -> void
+def exec(code: str) -> void
+def eval(expr: str) -> PyObj
+def import_module(name: str) -> PyObj
+def from_str(s: str) -> PyObj
+def from_int(v: int) -> PyObj
+def from_float(v: float) -> PyObj
+def from_bool(v: bool) -> PyObj
+def none() -> PyObj
+
+class PyObj
+  def attr(self, name: str) -> PyObj
+  def call(self, args: list[PyObj] = []) -> PyObj
+  def call_method(self, name: str, args: list[PyObj] = []) -> PyObj
+  def to_str(self) -> str
+  def to_int(self) -> int
+  def to_float(self) -> float
+  def to_bool(self) -> bool
+  def is_none(self) -> bool
+  def len(self) -> int
+  def item(self, idx: int) -> PyObj
+  def get(self, key: str) -> PyObj
+  def release(self) -> void
+  def __str__(self) -> str
+```
+
+---
+
+## `std/random`
+
+```ruby
+# NewPy Standard Library: random
+def seed(s: int) -> void
+def randint(lo: int, hi: int) -> int
+def random() -> float
+def uniform(lo: float, hi: float) -> float
+def randbool() -> bool
+def choice[T](xs: list[T]) -> T
+def shuffle[T](xs: list[T]) -> void
+```
+
+---
+
+## `std/re`
+
+```ruby
+# NewPy Standard Library: re (Regular Expressions)
+
+class Match
+  def group(self, idx: int = 0) -> str
+  def groups(self) -> list[str]
+  def start(self, idx: int = 0) -> int
+  def stop(self, idx: int = 0) -> int
+  def span(self, idx: int = 0) -> tuple[int, int]
+
+class Regex
+  def match_start(self, text: str, pos: int = 0) -> Match?
+  def full_match(self, text: str) -> Match?
+  def search(self, text: str, pos: int = 0) -> Match?
+  def find_all(self, text: str) -> list[Match]
+  def sub(self, repl: str, text: str, count: int = 0) -> str
+  def split(self, text: str, maxsplit: int = 0) -> list[str]
+def compile(pattern: str, flags: int = 0) -> Regex
+def match_start(pattern: str, text: str, flags: int = 0) -> Match?
+def full_match(pattern: str, text: str, flags: int = 0) -> Match?
+def search(pattern: str, text: str, flags: int = 0) -> Match?
+def find_all(pattern: str, text: str, flags: int = 0) -> list[Match]
+def sub(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> str
+def split(pattern: str, text: str, maxsplit: int = 0, flags: int = 0) -> list[str]
+def escape(text: str) -> str
+```
+
+---
+
+## `std/scintilla`
+
+```ruby
+# NewPy Standard Library: scintilla
+# Optional dynamic Scintilla.dll / SciLexer.dll code editor control for std/gui.
+# Zero compile-time dependency; shares NewPy's built-in incremental syntax
+# highlighter via SCLEX_CONTAINER so NewPy/Python/C/JS/JSON/SQL/HTML work
+# even with bare Scintilla.dll (no Lexilla.dll required).
+def load(dll_path: str = "") -> bool
+def is_available() -> bool
+def dll_path() -> str
+
+class ScintillaEditor
+  def is_valid(self) -> bool
+  def hwnd(self) -> ptr
+  def send(self, msg: int, wp: int = 0, lp: int = 0) -> int
+  def set_text(self, text: str) -> void
+  def text(self) -> str
+  def line_count(self) -> int
+  def set_language(self, lang: str) -> void
+  def set_theme(self, theme: str) -> void
+  def set_font(self, family: str, size: int = 11) -> void
+  def set_tab_size(self, n: int) -> void
+  def set_read_only(self, read_only: bool) -> void
+  def set_word_wrap(self, enabled: bool) -> void
+  def set_zoom(self, zoom: int) -> void
+  def goto_line(self, line: int) -> void
+  def cursor_line(self) -> int
+  def cursor_col(self) -> int
+  def undo(self) -> void
+  def redo(self) -> void
+  def copy(self) -> void
+  def cut(self) -> void
+  def paste(self) -> void
+  def select_all(self) -> void
+  def set_marker(self, line: int, kind: int = 1) -> void
+  def clear_markers(self) -> void
+  def add_diagnostic(self, line: int, col_start: int, col_end: int, severity: int = 1) -> void
+  def clear_diagnostics(self) -> void
+  def on_change(self, cb: ptr) -> void
+  def on_cursor(self, cb: ptr) -> void
+  def on_gutter_click(self, cb: ptr) -> void
+def create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> ScintillaEditor
+```
+
+---
+
+## `std/soup`
+
+```ruby
+# NewPy Standard Library: soup (BeautifulSoup4-style HTML/XML Parser & CSS Selectors)
+def unescape(s: str) -> str
+def escape(s: str) -> str
+
+class Element
+  def __init__(self, tag: str, text_val: str = "")
+  def attr(self, name: str, default_val: str = "") -> str
+  def has_attr(self, name: str) -> bool
+  def has_class(self, cls: str) -> bool
+  def text(self) -> str
+  def stripped_text(self) -> str
+  def element_children(self) -> list[Element]
+  def classes(self) -> list[str]
+  def links(self) -> list[str]
+  def images(self) -> list[str]
+  def table_rows(self) -> list[list[str]]
+  def inner_html(self) -> str
+  def outer_html(self) -> str
+  def find_all(self, tag: str) -> list[Element]
+  def find(self, tag: str) -> Element?
+  def find_by_id(self, id_val: str) -> Element?
+  def find_by_class(self, cls: str) -> list[Element]
+  def select(self, selector: str) -> list[Element]
+  def select_one(self, selector: str) -> Element?
+def parse(html: str) -> Element
+```
+
+---
+
+## `std/subprocess`
+
+```ruby
+# NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
+
+class CompletedProcess
+  def ok(self) -> bool
+  def output(self) -> str
+  def check(self) -> CompletedProcess
+def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
+def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
+def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
+
+class Popen
+  def __init__(self, args: list[str], cwd: str = "")
+  def pid(self) -> int
+  def poll(self) -> int?
+  def wait(self, timeout_ms: int = 0) -> int
+  def kill(self) -> void
+  def __exit__(self) -> void
+```
+
+---
+
+## `std/sys`
+
+```ruby
+# NewPy Standard Library: sys
+def args() -> list[str]
+def exit(code: int = 0) -> void
+def platform() -> str
+def arch() -> str
+def exe_path() -> str
+def gc_collect() -> int
+def gc_stats() -> tuple[int, int]
+```
+
+---
+
+## `std/thread`
+
+```ruby
+# NewPy Standard Library: thread (OS Threads, Mutex, IntChannel, StrChannel)
+
+class Thread
+  def join(self) -> int
+def spawn(func: ptr, arg: int = 0) -> Thread
+def current_id() -> int
+def cpu_count() -> int
+def sleep_ms(ms: int) -> void
+
+class Mutex
+  def __init__(self)
+  def lock(self) -> void
+  def unlock(self) -> void
+  def close(self) -> void
+
+class IntChannel
+  def __init__(self)
+  def send(self, val: int) -> void
+  def recv(self) -> int
+  def len(self) -> int
+  def close(self) -> void
+  def is_closed(self) -> bool
+  def free(self) -> void
+
+class StrChannel
+  def __init__(self)
+  def send(self, val: str) -> void
+  def recv(self) -> str
+  def len(self) -> int
+  def close(self) -> void
+  def is_closed(self) -> bool
+  def free(self) -> void
+
+class Channel[T]
+  def __init__(self)
+  def send(self, val: T) -> void
+  def try_recv(self) -> T?
+  def recv(self) -> T?
+  def len(self) -> int
+  def close(self) -> void
+  def is_closed(self) -> bool
+def spawn_fn(f: () -> void) -> Thread
+```
+
+---
+
+## `std/time`
+
+```ruby
+# NewPy Standard Library: time
+def now_ms() -> int
+def monotonic_ms() -> int
+def sleep_ms(ms: int) -> void
+def sleep(secs: float) -> void
+def now_s() -> float
+
+class Stopwatch
+  def __init__(self)
+  def elapsed_ms(self) -> int
+  def elapsed_s(self) -> float
+  def reset(self) -> void
+```
+
+---
+
+## `std/toml`
+
+```ruby
+# NewPy Standard Library: toml (TOML parser, serializer & dotted-key helpers)
+
+enum Toml
+
+class _TomlParser
+  def __init__(self, src: str)
+  def skip_hspace(self) -> void
+  def skip_ws_and_comments(self) -> void
+  def skip_line_tail(self) -> void
+  def parse_basic_string(self) -> str
+  def parse_literal_string(self) -> str
+  def parse_simple_key(self) -> str
+  def parse_key_path(self) -> list[str]
+  def parse_array(self) -> Toml
+  def parse_inline_table(self) -> Toml
+  def parse_scalar_or_bool(self) -> Toml
+  def parse_value(self) -> Toml
+  def parse_doc(self) -> Toml
+def parse(text: str) -> Toml
+def load(path: str) -> Toml
+def stringify(val: Toml) -> str
+def dump(path: str, val: Toml) -> void
+def get(v: Toml, dotted_key: str) -> Toml?
+def as_str(v: Toml) -> str?
+def as_int(v: Toml) -> int?
+def as_float(v: Toml) -> float?
+def as_bool(v: Toml) -> bool?
+def as_array(v: Toml) -> list[Toml]?
+def as_table(v: Toml) -> dict[str, Toml]?
+def get_str(v: Toml, key: str, default: str = "") -> str
+def get_int(v: Toml, key: str, default: int = 0) -> int
+def get_float(v: Toml, key: str, default: float = 0.0) -> float
+def get_bool(v: Toml, key: str, default: bool = False) -> bool
+```
+
+---
+
+## `std/tui`
+
+```ruby
+# NewPy Standard Library: tui (Native Diff-Rendered Terminal UI + Mouse & Widgets)
+def fg_rgb(r: int, g: int, b: int) -> str
+def bg_rgb(r: int, g: int, b: int) -> str
+def fg_256(idx: int) -> str
+def bg_256(idx: int) -> str
+def is_tty() -> bool
+def enter(mouse: int = 0) -> void
+def exit() -> void
+def enable_mouse(mode: int = 1) -> void
+def set_title(title: str) -> void
+def size() -> tuple[int, int]
+def poll_key(timeout_ms: int = 50) -> str
+def write_raw(s: str) -> void
+def str_width(s: str) -> int
+def str_fit(s: str, max_w: int, ellipsis: bool = True) -> str
+def str_pad(s: str, w: int, align: str = "left") -> str
+
+class Event
+  def __init__(self, kind: str, key: str, action: str, button: str, x: int, y: int)
+  def is_key(self, name: str = "") -> bool
+  def is_mouse(self, action: str = "") -> bool
+  def is_click(self, btn: str = "left") -> bool
+  def is_resize(self) -> bool
+def poll_event(timeout_ms: int = 50) -> Event
+
+class Rect
+  def __init__(self, x: int, y: int, w: int, h: int)
+  def contains(self, px: int, py: int) -> bool
+  def inset(self, pad: int = 1) -> Rect
+  def split_h(self, left_w: int) -> tuple[Rect, Rect]
+  def split_v(self, top_h: int) -> tuple[Rect, Rect]
+
+class Screen
+  def __init__(self, width: int = 0, height: int = 0)
+  def rect(self) -> Rect
+  def resize(self, width: int, height: int) -> void
+  def sync_size(self) -> bool
+  def invalidate(self) -> void
+  def clear(self, fg: str = "", bg: str = "") -> void
+  def clip(self, x: int, y: int, w: int, h: int) -> void
+  def reset_clip(self) -> void
+  def set_cursor(self, x: int, y: int, visible: bool = True) -> void
+  def set_cell(self, x: int, y: int, ch: str, style: str) -> void
+  def put(self, x: int, y: int, text: str, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False, dim: bool = False, max_w: int = -1) -> int
+  def fill_rect(self, x: int, y: int, w: int, h: int, ch: str = " ", fg: str = "", bg: str = "") -> void
+  def restyle(self, x: int, y: int, w: int, h: int, fg: str = "", bg: str = "", bold: bool = False) -> void
+  def hline(self, x: int, y: int, w: int, fg: str = "", bg: str = "", ch: str = "─") -> void
+  def vline(self, x: int, y: int, h: int, fg: str = "", bg: str = "", ch: str = "│") -> void
+  def box(self, x: int, y: int, w: int, h: int, title: str = "", fg: str = CYAN, bg: str = "", double_border: bool = False, border: str = "") -> void
+  def progress_bar(self, x: int, y: int, w: int, pct: int, fg: str = BRIGHT_GREEN, bg: str = "", label: str = "") -> void
+  def sparkline(self, x: int, y: int, w: int, values: list[int], fg: str = BRIGHT_CYAN, bg: str = "") -> void
+  def tabs(self, x: int, y: int, w: int, labels: list[str], active: int = 0, fg: str = BRIGHT_WHITE, bg: str = BG_GRAY) -> void
+  def text_input(self, x: int, y: int, w: int, value: str, cursor_pos: int = -1, focused: bool = False, placeholder: str = "") -> void
+  def list_view(self, x: int, y: int, w: int, h: int, items: list[str], selected: int = 0, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+  def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+  def status_bar(self, y: int, left_text: str, right_text: str = "", fg: str = BRIGHT_WHITE, bg: str = BG_BLUE) -> void
+  def render(self) -> void
+  def render_to_string(self) -> str
+  def to_plain_text(self) -> str
+```
+
+---
+
+## `std/ui`
+
+```ruby
+# NewPy Standard Library: ui (Pure-NewPy Desktop Controls, TreeView & Table on std/webview)
+
+class Label
+  def set_text(self, text: str) -> void
+
+class Input
+  def value(self) -> str
+  def set_value(self, val: str) -> void
+
+class Checkbox
+  def is_checked(self) -> bool
+  def set_checked(self, checked: bool) -> void
+
+class Select
+  def value(self) -> str
+  def set_value(self, val: str) -> void
+
+class Progress
+  def set_value(self, pct: int) -> void
+
+class Table
+  def set_rows(self, rows: list[list[str]]) -> void
+  def add_row(self, row: list[str]) -> void
+  def clear(self) -> void
+
+class TreeNode
+  def __init__(self, id: str, label: str, children: list[TreeNode] = [], expanded: bool = True)
+
+class TreeView
+  def set_nodes(self, nodes: list[TreeNode]) -> void
+
+class App
+  def __init__(self, title: str, width: int = 960, height: int = 620, debug: bool = False)
+  def begin_row(self) -> void
+  def end_row(self) -> void
+  def begin_col(self, width_px: int = 0) -> void
+  def end_col(self) -> void
+  def heading(self, text: str) -> Label
+  def label(self, text: str) -> Label
+  def button(self, text: str, on_click: ptr) -> void
+  def input(self, placeholder: str = "", value: str = "") -> Input
+  def checkbox(self, text: str, checked: bool = False) -> Checkbox
+  def select(self, options: list[str], selected: str = "") -> Select
+  def progress(self, pct: int = 0) -> Progress
+  def textarea(self, placeholder: str = "", value: str = "", rows: int = 3) -> Input
+  def slider(self, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr? = None) -> Input
+  def badge(self, text: str) -> Label
+  def divider(self) -> void
+  def begin_card(self, title: str = "") -> void
+  def end_card(self) -> void
+  def table(self, columns: list[str], rows: list[list[str]], on_select: ptr? = None) -> Table
+  def treeview(self, nodes: list[TreeNode], on_select: ptr? = None) -> TreeView
+  def run(self) -> void
+```
+
+---
+
+## `std/webview`
+
+```ruby
+# NewPy Standard Library: webview (Native Edge WebView2 Desktop GUI + OS Dialogs)
+def is_available() -> bool
+def alert(title: str, message: str) -> void
+def confirm(title: str, message: str) -> bool
+def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+
+class Window
+  def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
+  def set_title(self, title: str) -> void
+  def set_size(self, width: int, height: int) -> void
+  def set_html(self, html: str) -> void
+  def navigate(self, url: str) -> void
+  def eval_js(self, js: str) -> void
+  def bind(self, name: str, handler: ptr) -> void
+  def close(self) -> void
+  def run(self) -> void
+```
+
+---
+
+## `std/zip`
+
+```ruby
+# NewPy Standard Library: zip (Zero-Dependency Native PKZIP + RFC 1951 DEFLATE)
+def crc32(data: bytes) -> int
+
+class ZipInfo
+  def __init__(self, name: str, size: int, compressed_size: int, method: int, crc32: int)
+  def is_dir(self) -> bool
+
+class ZipWriter
+  def __init__(self, zip_path: str)
+  def add_bytes(self, arc_name: str, data: bytes, compress: bool = True) -> void
+  def add_text(self, arc_name: str, text: str, compress: bool = True) -> void
+  def add_file(self, disk_path: str, arc_name: str = "", compress: bool = True) -> void
+  def add_dir(self, dir_path: str, prefix: str = "", compress: bool = True) -> void
+  def close(self) -> void
+
+class ZipReader
+  def __init__(self, zip_path: str)
+  def count(self) -> int
+  def names(self) -> list[str]
+  def has(self, name: str) -> bool
+  def info(self, name: str) -> ZipInfo
+  def read_bytes(self, name: str) -> bytes
+  def read_text(self, name: str) -> str
+  def extract_all(self, dest_dir: str) -> void
+  def close(self) -> void
+def create(zip_path: str) -> ZipWriter
+def open(zip_path: str) -> ZipReader
+def zip_dir(src_dir: str, out_zip: str, compress: bool = True) -> void
+def unzip(zip_path: str, dest_dir: str) -> void
+def list_names(zip_path: str) -> list[str]
+```
+
+

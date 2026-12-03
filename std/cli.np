@@ -4,6 +4,16 @@ class CliResult
     flags: dict[str, bool]
     options: dict[str, str]
     positionals: list[str]
+    sub_name: str
+    sub_result: CliResult?
+
+    def __init__(self, flags: dict[str, bool], options: dict[str, str], positionals: list[str], sub_name: str = "", sub_result: CliResult? = None)
+        self.flags = flags
+        self.options = options
+        self.positionals = positionals
+        self.sub_name = sub_name
+        self.sub_result = sub_result
+    end
 
     def has(self, name: str) -> bool
         if name in self.flags
@@ -64,6 +74,9 @@ class CliParser
     opt_defaults: dict[str, str]
     short_map: dict[str, str]
     help_map: dict[str, str]
+    sub_names: list[str]
+    sub_parsers: dict[str, CliParser]
+    sub_helps: dict[str, str]
 
     def __init__(self)
         self.flag_names = []
@@ -71,6 +84,15 @@ class CliParser
         self.opt_defaults = {}
         self.short_map = {}
         self.help_map = {}
+        self.sub_names = []
+        self.sub_parsers = {}
+        self.sub_helps = {}
+    end
+
+    def subcommand(self, name: str, sub: CliParser, help: str = "") -> void
+        self.sub_names.append(name)
+        self.sub_parsers[name] = sub
+        self.sub_helps[name] = help
     end
 
     def flag(self, name: str, short: str = "", help: str = "") -> void
@@ -100,6 +122,8 @@ class CliParser
             opts[o] = self.opt_defaults[o]
         end
         pos: list[str] = []
+        sub_name = ""
+        sub_res: CliResult? = None
 
         i = 0
         end_opts = False
@@ -166,15 +190,23 @@ class CliParser
                 end
                 i += 1
             else
+                if len(pos) == 0 and (arg in self.sub_parsers)
+                    sub_name = arg
+                    pos.append(arg)
+                    sub_p = self.sub_parsers[arg]
+                    sub_res = sub_p.parse(argv[i + 1:])
+                    break
+                end
                 pos.append(arg)
                 i += 1
             end
         end
-        return CliResult(flags, opts, pos)
+        return CliResult(flags, opts, pos, sub_name, sub_res)
     end
 
     def usage(self, prog: str = "app") -> str
-        lines: list[str] = [f"Usage: {prog} [OPTIONS] [ARGS...]"]
+        header = f"Usage: {prog} [OPTIONS] <COMMAND> [ARGS...]" if len(self.sub_names) > 0 else f"Usage: {prog} [OPTIONS] [ARGS...]"
+        lines: list[str] = [header]
         for f in self.flag_names
             h = self.help_map[f]
             lines.append(f"  --{f}  {h}")
@@ -183,6 +215,13 @@ class CliParser
             h = self.help_map[o]
             d = self.opt_defaults[o]
             lines.append(f"  --{o} <value> (default: {d})  {h}")
+        end
+        if len(self.sub_names) > 0
+            lines.append("Commands:")
+            for sn in self.sub_names
+                sh = self.sub_helps[sn]
+                lines.append(f"  {sn}  {sh}")
+            end
         end
         return "\n".join(lines)
     end

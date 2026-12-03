@@ -1256,6 +1256,8 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare i64 @np_gc_live_objects()\n";
     mod << "declare i64 @np_gc_live_bytes()\n";
     mod << "declare void @np_assert_fail(ptr, i64)\n";
+    mod << "declare void @np_trace_push(ptr, ptr, i64)\n";
+    mod << "declare void @np_trace_pop()\n";
     mod << "declare i64 @np_ipow(i64, i64)\n";
     mod << "declare i64 @np_floordiv(i64, i64)\n";
     mod << "declare i64 @np_floormod(i64, i64)\n";
@@ -1303,6 +1305,12 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare ptr @np_dict_items(ptr)\n";
     mod << "declare ptr @np_str_slice(ptr, i64, i64, i64, i64, i64)\n";
     mod << "declare ptr @np_str_strip(ptr)\n";
+    mod << "declare ptr @np_str_lstrip(ptr)\n";
+    mod << "declare ptr @np_str_rstrip(ptr)\n";
+    mod << "declare i64 @np_str_count(ptr, ptr)\n";
+    mod << "declare i1 @np_str_isdigit(ptr)\n";
+    mod << "declare i1 @np_str_isalpha(ptr)\n";
+    mod << "declare ptr @np_str_splitlines(ptr)\n";
     mod << "declare ptr @np_str_upper(ptr)\n";
     mod << "declare ptr @np_str_lower(ptr)\n";
     mod << "declare i1 @np_str_startswith(ptr, ptr)\n";
@@ -2092,6 +2100,10 @@ void CodeGen::emit_function(const TypedFunc& fn) {
         local_types_[l.name] = l.type;
     }
 
+    std::string trace_fn = intern_string(fn.display_name);
+    std::string trace_file = intern_string(fn.loc.file.empty() ? "<unknown>" : fn.loc.file);
+    emit("call void @np_trace_push(ptr " + trace_fn + ", ptr " + trace_file + ", i64 " + std::to_string(fn.loc.line) + ")");
+
     emit_stmts(fn.body);
 
     if (!block_terminated_) {
@@ -2100,6 +2112,7 @@ void CodeGen::emit_function(const TypedFunc& fn) {
     defer_stack_.clear();
 
     if (!block_terminated_) {
+        emit("call void @np_trace_pop()");
         if (fn.return_type->kind == TypeKind::Void) {
             emit("ret void");
         } else {
@@ -2437,12 +2450,14 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
+                emit("call void @np_trace_pop()");
                 emit("ret " + llvm_type(current_ret_type_) + " " + v);
             } else {
                 emit_defers_down_to(0);
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
+                emit("call void @np_trace_pop()");
                 emit("ret void");
             }
             block_terminated_ = true;
@@ -4428,6 +4443,55 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string s = emit_expr(*mem.object);
         std::string r = next_reg("sstrip");
         emit(r + " = call ptr @np_str_strip(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_lstrip") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("slstrip");
+        emit(r + " = call ptr @np_str_lstrip(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_rstrip") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("srstrip");
+        emit(r + " = call ptr @np_str_rstrip(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_count") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string sub = emit_expr(*call.args[0]);
+        std::string r = next_reg("scnt");
+        emit(r + " = call i64 @np_str_count(ptr " + s + ", ptr " + sub + ")");
+        return r;
+    }
+
+    if (b == "str_isdigit") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("sdig");
+        emit(r + " = call i1 @np_str_isdigit(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_isalpha") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("salp");
+        emit(r + " = call i1 @np_str_isalpha(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_splitlines") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("slines");
+        emit(r + " = call ptr @np_str_splitlines(ptr " + s + ")");
         return r;
     }
 
