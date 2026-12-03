@@ -5,6 +5,28 @@ extern
     def np_gui_window_set_title(win: ptr, title: str) -> void
     def np_gui_window_close(win: ptr) -> void
     def np_gui_window_run(win: ptr) -> void
+    def np_gui_clipboard_set(text: str) -> void
+    def np_gui_clipboard_get() -> str
+    def np_gui_window_set_timer(win: ptr, ms: int, cb: ptr) -> int
+    def np_gui_window_kill_timer(win: ptr, timer_id: int) -> void
+    def np_gui_window_center(win: ptr) -> void
+    def np_gui_window_set_min_size(win: ptr, min_w: int, min_h: int) -> void
+    def np_gui_window_maximize(win: ptr) -> void
+    def np_gui_window_minimize(win: ptr) -> void
+    def np_gui_window_restore(win: ptr) -> void
+    def np_gui_window_set_dark_titlebar(win: ptr, enabled: int) -> void
+    def np_gui_window_on_close(win: ptr, cb: ptr) -> void
+    def np_gui_ctrl_set_enabled(ctrl: ptr, enabled: int) -> void
+    def np_gui_ctrl_set_visible(ctrl: ptr, visible: int) -> void
+    def np_gui_ctrl_set_bounds(ctrl: ptr, x: int, y: int, w: int, h: int) -> void
+    def np_gui_ctrl_focus(ctrl: ptr) -> void
+    def np_gui_input_set_placeholder(ctrl: ptr, text: str) -> void
+    def np_gui_set_tooltip(win: ptr, ctrl: ptr, text: str) -> void
+    def np_gui_window_on_drop_files(win: ptr, cb: ptr) -> void
+    def np_gui_window_add_shortcut(win: ptr, ctrl: int, shift: int, alt: int, vk: int, cb: ptr) -> void
+    def np_gui_popup_menu_new(win: ptr) -> ptr
+    def np_gui_menu_popup(win: ptr, menu: ptr, x: int, y: int) -> void
+    def np_gui_color_dialog(initial_rgb: int) -> int
 
     def np_gui_label(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_button(win: ptr, text: str, x: int, y: int, w: int, h: int, on_click: ptr) -> ptr
@@ -289,6 +311,22 @@ def alert(title: str, message: str) -> void
     np_dialog_alert(title, message)
 end
 
+def clipboard_set(text: str) -> void
+    np_gui_clipboard_set(text)
+end
+
+def clipboard_get() -> str
+    return np_gui_clipboard_get()
+end
+
+def color_dialog(initial_rgb: int = 0) -> int?
+    r = np_gui_color_dialog(initial_rgb)
+    if r < 0
+        return None
+    end
+    return r
+end
+
 def confirm(title: str, message: str) -> bool
     return np_dialog_confirm(title, message) != 0
 end
@@ -317,8 +355,12 @@ def open_folder_dialog(title: str = "Select Folder") -> str?
     return r
 end
 
-class Label
+class Button
     handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
 
     def set_text(self, text: str) -> void
         np_gui_set_text(self.handle, text)
@@ -327,10 +369,58 @@ class Label
     def text(self) -> str
         return np_gui_get_text(self.handle)
     end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if enabled else 0)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if visible else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
+end
+
+class Label
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def set_text(self, text: str) -> void
+        np_gui_set_text(self.handle, text)
+    end
+
+    def text(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if enabled else 0)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if visible else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
 end
 
 class Input
     handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
 
     def value(self) -> str
         return np_gui_get_text(self.handle)
@@ -338,6 +428,26 @@ class Input
 
     def set_value(self, text: str) -> void
         np_gui_set_text(self.handle, text)
+    end
+
+    def set_placeholder(self, text: str) -> void
+        np_gui_input_set_placeholder(self.handle, text)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if enabled else 0)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if visible else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
     end
 end
 
@@ -439,6 +549,10 @@ class Menu
 
     def separator(self) -> void
         np_gui_menu_add_sep(self.handle)
+    end
+
+    def popup(self, x: int = -1, y: int = -1) -> void
+        np_gui_menu_popup(self.win_handle, self.handle, x, y)
     end
 end
 
@@ -1100,8 +1214,8 @@ class Panel
         return Label(np_gui_label(self.handle, text, x, y, w, h))
     end
 
-    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> void
-        np_gui_button(self.handle, text, x, y, w, h, on_click)
+    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
+        return Button(np_gui_button(self.handle, text, x, y, w, h, on_click))
     end
 
     def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
@@ -1296,8 +1410,8 @@ class Window
         return Label(np_gui_label(self.handle, text, x, y, w, h))
     end
 
-    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> void
-        np_gui_button(self.handle, text, x, y, w, h, on_click)
+    def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
+        return Button(np_gui_button(self.handle, text, x, y, w, h, on_click))
     end
 
     def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
@@ -1419,6 +1533,58 @@ class Window
 
     def fill(self, ctrl_handle: ptr) -> void
         np_gui_fill(self.handle, ctrl_handle)
+    end
+
+    def set_timer(self, interval_ms: int, cb: ptr) -> int
+        return np_gui_window_set_timer(self.handle, interval_ms, cb)
+    end
+
+    def kill_timer(self, timer_id: int) -> void
+        np_gui_window_kill_timer(self.handle, timer_id)
+    end
+
+    def center_on_screen(self) -> void
+        np_gui_window_center(self.handle)
+    end
+
+    def set_min_size(self, min_w: int, min_h: int) -> void
+        np_gui_window_set_min_size(self.handle, min_w, min_h)
+    end
+
+    def maximize(self) -> void
+        np_gui_window_maximize(self.handle)
+    end
+
+    def minimize(self) -> void
+        np_gui_window_minimize(self.handle)
+    end
+
+    def restore(self) -> void
+        np_gui_window_restore(self.handle)
+    end
+
+    def set_dark_titlebar(self, enabled: bool = True) -> void
+        np_gui_window_set_dark_titlebar(self.handle, 1 if enabled else 0)
+    end
+
+    def on_close(self, cb: ptr) -> void
+        np_gui_window_on_close(self.handle, cb)
+    end
+
+    def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
+        np_gui_set_tooltip(self.handle, ctrl_hwnd, text)
+    end
+
+    def on_drop_files(self, cb: ptr) -> void
+        np_gui_window_on_drop_files(self.handle, cb)
+    end
+
+    def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
+        np_gui_window_add_shortcut(self.handle, 1 if ctrl else 0, 1 if shift else 0, 1 if alt else 0, vk, cb)
+    end
+
+    def popup_menu(self) -> Menu
+        return Menu(self.handle, np_gui_popup_menu_new(self.handle))
     end
 
     def close(self) -> void

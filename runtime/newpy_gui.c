@@ -23,6 +23,7 @@ static char* np_gui_strdup_gc(const char* s) {
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -80,6 +81,8 @@ typedef struct NpGuiAnchorEntry {
     struct NpGuiAnchorEntry* next;
 } NpGuiAnchorEntry;
 
+typedef int64_t (*NpGuiCloseFn)(void);
+
 typedef struct NpGuiWindow {
     struct NpGuiWindow* root;
     HWND hwnd;
@@ -88,6 +91,10 @@ typedef struct NpGuiWindow {
     HWND toolbar;
     HWND statusbar;
     int next_id;
+    int min_w;
+    int min_h;
+    NpGuiCloseFn on_close_fn;
+    NpGuiStrFn on_drop_fn;
     NpGuiCmdEntry* cmds;
     NpGuiAnchorEntry* anchors;
 } NpGuiWindow;
@@ -219,6 +226,71 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     }
                 }
             }
+            return 0;
+        case WM_DROPFILES:
+            if (w && w->on_drop_fn) {
+                HDROP hdrop = (HDROP)wp;
+                UINT cnt = DragQueryFileW(hdrop, 0xFFFFFFFF, NULL, 0);
+                size_t cap = 512, len = 0;
+                wchar_t* acc = (wchar_t*)malloc(cap * sizeof(wchar_t));
+                acc[0] = 0;
+                for (UINT i = 0; i < cnt; ++i) {
+                    UINT flen = DragQueryFileW(hdrop, i, NULL, 0);
+                    if (len + flen + 2 >= cap) {
+                        cap = (len + flen + 256) * 2;
+                        acc = (wchar_t*)realloc(acc, cap * sizeof(wchar_t));
+                    }
+                    if (i > 0) acc[len++] = L'\n';
+                    DragQueryFileW(hdrop, i, acc + len, flen + 1);
+                    len += flen;
+                    acc[len] = 0;
+                }
+                DragFinish(hdrop);
+                w->on_drop_fn(np_gui_w_to_u8_gc(acc));
+                free(acc);
+            }
+            return 0;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (w) {
+                int mods = ((GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0) |
+                           ((GetKeyState(VK_SHIFT) & 0x8000) ? 2 : 0) |
+                           ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
+                int vk = (int)wp;
+                for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                    if (e->kind == 9 && e->id == vk && e->code == mods && e->fn) {
+                        e->fn((int64_t)vk);
+                        return 0;
+                    }
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_TIMER:
+            if (w) {
+                int tid = (int)wp;
+                for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+                    if (e->kind == 8 && e->id == tid && e->fn) {
+                        e->fn((int64_t)tid);
+                        return 0;
+                    }
+                }
+            }
+            return 0;
+        case WM_GETMINMAXINFO:
+            if (w && (w->min_w > 0 || w->min_h > 0)) {
+                MINMAXINFO* mmi = (MINMAXINFO*)lp;
+                if (w->min_w > 0) mmi->ptMinTrackSize.x = w->min_w;
+                if (w->min_h > 0) mmi->ptMinTrackSize.y = w->min_h;
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CLOSE:
+            if (w && w->on_close_fn) {
+                if (w->on_close_fn() == 0) {
+                    return 0;
+                }
+            }
+            DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -2760,6 +2832,230 @@ int64_t np_gui_get_control_id(void* hwnd) {
     return (int64_t)GetDlgCtrlID((HWND)hwnd);
 }
 
+/* ---- Phase 1: Clipboard, Window Timers, and Window Chrome ---- */
+void np_gui_clipboard_set(const char* text) {
+    if (!text) text = "";
+    wchar_t* w = np_gui_u8_to_w(text);
+    size_t bytes = (wcslen(w) + 1) * sizeof(wchar_t);
+    if (OpenClipboard(NULL)) {
+        EmptyClipboard();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (hg) {
+            void* dst = GlobalLock(hg);
+            if (dst) { memcpy(dst, w, bytes); GlobalUnlock(hg); }
+            SetClipboardData(CF_UNICODETEXT, hg);
+        }
+        CloseClipboard();
+    }
+    free(w);
+}
+
+char* np_gui_clipboard_get(void) {
+    char* res = np_gui_strdup_gc("");
+    if (OpenClipboard(NULL)) {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        if (h) {
+            const wchar_t* w = (const wchar_t*)GlobalLock(h);
+            if (w) {
+                res = np_gui_w_to_u8_gc(w);
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+    }
+    return res;
+}
+
+int64_t np_gui_window_set_timer(void* wh, int64_t ms, void* fn_ptr) {
+    if (!wh || ms <= 0) return 0;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    int tid = w->next_id++;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->id = tid;
+    e->kind = 8;
+    e->fn = (NpGuiClickFn)fn_ptr;
+    e->next = w->cmds;
+    w->cmds = e;
+    SetTimer(w->hwnd, (UINT_PTR)tid, (UINT)ms, NULL);
+    return (int64_t)tid;
+}
+
+void np_gui_window_kill_timer(void* wh, int64_t timer_id) {
+    if (!wh) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    KillTimer(w->hwnd, (UINT_PTR)timer_id);
+}
+
+void np_gui_window_center(void* wh) {
+    if (!wh) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    RECT rc;
+    GetWindowRect(w->hwnd, &rc);
+    int ww = rc.right - rc.left;
+    int whh = rc.bottom - rc.top;
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int sh = GetSystemMetrics(SM_CYSCREEN);
+    SetWindowPos(w->hwnd, NULL, (sw - ww) / 2, (sh - whh) / 2, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+}
+
+void np_gui_window_set_min_size(void* wh, int64_t min_w, int64_t min_h) {
+    if (!wh) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    w->min_w = (int)min_w;
+    w->min_h = (int)min_h;
+}
+
+void np_gui_window_maximize(void* wh) {
+    if (!wh) return;
+    ShowWindow(((NpGuiWindow*)wh)->hwnd, SW_MAXIMIZE);
+}
+
+void np_gui_window_minimize(void* wh) {
+    if (!wh) return;
+    ShowWindow(((NpGuiWindow*)wh)->hwnd, SW_MINIMIZE);
+}
+
+void np_gui_window_restore(void* wh) {
+    if (!wh) return;
+    ShowWindow(((NpGuiWindow*)wh)->hwnd, SW_RESTORE);
+}
+
+void np_gui_window_set_dark_titlebar(void* wh, int64_t enabled) {
+    if (!wh) return;
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+    DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (fn) {
+        BOOL val = enabled ? TRUE : FALSE;
+        if (FAILED(fn(((NpGuiWindow*)wh)->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val)))) {
+            fn(((NpGuiWindow*)wh)->hwnd, 19, &val, sizeof(val));
+        }
+    }
+    FreeLibrary(dwm);
+}
+
+void np_gui_window_on_close(void* wh, void* fn_ptr) {
+    if (!wh) return;
+    ((NpGuiWindow*)wh)->on_close_fn = (NpGuiCloseFn)fn_ptr;
+}
+
+/* ---- Phase 2: Control Ergonomics (Enabled, Visible, Bounds, Focus, Placeholder, Tooltip) ---- */
+void np_gui_ctrl_set_enabled(void* ctrl, int64_t enabled) {
+    if (!ctrl) return;
+    EnableWindow((HWND)ctrl, enabled ? TRUE : FALSE);
+}
+
+void np_gui_ctrl_set_visible(void* ctrl, int64_t visible) {
+    if (!ctrl) return;
+    ShowWindow((HWND)ctrl, visible ? SW_SHOW : SW_HIDE);
+}
+
+void np_gui_ctrl_set_bounds(void* ctrl, int64_t x, int64_t y, int64_t w, int64_t h) {
+    if (!ctrl) return;
+    MoveWindow((HWND)ctrl, (int)x, (int)y, (int)w, (int)h, TRUE);
+}
+
+void np_gui_ctrl_focus(void* ctrl) {
+    if (!ctrl) return;
+    SetFocus((HWND)ctrl);
+}
+
+void np_gui_input_set_placeholder(void* ctrl, const char* text) {
+    if (!ctrl) return;
+    wchar_t* w = np_gui_u8_to_w(text ? text : "");
+    SendMessageW((HWND)ctrl, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)w);
+    free(w);
+}
+
+void np_gui_set_tooltip(void* wh, void* ctrl, const char* text) {
+    if (!wh || !ctrl || !text) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    HWND tt = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+        WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (!tt) return;
+    wchar_t* wt = np_gui_u8_to_w(text);
+    TOOLINFOW ti;
+    memset(&ti, 0, sizeof(ti));
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = w->hwnd;
+    ti.uId = (UINT_PTR)(HWND)ctrl;
+    ti.lpszText = wt;
+    SendMessageW(tt, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    free(wt);
+}
+
+/* ---- Phase 3 & 4: Drag-and-Drop, Shortcuts, Popup Menus, Color Dialog ---- */
+void np_gui_window_on_drop_files(void* wh, void* fn_ptr) {
+    if (!wh) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    w->on_drop_fn = (NpGuiStrFn)fn_ptr;
+    DragAcceptFiles(w->hwnd, fn_ptr ? TRUE : FALSE);
+}
+
+void np_gui_window_add_shortcut(void* wh, int64_t ctrl, int64_t shift, int64_t alt, int64_t vk, void* fn_ptr) {
+    if (!wh || !fn_ptr) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 9;
+    e->id = (int)vk;
+    e->code = (ctrl ? 1 : 0) | (shift ? 2 : 0) | (alt ? 4 : 0);
+    e->fn = (NpGuiClickFn)fn_ptr;
+    e->next = w->cmds;
+    w->cmds = e;
+}
+
+void* np_gui_popup_menu_new(void* wh) {
+    (void)wh;
+    return (void*)CreatePopupMenu();
+}
+
+void np_gui_menu_popup(void* wh, void* hmenu, int64_t x, int64_t y) {
+    if (!wh || !hmenu) return;
+    NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
+    POINT pt;
+    if (x < 0 && y < 0) {
+        GetCursorPos(&pt);
+    } else {
+        pt.x = (LONG)x;
+        pt.y = (LONG)y;
+        ClientToScreen(w->hwnd, &pt);
+    }
+    SetForegroundWindow(w->hwnd);
+    TrackPopupMenu((HMENU)hmenu, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, 0, w->hwnd, NULL);
+}
+
+int64_t np_gui_color_dialog(int64_t initial_rgb) {
+    static COLORREF custom[16];
+    HMODULE cd = LoadLibraryA("comdlg32.dll");
+    if (!cd) return -1;
+    typedef BOOL (WINAPI *ChooseColorWFn)(LPCHOOSECOLORW);
+    ChooseColorWFn fn = (ChooseColorWFn)GetProcAddress(cd, "ChooseColorW");
+    int64_t res = -1;
+    if (fn) {
+        CHOOSECOLORW cc;
+        memset(&cc, 0, sizeof(cc));
+        cc.lStructSize = sizeof(cc);
+        cc.lpCustColors = custom;
+        int r = (int)((initial_rgb >> 16) & 0xFF);
+        int g = (int)((initial_rgb >> 8) & 0xFF);
+        int b = (int)(initial_rgb & 0xFF);
+        cc.rgbResult = RGB(r, g, b);
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+        if (fn(&cc)) {
+            int rr = GetRValue(cc.rgbResult);
+            int gg = GetGValue(cc.rgbResult);
+            int bb = GetBValue(cc.rgbResult);
+            res = (int64_t)((rr << 16) | (gg << 8) | bb);
+        }
+    }
+    FreeLibrary(cd);
+    return res;
+}
+
 #else
 void* np_gui_window_new(const char* t, int64_t w, int64_t h) { (void)t;(void)w;(void)h; np_throw("GuiError: std/gui is currently supported on Windows"); return NULL; }
 void np_gui_window_set_title(void* w, const char* t) { (void)w;(void)t; }
@@ -2866,4 +3162,35 @@ void np_gui_focus(void* h) { (void)h; }
 void np_gui_set_timer(void* h, int64_t id, int64_t ms) { (void)h;(void)id;(void)ms; }
 void np_gui_kill_timer(void* h, int64_t id) { (void)h;(void)id; }
 int64_t np_gui_get_control_id(void* h) { (void)h; return 0; }
+#endif
+/* Phase 1 POSIX stubs */
+#ifndef _WIN32
+void np_gui_clipboard_set(const char* t) { (void)t; }
+char* np_gui_clipboard_get(void) { return np_gui_strdup_gc(""); }
+int64_t np_gui_window_set_timer(void* w, int64_t ms, void* f) { (void)w;(void)ms;(void)f; return 0; }
+void np_gui_window_kill_timer(void* w, int64_t id) { (void)w;(void)id; }
+void np_gui_window_center(void* w) { (void)w; }
+void np_gui_window_set_min_size(void* w, int64_t mw, int64_t mh) { (void)w;(void)mw;(void)mh; }
+void np_gui_window_maximize(void* w) { (void)w; }
+void np_gui_window_minimize(void* w) { (void)w; }
+void np_gui_window_restore(void* w) { (void)w; }
+void np_gui_window_set_dark_titlebar(void* w, int64_t e) { (void)w;(void)e; }
+void np_gui_window_on_close(void* w, void* f) { (void)w;(void)f; }
+#endif
+/* Phase 2 POSIX stubs */
+#ifndef _WIN32
+void np_gui_ctrl_set_enabled(void* c, int64_t e) { (void)c;(void)e; }
+void np_gui_ctrl_set_visible(void* c, int64_t v) { (void)c;(void)v; }
+void np_gui_ctrl_set_bounds(void* c, int64_t x, int64_t y, int64_t w, int64_t h) { (void)c;(void)x;(void)y;(void)w;(void)h; }
+void np_gui_ctrl_focus(void* c) { (void)c; }
+void np_gui_input_set_placeholder(void* c, const char* t) { (void)c;(void)t; }
+void np_gui_set_tooltip(void* w, void* c, const char* t) { (void)w;(void)c;(void)t; }
+#endif
+/* Phase 3 & 4 POSIX stubs */
+#ifndef _WIN32
+void np_gui_window_on_drop_files(void* w, void* f) { (void)w;(void)f; }
+void np_gui_window_add_shortcut(void* w, int64_t c, int64_t s, int64_t a, int64_t vk, void* f) { (void)w;(void)c;(void)s;(void)a;(void)vk;(void)f; }
+void* np_gui_popup_menu_new(void* w) { (void)w; return NULL; }
+void np_gui_menu_popup(void* w, void* m, int64_t x, int64_t y) { (void)w;(void)m;(void)x;(void)y; }
+int64_t np_gui_color_dialog(int64_t rgb) { (void)rgb; return -1; }
 #endif

@@ -4221,6 +4221,91 @@ print("soup_p2_3_ok")
     "soup_p2_3_ok"
 )
 
+# std/gui Phase 1: clipboard, timers, center/min_size/dark_titlebar/on_close
+Run-Inline "stdlib_gui_phase1_primitives" @"
+import gui
+
+def on_tick(tid: int) -> void
+    pass
+end
+
+def allow_close() -> int
+    return 1
+end
+
+gui.clipboard_set("newpy_clip_123")
+assert(gui.clipboard_get() == "newpy_clip_123")
+
+win = gui.Window("GUI Phase 1", 400, 300)
+win.center_on_screen()
+win.set_min_size(300, 200)
+win.set_dark_titlebar(True)
+win.on_close(fn_ptr(allow_close))
+tid = win.set_timer(500, fn_ptr(on_tick))
+assert(tid > 0)
+win.kill_timer(tid)
+win.close()
+print("gui_p1_ok")
+"@ @(
+    "gui_p1_ok"
+)
+
+# std/gui Phase 2: Button object, set_enabled/set_visible/set_bounds/focus, placeholder, tooltip
+Run-Inline "stdlib_gui_phase2_controls" @"
+import gui
+
+win = gui.Window("GUI Phase 2", 400, 300)
+btn = win.button("Click", 10, 10, 100, 28)
+btn.set_text("Updated")
+assert(btn.text() == "Updated")
+btn.set_enabled(False)
+btn.set_enabled(True)
+btn.set_visible(False)
+btn.set_visible(True)
+btn.set_bounds(12, 12, 120, 30)
+win.set_tooltip(btn.hwnd(), "Click this button")
+
+inp = win.input("", 10, 50, 200, 26)
+inp.set_placeholder("Search...")
+inp.set_value("hello")
+assert(inp.value() == "hello")
+inp.focus()
+
+win.close()
+print("gui_p2_ok")
+"@ @(
+    "gui_p2_ok"
+)
+
+# std/gui Phase 3 & 4: drag-and-drop, keyboard shortcuts, popup context menu
+Run-Inline "stdlib_gui_phase3_4_desktop" @"
+import gui
+
+def on_drop(files: str) -> void
+    pass
+end
+
+def on_save(vk: int) -> void
+    pass
+end
+
+def on_ctx(cid: int) -> void
+    pass
+end
+
+win = gui.Window("GUI Phase 3-4", 400, 300)
+win.on_drop_files(fn_ptr(on_drop))
+win.add_shortcut(83, fn_ptr(on_save), ctrl=True)
+pm = win.popup_menu()
+pm.item("Copy", fn_ptr(on_ctx))
+pm.separator()
+pm.item("Paste", fn_ptr(on_ctx))
+win.close()
+print("gui_p3_4_ok")
+"@ @(
+    "gui_p3_4_ok"
+)
+
 Write-Host ""
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {
