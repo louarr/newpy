@@ -3,70 +3,204 @@ import os
 import subprocess
 import config
 
+class TreeEntry
+    label: str
+    path: str
+
+    def __init__(self, label: str, path: str)
+        self.label = label
+        self.path = path
+    end
+end
+
+class EditorTab
+    pane: int
+    path: str
+    editor: gui.CodeEditor
+    is_open: bool
+    dirty: bool
+
+    def __init__(self, pane: int, path: str, editor: gui.CodeEditor, is_open: bool, dirty: bool)
+        self.pane = pane
+        self.path = path
+        self.editor = editor
+        self.is_open = is_open
+        self.dirty = dirty
+    end
+end
+
+class ProblemEntry
+    file: str
+    line: int
+    col: int
+
+    def __init__(self, file: str, line: int, col: int)
+        self.file = file
+        self.line = line
+        self.col = col
+    end
+end
+
+class OutlineEntry
+    label: str
+    line: int
+
+    def __init__(self, label: str, line: int)
+        self.label = label
+        self.line = line
+    end
+end
+
+class BreakpointEntry
+    file: str
+    line: int
+
+    def __init__(self, file: str, line: int)
+        self.file = file
+        self.line = line
+    end
+end
+
+class DebugFrame
+    id: int
+    file: str
+    line: int
+
+    def __init__(self, id: int, file: str, line: int)
+        self.id = id
+        self.file = file
+        self.line = line
+    end
+end
+
+class VarRequest
+    seq: int
+    scope: str
+
+    def __init__(self, seq: int, scope: str)
+        self.seq = seq
+        self.scope = scope
+    end
+end
+
+class EvalRequest
+    seq: int
+    expr: str
+    mode: str
+
+    def __init__(self, seq: int, expr: str, mode: str)
+        self.seq = seq
+        self.expr = expr
+        self.mode = mode
+    end
+end
+
+class BpSyncReq
+    seq: int
+    file: str
+
+    def __init__(self, seq: int, file: str)
+        self.seq = seq
+        self.file = file
+    end
+end
+
+class SearchHit
+    file: str
+    line: int
+    preview: str
+
+    def __init__(self, file: str, line: int, preview: str)
+        self.file = file
+        self.line = line
+        self.preview = preview
+    end
+end
+
 class IdeState
     settings: config.IdeSettings
     workspace: str
     compiler: str
     theme: str
-    tree_labels: list[str]
-    tree_paths: list[str]
-    tab_panes: list[int]
-    tab_paths: list[str]
-    tab_editors: list[gui.CodeEditor]
-    tab_open: list[bool]
-    tab_dirty: list[bool]
-    prob_files: list[str]
-    prob_lines: list[int]
-    prob_cols: list[int]
-    outline_labels: list[str]
-    outline_lines: list[int]
+    tree_entries: list[TreeEntry]
+    tabs: list[EditorTab]
+    problems: list[ProblemEntry]
+    outline: list[OutlineEntry]
     untitled_seq: int
     running_proc: subprocess.Popen?
     running_label: str
     running_output: str
     find_in: gui.Input?
     replace_in: gui.Input?
+    m_rec_files: gui.Menu?
+    m_rec_folders: gui.Menu?
     comp_prefix: str
     comp_active: bool
     comp_all_items: list[str]
     last_dot_key: str
-    bp_files: list[str]
-    bp_lines: list[int]
+    breakpoints: list[BreakpointEntry]
     dbg_proc: subprocess.Popen?
     dbg_seq: int
     dbg_buf: str
+    dbg_thread_id: int
+    dbg_frames: list[DebugFrame]
+    dbg_var_reqs: list[VarRequest]
+    dbg_paused: bool
+    dbg_cur_file: str
+    dbg_cur_line: int
+    dbg_active_frame_id: int
+    dbg_eval_reqs: list[EvalRequest]
+    dbg_bp_reqs: list[BpSyncReq]
+    eval_in: gui.Input?
+    search_hits: list[SearchHit]
+    qo_win: gui.Window?
+    qo_in: gui.Input?
+    qo_tbl: gui.Table?
+    qo_all_paths: list[str]
+    qo_all_rels: list[str]
+    qo_shown_paths: list[str]
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
         self.workspace = self.settings.workspace
         self.compiler = config.resolve_newpyc()
         self.theme = self.settings.theme
-        self.tree_labels = []
-        self.tree_paths = []
-        self.tab_panes = []
-        self.tab_paths = []
-        self.tab_editors = []
-        self.tab_open = []
-        self.tab_dirty = []
-        self.prob_files = []
-        self.prob_lines = []
-        self.prob_cols = []
-        self.outline_labels = []
-        self.outline_lines = []
+        self.tree_entries = []
+        self.tabs = []
+        self.problems = []
+        self.outline = []
         self.untitled_seq = 1
         self.running_proc = None
         self.running_label = ""
         self.running_output = ""
         self.find_in = None
         self.replace_in = None
+        self.m_rec_files = None
+        self.m_rec_folders = None
         self.comp_prefix = ""
         self.comp_active = False
         self.comp_all_items = []
         self.last_dot_key = ""
-        self.bp_files = []
-        self.bp_lines = []
+        self.breakpoints = []
         self.dbg_proc = None
         self.dbg_seq = 0
         self.dbg_buf = ""
+        self.dbg_thread_id = 1
+        self.dbg_frames = []
+        self.dbg_var_reqs = []
+        self.dbg_paused = False
+        self.dbg_cur_file = ""
+        self.dbg_cur_line = 0
+        self.dbg_active_frame_id = 1
+        self.dbg_eval_reqs = []
+        self.dbg_bp_reqs = []
+        self.eval_in = None
+        self.search_hits = []
+        self.qo_win = None
+        self.qo_in = None
+        self.qo_tbl = None
+        self.qo_all_paths = []
+        self.qo_all_rels = []
+        self.qo_shown_paths = []
     end
 end

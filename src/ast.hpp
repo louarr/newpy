@@ -103,7 +103,7 @@ struct FStringExpr {
     std::vector<ExprPtr> parts;
 };
 
-enum class UnaryOp { Neg, Pos, Not };
+enum class UnaryOp { Neg, Pos, Not, BitNot };
 struct UnaryExpr {
     UnaryOp op;
     ExprPtr operand;
@@ -111,6 +111,7 @@ struct UnaryExpr {
 
 enum class BinOp {
     Add, Sub, Mul, Div, FloorDiv, Mod, Pow,
+    BitAnd, BitOr, BitXor, Shl, Shr,
     Eq, Neq, Lt, Le, Gt, Ge,
     In, NotIn,
     And, Or,

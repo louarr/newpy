@@ -1,0 +1,93 @@
+import image
+
+def main() -> void
+    # Create 64x48 RGBA image filled with dark slate
+    img = image.new(64, 48, 30, 40, 50, 255)
+    assert(img.is_valid(), "image.new should return valid image")
+    assert(img.width() == 64 and img.height() == 48, "dimensions mismatch")
+
+    # Pixel read/write
+    p0 = img.get_pixel(0, 0)
+    assert(p0.r == 30 and p0.g == 40 and p0.b == 50 and p0.a == 255, "initial pixel mismatch")
+    img.set_pixel(1, 1, 200, 100, 50, 255)
+    p1 = img.get_pixel(1, 1)
+    assert(p1.r == 200 and p1.g == 100 and p1.b == 50, "set_pixel mismatch")
+
+    # 2D drawing primitives
+    img.fill_rect(10, 10, 20, 20, 255, 0, 0, 255)
+    pr = img.get_pixel(15, 15)
+    assert(pr.r == 255 and pr.g == 0 and pr.b == 0, "fill_rect mismatch")
+    img.draw_rect(8, 8, 24, 24, 255, 255, 255, 255, 1)
+    img.draw_line(0, 0, 63, 47, 0, 255, 0, 255)
+    img.draw_circle(48, 24, 10, 0, 128, 255, 255, True)
+    pc = img.get_pixel(48, 24)
+    assert(pc.b == 255 and pc.g == 128, "draw_circle mismatch")
+
+    # Alpha-blended paste (50% green over red)
+    badge = image.new(8, 8, 0, 255, 0, 128)
+    img.paste(badge, 12, 12, True)
+    pb = img.get_pixel(14, 14)
+    assert(pb.r > 100 and pb.r < 150 and pb.g > 100 and pb.g < 150, "alpha paste mismatch")
+    badge.close()
+
+    # Resize (nearest, bilinear, bicubic) + thumbnail
+    r_near = img.resize(32, 24, image.NEAREST)
+    r_bilin = img.resize(32, 24, image.BILINEAR)
+    r_bicub = img.resize(32, 24, image.BICUBIC)
+    thumb = img.thumbnail(32, 32)
+    assert(r_near.width() == 32 and r_near.height() == 24, "resize nearest mismatch")
+    assert(r_bilin.width() == 32 and r_bicub.width() == 32, "resize bilinear/bicubic mismatch")
+    assert(thumb.width() == 32 and thumb.height() == 24, "thumbnail aspect mismatch")
+    r_near.close()
+    r_bilin.close()
+    r_bicub.close()
+    thumb.close()
+
+    # Crop + Rotate + Flip
+    cr = img.crop(10, 10, 20, 10)
+    assert(cr.width() == 20 and cr.height() == 10, "crop mismatch")
+    rot = cr.rotate_90(1)
+    assert(rot.width() == 10 and rot.height() == 20, "rotate_90 mismatch")
+    rot.flip_h().flip_v()
+    cr.close()
+    rot.close()
+
+    # Filters
+    f = img.clone()
+    f.grayscale().brightness(1.1).contrast(1.2).blur(2).sharpen(0.8).invert()
+    assert(f.width() == 64, "filter chain mismatch")
+    f.close()
+
+    # Arbitrary-angle rotation + draw_text
+    rot45 = img.rotate(45.0, True)
+    assert(rot45.is_valid() and rot45.width() > 64 and rot45.height() > 48, "rotate(45) expand mismatch")
+    rot45.draw_text(8, 8, "NewPy", "Segoe UI", 14, 255, 255, 255, 255)
+    rot45.close()
+
+    # In-memory bytes round-trip (PNG on Windows WIC, BMP on POSIX)
+    raw = img.to_bytes("png", 90)
+    assert(len(raw) > 32, "to_bytes returned empty")
+    mem_img = image.from_bytes(raw)
+    assert(mem_img.is_valid() and mem_img.width() == 64 and mem_img.height() == 48, "from_bytes mismatch")
+    pm = mem_img.get_pixel(48, 24)
+    assert(pm.b == 255 and pm.g == 128, "from_bytes pixel mismatch")
+    mem_img.close()
+
+    # Save + Open round-trip (PNG + JPEG via WIC on Windows)
+    assert(img.save("test_image_out.png"), "save png failed")
+    ld_png = image.open("test_image_out.png")
+    assert(ld_png.is_valid() and ld_png.width() == 64 and ld_png.height() == 48, "open png failed")
+    pl = ld_png.get_pixel(48, 24)
+    assert(pl.b == 255 and pl.g == 128, "png round-trip pixel mismatch")
+    ld_png.close()
+
+    assert(img.save("test_image_out.jpg", 92), "save jpg failed")
+    ld_jpg = image.open("test_image_out.jpg")
+    assert(ld_jpg.is_valid() and ld_jpg.width() == 64 and ld_jpg.height() == 48, "open jpg failed")
+    ld_jpg.close()
+
+    img.close()
+    print("test_image PASSED!")
+end
+
+main()

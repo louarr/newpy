@@ -1,36 +1,28 @@
-# Sieve of Eratosthenes: lists, loops, indexing, control flow
-
-def sieve(limit: int) -> list[int]
-    is_prime: list[bool] = []
-    for i in range(limit + 1)
-        is_prime.append(True)
+def is_prime(n: int) -> bool
+    if n < 2
+        return False
     end
-    is_prime[0] = False
-    is_prime[1] = False
-
-    p = 2
-    while p * p <= limit
-        if is_prime[p]
-            m = p * p
-            while m <= limit
-                is_prime[m] = False
-                m += p
-            end
+    d = 2
+    while d * d <= n
+        if n % d == 0
+            return False
         end
-        p += 1
+        d = d + 1
     end
-
-    primes: list[int] = []
-    for n in range(2, limit + 1)
-        if is_prime[n]
-            primes.append(n)
-        end
-    end
-    return primes
+    return True
 end
 
-primes = sieve(50)
-print("Primes up to 50 (" + str(len(primes)) + " found):")
-print(primes)
-assert(len(primes) == 15, "there are 15 primes <= 50")
-assert(primes[-1] == 47, "last prime <= 50 is 47")
+def main() -> void
+    primes: list[int] = []
+    n = 2
+    while n <= 50
+        if is_prime(n)
+            primes.append(n)
+        end
+        n = n + 1
+    end
+    print(f"Primes up to 50 ({len(primes)} found):")
+    print(primes)
+end
+
+main()

@@ -11,6 +11,10 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Runtime static library linked into compiled NewPy executables
 add_library(newpy_rt STATIC
     runtime/newpy_rt.c
+    runtime/newpy_net.c
+    runtime/newpy_re.c
+    runtime/newpy_db.c
+    runtime/newpy_crypto.c
     runtime/newpy_webview.c
     runtime/newpy_gui.c
     runtime/newpy_htmllite.c
@@ -22,6 +26,7 @@ add_library(newpy_rt STATIC
     runtime/newpy_zip.c
     runtime/newpy_tui.c
     runtime/newpy_pdf.c
+    runtime/newpy_image.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 
@@ -38,6 +43,9 @@ add_executable(newpyc
     src/module_loader.cpp
     src/typechecker.cpp
     src/codegen.cpp
+    src/codegen_stmt.cpp
+    src/codegen_expr.cpp
+    src/codegen_builtins.cpp
     src/toolchain.cpp
     src/lsp.cpp
     src/dap.cpp

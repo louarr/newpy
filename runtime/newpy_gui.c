@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+extern char* np_strdup_gc(const char* s);
 #include <string.h>
 
 extern void* np_alloc(int64_t bytes);
@@ -70,6 +71,8 @@ typedef struct NpGuiCmdEntry {
     NpGuiStrFn sfn;
     NpGuiCmd2Fn c2fn;
     NpGuiNotifyFn nfn;
+    char menu_label[128];
+    int menu_img_idx;
     struct NpGuiCmdEntry* next;
 } NpGuiCmdEntry;
 
@@ -120,6 +123,414 @@ static void np_gui_init_once(void) {
     icc.dwSize = sizeof(icc);
     icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_TREEVIEW_CLASSES | ICC_BAR_CLASSES | ICC_STANDARD_CLASSES | ICC_DATE_CLASSES;
     InitCommonControlsEx(&icc);
+}
+
+typedef struct NpGuiTheme {
+    int is_dark;
+    COLORREF bg;            /* window / panel / grip background */
+    COLORREF surface;       /* edit / tree / table background */
+    COLORREF header_bg;     /* dock header / tab bar background */
+    COLORREF tab_active;    /* active tab fill */
+    COLORREF tab_inactive;  /* inactive tab fill */
+    COLORREF border;        /* 1px hairline border */
+    COLORREF fg;            /* primary text */
+    COLORREF fg_muted;      /* secondary / inactive tab text */
+    COLORREF accent;        /* active tab 2px indicator */
+    HBRUSH br_bg;
+    HBRUSH br_surface;
+} NpGuiTheme;
+
+static NpGuiTheme g_np_theme = {
+    0,
+    RGB(243, 243, 243),
+    RGB(255, 255, 255),
+    RGB(232, 236, 242),
+    RGB(255, 255, 255),
+    RGB(218, 224, 232),
+    RGB(196, 204, 216),
+    RGB(15, 23, 42),
+    RGB(71, 85, 105),
+    RGB(2, 132, 199),
+    NULL, NULL
+};
+
+void* np_gui_action_bitmap(const char* name);
+
+static COLORREF np_gui_blend(COLORREF a, COLORREF b, int num, int den) {
+    int r = (GetRValue(a) * (den - num) + GetRValue(b) * num) / den;
+    int g = (GetGValue(a) * (den - num) + GetGValue(b) * num) / den;
+    int bl = (GetBValue(a) * (den - num) + GetBValue(b) * num) / den;
+    return RGB(r, g, bl);
+}
+
+static HIMAGELIST g_np_menu_il = NULL;
+static NpGuiCmdEntry g_np_menu_sep_entry = { 0, 0, NULL, 10, NULL, NULL, NULL, NULL, "", -1, NULL };
+
+static int np_gui_menu_icon_index(const char* icon_name) {
+    if (!icon_name || !icon_name[0]) return -1;
+    if (!g_np_menu_il) {
+        g_np_menu_il = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 16, 16);
+    }
+    if (!g_np_menu_il) return -1;
+    typedef struct { char name[32]; int idx; } MenuIcMap;
+    static MenuIcMap map[48];
+    static int map_len = 0;
+    for (int i = 0; i < map_len; ++i) {
+        if (_stricmp(map[i].name, icon_name) == 0) return map[i].idx;
+    }
+    HBITMAP hbmp = (HBITMAP)np_gui_action_bitmap(icon_name);
+    if (!hbmp) return -1;
+    int idx = ImageList_Add(g_np_menu_il, hbmp, NULL);
+    if (idx >= 0 && map_len < 48) {
+        int k = 0; for (; k < 31 && icon_name[k]; ++k) map[map_len].name[k] = icon_name[k];
+        map[map_len].name[k] = '\0';
+        map[map_len].idx = idx;
+        map_len++;
+    }
+    return idx;
+}
+
+static void np_gui_theme_rebuild_brushes(void) {
+    if (g_np_theme.br_bg) DeleteObject(g_np_theme.br_bg);
+    if (g_np_theme.br_surface) DeleteObject(g_np_theme.br_surface);
+    g_np_theme.br_bg = CreateSolidBrush(g_np_theme.bg);
+    g_np_theme.br_surface = CreateSolidBrush(g_np_theme.surface);
+}
+
+static void np_gui_theme_load_palette(const char* name) {
+    if (!name) name = "dark";
+    if (_stricmp(name, "light") == 0) {
+        g_np_theme.is_dark      = 0;
+        g_np_theme.bg           = RGB(243, 244, 246);
+        g_np_theme.surface      = RGB(255, 255, 255);
+        g_np_theme.header_bg    = RGB(232, 236, 242);
+        g_np_theme.tab_active   = RGB(255, 255, 255);
+        g_np_theme.tab_inactive = RGB(222, 227, 235);
+        g_np_theme.border       = RGB(203, 213, 225);
+        g_np_theme.fg           = RGB(15, 23, 42);
+        g_np_theme.fg_muted     = RGB(71, 85, 105);
+        g_np_theme.accent       = RGB(2, 132, 199);
+    } else if (_stricmp(name, "monokai") == 0) {
+        g_np_theme.is_dark      = 1;
+        g_np_theme.bg           = RGB(39, 40, 34);
+        g_np_theme.surface      = RGB(30, 31, 28);
+        g_np_theme.header_bg    = RGB(52, 53, 47);
+        g_np_theme.tab_active   = RGB(39, 40, 34);
+        g_np_theme.tab_inactive = RGB(49, 50, 44);
+        g_np_theme.border       = RGB(73, 72, 62);
+        g_np_theme.fg           = RGB(248, 248, 242);
+        g_np_theme.fg_muted     = RGB(165, 159, 133);
+        g_np_theme.accent       = RGB(166, 226, 46);
+    } else if (_stricmp(name, "dracula") == 0) {
+        g_np_theme.is_dark      = 1;
+        g_np_theme.bg           = RGB(40, 42, 54);
+        g_np_theme.surface      = RGB(33, 34, 44);
+        g_np_theme.header_bg    = RGB(52, 55, 70);
+        g_np_theme.tab_active   = RGB(40, 42, 54);
+        g_np_theme.tab_inactive = RGB(48, 50, 65);
+        g_np_theme.border       = RGB(68, 71, 90);
+        g_np_theme.fg           = RGB(248, 248, 242);
+        g_np_theme.fg_muted     = RGB(158, 168, 200);
+        g_np_theme.accent       = RGB(189, 147, 249);
+    } else if (_stricmp(name, "nord") == 0) {
+        g_np_theme.is_dark      = 1;
+        g_np_theme.bg           = RGB(46, 52, 64);
+        g_np_theme.surface      = RGB(36, 41, 51);
+        g_np_theme.header_bg    = RGB(59, 66, 82);
+        g_np_theme.tab_active   = RGB(46, 52, 64);
+        g_np_theme.tab_inactive = RGB(53, 60, 74);
+        g_np_theme.border       = RGB(76, 86, 106);
+        g_np_theme.fg           = RGB(236, 239, 244);
+        g_np_theme.fg_muted     = RGB(165, 177, 198);
+        g_np_theme.accent       = RGB(136, 192, 208);
+    } else { /* dark (VS Code Dark+) */
+        g_np_theme.is_dark      = 1;
+        g_np_theme.bg           = RGB(30, 30, 30);
+        g_np_theme.surface      = RGB(37, 37, 38);
+        g_np_theme.header_bg    = RGB(45, 45, 48);
+        g_np_theme.tab_active   = RGB(30, 30, 30);
+        g_np_theme.tab_inactive = RGB(45, 45, 45);
+        g_np_theme.border       = RGB(62, 62, 66);
+        g_np_theme.fg           = RGB(220, 220, 220);
+        g_np_theme.fg_muted     = RGB(150, 150, 150);
+        g_np_theme.accent       = RGB(0, 122, 204);
+    }
+    np_gui_theme_rebuild_brushes();
+}
+
+typedef HRESULT (WINAPI *NpSetWindowThemeFn)(HWND, LPCWSTR, LPCWSTR);
+static NpSetWindowThemeFn np_gui_get_set_window_theme(void) {
+    static NpSetWindowThemeFn fn = NULL;
+    static int loaded = 0;
+    if (!loaded) {
+        loaded = 1;
+        HMODULE uxt = LoadLibraryA("uxtheme.dll");
+        if (uxt) fn = (NpSetWindowThemeFn)GetProcAddress(uxt, "SetWindowTheme");
+    }
+    return fn;
+}
+
+static BOOL CALLBACK np_gui_apply_theme_child(HWND ch, LPARAM lp) {
+    (void)lp;
+    wchar_t cls[64];
+    cls[0] = L'\0';
+    GetClassNameW(ch, cls, 63);
+    NpSetWindowThemeFn swt = np_gui_get_set_window_theme();
+    const wchar_t* ux = g_np_theme.is_dark ? L"DarkMode_Explorer" : L"Explorer";
+
+    if (_wcsicmp(cls, L"SysTreeView32") == 0) {
+        SendMessageW(ch, TVM_SETBKCOLOR, 0, (LPARAM)g_np_theme.surface);
+        SendMessageW(ch, TVM_SETTEXTCOLOR, 0, (LPARAM)g_np_theme.fg);
+        SendMessageW(ch, TVM_SETLINECOLOR, 0, (LPARAM)g_np_theme.border);
+        SendMessageW(ch, TVM_SETITEMHEIGHT, 22, 0);
+        if (swt) swt(ch, ux, NULL);
+    } else if (_wcsicmp(cls, L"SysListView32") == 0) {
+        ListView_SetBkColor(ch, g_np_theme.surface);
+        ListView_SetTextBkColor(ch, g_np_theme.surface);
+        ListView_SetTextColor(ch, g_np_theme.fg);
+        DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+        ListView_SetExtendedListViewStyle(ch, ex);
+        if (swt) swt(ch, ux, NULL);
+    } else if (_wcsicmp(cls, L"Edit") == 0) {
+        if (swt) swt(ch, ux, NULL);
+    } else if (_wcsicmp(cls, L"SysHeader32") == 0) {
+        if (swt) swt(ch, g_np_theme.is_dark ? L"DarkMode_ItemsView" : L"ItemsView", NULL);
+    } else if (_wcsicmp(cls, L"ToolbarWindow32") == 0) {
+        if (swt) swt(ch, ux, NULL);
+    } else if (_wcsicmp(cls, L"msctls_statusbar32") == 0) {
+        SendMessageW(ch, SB_SETBKCOLOR, 0, (LPARAM)g_np_theme.header_bg);
+    } else if (_wcsicmp(cls, L"Button") == 0) {
+        if (swt) swt(ch, ux, NULL);
+    }
+    InvalidateRect(ch, NULL, TRUE);
+    return TRUE;
+}
+
+/* ---- Win10/11 Dark-Mode Menu Bar (UAH) & Popup Menu Theme Helpers ---- */
+#ifndef WM_UAHDRAWMENU
+#define WM_UAHDRAWMENU     0x0091
+#endif
+#ifndef WM_UAHDRAWMENUITEM
+#define WM_UAHDRAWMENUITEM 0x0092
+#endif
+#ifndef ODS_NOACCEL
+#define ODS_NOACCEL        0x0100
+#endif
+
+typedef struct NpUahMenu {
+    HMENU hmenu;
+    HDC hdc;
+    DWORD dwFlags;
+} NpUahMenu;
+
+typedef struct NpUahMenuItemMetrics {
+    DWORD rgsizeBar[2];
+    DWORD rgsizePopup[4];
+} NpUahMenuItemMetrics;
+
+typedef struct NpUahMenuPopupMetrics {
+    DWORD rgcx[4];
+    DWORD fUpdateMaxWidths;
+} NpUahMenuPopupMetrics;
+
+typedef struct NpUahMenuItem {
+    int iPosition;
+    NpUahMenuItemMetrics umim;
+    NpUahMenuPopupMetrics umpm;
+} NpUahMenuItem;
+
+typedef struct NpUahDrawMenuItem {
+    DRAWITEMSTRUCT dis;
+    NpUahMenu um;
+    NpUahMenuItem umi;
+} NpUahDrawMenuItem;
+
+static void np_gui_apply_uxtheme_app_mode(int is_dark) {
+    HMODULE uxt = LoadLibraryA("uxtheme.dll");
+    if (!uxt) return;
+    typedef int (WINAPI *SetPrefAppModeFn)(int);
+    typedef void (WINAPI *FlushMenuThemesFn)(void);
+    SetPrefAppModeFn set_mode = (SetPrefAppModeFn)(void*)GetProcAddress(uxt, MAKEINTRESOURCEA(135));
+    FlushMenuThemesFn flush_menus = (FlushMenuThemesFn)(void*)GetProcAddress(uxt, MAKEINTRESOURCEA(136));
+    if (set_mode) set_mode(is_dark ? 2 /* ForceDark */ : 3 /* ForceLight */);
+    if (flush_menus) flush_menus();
+    FreeLibrary(uxt);
+}
+
+static void np_gui_draw_menubar_bottom_line(HWND hwnd) {
+    if (!g_np_theme.br_bg || !GetMenu(hwnd)) return;
+    MENUBARINFO mbi;
+    memset(&mbi, 0, sizeof(mbi));
+    mbi.cbSize = sizeof(mbi);
+    if (!GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi)) return;
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    RECT line_rc = mbi.rcBar;
+    OffsetRect(&line_rc, -wr.left, -wr.top);
+    line_rc.top = line_rc.bottom;
+    line_rc.bottom = line_rc.top + 1;
+    HDC hdc = GetWindowDC(hwnd);
+    if (hdc) {
+        HBRUSH br = CreateSolidBrush(g_np_theme.border);
+        FillRect(hdc, &line_rc, br);
+        DeleteObject(br);
+        ReleaseDC(hwnd, hdc);
+    }
+}
+
+void np_gui_set_theme(void* wh, const char* name) {
+    if (!wh) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    np_gui_theme_load_palette(name);
+    np_gui_apply_uxtheme_app_mode(g_np_theme.is_dark);
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (dwm) {
+        typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+        DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        if (fn) {
+            BOOL dark = g_np_theme.is_dark ? TRUE : FALSE;
+            fn(w->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+            fn(w->hwnd, 19 /* older Win10 dark mode attr */, &dark, sizeof(dark));
+        }
+        FreeLibrary(dwm);
+    }
+    EnumChildWindows(w->hwnd, np_gui_apply_theme_child, 0);
+    DrawMenuBar(w->hwnd);
+    RedrawWindow(w->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+}
+
+static int CALLBACK np_gui_font_enum_cb(const LOGFONTW* lf, const TEXTMETRICW* tm, DWORD ft, LPARAM lp) {
+    (void)lf; (void)tm; (void)ft;
+    *(int*)lp = 1;
+    return 0;
+}
+
+static int np_gui_font_exists(HDC hdc, const wchar_t* face) {
+    LOGFONTW lf;
+    memset(&lf, 0, sizeof(lf));
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    int found = 0;
+    EnumFontFamiliesExW(hdc, &lf, np_gui_font_enum_cb, (LPARAM)&found, 0);
+    return found;
+}
+
+void np_gui_set_mono_font(void* ch, int64_t pt_size) {
+    if (!ch) return;
+    int sz = (int)(pt_size > 0 ? pt_size : 10);
+    HDC hdc = GetDC(NULL);
+    int h = -MulDiv(sz, GetDeviceCaps(hdc, LOGPIXELSY), 72);
+    const wchar_t* face = np_gui_font_exists(hdc, L"Cascadia Mono") ? L"Cascadia Mono" : L"Consolas";
+    ReleaseDC(NULL, hdc);
+    HFONT f = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, face);
+    if (f) {
+        SendMessageW((HWND)ch, WM_SETFONT, (WPARAM)f, TRUE);
+    }
+}
+
+void np_gui_textarea_scroll_end(void* ch) {
+    if (!ch) return;
+    HWND h = (HWND)ch;
+    int len = GetWindowTextLengthW(h);
+    SendMessageW(h, EM_SETSEL, (WPARAM)len, (LPARAM)len);
+    SendMessageW(h, EM_SCROLLCARET, 0, 0);
+}
+
+void np_gui_statusbar_set_parts(void* sb, int64_t p0, int64_t p1, int64_t p2) {
+    if (!sb) return;
+    int parts[4];
+    parts[0] = (int)p0;
+    parts[1] = (int)p1;
+    parts[2] = (int)p2;
+    parts[3] = -1;
+    SendMessageW((HWND)sb, SB_SETPARTS, 4, (LPARAM)parts);
+}
+
+typedef struct NpGuiCtxItem {
+    char label[96];
+    void* cb;
+    int is_sep;
+    int is_str_cb;
+} NpGuiCtxItem;
+
+typedef struct NpGuiCtxMenu {
+    void* key;
+    NpGuiCtxItem items[24];
+    int count;
+    struct NpGuiCtxMenu* next;
+} NpGuiCtxMenu;
+
+static NpGuiCtxMenu* g_np_ctx_menus = NULL;
+
+static NpGuiCtxMenu* np_gui_ctx_find(void* key, int create) {
+    for (NpGuiCtxMenu* m = g_np_ctx_menus; m; m = m->next) {
+        if (m->key == key) return m;
+    }
+    if (!create) return NULL;
+    NpGuiCtxMenu* m = (NpGuiCtxMenu*)calloc(1, sizeof(NpGuiCtxMenu));
+    if (!m) return NULL;
+    m->key = key;
+    m->next = g_np_ctx_menus;
+    g_np_ctx_menus = m;
+    return m;
+}
+
+void np_gui_ctx_add_item(void* key, const char* label, void* cb, int64_t is_str_cb) {
+    if (!key || !label) return;
+    NpGuiCtxMenu* m = np_gui_ctx_find(key, 1);
+    if (!m || m->count >= 24) return;
+    NpGuiCtxItem* it = &m->items[m->count++];
+    snprintf(it->label, sizeof(it->label), "%s", label);
+    it->cb = cb;
+    it->is_sep = 0;
+    it->is_str_cb = is_str_cb ? 1 : 0;
+}
+
+void np_gui_ctx_add_sep(void* key) {
+    if (!key) return;
+    NpGuiCtxMenu* m = np_gui_ctx_find(key, 1);
+    if (!m || m->count >= 24) return;
+    NpGuiCtxItem* it = &m->items[m->count++];
+    it->label[0] = '\0';
+    it->cb = NULL;
+    it->is_sep = 1;
+    it->is_str_cb = 0;
+}
+
+void np_gui_ctx_clear(void* key) {
+    NpGuiCtxMenu* m = np_gui_ctx_find(key, 0);
+    if (m) m->count = 0;
+}
+
+static int np_gui_ctx_show(void* key, HWND owner, POINT pt, int64_t int_arg, const char* str_arg) {
+    NpGuiCtxMenu* m = np_gui_ctx_find(key, 0);
+    if (!m || m->count <= 0) return 0;
+    HMENU pm = CreatePopupMenu();
+    if (!pm) return 0;
+    for (int i = 0; i < m->count; ++i) {
+        if (m->items[i].is_sep) {
+            AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+        } else {
+            wchar_t* wl = np_gui_u8_to_w(m->items[i].label);
+            AppendMenuW(pm, MF_STRING, (UINT_PTR)(3000 + i), wl ? wl : L"");
+            free(wl);
+        }
+    }
+    UINT cmd = (UINT)TrackPopupMenu(pm, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, owner, NULL);
+    DestroyMenu(pm);
+    if (cmd >= 3000 && (int)(cmd - 3000) < m->count) {
+        NpGuiCtxItem* it = &m->items[cmd - 3000];
+        if (it->cb) {
+            if (it->is_str_cb) {
+                ((NpGuiStrFn)it->cb)(np_strdup_gc(str_arg ? str_arg : ""));
+            } else {
+                ((NpGuiClickFn)it->cb)(int_arg);
+            }
+        }
+    }
+    return 1;
 }
 
 static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -179,6 +590,146 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         case WM_NOTIFY:
             if (w && lp) {
                 NMHDR* hdr = (NMHDR*)lp;
+                if (hdr->code == NM_CUSTOMDRAW && w->toolbar && hdr->hwndFrom == w->toolbar && g_np_theme.br_bg) {
+                    NMTBCUSTOMDRAW* tbcd = (NMTBCUSTOMDRAW*)lp;
+                    if (tbcd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                        RECT rc;
+                        GetClientRect(w->toolbar, &rc);
+                        HBRUSH hbr = CreateSolidBrush(g_np_theme.header_bg);
+                        FillRect(tbcd->nmcd.hdc, &rc, hbr);
+                        DeleteObject(hbr);
+                        HPEN pen = CreatePen(PS_SOLID, 1, g_np_theme.border);
+                        HPEN oldp = (HPEN)SelectObject(tbcd->nmcd.hdc, pen);
+                        MoveToEx(tbcd->nmcd.hdc, rc.left, rc.bottom - 1, NULL);
+                        LineTo(tbcd->nmcd.hdc, rc.right, rc.bottom - 1);
+                        SelectObject(tbcd->nmcd.hdc, oldp);
+                        DeleteObject(pen);
+                        return CDRF_NOTIFYITEMDRAW;
+                    }
+                    if (tbcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                        HDC hdc = tbcd->nmcd.hdc;
+                        RECT r = tbcd->nmcd.rc;
+                        wchar_t txt[128];
+                        txt[0] = L'\0';
+                        LRESULT tlen = SendMessageW(w->toolbar, TB_GETBUTTONTEXTW, (WPARAM)tbcd->nmcd.dwItemSpec, (LPARAM)txt);
+                        if (tlen <= 0) {
+                            /* Separator bar */
+                            int mx = (r.left + r.right) / 2;
+                            HPEN sp = CreatePen(PS_SOLID, 1, g_np_theme.border);
+                            HPEN osp = (HPEN)SelectObject(hdc, sp);
+                            MoveToEx(hdc, mx, r.top + 4, NULL);
+                            LineTo(hdc, mx, r.bottom - 4);
+                            SelectObject(hdc, osp);
+                            DeleteObject(sp);
+                            return CDRF_SKIPDEFAULT;
+                        }
+                        HBRUSH bg_br = CreateSolidBrush(g_np_theme.header_bg);
+                        FillRect(hdc, &r, bg_br);
+                        DeleteObject(bg_br);
+                        if (tbcd->nmcd.uItemState & (CDIS_HOT | CDIS_SELECTED)) {
+                            RECT hr = r;
+                            InflateRect(&hr, -1, -2);
+                            COLORREF hbg = np_gui_blend(g_np_theme.header_bg, g_np_theme.accent, g_np_theme.is_dark ? 38 : 24, 100);
+                            HBRUSH hb = CreateSolidBrush(hbg);
+                            FillRect(hdc, &hr, hb);
+                            DeleteObject(hb);
+                            HPEN hp = CreatePen(PS_SOLID, 1, g_np_theme.accent);
+                            HPEN op = (HPEN)SelectObject(hdc, hp);
+                            HBRUSH ob = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                            Rectangle(hdc, hr.left, hr.top, hr.right, hr.bottom);
+                            SelectObject(hdc, ob);
+                            SelectObject(hdc, op);
+                            DeleteObject(hp);
+                        }
+                        HIMAGELIST hil = (HIMAGELIST)SendMessageW(w->toolbar, TB_GETIMAGELIST, 0, 0);
+                        TBBUTTONINFOW tbi;
+                        memset(&tbi, 0, sizeof(tbi));
+                        tbi.cbSize = sizeof(tbi);
+                        tbi.dwMask = TBIF_IMAGE;
+                        int img_idx = -1;
+                        if (hil && SendMessageW(w->toolbar, TB_GETBUTTONINFOW, (WPARAM)tbcd->nmcd.dwItemSpec, (LPARAM)&tbi) >= 0) {
+                            img_idx = tbi.iImage;
+                        }
+                        RECT tr = r;
+                        UINT dt_fmt = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+                        if (hil && img_idx >= 0) {
+                            int ix = r.left + 4;
+                            int iy = r.top + (r.bottom - r.top - 16) / 2;
+                            ImageList_Draw(hil, img_idx, hdc, ix, iy, ILD_TRANSPARENT);
+                            tr.left = ix + 19;
+                            tr.right = r.right;
+                            dt_fmt = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+                        }
+                        HFONT hf = w->font ? w->font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+                        HFONT of = (HFONT)SelectObject(hdc, hf);
+                        SetBkMode(hdc, TRANSPARENT);
+                        SetTextColor(hdc, (tbcd->nmcd.uItemState & CDIS_DISABLED) ? g_np_theme.fg_muted : g_np_theme.fg);
+                        DrawTextW(hdc, txt, -1, &tr, dt_fmt);
+                        SelectObject(hdc, of);
+                        return CDRF_SKIPDEFAULT;
+                    }
+                    return CDRF_DODEFAULT;
+                }
+                if (hdr->code == NM_CUSTOMDRAW && g_np_theme.br_bg) {
+                    wchar_t ncls[32];
+                    ncls[0] = L'\0';
+                    GetClassNameW(hdr->hwndFrom, ncls, 31);
+                    if (_wcsicmp(ncls, L"SysListView32") == 0) {
+                        NMLVCUSTOMDRAW* lvcd = (NMLVCUSTOMDRAW*)lp;
+                        if (lvcd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                            return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
+                        }
+                        if (lvcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                            lvcd->clrText = g_np_theme.fg;
+                            lvcd->clrTextBk = (lvcd->nmcd.dwItemSpec & 1) ? g_np_theme.bg : g_np_theme.surface;
+                            return CDRF_NEWFONT;
+                        }
+                        if (lvcd->nmcd.dwDrawStage == CDDS_POSTPAINT) {
+                            HDC hdc = lvcd->nmcd.hdc;
+                            RECT crc;
+                            GetClientRect(hdr->hwndFrom, &crc);
+                            int top_y = 0;
+                            HWND lv_hdr = ListView_GetHeader(hdr->hwndFrom);
+                            if (lv_hdr) {
+                                RECT hrc;
+                                GetClientRect(lv_hdr, &hrc);
+                                top_y = hrc.bottom;
+                            }
+                            int row_h = 20;
+                            int cnt = ListView_GetItemCount(hdr->hwndFrom);
+                            if (cnt > 0) {
+                                RECT r0;
+                                r0.left = LVIR_BOUNDS;
+                                if (SendMessageW(hdr->hwndFrom, LVM_GETITEMRECT, 0, (LPARAM)&r0)) {
+                                    int h0 = r0.bottom - r0.top;
+                                    if (h0 >= 12 && h0 <= 48) row_h = h0;
+                                }
+                            }
+                            HPEN pen = CreatePen(PS_SOLID, 1, g_np_theme.border);
+                            HPEN oldp = (HPEN)SelectObject(hdc, pen);
+                            /* Horizontal row gridlines across both populated and empty rows */
+                            for (int y = top_y + row_h - 1; y < crc.bottom; y += row_h) {
+                                MoveToEx(hdc, crc.left, y, NULL);
+                                LineTo(hdc, crc.right, y);
+                            }
+                            /* Vertical column gridlines aligned with header columns */
+                            if (lv_hdr) {
+                                int cols = (int)SendMessageW(lv_hdr, HDM_GETITEMCOUNT, 0, 0);
+                                for (int c = 0; c < cols; ++c) {
+                                    RECT hr;
+                                    if (SendMessageW(lv_hdr, HDM_GETITEMRECT, (WPARAM)c, (LPARAM)&hr)) {
+                                        MoveToEx(hdc, hr.right - 1, top_y, NULL);
+                                        LineTo(hdc, hr.right - 1, crc.bottom);
+                                    }
+                                }
+                            }
+                            SelectObject(hdc, oldp);
+                            DeleteObject(pen);
+                            return CDRF_DODEFAULT;
+                        }
+                        return CDRF_DODEFAULT;
+                    }
+                }
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 7 && e->hwnd == hdr->hwndFrom &&
                         (e->code == -1 || e->code == (int)hdr->code) && e->nfn) {
@@ -230,9 +781,240 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                             return 0;
                         }
                     }
+                } else if (hdr->code == (UINT)NM_RCLICK) {
+                    NpGuiCtxMenu* cm = np_gui_ctx_find((void*)hdr->hwndFrom, 0);
+                    if (cm && cm->count > 0) {
+                        POINT pt;
+                        GetCursorPos(&pt);
+                        POINT cpt = pt;
+                        ScreenToClient(hdr->hwndFrom, &cpt);
+                        if (cm->items[0].is_str_cb) {
+                            /* TreeView hit-test without triggering TVN_SELCHANGED */
+                            TVHITTESTINFO hti;
+                            memset(&hti, 0, sizeof(hti));
+                            hti.pt = cpt;
+                            HTREEITEM hitem = (HTREEITEM)SendMessageW(hdr->hwndFrom, TVM_HITTEST, 0, (LPARAM)&hti);
+                            wchar_t buf[256];
+                            buf[0] = L'\0';
+                            if (hitem) {
+                                TVITEMW tvi;
+                                memset(&tvi, 0, sizeof(tvi));
+                                tvi.mask = TVIF_TEXT;
+                                tvi.hItem = hitem;
+                                tvi.pszText = buf;
+                                tvi.cchTextMax = 255;
+                                SendMessageW(hdr->hwndFrom, TVM_GETITEMW, 0, (LPARAM)&tvi);
+                            }
+                            np_gui_ctx_show((void*)hdr->hwndFrom, w->hwnd, pt, 0, np_gui_w_to_u8_gc(buf));
+                        } else {
+                            /* Table (ListView) hit-test */
+                            LVHITTESTINFO lhti;
+                            memset(&lhti, 0, sizeof(lhti));
+                            lhti.pt = cpt;
+                            int row = (int)SendMessageW(hdr->hwndFrom, LVM_HITTEST, 0, (LPARAM)&lhti);
+                            np_gui_ctx_show((void*)hdr->hwndFrom, w->hwnd, pt, (int64_t)row, "");
+                        }
+                        return 1;
+                    }
                 }
             }
             return 0;
+        case WM_UAHDRAWMENU:
+            if (g_np_theme.br_bg && lp) {
+                NpUahMenu* um = (NpUahMenu*)lp;
+                MENUBARINFO mbi;
+                memset(&mbi, 0, sizeof(mbi));
+                mbi.cbSize = sizeof(mbi);
+                if (GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi)) {
+                    RECT wr;
+                    GetWindowRect(hwnd, &wr);
+                    RECT rc = mbi.rcBar;
+                    OffsetRect(&rc, -wr.left, -wr.top);
+                    HBRUSH br = CreateSolidBrush(g_np_theme.header_bg);
+                    FillRect(um->hdc, &rc, br);
+                    DeleteObject(br);
+                }
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_UAHDRAWMENUITEM:
+            if (g_np_theme.br_bg && lp) {
+                NpUahDrawMenuItem* udmi = (NpUahDrawMenuItem*)lp;
+                wchar_t buf[128];
+                buf[0] = L'\0';
+                MENUITEMINFOW mii;
+                memset(&mii, 0, sizeof(mii));
+                mii.cbSize = sizeof(mii);
+                mii.fMask = MIIM_STRING;
+                mii.dwTypeData = buf;
+                mii.cch = 127;
+                GetMenuItemInfoW(udmi->um.hmenu, (UINT)udmi->umi.iPosition, TRUE, &mii);
+
+                int hot = (udmi->dis.itemState & (ODS_HOTLIGHT | ODS_SELECTED)) != 0;
+                int inactive = (udmi->dis.itemState & (ODS_INACTIVE | ODS_GRAYED | ODS_DISABLED)) != 0;
+                COLORREF hi_bg = np_gui_blend(g_np_theme.header_bg, g_np_theme.accent, g_np_theme.is_dark ? 42 : 28, 100);
+                COLORREF bg_c = hot ? hi_bg : g_np_theme.header_bg;
+                COLORREF fg_c = inactive ? g_np_theme.fg_muted : (hot && g_np_theme.is_dark ? RGB(255, 255, 255) : g_np_theme.fg);
+
+                HBRUSH br = CreateSolidBrush(bg_c);
+                FillRect(udmi->dis.hDC, &udmi->dis.rcItem, br);
+                DeleteObject(br);
+                if (hot) {
+                    RECT acc = udmi->dis.rcItem;
+                    acc.top = acc.bottom - 2;
+                    HBRUSH abr = CreateSolidBrush(g_np_theme.accent);
+                    FillRect(udmi->dis.hDC, &acc, abr);
+                    DeleteObject(abr);
+                }
+
+                HFONT hf = (w && w->font) ? w->font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+                HFONT of = (HFONT)SelectObject(udmi->dis.hDC, hf);
+                SetBkMode(udmi->dis.hDC, TRANSPARENT);
+                SetTextColor(udmi->dis.hDC, fg_c);
+                UINT dt_flags = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+                if (udmi->dis.itemState & ODS_NOACCEL) dt_flags |= DT_HIDEPREFIX;
+                DrawTextW(udmi->dis.hDC, buf, -1, &udmi->dis.rcItem, dt_flags);
+                SelectObject(udmi->dis.hDC, of);
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_MEASUREITEM:
+            if (lp) {
+                MEASUREITEMSTRUCT* mis = (MEASUREITEMSTRUCT*)lp;
+                if (mis->CtlType == ODT_MENU && mis->itemData) {
+                    NpGuiCmdEntry* e = (NpGuiCmdEntry*)mis->itemData;
+                    if (e->kind == 10) {
+                        mis->itemWidth = 60;
+                        mis->itemHeight = 9;
+                        return TRUE;
+                    }
+                    wchar_t* wl = np_gui_u8_to_w(e->menu_label);
+                    HDC hdc = GetDC(hwnd);
+                    HFONT hf = (w && w->font) ? w->font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+                    HFONT of = (HFONT)SelectObject(hdc, hf);
+                    SIZE sz = { 120, 18 };
+                    wchar_t* tab = wcschr(wl, L'\t');
+                    if (tab) {
+                        SIZE s1 = { 80, 18 }, s2 = { 40, 18 };
+                        GetTextExtentPoint32W(hdc, wl, (int)(tab - wl), &s1);
+                        GetTextExtentPoint32W(hdc, tab + 1, (int)wcslen(tab + 1), &s2);
+                        sz.cx = s1.cx + 32 + s2.cx;
+                        sz.cy = s1.cy;
+                    } else {
+                        GetTextExtentPoint32W(hdc, wl, (int)wcslen(wl), &sz);
+                    }
+                    SelectObject(hdc, of);
+                    ReleaseDC(hwnd, hdc);
+                    free(wl);
+                    mis->itemWidth = (UINT)(28 + sz.cx + 16);
+                    mis->itemHeight = (UINT)(sz.cy + 10 > 26 ? sz.cy + 10 : 26);
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_DRAWITEM:
+            if (lp) {
+                DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+                if (dis->CtlType == ODT_MENU && dis->itemData) {
+                    NpGuiCmdEntry* e = (NpGuiCmdEntry*)dis->itemData;
+                    HDC hdc = dis->hDC;
+                    RECT r = dis->rcItem;
+                    if (e->kind == 10) {
+                        COLORREF base_bg = g_np_theme.br_bg ? g_np_theme.header_bg : GetSysColor(COLOR_MENU);
+                        COLORREF line_c = g_np_theme.br_bg ? g_np_theme.border : GetSysColor(COLOR_GRAYTEXT);
+                        HBRUSH bg_br = CreateSolidBrush(base_bg);
+                        FillRect(hdc, &r, bg_br);
+                        DeleteObject(bg_br);
+                        int my = (r.top + r.bottom) / 2;
+                        HPEN pen = CreatePen(PS_SOLID, 1, line_c);
+                        HPEN op = (HPEN)SelectObject(hdc, pen);
+                        MoveToEx(hdc, r.left + 8, my, NULL);
+                        LineTo(hdc, r.right - 8, my);
+                        SelectObject(hdc, op);
+                        DeleteObject(pen);
+                        return TRUE;
+                    }
+                    int sel = (dis->itemState & ODS_SELECTED) != 0;
+                    int disabled = (dis->itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
+                    COLORREF base_bg = g_np_theme.br_bg ? g_np_theme.header_bg : GetSysColor(COLOR_MENU);
+                    COLORREF sel_bg = g_np_theme.br_bg
+                        ? np_gui_blend(g_np_theme.header_bg, g_np_theme.accent, g_np_theme.is_dark ? 48 : 30, 100)
+                        : GetSysColor(COLOR_HIGHLIGHT);
+                    COLORREF fg = g_np_theme.br_bg
+                        ? (disabled ? g_np_theme.fg_muted : (sel && g_np_theme.is_dark ? RGB(255, 255, 255) : g_np_theme.fg))
+                        : GetSysColor(sel ? COLOR_HIGHLIGHTTEXT : COLOR_MENUTEXT);
+                    COLORREF acc_fg = g_np_theme.br_bg
+                        ? (sel ? fg : g_np_theme.fg_muted)
+                        : fg;
+
+                    HBRUSH bg_br = CreateSolidBrush(sel ? sel_bg : base_bg);
+                    FillRect(hdc, &r, bg_br);
+                    DeleteObject(bg_br);
+                    if (sel && g_np_theme.br_bg) {
+                        RECT bar = { r.left, r.top + 2, r.left + 3, r.bottom - 2 };
+                        HBRUSH abr = CreateSolidBrush(g_np_theme.accent);
+                        FillRect(hdc, &bar, abr);
+                        DeleteObject(abr);
+                    }
+
+                    if (e->menu_img_idx >= 0 && g_np_menu_il) {
+                        int iy = r.top + (r.bottom - r.top - 16) / 2;
+                        ImageList_Draw(g_np_menu_il, e->menu_img_idx, hdc, r.left + 7, iy, ILD_TRANSPARENT);
+                    }
+
+                    wchar_t* wl = np_gui_u8_to_w(e->menu_label);
+                    HFONT hf = (w && w->font) ? w->font : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+                    HFONT of = (HFONT)SelectObject(hdc, hf);
+                    SetBkMode(hdc, TRANSPARENT);
+                    RECT tr = { r.left + 30, r.top, r.right - 14, r.bottom };
+                    wchar_t* tab = wcschr(wl, L'\t');
+                    if (tab) {
+                        *tab = L'\0';
+                        SetTextColor(hdc, fg);
+                        DrawTextW(hdc, wl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        SetTextColor(hdc, acc_fg);
+                        DrawTextW(hdc, tab + 1, -1, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    } else {
+                        SetTextColor(hdc, fg);
+                        DrawTextW(hdc, wl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    SelectObject(hdc, of);
+                    free(wl);
+                    return TRUE;
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCPAINT:
+        case WM_NCACTIVATE: {
+            LRESULT lr = DefWindowProcW(hwnd, msg, wp, lp);
+            np_gui_draw_menubar_bottom_line(hwnd);
+            return lr;
+        }
+        case WM_ERASEBKGND:
+            if (g_np_theme.br_bg) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                FillRect((HDC)wp, &rc, g_np_theme.br_bg);
+                return 1;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CTLCOLOREDIT:
+            if (g_np_theme.br_surface) {
+                HDC hdc = (HDC)wp;
+                SetTextColor(hdc, g_np_theme.fg);
+                SetBkColor(hdc, g_np_theme.surface);
+                return (LRESULT)g_np_theme.br_surface;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+            if (g_np_theme.br_bg) {
+                HDC hdc = (HDC)wp;
+                SetTextColor(hdc, g_np_theme.fg);
+                SetBkColor(hdc, g_np_theme.bg);
+                return (LRESULT)g_np_theme.br_bg;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_DROPFILES:
             if (w && w->on_drop_fn) {
                 HDROP hdrop = (HDROP)wp;
@@ -676,14 +1458,76 @@ void np_gui_set_checked(void* ch, int64_t checked) {
 }
 
 /* ---- Native Win32 ListView Table ---- */
+static WNDPROC g_np_hdr_orig_proc = NULL;
+
+static LRESULT CALLBACK np_gui_header_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_ERASEBKGND && g_np_theme.br_bg) {
+        return 1;
+    }
+    if (msg == WM_PAINT && g_np_theme.br_bg) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH hbr = CreateSolidBrush(g_np_theme.header_bg);
+        FillRect(hdc, &rc, hbr);
+        DeleteObject(hbr);
+
+        HPEN pen = CreatePen(PS_SOLID, 1, g_np_theme.border);
+        HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+        MoveToEx(hdc, rc.left, rc.bottom - 1, NULL);
+        LineTo(hdc, rc.right, rc.bottom - 1);
+
+        HFONT hf = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+        if (!hf) hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HFONT old_font = (HFONT)SelectObject(hdc, hf);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, g_np_theme.fg);
+
+        int count = (int)SendMessageW(hwnd, HDM_GETITEMCOUNT, 0, 0);
+        for (int i = 0; i < count; ++i) {
+            RECT ir;
+            if (!SendMessageW(hwnd, HDM_GETITEMRECT, (WPARAM)i, (LPARAM)&ir)) continue;
+            wchar_t buf[128];
+            buf[0] = L'\0';
+            HDITEMW hdi;
+            memset(&hdi, 0, sizeof(hdi));
+            hdi.mask = HDI_TEXT;
+            hdi.pszText = buf;
+            hdi.cchTextMax = 127;
+            SendMessageW(hwnd, HDM_GETITEMW, (WPARAM)i, (LPARAM)&hdi);
+
+            RECT tr = ir;
+            tr.left += 8;
+            tr.right -= 6;
+            DrawTextW(hdc, buf, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+            MoveToEx(hdc, ir.right - 1, rc.top + 3, NULL);
+            LineTo(hdc, ir.right - 1, rc.bottom - 4);
+        }
+
+        SelectObject(hdc, old_font);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return CallWindowProcW(g_np_hdr_orig_proc, hwnd, msg, wp, lp);
+}
+
 void* np_gui_table(void* wh, int64_t x, int64_t y, int64_t width, int64_t height, const char* cols_pipe) {
     NpGuiWindow* w = (NpGuiWindow*)wh;
-    HWND h = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+    HWND h = CreateWindowExW(0, WC_LISTVIEWW, L"",
                              WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL,
                              (int)x, (int)y, (int)width, (int)height,
                              w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
     ListView_SetExtendedListViewStyle(h, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     np_gui_apply_font(w, h);
+    HWND hdr = ListView_GetHeader(h);
+    if (hdr) {
+        WNDPROC prev = (WNDPROC)SetWindowLongPtrW(hdr, GWLP_WNDPROC, (LONG_PTR)np_gui_header_proc);
+        if (!g_np_hdr_orig_proc) g_np_hdr_orig_proc = prev;
+    }
 
     if (cols_pipe && cols_pipe[0]) {
         char* copy = _strdup(cols_pipe);
@@ -753,7 +1597,7 @@ void np_gui_table_clear(void* th) {
 /* ---- Native Win32 TreeView ---- */
 void* np_gui_treeview(void* wh, int64_t x, int64_t y, int64_t width, int64_t height) {
     NpGuiWindow* w = (NpGuiWindow*)wh;
-    HWND h = CreateWindowExW(WS_EX_CLIENTEDGE, WC_TREEVIEWW, L"",
+    HWND h = CreateWindowExW(0, WC_TREEVIEWW, L"",
                              WS_CHILD | WS_VISIBLE | TVS_HASLINES | TVS_HASBUTTONS | TVS_LINESATROOT,
                              (int)x, (int)y, (int)width, (int)height,
                              w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
@@ -975,6 +1819,37 @@ void np_gui_fill(void* wh, void* ch) {
     w->anchors = a;
 }
 
+void np_gui_fill_below(void* wh, void* ch, int64_t top_px) {
+    if (!wh || !ch) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    HWND ctrl = (HWND)ch;
+    RECT crc;
+    GetClientRect(w->hwnd, &crc);
+    int cw = crc.right - crc.left;
+    int chh = crc.bottom - crc.top;
+    int top = (int)(top_px > 0 ? top_px : 0);
+    int h = chh - top;
+    if (cw < 10) cw = 10;
+    if (h < 10) h = 10;
+    SetWindowPos(ctrl, NULL, 0, top, cw, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    NpGuiAnchorEntry* a = (NpGuiAnchorEntry*)calloc(1, sizeof(NpGuiAnchorEntry));
+    a->hwnd = ctrl;
+    a->x = 0;
+    a->y = top;
+    a->w = cw;
+    a->h = h;
+    a->init_cw = cw;
+    a->init_ch = chh;
+    a->flags = 1 | 2 | 4 | 8;
+    a->next = w->anchors;
+    w->anchors = a;
+}
+
+void np_gui_table_set_col_width(void* th, int64_t col, int64_t width) {
+    if (!th || col < 0 || width <= 0) return;
+    ListView_SetColumnWidth((HWND)th, (int)col, (int)width);
+}
+
 void* np_gui_menu_add_popup(void* wh, const char* title) {
     if (!wh) return NULL;
     NpGuiWindow* w = (NpGuiWindow*)wh;
@@ -995,26 +1870,257 @@ void* np_gui_menu_add_popup(void* wh, const char* title) {
     return (void*)sub;
 }
 
-void np_gui_menu_add_item(void* wh, void* popup, const char* label, void* fn_ptr) {
+/* ---- Procedural 16x16 32-bit Premultiplied ARGB Action Bitmaps ---- */
+typedef struct NpIconCacheEntry {
+    char name[32];
+    HBITMAP hbmp;
+} NpIconCacheEntry;
+
+static NpIconCacheEntry g_np_icon_cache[48];
+static int g_np_icon_cache_len = 0;
+
+static inline uint32_t np_px_argb(uint8_t a, uint8_t r, uint8_t g, uint8_t b) {
+    uint32_t pr = ((uint32_t)r * a + 127) / 255;
+    uint32_t pg = ((uint32_t)g * a + 127) / 255;
+    uint32_t pb = ((uint32_t)b * a + 127) / 255;
+    return ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
+}
+
+static void np_ic_pt(uint32_t* px, int x, int y, uint32_t c) {
+    if (x >= 0 && x < 16 && y >= 0 && y < 16) px[y * 16 + x] = c;
+}
+
+static void np_ic_rect(uint32_t* px, int x0, int y0, int x1, int y1, uint32_t c) {
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+            np_ic_pt(px, x, y, c);
+}
+
+static void np_ic_box(uint32_t* px, int x0, int y0, int x1, int y1, uint32_t c) {
+    for (int x = x0; x <= x1; ++x) { np_ic_pt(px, x, y0, c); np_ic_pt(px, x, y1, c); }
+    for (int y = y0; y <= y1; ++y) { np_ic_pt(px, x0, y, c); np_ic_pt(px, x1, y, c); }
+}
+
+static void np_ic_line(uint32_t* px, int x0, int y0, int x1, int y1, uint32_t c) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        np_ic_pt(px, x0, y0, c);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+static void np_ic_disk(uint32_t* px, int cx, int cy, int r, uint32_t c) {
+    for (int y = cy - r; y <= cy + r; ++y)
+        for (int x = cx - r; x <= cx + r; ++x)
+            if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r)
+                np_ic_pt(px, x, y, c);
+}
+
+void* np_gui_action_bitmap(const char* name) {
+    if (!name || !name[0]) return NULL;
+    for (int i = 0; i < g_np_icon_cache_len; ++i) {
+        if (_stricmp(g_np_icon_cache[i].name, name) == 0) return (void*)g_np_icon_cache[i].hbmp;
+    }
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 16;
+    bi.bmiHeader.biHeight = -16; /* top-down */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = NULL;
+    HBITMAP hbmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hbmp || !bits) return NULL;
+    uint32_t* px = (uint32_t*)bits;
+    memset(px, 0, 16 * 16 * sizeof(uint32_t));
+
+    uint32_t c_white  = np_px_argb(255, 226, 232, 240);
+    uint32_t c_slate  = np_px_argb(255, 148, 163, 184);
+    uint32_t c_green  = np_px_argb(255,  34, 197,  94);
+    uint32_t c_red    = np_px_argb(255, 239,  68,  68);
+    uint32_t c_coral  = np_px_argb(255, 248, 113, 113);
+    uint32_t c_blue   = np_px_argb(255,  59, 130, 246);
+    uint32_t c_sky    = np_px_argb(255,  56, 189, 248);
+    uint32_t c_amber  = np_px_argb(255, 245, 158,  11);
+    uint32_t c_gold   = np_px_argb(255, 234, 179,   8);
+    uint32_t c_violet = np_px_argb(255, 167, 139, 250);
+    uint32_t c_teal   = np_px_argb(255,  20, 184, 166);
+
+    if (_stricmp(name, "new") == 0) {
+        np_ic_box(px, 3, 2, 11, 13, c_white);
+        np_ic_rect(px, 9, 2, 11, 4, 0);
+        np_ic_line(px, 8, 2, 11, 5, c_white);
+        np_ic_line(px, 8, 5, 11, 5, c_white);
+        np_ic_line(px, 8, 2, 8, 5, c_white);
+        /* green plus badge */
+        np_ic_rect(px, 11, 9, 12, 14, c_green);
+        np_ic_rect(px, 9, 11, 14, 12, c_green);
+    } else if (_stricmp(name, "open") == 0 || _stricmp(name, "folder") == 0) {
+        np_ic_rect(px, 2, 3, 7, 5, c_gold);
+        np_ic_rect(px, 2, 5, 13, 12, c_gold);
+        np_ic_rect(px, 3, 6, 12, 11, np_px_argb(255, 250, 204, 21));
+        np_ic_line(px, 2, 12, 13, 12, c_amber);
+    } else if (_stricmp(name, "save") == 0) {
+        np_ic_rect(px, 2, 2, 13, 13, c_blue);
+        np_ic_pt(px, 13, 2, 0);
+        np_ic_rect(px, 4, 2, 10, 6, c_white);
+        np_ic_rect(px, 8, 3, 9, 5, c_blue);
+        np_ic_rect(px, 4, 9, 11, 13, c_white);
+        np_ic_line(px, 5, 10, 10, 10, c_slate);
+        np_ic_line(px, 5, 12, 10, 12, c_slate);
+    } else if (_stricmp(name, "close") == 0) {
+        np_ic_line(px, 4, 4, 11, 11, c_coral);
+        np_ic_line(px, 5, 4, 11, 10, c_coral);
+        np_ic_line(px, 4, 5, 10, 11, c_coral);
+        np_ic_line(px, 11, 4, 4, 11, c_coral);
+        np_ic_line(px, 10, 4, 4, 10, c_coral);
+        np_ic_line(px, 11, 5, 5, 11, c_coral);
+    } else if (_stricmp(name, "check") == 0) {
+        np_ic_line(px, 2, 8, 6, 12, c_green);
+        np_ic_line(px, 3, 8, 6, 11, c_green);
+        np_ic_line(px, 6, 12, 13, 4, c_green);
+        np_ic_line(px, 6, 11, 12, 4, c_green);
+    } else if (_stricmp(name, "format") == 0) {
+        np_ic_rect(px, 2, 3, 13, 4, c_violet);
+        np_ic_rect(px, 5, 6, 13, 7, c_sky);
+        np_ic_rect(px, 5, 9, 11, 10, c_sky);
+        np_ic_rect(px, 2, 12, 12, 13, c_violet);
+    } else if (_stricmp(name, "build") == 0) {
+        /* hammer head + handle */
+        np_ic_rect(px, 3, 2, 10, 5, c_amber);
+        np_ic_rect(px, 10, 3, 12, 5, c_gold);
+        np_ic_line(px, 7, 6, 12, 13, c_slate);
+        np_ic_line(px, 8, 6, 13, 13, c_white);
+        np_ic_line(px, 6, 6, 11, 13, c_slate);
+    } else if (_stricmp(name, "run") == 0) {
+        for (int i = 0; i <= 5; ++i) {
+            np_ic_line(px, 4 + i, 2 + i, 4 + i, 13 - i, c_green);
+            np_ic_line(px, 4 + i + 1, 2 + i, 4 + i + 1, 13 - i, c_green);
+        }
+    } else if (_stricmp(name, "stop") == 0) {
+        np_ic_rect(px, 3, 3, 12, 12, c_red);
+    } else if (_stricmp(name, "test") == 0) {
+        /* beaker/flask */
+        np_ic_rect(px, 5, 2, 10, 3, c_white);
+        np_ic_line(px, 6, 3, 6, 6, c_white);
+        np_ic_line(px, 9, 3, 9, 6, c_white);
+        np_ic_line(px, 6, 6, 3, 13, c_white);
+        np_ic_line(px, 9, 6, 12, 13, c_white);
+        np_ic_line(px, 3, 13, 12, 13, c_white);
+        np_ic_rect(px, 5, 9, 10, 12, c_teal);
+        np_ic_rect(px, 4, 11, 11, 12, c_sky);
+    } else if (_stricmp(name, "debug") == 0) {
+        /* bug/play hybrid: green triangle + amber badge */
+        for (int i = 0; i <= 4; ++i) {
+            np_ic_line(px, 2 + i, 3 + i, 2 + i, 12 - i, c_green);
+            np_ic_line(px, 3 + i, 3 + i, 3 + i, 12 - i, c_green);
+        }
+        np_ic_disk(px, 11, 11, 3, c_amber);
+        np_ic_pt(px, 11, 11, c_red);
+    } else if (_stricmp(name, "continue") == 0) {
+        np_ic_rect(px, 2, 3, 4, 12, c_green);
+        for (int i = 0; i <= 4; ++i) {
+            np_ic_line(px, 7 + i, 3 + i, 7 + i, 12 - i, c_green);
+            np_ic_line(px, 8 + i, 3 + i, 8 + i, 12 - i, c_green);
+        }
+    } else if (_stricmp(name, "step_over") == 0) {
+        /* curved arc over dot */
+        np_ic_line(px, 3, 8, 5, 4, c_sky);
+        np_ic_line(px, 5, 4, 10, 4, c_sky);
+        np_ic_line(px, 10, 4, 12, 8, c_sky);
+        np_ic_line(px, 3, 9, 5, 5, c_sky);
+        np_ic_line(px, 5, 5, 10, 5, c_sky);
+        np_ic_line(px, 10, 5, 12, 9, c_sky);
+        np_ic_rect(px, 10, 7, 13, 9, c_sky);
+        np_ic_disk(px, 8, 12, 2, c_white);
+    } else if (_stricmp(name, "step_into") == 0) {
+        np_ic_rect(px, 7, 2, 8, 9, c_sky);
+        np_ic_line(px, 4, 7, 7, 10, c_sky);
+        np_ic_line(px, 11, 7, 8, 10, c_sky);
+        np_ic_line(px, 5, 7, 7, 9, c_sky);
+        np_ic_line(px, 10, 7, 8, 9, c_sky);
+        np_ic_disk(px, 8, 13, 2, c_white);
+    } else if (_stricmp(name, "step_out") == 0) {
+        np_ic_rect(px, 7, 4, 8, 10, c_sky);
+        np_ic_line(px, 4, 6, 7, 3, c_sky);
+        np_ic_line(px, 11, 6, 8, 3, c_sky);
+        np_ic_line(px, 5, 6, 7, 4, c_sky);
+        np_ic_line(px, 10, 6, 8, 4, c_sky);
+        np_ic_disk(px, 8, 13, 2, c_white);
+    } else if (_stricmp(name, "breakpoint") == 0) {
+        np_ic_disk(px, 8, 8, 5, c_red);
+        np_ic_disk(px, 7, 7, 1, c_coral);
+    } else if (_stricmp(name, "find") == 0) {
+        for (int y = 2; y <= 10; ++y)
+            for (int x = 2; x <= 10; ++x) {
+                int d2 = (x - 6) * (x - 6) + (y - 6) * (y - 6);
+                if (d2 >= 9 && d2 <= 18) np_ic_pt(px, x, y, c_sky);
+            }
+        np_ic_line(px, 9, 9, 13, 13, c_white);
+        np_ic_line(px, 10, 9, 13, 12, c_white);
+        np_ic_line(px, 9, 10, 12, 13, c_white);
+    } else if (_stricmp(name, "refresh") == 0) {
+        for (int y = 3; y <= 12; ++y)
+            for (int x = 3; x <= 12; ++x) {
+                int d2 = (x - 8) * (x - 8) + (y - 8) * (y - 8);
+                if (d2 >= 13 && d2 <= 24 && !(x > 9 && y > 8)) np_ic_pt(px, x, y, c_sky);
+            }
+        np_ic_rect(px, 10, 3, 13, 6, c_sky);
+    } else if (_stricmp(name, "clean") == 0) {
+        np_ic_rect(px, 4, 3, 11, 4, c_amber);
+        np_ic_box(px, 4, 5, 11, 13, c_slate);
+        np_ic_line(px, 6, 7, 6, 11, c_slate);
+        np_ic_line(px, 9, 7, 9, 11, c_slate);
+    } else if (_stricmp(name, "docs") == 0) {
+        np_ic_box(px, 3, 2, 12, 13, c_sky);
+        np_ic_line(px, 5, 5, 10, 5, c_white);
+        np_ic_line(px, 5, 8, 10, 8, c_white);
+        np_ic_line(px, 5, 11, 8, 11, c_white);
+    } else {
+        /* default info/bullet dot */
+        np_ic_disk(px, 8, 8, 4, c_sky);
+        np_ic_rect(px, 7, 6, 8, 10, c_white);
+    }
+
+    if (g_np_icon_cache_len < 48) {
+        int k = 0; for (; k < 31 && name[k]; ++k) g_np_icon_cache[g_np_icon_cache_len].name[k] = name[k];
+        g_np_icon_cache[g_np_icon_cache_len].name[k] = '\0';
+        g_np_icon_cache[g_np_icon_cache_len].hbmp = hbmp;
+        g_np_icon_cache_len++;
+    }
+    return (void*)hbmp;
+}
+
+void np_gui_menu_add_item_icon(void* wh, void* popup, const char* label, const char* icon_name, void* fn_ptr) {
     if (!wh || !popup) return;
     NpGuiWindow* w = (NpGuiWindow*)wh;
     int id = w->next_id++;
-    if (fn_ptr) {
-        NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
-        e->id = id;
-        e->kind = 1;
-        e->fn = (NpGuiClickFn)fn_ptr;
-        e->next = w->cmds;
-        w->cmds = e;
-    }
-    wchar_t* wl = np_gui_u8_to_w(label ? label : "Item");
-    AppendMenuW((HMENU)popup, MF_STRING, (UINT_PTR)id, wl);
-    free(wl);
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->id = id;
+    e->kind = 1;
+    e->fn = (NpGuiClickFn)fn_ptr;
+    const char* lbl = label ? label : "Item";
+    int k = 0; for (; k < 127 && lbl[k]; ++k) e->menu_label[k] = lbl[k];
+    e->menu_label[k] = '\0';
+    e->menu_img_idx = np_gui_menu_icon_index(icon_name);
+    e->next = w->cmds;
+    w->cmds = e;
+    AppendMenuW((HMENU)popup, MF_OWNERDRAW, (UINT_PTR)id, (LPCWSTR)e);
+}
+
+void np_gui_menu_add_item(void* wh, void* popup, const char* label, void* fn_ptr) {
+    np_gui_menu_add_item_icon(wh, popup, label, NULL, fn_ptr);
 }
 
 void np_gui_menu_add_sep(void* popup) {
     if (!popup) return;
-    AppendMenuW((HMENU)popup, MF_SEPARATOR, 0, NULL);
+    AppendMenuW((HMENU)popup, MF_OWNERDRAW | MF_DISABLED, 0, (LPCWSTR)&g_np_menu_sep_entry);
 }
 
 /* ---- Icons, Bitmaps, ImageList, Toolbar, StatusBar ---- */
@@ -1075,6 +2181,11 @@ int64_t np_gui_imagelist_add_icon(void* il, void* icon) {
     return (int64_t)ImageList_AddIcon((HIMAGELIST)il, (HICON)icon);
 }
 
+int64_t np_gui_imagelist_add_bitmap(void* il, void* bmp) {
+    if (!il || !bmp) return -1;
+    return (int64_t)ImageList_Add((HIMAGELIST)il, (HBITMAP)bmp, NULL);
+}
+
 void np_gui_tree_set_imagelist(void* tvh, void* il) {
     if (!tvh || !il) return;
     SendMessageW((HWND)tvh, TVM_SETIMAGELIST, TVSIL_NORMAL, (LPARAM)il);
@@ -1110,9 +2221,10 @@ void* np_gui_toolbar_new(void* wh) {
     if (!wh) return NULL;
     NpGuiWindow* w = (NpGuiWindow*)wh;
     HWND tb = CreateWindowExW(0, TOOLBARCLASSNAMEW, NULL,
-                              WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_TOP,
+                              WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | CCS_TOP | CCS_NODIVIDER,
                               0, 0, 0, 0, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
     SendMessageW(tb, TB_BUTTONSTRUCTSIZE, (WPARAM)sizeof(TBBUTTON), 0);
+    SendMessageW(tb, TB_SETPADDING, 0, MAKELPARAM(12, 6));
     np_gui_apply_font(w, tb);
     w->toolbar = tb;
     return (void*)tb;
@@ -1156,12 +2268,93 @@ void np_gui_toolbar_add_sep(void* tb) {
     SendMessageW((HWND)tb, TB_ADDBUTTONSW, 1, (LPARAM)&btn);
 }
 
+static WNDPROC g_np_sb_orig_proc = NULL;
+
+static LRESULT CALLBACK np_gui_statusbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_SIZE) {
+        LRESULT r = CallWindowProcW(g_np_sb_orig_proc, hwnd, msg, wp, lp);
+        int cur_parts[8];
+        int n = (int)SendMessageW(hwnd, SB_GETPARTS, 8, (LPARAM)cur_parts);
+        if (n == 4) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            int w = rc.right - rc.left;
+            int p3 = w;
+            int p2 = (w > 140) ? (w - 140) : (w * 3 / 4);
+            int p1 = (w > 250) ? (w - 250) : (w / 2);
+            int p0 = (w > 370) ? (w - 370) : (w / 4);
+            int np[4] = { p0, p1, p2, -1 };
+            (void)p3;
+            SendMessageW(hwnd, SB_SETPARTS, 4, (LPARAM)np);
+        }
+        InvalidateRect(hwnd, NULL, TRUE);
+        return r;
+    }
+    if (msg == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (msg == WM_PAINT && g_np_theme.br_bg) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        HBRUSH hbr = CreateSolidBrush(g_np_theme.header_bg);
+        FillRect(hdc, &rc, hbr);
+        DeleteObject(hbr);
+        HPEN pen = CreatePen(PS_SOLID, 1, g_np_theme.border);
+        HPEN old_pen = (HPEN)SelectObject(hdc, pen);
+        MoveToEx(hdc, rc.left, rc.top, NULL);
+        LineTo(hdc, rc.right, rc.top);
+        HFONT hf = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+        if (!hf) hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HFONT old_font = (HFONT)SelectObject(hdc, hf);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, g_np_theme.fg);
+        int parts[8];
+        int n = (int)SendMessageW(hwnd, SB_GETPARTS, 8, (LPARAM)parts);
+        if (n < 1) n = 1;
+        if (n > 8) n = 8;
+        for (int i = 0; i < n; ++i) {
+            RECT pr;
+            if (!SendMessageW(hwnd, SB_GETRECT, (WPARAM)i, (LPARAM)&pr)) {
+                pr = rc;
+            }
+            if (i > 0) {
+                MoveToEx(hdc, pr.left, rc.top + 4, NULL);
+                LineTo(hdc, pr.left, rc.bottom - 4);
+            }
+            wchar_t buf[256];
+            buf[0] = L'\0';
+            LRESULT len = SendMessageW(hwnd, SB_GETTEXTLENGTHW, (WPARAM)i, 0);
+            if (LOWORD(len) < 255) {
+                SendMessageW(hwnd, SB_GETTEXTW, (WPARAM)i, (LPARAM)buf);
+            }
+            RECT tr = pr;
+            tr.left += 8;
+            tr.right -= 6;
+            tr.top += 1;
+            UINT fmt = DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX;
+            DrawTextW(hdc, buf, -1, &tr, fmt);
+        }
+        SelectObject(hdc, old_font);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return CallWindowProcW(g_np_sb_orig_proc, hwnd, msg, wp, lp);
+}
+
 void* np_gui_statusbar_new(void* wh) {
     if (!wh) return NULL;
     NpGuiWindow* w = (NpGuiWindow*)wh;
     HWND sb = CreateWindowExW(0, STATUSCLASSNAMEW, NULL,
                               WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
                               0, 0, 0, 0, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (sb) {
+        WNDPROC prev = (WNDPROC)SetWindowLongPtrW(sb, GWLP_WNDPROC, (LONG_PTR)np_gui_statusbar_proc);
+        if (!g_np_sb_orig_proc) g_np_sb_orig_proc = prev;
+    }
     w->statusbar = sb;
     return (void*)sb;
 }
@@ -1171,6 +2364,100 @@ void np_gui_statusbar_set_text(void* sb, const char* text, int64_t part) {
     wchar_t* wt = np_gui_u8_to_w(text ? text : "");
     SendMessageW((HWND)sb, SB_SETTEXTW, (WPARAM)part, (LPARAM)wt);
     free(wt);
+}
+
+typedef struct NpImageView {
+    HBITMAP hbmp;
+    int img_w;
+    int img_h;
+} NpImageView;
+
+static LRESULT CALLBACK np_gui_imageview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpImageView* iv = (NpImageView*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        COLORREF bg_c = g_np_theme.br_surface ? g_np_theme.surface : RGB(30, 30, 30);
+        COLORREF bd_c = g_np_theme.br_surface ? g_np_theme.border : RGB(80, 80, 80);
+        HBRUSH hbr = CreateSolidBrush(bg_c);
+        FillRect(hdc, &rc, hbr);
+        DeleteObject(hbr);
+        if (iv && iv->hbmp && iv->img_w > 0 && iv->img_h > 0) {
+            int cw = (rc.right - rc.left) - 32;
+            int ch = (rc.bottom - rc.top) - 32;
+            if (cw < 16) cw = 16;
+            if (ch < 16) ch = 16;
+            int dw = iv->img_w;
+            int dh = iv->img_h;
+            if (dw > cw || dh > ch) {
+                double sx = (double)cw / (double)dw;
+                double sy = (double)ch / (double)dh;
+                double s = sx < sy ? sx : sy;
+                dw = (int)((double)dw * s);
+                dh = (int)((double)dh * s);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+            }
+            int dx = (rc.right - rc.left - dw) / 2;
+            int dy = (rc.bottom - rc.top - dh) / 2;
+            HDC mdc = CreateCompatibleDC(hdc);
+            HBITMAP oldb = (HBITMAP)SelectObject(mdc, iv->hbmp);
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, NULL);
+            StretchBlt(hdc, dx, dy, dw, dh, mdc, 0, 0, iv->img_w, iv->img_h, SRCCOPY);
+            SelectObject(mdc, oldb);
+            DeleteDC(mdc);
+            HPEN pen = CreatePen(PS_SOLID, 1, bd_c);
+            HPEN op = (HPEN)SelectObject(hdc, pen);
+            HBRUSH ob = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, dx - 1, dy - 1, dx + dw + 1, dy + dh + 1);
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_DESTROY) {
+        if (iv) {
+            if (iv->hbmp) DeleteObject(iv->hbmp);
+            free(iv);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void* np_gui_image_view(void* wh, void* hbmp, int64_t img_w, int64_t img_h) {
+    if (!wh) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    static int cls_reg = 0;
+    if (!cls_reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = np_gui_imageview_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512));
+        wc.lpszClassName = L"NewPyImageView";
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        RegisterClassW(&wc);
+        cls_reg = 1;
+    }
+    HWND h = CreateWindowExW(0, L"NewPyImageView", L"",
+                             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                             0, 0, 400, 300, w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (h) {
+        NpImageView* iv = (NpImageView*)calloc(1, sizeof(NpImageView));
+        iv->hbmp = (HBITMAP)hbmp;
+        iv->img_w = (int)img_w;
+        iv->img_h = (int)img_h;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)iv);
+    }
+    return (void*)h;
 }
 
 void* np_gui_image(void* wh, void* img, int64_t x, int64_t y, int64_t width, int64_t height, int64_t is_icon) {
@@ -1208,6 +2495,32 @@ static LRESULT CALLBACK np_gui_panel_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 return SendMessageW(p->root->hwnd, msg, wp, lp);
             }
             return 0;
+        case WM_ERASEBKGND:
+            if (g_np_theme.br_bg) {
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                FillRect((HDC)wp, &rc, g_np_theme.br_bg);
+                return 1;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CTLCOLOREDIT:
+            if (g_np_theme.br_surface) {
+                HDC hdc = (HDC)wp;
+                SetTextColor(hdc, g_np_theme.fg);
+                SetBkColor(hdc, g_np_theme.surface);
+                return (LRESULT)g_np_theme.br_surface;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN:
+            if (g_np_theme.br_bg) {
+                HDC hdc = (HDC)wp;
+                SetTextColor(hdc, g_np_theme.fg);
+                SetBkColor(hdc, g_np_theme.bg);
+                return (LRESULT)g_np_theme.br_bg;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+
         case WM_SIZE:
             if (p && p->anchors) {
                 int cw = LOWORD(lp);
@@ -2045,11 +3358,11 @@ static LRESULT CALLBACK np_gui_dock_hdr_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 HDC hdc = CreateCompatibleDC(paint_dc);
                 HBITMAP bmp = CreateCompatibleBitmap(paint_dc, w, h);
                 HBITMAP old_bmp = (HBITMAP)SelectObject(hdc, bmp);
-                HBRUSH br = CreateSolidBrush(RGB(224, 232, 242));
+                HBRUSH br = CreateSolidBrush(g_np_theme.header_bg);
                 FillRect(hdc, &rc, br);
                 DeleteObject(br);
                 SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, RGB(30, 41, 59));
+                SetTextColor(hdc, g_np_theme.fg);
                 HFONT old_f = (z && z->host && z->host->font) ? (HFONT)SelectObject(hdc, z->host->font) : NULL;
                 wchar_t* wt = np_gui_u8_to_w(p && p->title ? p->title : "");
                 RECT trc = rc; trc.left += 8; trc.right -= 48;
@@ -2116,6 +3429,17 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                 }
             }
             return 0;
+        case WM_RBUTTONUP:
+            if (z && z->host) {
+                int hit = np_gui_dock_hit_tab(z, (short)LOWORD(lp), (short)HIWORD(lp));
+                if (hit >= 0) {
+                    int pi = z->tab_panes[hit];
+                    POINT pt;
+                    GetCursorPos(&pt);
+                    np_gui_ctx_show((void*)z->host, hwnd, pt, (int64_t)pi, "");
+                }
+            }
+            return 0;
         case WM_MOUSEMOVE:
             if (z && z->drag_pending && z->drag_pane_idx >= 0 && z->drag_pane_idx < z->host->count) {
                 POINT pt;
@@ -2165,12 +3489,12 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                 HBITMAP old_bmp = (HBITMAP)SelectObject(hdc, bmp);
                 int is_top = (z && z->side == 4);
 
-                HBRUSH bg = CreateSolidBrush(RGB(232, 236, 242));
+                HBRUSH bg = CreateSolidBrush(g_np_theme.header_bg);
                 FillRect(hdc, &rc, bg);
                 DeleteObject(bg);
 
                 /* Subtle separator line along the edge touching content */
-                HPEN sep = CreatePen(PS_SOLID, 1, RGB(196, 204, 216));
+                HPEN sep = CreatePen(PS_SOLID, 1, g_np_theme.border);
                 HPEN old_pen = (HPEN)SelectObject(hdc, sep);
                 int ly = is_top ? (rc.bottom - 1) : 0;
                 MoveToEx(hdc, 0, ly, NULL);
@@ -2205,7 +3529,7 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                         RECT trc = { x, is_top ? 2 : 0, x + tw, is_top ? rc.bottom : (rc.bottom - 2) };
                         z->tab_rects[i] = trc;
 
-                        HBRUSH tb = CreateSolidBrush(active ? RGB(255, 255, 255) : RGB(218, 224, 232));
+                        HBRUSH tb = CreateSolidBrush(active ? g_np_theme.tab_active : g_np_theme.tab_inactive);
                         FillRect(hdc, &trc, tb);
                         DeleteObject(tb);
 
@@ -2214,13 +3538,13 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                             RECT acc = is_top
                                 ? (RECT){ trc.left, trc.top, trc.right, trc.top + 2 }
                                 : (RECT){ trc.left, trc.bottom - 2, trc.right, trc.bottom };
-                            HBRUSH ab = CreateSolidBrush(RGB(2, 132, 199));
+                            HBRUSH ab = CreateSolidBrush(g_np_theme.accent);
                             FillRect(hdc, &acc, ab);
                             DeleteObject(ab);
                         }
 
                         /* Tab border */
-                        HPEN bpen = CreatePen(PS_SOLID, 1, active ? RGB(170, 182, 198) : RGB(200, 208, 218));
+                        HPEN bpen = CreatePen(PS_SOLID, 1, g_np_theme.border);
                         HPEN op = (HPEN)SelectObject(hdc, bpen);
                         MoveToEx(hdc, trc.left, trc.top, NULL);
                         LineTo(hdc, trc.left, trc.bottom - 1);
@@ -2229,7 +3553,7 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                         SelectObject(hdc, op);
                         DeleteObject(bpen);
 
-                        SetTextColor(hdc, active ? RGB(15, 23, 42) : RGB(71, 85, 105));
+                        SetTextColor(hdc, active ? g_np_theme.fg : g_np_theme.fg_muted);
                         RECT text_rc = trc; text_rc.left += 6; text_rc.right -= 6;
                         DrawTextW(hdc, wt, -1, &text_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                         free(wt);
@@ -2314,7 +3638,7 @@ static LRESULT CALLBACK np_gui_dockhost_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
             /* Because dh->hwnd has WS_CLIPCHILDREN, FillRect paints only the thin resize grips */
-            FillRect(hdc, &ps.rcPaint, (HBRUSH)(COLOR_3DFACE + 1));
+            FillRect(hdc, &ps.rcPaint, g_np_theme.br_bg ? g_np_theme.br_bg : (HBRUSH)(COLOR_3DFACE + 1));
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -2551,8 +3875,25 @@ void np_gui_dock_set_pane_title(void* dhh, int64_t idx, const char* title) {
     if (!dhh) return;
     NpGuiDockHost* dh = (NpGuiDockHost*)dhh;
     if (idx < 0 || idx >= dh->count || !dh->panes[idx]) return;
-    free(dh->panes[idx]->title);
-    dh->panes[idx]->title = _strdup(title ? title : "");
+    NpGuiDockPane* p = dh->panes[idx];
+    free(p->title);
+    p->title = _strdup(title ? title : "");
+    if (p->side >= 0 && p->side < 5) {
+        NpGuiDockZone* z = &dh->zones[p->side];
+        if (z->header && IsWindow(z->header)) {
+            InvalidateRect(z->header, NULL, TRUE);
+            UpdateWindow(z->header);
+        }
+        if (z->tabbar && IsWindow(z->tabbar)) {
+            InvalidateRect(z->tabbar, NULL, TRUE);
+            UpdateWindow(z->tabbar);
+        }
+    }
+    if (p->floating && p->float_win && IsWindow(p->float_win)) {
+        wchar_t* wt = np_gui_u8_to_w(p->title);
+        SetWindowTextW(p->float_win, wt);
+        free(wt);
+    }
     InvalidateRect(dh->hwnd, NULL, FALSE);
 }
 
@@ -3263,9 +4604,13 @@ void* np_gui_popup_menu_new(void* wh) {
 void* np_gui_menu_add_submenu(void* parent_hmenu, const char* label) {
     if (!parent_hmenu) return NULL;
     HMENU sub = CreatePopupMenu();
-    wchar_t* wl = np_gui_u8_to_w(label ? label : "");
-    AppendMenuW((HMENU)parent_hmenu, MF_POPUP, (UINT_PTR)sub, wl);
-    free(wl);
+    NpGuiCmdEntry* e = (NpGuiCmdEntry*)calloc(1, sizeof(NpGuiCmdEntry));
+    e->kind = 9;
+    const char* lbl = label ? label : "";
+    int k = 0; for (; k < 127 && lbl[k]; ++k) e->menu_label[k] = lbl[k];
+    e->menu_label[k] = '\0';
+    e->menu_img_idx = np_gui_menu_icon_index("folder");
+    AppendMenuW((HMENU)parent_hmenu, MF_POPUP | MF_OWNERDRAW, (UINT_PTR)sub, (LPCWSTR)e);
     return (void*)sub;
 }
 
@@ -3431,7 +4776,19 @@ void np_gui_set_enabled(void* c, int64_t e) { (void)c;(void)e; }
 void np_gui_set_visible(void* c, int64_t v) { (void)c;(void)v; }
 void np_gui_set_anchor(void* w, void* c, int64_t f) { (void)w;(void)c;(void)f; }
 void np_gui_fill(void* w, void* c) { (void)w;(void)c; }
+void np_gui_fill_below(void* w, void* c, int64_t t) { (void)w;(void)c;(void)t; }
+void np_gui_table_set_col_width(void* t, int64_t c, int64_t w) { (void)t;(void)c;(void)w; }
+void np_gui_ctx_add_item(void* k, const char* l, void* c, int64_t s) { (void)k;(void)l;(void)c;(void)s; }
+void np_gui_ctx_add_sep(void* k) { (void)k; }
+void np_gui_ctx_clear(void* k) { (void)k; }
+void np_gui_set_theme(void* w, const char* n) { (void)w;(void)n; }
+void np_gui_set_mono_font(void* c, int64_t s) { (void)c;(void)s; }
+void np_gui_textarea_scroll_end(void* c) { (void)c; }
+void np_gui_statusbar_set_parts(void* s, int64_t a, int64_t b, int64_t c) { (void)s;(void)a;(void)b;(void)c; }
 void* np_gui_menu_add_popup(void* w, const char* t) { (void)w;(void)t; return NULL; }
+void* np_gui_action_bitmap(const char* n) { (void)n; return NULL; }
+void np_gui_menu_add_item_icon(void* w, void* p, const char* l, const char* ic, void* f) { (void)w;(void)p;(void)l;(void)ic;(void)f; }
+int64_t np_gui_imagelist_add_bitmap(void* il, void* b) { (void)il;(void)b; return -1; }
 void np_gui_menu_add_item(void* w, void* p, const char* l, void* f) { (void)w;(void)p;(void)l;(void)f; }
 void np_gui_menu_add_sep(void* p) { (void)p; }
 void* np_gui_load_icon(const char* p, int64_t s) { (void)p;(void)s; return NULL; }
@@ -3450,6 +4807,7 @@ void np_gui_toolbar_add_btn(void* w, void* tb, const char* t, int64_t i, void* f
 void np_gui_toolbar_add_sep(void* tb) { (void)tb; }
 void* np_gui_statusbar_new(void* w) { (void)w; return NULL; }
 void np_gui_statusbar_set_text(void* sb, const char* t, int64_t p) { (void)sb;(void)t;(void)p; }
+void* np_gui_image_view(void* w, void* h, int64_t iw, int64_t ih) { (void)w;(void)h;(void)iw;(void)ih; return NULL; }
 void* np_gui_image(void* w, void* img, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t ii) { (void)w;(void)img;(void)x;(void)y;(void)wi;(void)hi;(void)ii; return NULL; }
 void* np_gui_groupbox(void* w, const char* t, int64_t x, int64_t y, int64_t wi, int64_t hi) { (void)w;(void)t;(void)x;(void)y;(void)wi;(void)hi; return NULL; }
 void* np_gui_panel_new(void* w, int64_t x, int64_t y, int64_t wi, int64_t hi, int64_t b) { (void)w;(void)x;(void)y;(void)wi;(void)hi;(void)b; return NULL; }

@@ -1,3 +1,7 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 #include "codegen.hpp"
 #include "common.hpp"
 #include "lsp.hpp"
@@ -9,6 +13,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -179,6 +184,19 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         else if (key == "flags") out.flags = parse_toml_str_list(raw_val);
     }
     return true;
+}
+
+static std::string get_self_exe_path(const char* argv0) {
+#ifdef _WIN32
+    char buf[4096];
+    DWORD n = GetModuleFileNameA(nullptr, buf, static_cast<DWORD>(sizeof(buf)));
+    if (n > 0 && n < sizeof(buf)) {
+        return std::string(buf, n);
+    }
+#endif
+    std::error_code ec;
+    auto p = fs::absolute(argv0 ? argv0 : "", ec);
+    return ec ? std::string(argv0 ? argv0 : "") : p.string();
 }
 
 static fs::path find_std_dir(const std::string& self_exe) {
@@ -515,12 +533,9 @@ static int run_repl_command(const std::string& self_exe) {
             out << full.str();
         }
 
-        std::string cl = "\"" + self_exe + "\" \"" + repl_src.string() + "\" -O0 -o \"" + repl_exe.string() + "\" --run";
-#ifdef _WIN32
-        int rc = std::system(("\"" + cl + "\"").c_str());
-#else
-        int rc = std::system(cl.c_str());
-#endif
+        int rc = newpy::run_executable(
+            fs::path(self_exe),
+            {repl_src.string(), "-O0", "-o", repl_exe.string(), "--run"});
         if (rc == 0) {
             // Persist declarations & assignments (skip bare print(...) calls so they don't replay)
             std::string sw = first_word(trim_str(snippet));
@@ -600,22 +615,35 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     if (cmd == "run" && argc >= 3) {
         std::string arg2 = argv[2];
         if (arg2.size() > 3 && arg2.substr(arg2.size() - 3) == ".np") {
-            std::string cl = "\"" + self_exe + "\" \"" + arg2 + "\" --run";
+            std::vector<std::string> run_cmd_args = {arg2, "--run"};
             for (int k = 3; k < argc; ++k) {
-                cl += " \"" + std::string(argv[k]) + "\"";
+                run_cmd_args.emplace_back(argv[k]);
             }
-#ifdef _WIN32
-            int rc = std::system(("\"" + cl + "\"").c_str());
-#else
-            int rc = std::system(cl.c_str());
-#endif
+            int rc = newpy::run_executable(fs::path(self_exe), run_cmd_args);
             return rc == 0 ? 0 : 1;
+        }
+    }
+
+    int sub_arg_start = 2;
+    if ((cmd == "build" || cmd == "run" || cmd == "clean" || cmd == "test") && argc >= 3) {
+        std::string cand = argv[2];
+        if (!cand.empty() && cand[0] != '-' && cand != "--") {
+            std::error_code ec;
+            fs::path dir_path = fs::absolute(cand, ec);
+            if (!ec && fs::exists(dir_path, ec) && fs::is_directory(dir_path, ec)) {
+                fs::current_path(dir_path, ec);
+                if (ec) {
+                    std::cerr << "error: failed to enter directory '" << cand << "': " << ec.message() << "\n";
+                    return 1;
+                }
+                sub_arg_start = 3;
+            }
         }
     }
 
     fs::path manifest_path = fs::current_path() / "newpy.toml";
     if (!fs::exists(manifest_path)) {
-        std::cerr << "error: 'newpy.toml' not found in current directory (run 'newpyc init' first)\n";
+        std::cerr << "error: 'newpy.toml' not found in " << fs::current_path().string() << " (run 'newpyc init' first)\n";
         return 1;
     }
 
@@ -650,8 +678,8 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         bool eff_debug = pm.debug;
         if (eff_debug && pm.opt == 2) eff_opt = 0;
         bool force_rebuild = false;
-        std::string extra_flags;
-        for (int k = 2; k < argc; ++k) {
+        std::vector<std::string> extra_flags;
+        for (int k = sub_arg_start; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--") break;
             if (a == "--force" || a == "-f") force_rebuild = true;
@@ -661,7 +689,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             else if (a == "-O3" || a == "--release") { eff_opt = 3; force_rebuild = true; }
             else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; force_rebuild = true; }
             else if (a == "-v" || a == "--verbose" || a == "--keep-ll" || a == "--keep-obj") {
-                extra_flags += " " + a;
+                extra_flags.push_back(a);
                 force_rebuild = true;
             }
         }
@@ -700,34 +728,29 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                 return newpy::run_executable(out_exe, run_args);
             }
         }
-        std::string quoted_self = "\"" + self_exe + "\"";
-        std::string cl = quoted_self + " \"" + pm.entry + "\" -I src -O" + std::to_string(eff_opt) +
-                         " -o \"" + out_exe.string() + "\"";
-        for (const auto& d : pm.include_dirs) cl += " -I \"" + d + "\"";
-        for (const auto& d : pm.link_dirs) cl += " -L \"" + d + "\"";
-        for (const auto& l : pm.link_libs) cl += " -l \"" + l + "\"";
-        for (const auto& fl : pm.flags) cl += " " + fl;
-        if (eff_debug) cl += " -g";
-        if (pm.subsystem == "windows" || pm.subsystem == "gui") cl += " --windows";
-        cl += extra_flags;
+        std::vector<std::string> build_args = {
+            pm.entry, "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string()
+        };
+        for (const auto& d : pm.include_dirs) { build_args.push_back("-I"); build_args.push_back(d); }
+        for (const auto& d : pm.link_dirs) { build_args.push_back("-L"); build_args.push_back(d); }
+        for (const auto& l : pm.link_libs) { build_args.push_back("-l"); build_args.push_back(l); }
+        for (const auto& fl : pm.flags) build_args.push_back(fl);
+        if (eff_debug) build_args.push_back("-g");
+        if (pm.subsystem == "windows" || pm.subsystem == "gui") build_args.push_back("--windows");
+        for (const auto& ef : extra_flags) build_args.push_back(ef);
         if (cmd == "run") {
-            cl += " --run";
+            build_args.push_back("--run");
             for (int k = 2; k < argc; ++k) {
-                std::string a = argv[k];
-                if (a == "--") {
-                    cl += " --";
+                if (std::string(argv[k]) == "--") {
+                    build_args.push_back("--");
                     for (int j = k + 1; j < argc; ++j) {
-                        cl += " \"" + std::string(argv[j]) + "\"";
+                        build_args.emplace_back(argv[j]);
                     }
                     break;
                 }
             }
         }
-#ifdef _WIN32
-        int rc = std::system(("\"" + cl + "\"").c_str());
-#else
-        int rc = std::system(cl.c_str());
-#endif
+        int rc = newpy::run_executable(fs::path(self_exe), build_args);
         return rc == 0 ? 0 : 1;
     }
 
@@ -740,7 +763,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         std::string filter;
         int eff_opt = 0;
         bool fail_fast = false;
-        for (int k = 2; k < argc; ++k) {
+        for (int k = sub_arg_start; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--fail-fast") fail_fast = true;
             else if (a == "-O0") eff_opt = 0;
@@ -770,16 +793,13 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
 #else
             fs::path out_exe = target_tests / stem;
 #endif
-            std::string cl = "\"" + self_exe + "\" \"" + tf.string() + "\" -I src -O" + std::to_string(eff_opt) +
-                             " -o \"" + out_exe.string() + "\" --run";
-            for (const auto& d : pm.include_dirs) cl += " -I \"" + d + "\"";
-            for (const auto& d : pm.link_dirs) cl += " -L \"" + d + "\"";
-            for (const auto& l : pm.link_libs) cl += " -l \"" + l + "\"";
-#ifdef _WIN32
-            int rc = std::system(("\"" + cl + "\"").c_str());
-#else
-            int rc = std::system(cl.c_str());
-#endif
+            std::vector<std::string> test_args = {
+                tf.string(), "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string(), "--run"
+            };
+            for (const auto& d : pm.include_dirs) { test_args.push_back("-I"); test_args.push_back(d); }
+            for (const auto& d : pm.link_dirs) { test_args.push_back("-L"); test_args.push_back(d); }
+            for (const auto& l : pm.link_libs) { test_args.push_back("-l"); test_args.push_back(l); }
+            int rc = newpy::run_executable(fs::path(self_exe), test_args);
             if (rc == 0) {
                 std::cout << "[PASS] " << tf.filename().string() << "\n";
                 passed++;
@@ -807,7 +827,7 @@ int main(int argc, char** argv) {
     if (first_arg == "init" || first_arg == "build" || first_arg == "run" ||
         first_arg == "test" || first_arg == "clean" || first_arg == "doc" ||
         first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp" || first_arg == "dap") {
-        return run_subcommand(fs::absolute(argv[0]).string(), first_arg, argc, argv);
+        return run_subcommand(get_self_exe_path(argv[0]), first_arg, argc, argv);
     }
 
     BuildOptions opts;
@@ -839,7 +859,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.7.1 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.8.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
@@ -1121,6 +1141,52 @@ int main(int argc, char** argv) {
 
         // 7. Compile .ll -> .obj -> .exe via LLVM + MSVC link.exe
         ToolchainPaths tc = discover_toolchain(opts.verbose);
+        if (opts.debug_info) {
+            std::function<std::string(const TypePtr&)> dbg_type_tag = [&](const TypePtr& t) -> std::string {
+                if (!t) return "int";
+                switch (t->kind) {
+                    case TypeKind::Int: return "int";
+                    case TypeKind::Float: return "float";
+                    case TypeKind::Bool: return "bool";
+                    case TypeKind::Str: return "str";
+                    case TypeKind::List: return "list:" + dbg_type_tag(t->elem);
+                    case TypeKind::Set: return "list:" + dbg_type_tag(t->elem);
+                    case TypeKind::Dict: return "dict:" + dbg_type_tag(t->key_type) + "|" + dbg_type_tag(t->val_type);
+                    case TypeKind::Bytes: return "bytes";
+                    case TypeKind::Class: return "class:" + t->class_name;
+                    default: return "ptr";
+                }
+            };
+            fs::path npdbg_path = opts.output_exe_path;
+            npdbg_path += ".npdbg";
+            std::ofstream dof(npdbg_path, std::ios::binary);
+            if (dof) {
+                for (const auto& cls : typed.classes) {
+                    size_t off = 0;
+                    for (const auto& f : cls.fields) {
+                        size_t sz = (f.type && f.type->kind == TypeKind::Bool) ? 1 : 8;
+                        off = (off + sz - 1) & ~(sz - 1);
+                        dof << "C\t" << cls.name << "\t" << f.name << "\t"
+                            << dbg_type_tag(f.type) << "\t" << off << "\n";
+                        off += sz;
+                    }
+                }
+                for (const auto& g : typed.globals) {
+                    dof << "G\t" << g.name << "\t" << g.llvm_name << "\t"
+                        << dbg_type_tag(g.type) << "\n";
+                }
+                for (const auto& fn : typed.functions) {
+                    for (const auto& p : fn.params) {
+                        dof << "L\t" << fn.symbol << "\t" << p.name << "\t"
+                            << dbg_type_tag(p.type) << "\n";
+                    }
+                    for (const auto& l : fn.locals) {
+                        dof << "L\t" << fn.symbol << "\t" << l.name << "\t"
+                            << dbg_type_tag(l.type) << "\n";
+                    }
+                }
+            }
+        }
         int build_rc = compile_ll_to_exe(opts, tc);
         if (build_rc != 0) {
             return build_rc;

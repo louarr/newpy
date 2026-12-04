@@ -1,3 +1,8 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
 /* =========================================================================
  * NewPy Runtime: Native Subprocess Execution (Milestone 24 — std/subprocess)
  * Win32 CreateProcessW + non-deadlocking stdout/stderr pipe capture + Popen.

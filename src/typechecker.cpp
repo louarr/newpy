@@ -2929,6 +2929,10 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 te_.unify(te_.t_bool(), op_ty, expr.loc, "'not' operand");
                 return te_.t_bool();
             }
+            if (n.op == UnaryOp::BitNot) {
+                te_.unify(te_.t_int(), op_ty, expr.loc, "'~' bitwise operand");
+                return te_.t_int();
+            }
             if (!TypeEngine::is_numeric(op_ty)) {
                 throw CompileError(expr.loc, "unary arithmetic operator requires 'int' or 'float', got '" + te_.to_string(op_ty) + "'");
             }
@@ -2937,11 +2941,11 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             TypePtr lt = te_.resolve(check_expr(*n.lhs, scope));
             if (n.op == BinOp::Coalesce) {
                 if (lt->kind != TypeKind::Optional) {
-                    throw CompileError(n.lhs->loc, "'??' left operand must be an optional type 'T?', got '" + te_.to_string(lt) + "'");
+                    throw CompileError(n.lhs->loc, "'?\?' left operand must be an optional type 'T?', got '" + te_.to_string(lt) + "'");
                 }
                 TypePtr inner = te_.resolve(lt->elem);
                 TypePtr rt = te_.resolve(check_expr_with_expected(*n.rhs, scope, inner));
-                te_.unify(inner, rt, n.rhs->loc, "'??' fallback operand");
+                te_.unify(inner, rt, n.rhs->loc, "'?\?' fallback operand");
                 return te_.resolve(inner);
             }
             TypePtr rt;
@@ -2966,6 +2970,16 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             }
 
             switch (n.op) {
+                case BinOp::Coalesce:
+                    return lt;
+                case BinOp::BitAnd:
+                case BinOp::BitOr:
+                case BinOp::BitXor:
+                case BinOp::Shl:
+                case BinOp::Shr:
+                    te_.unify(te_.t_int(), lt, n.lhs->loc, "bitwise operator operand");
+                    te_.unify(te_.t_int(), rt, n.rhs->loc, "bitwise operator operand");
+                    return te_.t_int();
                 case BinOp::And:
                 case BinOp::Or:
                     te_.unify(te_.t_bool(), lt, n.lhs->loc, "logical operator operand");

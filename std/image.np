@@ -1,0 +1,228 @@
+# NewPy Standard Library: image (Pillow-inspired native RGBA image module)
+# Windows: SIMD-accelerated WIC (PNG, JPEG, BMP, GIF, TIFF, ICO, WebP) + HBITMAP bridge
+# POSIX:   BMP codec fallback
+
+extern
+    def np_img_new(w: int, h: int, r: int, g: int, b: int, a: int) -> ptr
+    def np_img_open(path: str) -> ptr
+    def np_img_save(img: ptr, path: str, quality: int) -> int
+    def np_img_clone(img: ptr) -> ptr
+    def np_img_free(img: ptr) -> void
+    def np_img_width(img: ptr) -> int
+    def np_img_height(img: ptr) -> int
+    def np_img_get_pixel(img: ptr, x: int, y: int) -> int
+    def np_img_set_pixel(img: ptr, x: int, y: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_resize(img: ptr, new_w: int, new_h: int, mode: int) -> ptr
+    def np_img_crop(img: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_img_flip_h(img: ptr) -> void
+    def np_img_flip_v(img: ptr) -> void
+    def np_img_rotate_90(img: ptr, times: int) -> ptr
+    def np_img_paste(dst: ptr, src: ptr, dx: int, dy: int, alpha_blend: int) -> void
+    def np_img_grayscale(img: ptr) -> void
+    def np_img_invert(img: ptr) -> void
+    def np_img_brightness(img: ptr, factor: float) -> void
+    def np_img_contrast(img: ptr, factor: float) -> void
+    def np_img_blur(img: ptr, radius: int) -> void
+    def np_img_sharpen(img: ptr, amount: float) -> void
+    def np_img_fill_rect(img: ptr, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_draw_rect(img: ptr, x: int, y: int, w: int, h: int, thick: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_draw_line(img: ptr, x0: int, y0: int, x1: int, y1: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_draw_circle(img: ptr, cx: int, cy: int, radius: int, filled: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_rotate(img: ptr, degrees: float, expand: int) -> ptr
+    def np_img_draw_text(img: ptr, x: int, y: int, text: str, font_name: str, pt_size: int, r: int, g: int, b: int, a: int) -> void
+    def np_img_open_hex(hex_str: str) -> ptr
+    def np_img_save_hex(img: ptr, fmt: str, quality: int) -> str
+    def np_img_to_hbitmap(img: ptr) -> ptr
+    def np_img_to_preview_hbitmap(img: ptr) -> ptr
+end
+
+NEAREST: int = 0
+BILINEAR: int = 1
+BICUBIC: int = 2
+
+class Color
+    r: int
+    g: int
+    b: int
+    a: int
+
+    def __init__(self, r: int, g: int, b: int, a: int = 255)
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+    end
+end
+
+class Image
+    handle: ptr
+
+    def is_valid(self) -> bool
+        return self.handle != None
+    end
+
+    def width(self) -> int
+        return np_img_width(self.handle)
+    end
+
+    def height(self) -> int
+        return np_img_height(self.handle)
+    end
+
+    def close(self) -> void
+        if self.handle != None
+            np_img_free(self.handle)
+            self.handle = None
+        end
+    end
+
+    def clone(self) -> Image
+        return Image(np_img_clone(self.handle))
+    end
+
+    def save(self, path: str, quality: int = 90) -> bool
+        return np_img_save(self.handle, path, quality) != 0
+    end
+
+    def get_pixel(self, x: int, y: int) -> Color
+        p = np_img_get_pixel(self.handle, x, y)
+        return Color((p >> 24) & 255, (p >> 16) & 255, (p >> 8) & 255, p & 255)
+    end
+
+    def set_pixel(self, x: int, y: int, r: int, g: int, b: int, a: int = 255) -> void
+        np_img_set_pixel(self.handle, x, y, r, g, b, a)
+    end
+
+    def resize(self, new_w: int, new_h: int, mode: int = 1) -> Image
+        return Image(np_img_resize(self.handle, new_w, new_h, mode))
+    end
+
+    def thumbnail(self, max_w: int, max_h: int, mode: int = 1) -> Image
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0 or max_w <= 0 or max_h <= 0
+            return self.clone()
+        end
+        if w <= max_w and h <= max_h
+            return self.clone()
+        end
+        sx = float(max_w) / float(w)
+        sy = float(max_h) / float(h)
+        s = sx if sx < sy else sy
+        nw = int(float(w) * s)
+        nh = int(float(h) * s)
+        if nw < 1
+            nw = 1
+        end
+        if nh < 1
+            nh = 1
+        end
+        return Image(np_img_resize(self.handle, nw, nh, mode))
+    end
+
+    def crop(self, x: int, y: int, w: int, h: int) -> Image
+        return Image(np_img_crop(self.handle, x, y, w, h))
+    end
+
+    def flip_h(self) -> Image
+        np_img_flip_h(self.handle)
+        return self
+    end
+
+    def flip_v(self) -> Image
+        np_img_flip_v(self.handle)
+        return self
+    end
+
+    def rotate_90(self, times: int = 1) -> Image
+        return Image(np_img_rotate_90(self.handle, times))
+    end
+
+    def paste(self, src: Image, x: int, y: int, alpha_blend: bool = True) -> Image
+        np_img_paste(self.handle, src.handle, x, y, 1 if alpha_blend else 0)
+        return self
+    end
+
+    def grayscale(self) -> Image
+        np_img_grayscale(self.handle)
+        return self
+    end
+
+    def invert(self) -> Image
+        np_img_invert(self.handle)
+        return self
+    end
+
+    def brightness(self, factor: float) -> Image
+        np_img_brightness(self.handle, factor)
+        return self
+    end
+
+    def contrast(self, factor: float) -> Image
+        np_img_contrast(self.handle, factor)
+        return self
+    end
+
+    def blur(self, radius: int = 2) -> Image
+        np_img_blur(self.handle, radius)
+        return self
+    end
+
+    def sharpen(self, amount: float = 1.0) -> Image
+        np_img_sharpen(self.handle, amount)
+        return self
+    end
+
+    def fill_rect(self, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int = 255) -> Image
+        np_img_fill_rect(self.handle, x, y, w, h, r, g, b, a)
+        return self
+    end
+
+    def draw_rect(self, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int = 255, thickness: int = 1) -> Image
+        np_img_draw_rect(self.handle, x, y, w, h, thickness, r, g, b, a)
+        return self
+    end
+
+    def draw_line(self, x0: int, y0: int, x1: int, y1: int, r: int, g: int, b: int, a: int = 255) -> Image
+        np_img_draw_line(self.handle, x0, y0, x1, y1, r, g, b, a)
+        return self
+    end
+
+    def draw_circle(self, cx: int, cy: int, radius: int, r: int, g: int, b: int, a: int = 255, filled: bool = True) -> Image
+        np_img_draw_circle(self.handle, cx, cy, radius, 1 if filled else 0, r, g, b, a)
+        return self
+    end
+
+    def rotate(self, degrees: float, expand: bool = True) -> Image
+        return Image(np_img_rotate(self.handle, degrees, 1 if expand else 0))
+    end
+
+    def draw_text(self, x: int, y: int, text: str, font: str = "Segoe UI", size: int = 18, r: int = 255, g: int = 255, b: int = 255, a: int = 255) -> Image
+        np_img_draw_text(self.handle, x, y, text, font, size, r, g, b, a)
+        return self
+    end
+
+    def to_bytes(self, fmt: str = "png", quality: int = 90) -> bytes
+        return bytes_from_hex(np_img_save_hex(self.handle, fmt, quality))
+    end
+
+    def to_hbitmap(self) -> ptr
+        return np_img_to_hbitmap(self.handle)
+    end
+
+    def to_preview_hbitmap(self) -> ptr
+        return np_img_to_preview_hbitmap(self.handle)
+    end
+end
+
+def from_bytes(data: bytes) -> Image
+    return Image(np_img_open_hex(data.to_hex()))
+end
+
+def new(w: int, h: int, r: int = 0, g: int = 0, b: int = 0, a: int = 255) -> Image
+    return Image(np_img_new(w, h, r, g, b, a))
+end
+
+def open(path: str) -> Image
+    return Image(np_img_open(path))
+end

@@ -1,3 +1,11 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+#endif
+#endif
 #define _CRT_SECURE_NO_WARNINGS
 #include <ctype.h>
 #include <setjmp.h>
@@ -219,9 +227,15 @@ typedef struct NpTraceFrame {
     int64_t line;
 } NpTraceFrame;
 
+#if defined(_MSC_VER)
+#define NP_THREAD_LOCAL __declspec(thread)
+#else
+#define NP_THREAD_LOCAL _Thread_local
+#endif
+
 #define NP_TRACE_MAX 128
-static NpTraceFrame g_trace_stack[NP_TRACE_MAX];
-static int g_trace_depth = 0;
+static NP_THREAD_LOCAL NpTraceFrame g_trace_stack[NP_TRACE_MAX];
+static NP_THREAD_LOCAL int g_trace_depth = 0;
 
 void np_trace_push(const char* func, const char* file, int64_t line) {
     if (g_trace_depth < NP_TRACE_MAX) {
@@ -238,23 +252,20 @@ void np_trace_pop(void) {
     }
 }
 
-static NpTryNode* g_try_top = NULL;
-static char* g_last_error = NULL;
-static int g_last_error_rooted = 0;
+static NP_THREAD_LOCAL NpTryNode* g_try_top = NULL;
+static NP_THREAD_LOCAL char g_last_error_buf[1024] = {0};
 
 void np_gc_add_root(void** root_slot);
+static void np_gc_register_thread(void* stack_base);
 
 void np_gc_init(void* stack_base) {
     if (!g_gc_stack_base) {
         g_gc_stack_base = stack_base;
     }
+    np_gc_register_thread(stack_base);
     if (!g_gc_atexit_registered) {
         atexit(np_gc_shutdown);
         g_gc_atexit_registered = 1;
-    }
-    if (!g_last_error_rooted) {
-        g_last_error_rooted = 1;
-        np_gc_add_root((void**)&g_last_error);
     }
 }
 
@@ -308,13 +319,182 @@ static void gc_scan_range(uintptr_t lo, uintptr_t hi, NpWorklist* wl) {
     }
 }
 
+static volatile long g_np_active_threads = 0;
+
+typedef struct NpGcThread {
+    void* stack_base;
+    void* stack_top;
+    int parked;
+    jmp_buf regs;
+    struct NpGcThread* next;
+} NpGcThread;
+
+static NpGcThread* g_gc_threads = NULL;
+static volatile int g_gc_stw_requested = 0;
+static NP_THREAD_LOCAL NpGcThread* g_tl_gc_thread = NULL;
+
+#ifdef _WIN32
+#include <process.h>
+static INIT_ONCE g_np_gc_lock_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_np_gc_cs;
+static CONDITION_VARIABLE g_np_gc_cv;
+static BOOL CALLBACK np_gc_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_np_gc_cs);
+    InitializeConditionVariable(&g_np_gc_cv);
+    return TRUE;
+}
+static void np_gc_lock(void) {
+    InitOnceExecuteOnce(&g_np_gc_lock_once, np_gc_lock_init_cb, NULL, NULL);
+    EnterCriticalSection(&g_np_gc_cs);
+}
+static void np_gc_unlock(void) {
+    LeaveCriticalSection(&g_np_gc_cs);
+}
+static void np_gc_cv_broadcast(void) {
+    WakeAllConditionVariable(&g_np_gc_cv);
+}
+static void np_gc_cv_wait(void) {
+    SleepConditionVariableCS(&g_np_gc_cv, &g_np_gc_cs, INFINITE);
+}
+static int np_gc_cv_timedwait_ms(int ms) {
+    return SleepConditionVariableCS(&g_np_gc_cv, &g_np_gc_cs, (DWORD)ms) ? 1 : 0;
+}
+#else
+#include <pthread.h>
+#include <unistd.h>
+static pthread_mutex_t g_np_gc_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_np_gc_cv = PTHREAD_COND_INITIALIZER;
+static void np_gc_lock(void) { pthread_mutex_lock(&g_np_gc_mtx); }
+static void np_gc_unlock(void) { pthread_mutex_unlock(&g_np_gc_mtx); }
+static void np_gc_cv_broadcast(void) { pthread_cond_broadcast(&g_np_gc_cv); }
+static void np_gc_cv_wait(void) { pthread_cond_wait(&g_np_gc_cv, &g_np_gc_mtx); }
+static int np_gc_cv_timedwait_ms(int ms) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+    return pthread_cond_timedwait(&g_np_gc_cv, &g_np_gc_mtx, &ts) == 0 ? 1 : 0;
+}
+#endif
+
+static void np_gc_register_thread(void* stack_base) {
+    if (g_tl_gc_thread) return;
+    NpGcThread* t = (NpGcThread*)calloc(1, sizeof(NpGcThread));
+    if (!t) return;
+    t->stack_base = stack_base;
+    t->stack_top = stack_base;
+    t->parked = 0;
+    np_gc_lock();
+    while (g_gc_stw_requested) np_gc_cv_wait();
+    t->next = g_gc_threads;
+    g_gc_threads = t;
+    g_tl_gc_thread = t;
+    np_gc_unlock();
+}
+
+static void np_gc_unregister_thread(void) {
+    NpGcThread* t = g_tl_gc_thread;
+    if (!t) return;
+    np_gc_lock();
+    if (g_gc_stw_requested) {
+        t->parked = 1;
+        np_gc_cv_broadcast();
+        while (g_gc_stw_requested) np_gc_cv_wait();
+    }
+    NpGcThread** pp = &g_gc_threads;
+    while (*pp) {
+        if (*pp == t) { *pp = t->next; break; }
+        pp = &(*pp)->next;
+    }
+    g_tl_gc_thread = NULL;
+    np_gc_cv_broadcast();
+    np_gc_unlock();
+    free(t);
+}
+
 #ifdef _MSC_VER
 __declspec(noinline)
 #else
 __attribute__((noinline))
 #endif
-int64_t np_gc_collect(void) {
-    if (g_gc_in_progress || !g_gc_stack_base) return 0;
+static void np_gc_park_locked(NpGcThread* self) {
+    volatile uintptr_t sp = (uintptr_t)&sp;
+    (void)setjmp(self->regs);
+    self->stack_top = (void*)sp;
+    self->parked = 1;
+    np_gc_cv_broadcast();
+    while (g_gc_stw_requested) {
+        np_gc_cv_wait();
+    }
+    self->parked = 0;
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void np_gc_park_enter(void) {
+    NpGcThread* self = g_tl_gc_thread;
+    if (!self) return;
+    volatile uintptr_t sp = (uintptr_t)&sp;
+    np_gc_lock();
+    (void)setjmp(self->regs);
+    self->stack_top = (void*)sp;
+    self->parked = 1;
+    np_gc_cv_broadcast();
+    np_gc_unlock();
+}
+
+static void np_gc_park_exit(void) {
+    NpGcThread* self = g_tl_gc_thread;
+    if (!self) return;
+    np_gc_lock();
+    while (g_gc_stw_requested) {
+        np_gc_cv_wait();
+    }
+    self->parked = 0;
+    np_gc_unlock();
+}
+
+static int np_gc_all_others_parked(NpGcThread* self) {
+    for (NpGcThread* t = g_gc_threads; t; t = t->next) {
+        if (t != self && !t->parked) return 0;
+    }
+    return 1;
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static int64_t np_gc_collect_locked(void) {
+    if (g_gc_in_progress || g_gc_stw_requested || !g_gc_stack_base) return 0;
+
+    NpGcThread* self = g_tl_gc_thread;
+    int need_stw = 0;
+    for (NpGcThread* t = g_gc_threads; t; t = t->next) {
+        if (t != self) { need_stw = 1; break; }
+    }
+
+    if (need_stw) {
+        g_gc_stw_requested = 1;
+        for (int tries = 0; tries < 5 && !np_gc_all_others_parked(self); ++tries) {
+            np_gc_cv_timedwait_ms(1);
+        }
+        if (!np_gc_all_others_parked(self)) {
+            /* A worker thread is in a non-allocating compute/FFI loop; abort safely without deadlock. */
+            g_gc_stw_requested = 0;
+            np_gc_cv_broadcast();
+            size_t bump = (size_t)g_gc_live_bytes + (g_gc_threshold / 2u) + 65536u;
+            if (bump > g_gc_threshold) g_gc_threshold = bump;
+            return 0;
+        }
+    }
+
     g_gc_in_progress = 1;
 
     jmp_buf regs;
@@ -328,12 +508,22 @@ int64_t np_gc_collect(void) {
         gc_try_mark((uintptr_t)p, &wl);
     }
 
-    // 2. Mark from register save buffer + C stack up to g_gc_stack_base
+    // 2. Mark from collector's own registers + stack
     gc_scan_range((uintptr_t)&regs, (uintptr_t)&regs + sizeof(regs), &wl);
     uintptr_t a = (uintptr_t)&regs;
-    uintptr_t b = (uintptr_t)g_gc_stack_base;
+    uintptr_t b = (uintptr_t)(self ? self->stack_base : g_gc_stack_base);
     if (a < b) gc_scan_range(a, b, &wl);
     else gc_scan_range(b, a + sizeof(regs), &wl);
+
+    // 2b. Mark from all other parked threads' spilled registers + stacks
+    for (NpGcThread* t = g_gc_threads; t; t = t->next) {
+        if (t == self) continue;
+        gc_scan_range((uintptr_t)&t->regs, (uintptr_t)&t->regs + sizeof(t->regs), &wl);
+        uintptr_t ta = (uintptr_t)t->stack_top;
+        uintptr_t tb = (uintptr_t)t->stack_base;
+        if (ta < tb) gc_scan_range(ta, tb, &wl);
+        else gc_scan_range(tb, ta, &wl);
+    }
 
     // 3. Transitively mark heap objects on iterative worklist
     while (wl.len > 0) {
@@ -361,6 +551,10 @@ int64_t np_gc_collect(void) {
     size_t next_thresh = (size_t)g_gc_live_bytes * 2u;
     g_gc_threshold = (next_thresh > NP_GC_INIT_THRESHOLD) ? next_thresh : NP_GC_INIT_THRESHOLD;
     g_gc_in_progress = 0;
+    if (need_stw) {
+        g_gc_stw_requested = 0;
+        np_gc_cv_broadcast();
+    }
     return freed;
 }
 
@@ -372,37 +566,24 @@ int64_t np_gc_live_bytes(void) {
     return g_gc_live_bytes;
 }
 
-static volatile long g_np_active_threads = 0;
-
-#ifdef _WIN32
-#include <process.h>
-static INIT_ONCE g_np_gc_lock_once = INIT_ONCE_STATIC_INIT;
-static CRITICAL_SECTION g_np_gc_cs;
-static BOOL CALLBACK np_gc_lock_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
-    (void)once; (void)param; (void)ctx;
-    InitializeCriticalSection(&g_np_gc_cs);
-    return TRUE;
+int64_t np_gc_collect(void) {
+    np_gc_lock();
+    if (g_gc_stw_requested && g_tl_gc_thread) {
+        np_gc_park_locked(g_tl_gc_thread);
+    }
+    int64_t freed = np_gc_collect_locked();
+    np_gc_unlock();
+    return freed;
 }
-static void np_gc_lock(void) {
-    InitOnceExecuteOnce(&g_np_gc_lock_once, np_gc_lock_init_cb, NULL, NULL);
-    EnterCriticalSection(&g_np_gc_cs);
-}
-static void np_gc_unlock(void) {
-    LeaveCriticalSection(&g_np_gc_cs);
-}
-#else
-#include <pthread.h>
-#include <unistd.h>
-static pthread_mutex_t g_np_gc_mtx = PTHREAD_MUTEX_INITIALIZER;
-static void np_gc_lock(void) { pthread_mutex_lock(&g_np_gc_mtx); }
-static void np_gc_unlock(void) { pthread_mutex_unlock(&g_np_gc_mtx); }
-#endif
 
 void* np_alloc(int64_t bytes) {
     if (bytes <= 0) bytes = 1;
     np_gc_lock();
-    if (!g_gc_in_progress && g_np_active_threads == 0 && g_gc_stack_base && (size_t)g_gc_live_bytes >= g_gc_threshold) {
-        np_gc_collect();
+    if (g_gc_stw_requested && g_tl_gc_thread) {
+        np_gc_park_locked(g_tl_gc_thread);
+    }
+    if (!g_gc_in_progress && !g_gc_stw_requested && g_gc_stack_base && (size_t)g_gc_live_bytes >= g_gc_threshold) {
+        np_gc_collect_locked();
     }
     size_t payload_sz = (size_t)bytes;
     NpAllocHeader* h = (NpAllocHeader*)calloc(1, sizeof(NpAllocHeader) + payload_sz);
@@ -440,7 +621,7 @@ static void* np_realloc_tracked(void* ptr, int64_t new_bytes) {
     return new_ptr;
 }
 
-static char* np_strdup_gc(const char* s) {
+char* np_strdup_gc(const char* s) {
     if (!s) s = "";
     size_t len = strlen(s);
     char* out = (char*)np_alloc((int64_t)(len + 1));
@@ -469,7 +650,7 @@ void np_try_pop(void) {
 }
 
 void np_throw(const char* msg) {
-    g_last_error = np_strdup_gc(msg ? msg : "RuntimeError");
+    snprintf(g_last_error_buf, sizeof(g_last_error_buf), "%s", msg ? msg : "RuntimeError");
     if (g_try_top) {
         NpTryNode* node = g_try_top;
         jmp_buf env_copy;
@@ -492,11 +673,11 @@ void np_throw(const char* msg) {
             fprintf(stderr, "  ... (%d more frames)\n", g_trace_depth - NP_TRACE_MAX);
         }
     }
-    fprintf(stderr, "%s\n", g_last_error);
+    fprintf(stderr, "%s\n", g_last_error_buf);
     exit(1);
 }
 
-static void np_throwf(const char* fmt, ...) {
+void np_throwf(const char* fmt, ...) {
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -507,7 +688,7 @@ static void np_throwf(const char* fmt, ...) {
 }
 
 char* np_get_error(void) {
-    return g_last_error ? g_last_error : np_strdup_gc("");
+    return np_strdup_gc(g_last_error_buf);
 }
 
 void np_assert_fail(const char* msg, int64_t line) {
@@ -3013,1461 +3194,6 @@ void np_os_capture_close(void* h) {
 
 
 /* =========================================================================
- * Milestone 11: Networking (TCP, UDP, DNS) & HTTP Client
- * ========================================================================= */
-
-#ifdef _WIN32
-typedef SOCKET np_sock_t;
-typedef int np_socklen_t;
-#define NP_INVALID_SOCK INVALID_SOCKET
-#else
-typedef int np_sock_t;
-typedef socklen_t np_socklen_t;
-#define NP_INVALID_SOCK (-1)
-#endif
-
-static int g_np_net_initialized = 0;
-
-static void np_net_ensure_init(void) {
-    if (g_np_net_initialized) return;
-#ifdef _WIN32
-    WSADATA wsa;
-    int rc = WSAStartup(MAKEWORD(2, 2), &wsa);
-    if (rc != 0) {
-        np_throwf("NetError: WSAStartup failed with error %d", rc);
-    }
-#else
-    signal(SIGPIPE, SIG_IGN);
-#endif
-    g_np_net_initialized = 1;
-}
-
-static int np_net_last_err(void) {
-#ifdef _WIN32
-    return WSAGetLastError();
-#else
-    return errno;
-#endif
-}
-
-static void np_close_raw_sock(np_sock_t s) {
-    if (s == NP_INVALID_SOCK) return;
-#ifdef _WIN32
-    closesocket(s);
-#else
-    close(s);
-#endif
-}
-
-static int64_t np_sock_to_fd(np_sock_t s) {
-    if (s == NP_INVALID_SOCK) return -1;
-    return (int64_t)(uintptr_t)s;
-}
-
-static np_sock_t np_fd_to_sock(int64_t fd) {
-    if (fd < 0) return NP_INVALID_SOCK;
-    return (np_sock_t)(uintptr_t)fd;
-}
-
-static np_sock_t np_require_sock(int64_t fd, const char* op) {
-    np_net_ensure_init();
-    if (fd < 0) {
-        np_throwf("NetError: %s on closed socket", op ? op : "operation");
-    }
-    return np_fd_to_sock(fd);
-}
-
-static int np_set_sock_blocking(np_sock_t s, bool blocking) {
-#ifdef _WIN32
-    u_long mode = blocking ? 0UL : 1UL;
-    return ioctlsocket(s, FIONBIO, &mode) == 0 ? 0 : -1;
-#else
-    int flags = fcntl(s, F_GETFL, 0);
-    if (flags < 0) return -1;
-    if (blocking) {
-        flags &= ~O_NONBLOCK;
-    } else {
-        flags |= O_NONBLOCK;
-    }
-    return fcntl(s, F_SETFL, flags) == 0 ? 0 : -1;
-#endif
-}
-
-static bool np_err_is_wouldblock(int err) {
-#ifdef _WIN32
-    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS || err == WSAEALREADY;
-#else
-    return err == EINPROGRESS || err == EWOULDBLOCK || err == EAGAIN;
-#endif
-}
-
-static bool np_err_is_timeout(int err) {
-#ifdef _WIN32
-    return err == WSAETIMEDOUT;
-#else
-    return err == EAGAIN || err == EWOULDBLOCK || err == ETIMEDOUT;
-#endif
-}
-
-static void np_sockaddr_to_host_port(
-    const struct sockaddr_storage* ss,
-    char* host_out,
-    size_t host_cap,
-    int64_t* port_out
-) {
-    if (host_out && host_cap > 0) host_out[0] = '\0';
-    if (port_out) *port_out = 0;
-    if (!ss) return;
-
-    if (ss->ss_family == AF_INET) {
-        const struct sockaddr_in* in4 = (const struct sockaddr_in*)ss;
-        if (host_out && host_cap > 0) {
-            inet_ntop(AF_INET, (void*)&in4->sin_addr, host_out, (np_socklen_t)host_cap);
-        }
-        if (port_out) *port_out = (int64_t)ntohs(in4->sin_port);
-    } else if (ss->ss_family == AF_INET6) {
-        const struct sockaddr_in6* in6 = (const struct sockaddr_in6*)ss;
-        if (host_out && host_cap > 0) {
-            inet_ntop(AF_INET6, (void*)&in6->sin6_addr, host_out, (np_socklen_t)host_cap);
-        }
-        if (port_out) *port_out = (int64_t)ntohs(in6->sin6_port);
-    }
-}
-
-/* --- DNS Resolution --- */
-
-typedef struct NpResolveList {
-    char** addrs;
-    int64_t len;
-} NpResolveList;
-
-void* np_net_resolve_open(const char* host) {
-    np_net_ensure_init();
-    if (!host || host[0] == '\0') {
-        np_throw("NetError: cannot resolve empty host");
-    }
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-
-    struct addrinfo* res = NULL;
-    int rc = getaddrinfo(host, NULL, &hints, &res);
-    if (rc != 0 || !res) {
-        np_throwf("NetError: failed resolving host '%s'", host);
-    }
-
-    int64_t cap = 8;
-    int64_t len = 0;
-    char** addrs = (char**)malloc((size_t)cap * sizeof(char*));
-    if (!addrs) {
-        freeaddrinfo(res);
-        fprintf(stderr, "NewPy Runtime Error: out of memory allocating DNS list\n");
-        exit(1);
-    }
-
-    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
-        char buf[64];
-        buf[0] = '\0';
-        if (p->ai_family == AF_INET) {
-            struct sockaddr_in* in4 = (struct sockaddr_in*)p->ai_addr;
-            if (!inet_ntop(AF_INET, &in4->sin_addr, buf, sizeof(buf))) continue;
-        } else if (p->ai_family == AF_INET6) {
-            struct sockaddr_in6* in6 = (struct sockaddr_in6*)p->ai_addr;
-            if (!inet_ntop(AF_INET6, &in6->sin6_addr, buf, sizeof(buf))) continue;
-        } else {
-            continue;
-        }
-
-        bool dup = false;
-        for (int64_t i = 0; i < len; ++i) {
-            if (strcmp(addrs[i], buf) == 0) {
-                dup = true;
-                break;
-            }
-        }
-        if (dup) continue;
-
-        if (len >= cap) {
-            cap *= 2;
-            char** nb = (char**)realloc(addrs, (size_t)cap * sizeof(char*));
-            if (!nb) {
-                for (int64_t i = 0; i < len; ++i) free(addrs[i]);
-                free(addrs);
-                freeaddrinfo(res);
-                fprintf(stderr, "NewPy Runtime Error: out of memory growing DNS list\n");
-                exit(1);
-            }
-            addrs = nb;
-        }
-
-        size_t slen = strlen(buf);
-        char* copy = (char*)malloc(slen + 1);
-        if (!copy) {
-            for (int64_t i = 0; i < len; ++i) free(addrs[i]);
-            free(addrs);
-            freeaddrinfo(res);
-            fprintf(stderr, "NewPy Runtime Error: out of memory storing DNS entry\n");
-            exit(1);
-        }
-        memcpy(copy, buf, slen + 1);
-        addrs[len++] = copy;
-    }
-
-    freeaddrinfo(res);
-
-    NpResolveList* list = (NpResolveList*)malloc(sizeof(NpResolveList));
-    if (!list) {
-        for (int64_t i = 0; i < len; ++i) free(addrs[i]);
-        free(addrs);
-        fprintf(stderr, "NewPy Runtime Error: out of memory creating DNS result\n");
-        exit(1);
-    }
-    list->addrs = addrs;
-    list->len = len;
-    return list;
-}
-
-int64_t np_net_resolve_len(void* h) {
-    NpResolveList* list = (NpResolveList*)h;
-    return list ? list->len : 0;
-}
-
-char* np_net_resolve_get(void* h, int64_t idx) {
-    NpResolveList* list = (NpResolveList*)h;
-    if (!list || idx < 0 || idx >= list->len) return np_strdup_gc("");
-    return np_strdup_gc(list->addrs[idx]);
-}
-
-void np_net_resolve_close(void* h) {
-    NpResolveList* list = (NpResolveList*)h;
-    if (!list) return;
-    for (int64_t i = 0; i < list->len; ++i) {
-        free(list->addrs[i]);
-    }
-    free(list->addrs);
-    free(list);
-}
-
-/* --- TCP Sockets --- */
-
-static np_sock_t np_connect_single_addr(const struct addrinfo* ai, int64_t timeout_ms, int* out_err) {
-    np_sock_t s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (s == NP_INVALID_SOCK) {
-        if (out_err) *out_err = np_net_last_err();
-        return NP_INVALID_SOCK;
-    }
-
-    if (timeout_ms <= 0) {
-        if (connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen) == 0) {
-            return s;
-        }
-        if (out_err) *out_err = np_net_last_err();
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-
-    if (np_set_sock_blocking(s, false) != 0) {
-        if (out_err) *out_err = np_net_last_err();
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-
-    int crc = connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen);
-    if (crc == 0) {
-        np_set_sock_blocking(s, true);
-        return s;
-    }
-
-    int err = np_net_last_err();
-    if (!np_err_is_wouldblock(err)) {
-        if (out_err) *out_err = err;
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-
-#ifndef _WIN32
-    if ((int)s >= FD_SETSIZE) {
-        np_set_sock_blocking(s, true);
-        if (connect(s, ai->ai_addr, (np_socklen_t)ai->ai_addrlen) == 0) {
-            return s;
-        }
-        if (out_err) *out_err = np_net_last_err();
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-#endif
-
-    fd_set writefds;
-    fd_set exceptfds;
-    FD_ZERO(&writefds);
-    FD_ZERO(&exceptfds);
-    FD_SET(s, &writefds);
-    FD_SET(s, &exceptfds);
-
-    struct timeval tv;
-    tv.tv_sec = (long)(timeout_ms / 1000);
-    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
-
-#ifdef _WIN32
-    int sel = select(0, NULL, &writefds, &exceptfds, &tv);
-#else
-    int sel = select((int)s + 1, NULL, &writefds, &exceptfds, &tv);
-#endif
-    if (sel <= 0) {
-        if (out_err) {
-#ifdef _WIN32
-            *out_err = (sel == 0) ? WSAETIMEDOUT : np_net_last_err();
-#else
-            *out_err = (sel == 0) ? ETIMEDOUT : np_net_last_err();
-#endif
-        }
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-
-    int so_err = 0;
-    np_socklen_t so_len = (np_socklen_t)sizeof(so_err);
-    if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&so_err, &so_len) != 0 || so_err != 0) {
-        if (out_err) *out_err = so_err != 0 ? so_err : np_net_last_err();
-        np_close_raw_sock(s);
-        return NP_INVALID_SOCK;
-    }
-
-    np_set_sock_blocking(s, true);
-    return s;
-}
-
-int64_t np_net_tcp_connect(const char* host, int64_t port, int64_t timeout_ms) {
-    np_net_ensure_init();
-    if (!host || host[0] == '\0') {
-        np_throw("NetError: cannot connect to empty host");
-    }
-    if (port <= 0 || port > 65535) {
-        np_throwf("NetError: invalid TCP port %lld", (long long)port);
-    }
-
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-
-    struct addrinfo* res = NULL;
-    int rc = getaddrinfo(host, port_str, &hints, &res);
-    if (rc != 0 || !res) {
-        np_throwf("NetError: failed resolving '%s:%lld'", host, (long long)port);
-    }
-
-    np_sock_t sock = NP_INVALID_SOCK;
-    int last_err = 0;
-    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
-        sock = np_connect_single_addr(p, timeout_ms, &last_err);
-        if (sock != NP_INVALID_SOCK) break;
-    }
-    freeaddrinfo(res);
-
-    if (sock == NP_INVALID_SOCK) {
-        np_throwf("NetError: failed connecting to '%s:%lld' (err=%d)",
-                  host, (long long)port, last_err);
-    }
-    return np_sock_to_fd(sock);
-}
-
-int64_t np_net_tcp_listen(const char* host, int64_t port, int64_t backlog) {
-    np_net_ensure_init();
-    if (port < 0 || port > 65535) {
-        np_throwf("NetError: invalid listen port %lld", (long long)port);
-    }
-    if (backlog <= 0) backlog = 128;
-
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    hints.ai_protocol = IPPROTO_TCP;
-    if (!host || host[0] == '\0') {
-        hints.ai_flags = AI_PASSIVE;
-    }
-
-    const char* bind_host = (host && host[0] != '\0') ? host : NULL;
-    struct addrinfo* res = NULL;
-    int rc = getaddrinfo(bind_host, port_str, &hints, &res);
-    if (rc != 0 || !res) {
-        np_throwf("NetError: failed resolving listen address '%s:%lld'",
-                  host ? host : "", (long long)port);
-    }
-
-    np_sock_t sock = NP_INVALID_SOCK;
-    int last_err = 0;
-    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
-        np_sock_t s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (s == NP_INVALID_SOCK) {
-            last_err = np_net_last_err();
-            continue;
-        }
-        int reuse = 1;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
-        if (bind(s, p->ai_addr, (np_socklen_t)p->ai_addrlen) != 0) {
-            last_err = np_net_last_err();
-            np_close_raw_sock(s);
-            continue;
-        }
-        if (listen(s, (int)backlog) != 0) {
-            last_err = np_net_last_err();
-            np_close_raw_sock(s);
-            continue;
-        }
-        sock = s;
-        break;
-    }
-    freeaddrinfo(res);
-
-    if (sock == NP_INVALID_SOCK) {
-        np_throwf("NetError: failed listening on '%s:%lld' (err=%d)",
-                  host ? host : "", (long long)port, last_err);
-    }
-    return np_sock_to_fd(sock);
-}
-
-int64_t np_net_tcp_accept(int64_t listen_fd) {
-    np_sock_t ls = np_require_sock(listen_fd, "accept");
-    struct sockaddr_storage ss;
-    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
-    np_sock_t client;
-    while (1) {
-        sslen = (np_socklen_t)sizeof(ss);
-        client = accept(ls, (struct sockaddr*)&ss, &sslen);
-        if (client != NP_INVALID_SOCK) break;
-        int err = np_net_last_err();
-#ifndef _WIN32
-        if (err == EINTR) continue;
-#endif
-        if (np_err_is_timeout(err)) {
-            np_throw("NetError: accept timed out");
-        }
-        np_throwf("NetError: accept failed (err=%d)", err);
-    }
-    return np_sock_to_fd(client);
-}
-
-int64_t np_net_tcp_send(int64_t fd, const void* src, int64_t nbytes) {
-    np_sock_t s = np_require_sock(fd, "send");
-    if (nbytes <= 0 || !src) return 0;
-
-    int chunk = (nbytes > (int64_t)INT_MAX) ? INT_MAX : (int)nbytes;
-    int flags = 0;
-#if !defined(_WIN32) && defined(MSG_NOSIGNAL)
-    flags = MSG_NOSIGNAL;
-#endif
-
-    while (1) {
-        int sent = (int)send(s, (const char*)src, chunk, flags);
-        if (sent >= 0) return (int64_t)sent;
-        int err = np_net_last_err();
-#ifndef _WIN32
-        if (err == EINTR) continue;
-#endif
-        if (np_err_is_timeout(err)) {
-            np_throw("NetError: send timed out");
-        }
-        np_throwf("NetError: send failed (err=%d)", err);
-    }
-}
-
-void np_net_tcp_send_all(int64_t fd, const void* src, int64_t nbytes) {
-    np_require_sock(fd, "send_all");
-    if (nbytes <= 0 || !src) return;
-    const uint8_t* ptr = (const uint8_t*)src;
-    int64_t total = 0;
-    while (total < nbytes) {
-        int64_t n = np_net_tcp_send(fd, ptr + total, nbytes - total);
-        if (n <= 0) {
-            np_throw("NetError: connection closed during send_all");
-        }
-        total += n;
-    }
-}
-
-int64_t np_net_tcp_recv(int64_t fd, void* dst, int64_t max_bytes) {
-    np_sock_t s = np_require_sock(fd, "recv");
-    if (max_bytes <= 0 || !dst) return 0;
-
-    int chunk = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
-    while (1) {
-        int got = (int)recv(s, (char*)dst, chunk, 0);
-        if (got >= 0) return (int64_t)got;
-        int err = np_net_last_err();
-#ifndef _WIN32
-        if (err == EINTR) continue;
-#endif
-        if (np_err_is_timeout(err)) {
-            np_throw("NetError: recv timed out");
-        }
-        np_throwf("NetError: recv failed (err=%d)", err);
-    }
-}
-
-void np_net_set_timeout(int64_t fd, int64_t timeout_ms) {
-    np_sock_t s = np_require_sock(fd, "set_timeout");
-    if (timeout_ms < 0) timeout_ms = 0;
-#ifdef _WIN32
-    DWORD tv = (DWORD)timeout_ms;
-    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) != 0 ||
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) != 0) {
-        np_throwf("NetError: setsockopt(timeout) failed (err=%d)", np_net_last_err());
-    }
-#else
-    struct timeval tv;
-    tv.tv_sec = (long)(timeout_ms / 1000);
-    tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
-    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) != 0 ||
-        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) != 0) {
-        np_throwf("NetError: setsockopt(timeout) failed (err=%d)", np_net_last_err());
-    }
-#endif
-}
-
-void np_net_set_nodelay(int64_t fd, bool enabled) {
-    np_sock_t s = np_require_sock(fd, "set_nodelay");
-    int val = enabled ? 1 : 0;
-    if (setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&val, sizeof(val)) != 0) {
-        np_throwf("NetError: setsockopt(TCP_NODELAY) failed (err=%d)", np_net_last_err());
-    }
-}
-
-void np_net_shutdown(int64_t fd, int64_t how) {
-    np_sock_t s = np_require_sock(fd, "shutdown");
-#ifdef _WIN32
-    int mode = SD_BOTH;
-    if (how == 0) mode = SD_RECEIVE;
-    else if (how == 1) mode = SD_SEND;
-#else
-    int mode = SHUT_RDWR;
-    if (how == 0) mode = SHUT_RD;
-    else if (how == 1) mode = SHUT_WR;
-#endif
-    if (shutdown(s, mode) != 0) {
-        np_throwf("NetError: shutdown failed (err=%d)", np_net_last_err());
-    }
-}
-
-char* np_net_local_addr(int64_t fd) {
-    np_sock_t s = np_require_sock(fd, "local_addr");
-    struct sockaddr_storage ss;
-    np_socklen_t len = (np_socklen_t)sizeof(ss);
-    if (getsockname(s, (struct sockaddr*)&ss, &len) != 0) {
-        np_throwf("NetError: getsockname failed (err=%d)", np_net_last_err());
-    }
-    char host[64];
-    np_sockaddr_to_host_port(&ss, host, sizeof(host), NULL);
-    return np_strdup_gc(host);
-}
-
-int64_t np_net_local_port(int64_t fd) {
-    np_sock_t s = np_require_sock(fd, "local_port");
-    struct sockaddr_storage ss;
-    np_socklen_t len = (np_socklen_t)sizeof(ss);
-    if (getsockname(s, (struct sockaddr*)&ss, &len) != 0) {
-        np_throwf("NetError: getsockname failed (err=%d)", np_net_last_err());
-    }
-    int64_t port = 0;
-    np_sockaddr_to_host_port(&ss, NULL, 0, &port);
-    return port;
-}
-
-char* np_net_peer_addr(int64_t fd) {
-    np_sock_t s = np_require_sock(fd, "peer_addr");
-    struct sockaddr_storage ss;
-    np_socklen_t len = (np_socklen_t)sizeof(ss);
-    if (getpeername(s, (struct sockaddr*)&ss, &len) != 0) {
-        np_throwf("NetError: getpeername failed (err=%d)", np_net_last_err());
-    }
-    char host[64];
-    np_sockaddr_to_host_port(&ss, host, sizeof(host), NULL);
-    return np_strdup_gc(host);
-}
-
-int64_t np_net_peer_port(int64_t fd) {
-    np_sock_t s = np_require_sock(fd, "peer_port");
-    struct sockaddr_storage ss;
-    np_socklen_t len = (np_socklen_t)sizeof(ss);
-    if (getpeername(s, (struct sockaddr*)&ss, &len) != 0) {
-        np_throwf("NetError: getpeername failed (err=%d)", np_net_last_err());
-    }
-    int64_t port = 0;
-    np_sockaddr_to_host_port(&ss, NULL, 0, &port);
-    return port;
-}
-
-void np_net_close(int64_t fd) {
-    if (fd < 0) return;
-    np_net_ensure_init();
-    np_close_raw_sock(np_fd_to_sock(fd));
-}
-
-/* --- UDP Sockets --- */
-
-int64_t np_net_udp_bind(const char* host, int64_t port) {
-    np_net_ensure_init();
-    if (port < 0 || port > 65535) {
-        np_throwf("NetError: invalid UDP bind port %lld", (long long)port);
-    }
-
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-    if (!host || host[0] == '\0') {
-        hints.ai_flags = AI_PASSIVE;
-    }
-
-    const char* bind_host = (host && host[0] != '\0') ? host : NULL;
-    struct addrinfo* res = NULL;
-    int rc = getaddrinfo(bind_host, port_str, &hints, &res);
-    if (rc != 0 || !res) {
-        np_throwf("NetError: failed resolving UDP bind address '%s:%lld'",
-                  host ? host : "", (long long)port);
-    }
-
-    np_sock_t sock = NP_INVALID_SOCK;
-    int last_err = 0;
-    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
-        np_sock_t s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (s == NP_INVALID_SOCK) {
-            last_err = np_net_last_err();
-            continue;
-        }
-        int reuse = 1;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&reuse, sizeof(reuse));
-        if (bind(s, p->ai_addr, (np_socklen_t)p->ai_addrlen) != 0) {
-            last_err = np_net_last_err();
-            np_close_raw_sock(s);
-            continue;
-        }
-        sock = s;
-        break;
-    }
-    freeaddrinfo(res);
-
-    if (sock == NP_INVALID_SOCK) {
-        np_throwf("NetError: failed binding UDP socket on '%s:%lld' (err=%d)",
-                  host ? host : "", (long long)port, last_err);
-    }
-    return np_sock_to_fd(sock);
-}
-
-int64_t np_net_udp_open(void) {
-    np_net_ensure_init();
-    np_sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == NP_INVALID_SOCK) {
-        np_throwf("NetError: failed opening UDP socket (err=%d)", np_net_last_err());
-    }
-    return np_sock_to_fd(s);
-}
-
-int64_t np_net_udp_send_to(
-    int64_t fd,
-    const void* src,
-    int64_t nbytes,
-    const char* host,
-    int64_t port
-) {
-    np_sock_t s = np_require_sock(fd, "send_to");
-    if (!host || host[0] == '\0') {
-        np_throw("NetError: cannot send UDP datagram to empty host");
-    }
-    if (port <= 0 || port > 65535) {
-        np_throwf("NetError: invalid UDP target port %lld", (long long)port);
-    }
-
-    char port_str[16];
-    snprintf(port_str, sizeof(port_str), "%lld", (long long)port);
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-    hints.ai_protocol = IPPROTO_UDP;
-
-    struct addrinfo* res = NULL;
-    int rc = getaddrinfo(host, port_str, &hints, &res);
-    if (rc != 0 || !res) {
-        np_throwf("NetError: failed resolving UDP target '%s:%lld'", host, (long long)port);
-    }
-
-    int len = (nbytes > (int64_t)INT_MAX) ? INT_MAX : (int)(nbytes > 0 ? nbytes : 0);
-    const char* payload = src ? (const char*)src : "";
-
-    int sent = -1;
-    int last_err = 0;
-    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
-        sent = (int)sendto(s, payload, len, 0, p->ai_addr, (np_socklen_t)p->ai_addrlen);
-        if (sent >= 0) break;
-        last_err = np_net_last_err();
-    }
-    freeaddrinfo(res);
-
-    if (sent < 0) {
-        np_throwf("NetError: UDP send_to '%s:%lld' failed (err=%d)",
-                  host, (long long)port, last_err);
-    }
-    return (int64_t)sent;
-}
-
-typedef struct NpUdpRecvInfo {
-    int64_t nbytes;
-    char host[64];
-    int64_t port;
-} NpUdpRecvInfo;
-
-void* np_net_udp_recv_from(int64_t fd, void* dst, int64_t max_bytes) {
-    np_sock_t s = np_require_sock(fd, "recv_from");
-    if (max_bytes < 0) max_bytes = 0;
-    int cap = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
-
-    struct sockaddr_storage ss;
-    memset(&ss, 0, sizeof(ss));
-    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
-    int got;
-    while (1) {
-        sslen = (np_socklen_t)sizeof(ss);
-        got = (int)recvfrom(s, (char*)(dst ? dst : ""), cap, 0, (struct sockaddr*)&ss, &sslen);
-        if (got >= 0) break;
-        int err = np_net_last_err();
-#ifndef _WIN32
-        if (err == EINTR) continue;
-#endif
-        if (np_err_is_timeout(err)) {
-            np_throw("NetError: UDP recv_from timed out");
-        }
-        np_throwf("NetError: UDP recv_from failed (err=%d)", err);
-    }
-
-    NpUdpRecvInfo* info = (NpUdpRecvInfo*)malloc(sizeof(NpUdpRecvInfo));
-    if (!info) {
-        fprintf(stderr, "NewPy Runtime Error: out of memory storing UDP recv info\n");
-        exit(1);
-    }
-    info->nbytes = (int64_t)got;
-    np_sockaddr_to_host_port(&ss, info->host, sizeof(info->host), &info->port);
-    return info;
-}
-
-int64_t np_net_udp_info_len(void* h) {
-    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
-    return info ? info->nbytes : 0;
-}
-
-char* np_net_udp_info_host(void* h) {
-    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
-    return info ? np_strdup_gc(info->host) : np_strdup_gc("");
-}
-
-int64_t np_net_udp_info_port(void* h) {
-    NpUdpRecvInfo* info = (NpUdpRecvInfo*)h;
-    return info ? info->port : 0;
-}
-
-void np_net_udp_info_close(void* h) {
-    free(h);
-}
-
-/* --- Polished Socket Helpers (select, timeout accept, peek, options, IP utils) --- */
-
-int64_t np_net_wait_ready(int64_t fd, int64_t writable, int64_t timeout_ms) {
-    np_sock_t s = np_require_sock(fd, "wait_ready");
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(s, &fds);
-    struct timeval tv;
-    struct timeval* ptv = NULL;
-    if (timeout_ms >= 0) {
-        tv.tv_sec = (long)(timeout_ms / 1000);
-        tv.tv_usec = (long)((timeout_ms % 1000) * 1000);
-        ptv = &tv;
-    }
-    int nfds = 0;
-#ifndef _WIN32
-    nfds = (int)s + 1;
-#endif
-    int r = writable ? select(nfds, NULL, &fds, NULL, ptv)
-                     : select(nfds, &fds, NULL, NULL, ptv);
-    if (r < 0) {
-        np_throwf("NetError: select failed (err=%d)", np_net_last_err());
-    }
-    return (r > 0 && FD_ISSET(s, &fds)) ? 1 : 0;
-}
-
-int64_t np_net_tcp_accept_timeout(int64_t listen_fd, int64_t timeout_ms) {
-    if (!np_net_wait_ready(listen_fd, 0, timeout_ms)) {
-        return -1;
-    }
-    return np_net_tcp_accept(listen_fd);
-}
-
-int64_t np_net_tcp_peek(int64_t fd, void* dst, int64_t max_bytes) {
-    np_sock_t s = np_require_sock(fd, "peek");
-    if (max_bytes <= 0) return 0;
-    int cap = (max_bytes > (int64_t)INT_MAX) ? INT_MAX : (int)max_bytes;
-    int got;
-    while (1) {
-        got = (int)recv(s, (char*)(dst ? dst : ""), cap, MSG_PEEK);
-        if (got >= 0) return (int64_t)got;
-        int err = np_net_last_err();
-#ifndef _WIN32
-        if (err == EINTR) continue;
-#endif
-        if (np_err_is_timeout(err)) {
-            np_throw("NetError: TCP peek timed out");
-        }
-        np_throwf("NetError: TCP peek failed (err=%d)", err);
-    }
-}
-
-void np_net_set_keepalive(int64_t fd, int8_t enabled) {
-    np_sock_t s = np_require_sock(fd, "set_keepalive");
-    int v = enabled ? 1 : 0;
-    if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char*)&v, sizeof(v)) != 0) {
-        np_throwf("NetError: set_keepalive failed (err=%d)", np_net_last_err());
-    }
-}
-
-void np_net_set_broadcast(int64_t fd, int8_t enabled) {
-    np_sock_t s = np_require_sock(fd, "set_broadcast");
-    int v = enabled ? 1 : 0;
-    if (setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char*)&v, sizeof(v)) != 0) {
-        np_throwf("NetError: set_broadcast failed (err=%d)", np_net_last_err());
-    }
-}
-
-void np_net_set_nonblocking(int64_t fd, int8_t enabled) {
-    np_sock_t s = np_require_sock(fd, "set_nonblocking");
-#ifdef _WIN32
-    u_long mode = enabled ? 1 : 0;
-    if (ioctlsocket(s, FIONBIO, &mode) != 0) {
-        np_throwf("NetError: set_nonblocking failed (err=%d)", np_net_last_err());
-    }
-#else
-    int flags = fcntl(s, F_GETFL, 0);
-    if (flags < 0) np_throwf("NetError: fcntl F_GETFL failed (err=%d)", np_net_last_err());
-    if (enabled) flags |= O_NONBLOCK;
-    else flags &= ~O_NONBLOCK;
-    if (fcntl(s, F_SETFL, flags) != 0) {
-        np_throwf("NetError: set_nonblocking failed (err=%d)", np_net_last_err());
-    }
-#endif
-}
-
-char* np_net_hostname(void) {
-    np_net_ensure_init();
-    char buf[256];
-    memset(buf, 0, sizeof(buf));
-    if (gethostname(buf, sizeof(buf) - 1) != 0) {
-        np_throwf("NetError: gethostname failed (err=%d)", np_net_last_err());
-    }
-    return np_strdup_gc(buf);
-}
-
-int8_t np_net_is_ipv4(const char* s) {
-    if (!s || !*s) return 0;
-    struct in_addr addr;
-    return inet_pton(AF_INET, s, &addr) == 1 ? 1 : 0;
-}
-
-int8_t np_net_is_ipv6(const char* s) {
-    if (!s || !*s) return 0;
-    struct in6_addr addr;
-    return inet_pton(AF_INET6, s, &addr) == 1 ? 1 : 0;
-}
-
-/* --- HTTP Client --- */
-
-typedef struct NpHttpResponse {
-    int64_t status;
-    char* raw_headers;
-    uint8_t* body;
-    int64_t body_len;
-} NpHttpResponse;
-
-#ifdef _WIN32
-static wchar_t* np_utf8_to_wide_alloc(const char* s) {
-    if (!s) s = "";
-    int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
-    if (needed <= 0) return NULL;
-    wchar_t* out = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
-    if (!out) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, out, needed) <= 0) {
-        free(out);
-        return NULL;
-    }
-    return out;
-}
-
-static char* np_wide_to_utf8_alloc(const wchar_t* w) {
-    if (!w) w = L"";
-    int needed = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-    if (needed <= 0) {
-        char* empty = (char*)malloc(1);
-        if (empty) empty[0] = '\0';
-        return empty;
-    }
-    char* out = (char*)malloc((size_t)needed);
-    if (!out) return NULL;
-    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, needed, NULL, NULL) <= 0) {
-        free(out);
-        return NULL;
-    }
-    return out;
-}
-
-void* np_http_request(
-    const char* method,
-    const char* url,
-    const char* headers_crlf,
-    const void* body,
-    int64_t body_len,
-    int64_t timeout_ms
-) {
-    if (!url || url[0] == '\0') {
-        np_throw("HttpError: empty URL");
-    }
-    if (!method || method[0] == '\0') method = "GET";
-    if (body_len < 0) body_len = 0;
-    if (body_len > 0x7FFFFFFFLL) {
-        np_throw("HttpError: request body exceeds 2GB limit");
-    }
-
-    char err_msg[512];
-    err_msg[0] = '\0';
-
-    wchar_t* w_url = np_utf8_to_wide_alloc(url);
-    wchar_t* w_method = np_utf8_to_wide_alloc(method);
-    wchar_t* w_headers = (headers_crlf && headers_crlf[0] != '\0') ? np_utf8_to_wide_alloc(headers_crlf) : NULL;
-    size_t url_wlen = w_url ? wcslen(w_url) : 0;
-    wchar_t* host_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
-    wchar_t* path_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
-    wchar_t* extra_buf = (wchar_t*)malloc((url_wlen + 16) * sizeof(wchar_t));
-    wchar_t* full_path = (wchar_t*)malloc((url_wlen * 2 + 32) * sizeof(wchar_t));
-    wchar_t* raw_hdrs_w = NULL;
-    char* raw_hdrs_u8 = NULL;
-    uint8_t* resp_body = NULL;
-    int64_t resp_len = 0;
-    int64_t resp_cap = 0;
-
-    HINTERNET hSession = NULL;
-    HINTERNET hConnect = NULL;
-    HINTERNET hRequest = NULL;
-    NpHttpResponse* result = NULL;
-
-    if (!w_url || !w_method || !host_buf || !path_buf || !extra_buf || !full_path ||
-        (headers_crlf && headers_crlf[0] != '\0' && !w_headers)) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory preparing request");
-        goto done;
-    }
-    host_buf[0] = L'\0';
-    path_buf[0] = L'\0';
-    extra_buf[0] = L'\0';
-    full_path[0] = L'\0';
-
-    URL_COMPONENTSW uc;
-    memset(&uc, 0, sizeof(uc));
-    uc.dwStructSize = sizeof(uc);
-    uc.lpszHostName = host_buf;
-    uc.dwHostNameLength = (DWORD)(url_wlen + 16);
-    uc.lpszUrlPath = path_buf;
-    uc.dwUrlPathLength = (DWORD)(url_wlen + 16);
-    uc.lpszExtraInfo = extra_buf;
-    uc.dwExtraInfoLength = (DWORD)(url_wlen + 16);
-
-    if (!WinHttpCrackUrl(w_url, 0, 0, &uc)) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: invalid URL '%s' (win32=%lu)",
-                 url, (unsigned long)GetLastError());
-        goto done;
-    }
-    if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: unsupported URL scheme in '%s'", url);
-        goto done;
-    }
-    if (host_buf[0] == L'\0') {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: missing host in URL '%s'", url);
-        goto done;
-    }
-
-    if (path_buf[0] == L'\0') {
-        wcscpy(full_path, L"/");
-    } else {
-        wcscpy(full_path, path_buf);
-    }
-    if (extra_buf[0] != L'\0') {
-        wcscat(full_path, extra_buf);
-    }
-
-#ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-    hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-#endif
-    if (!hSession) {
-        hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    }
-    if (!hSession) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpen failed (win32=%lu)",
-                 (unsigned long)GetLastError());
-        goto done;
-    }
-
-    if (timeout_ms > 0) {
-        int tmo = (timeout_ms > 0x7FFFFFFFLL) ? 0x7FFFFFFF : (int)timeout_ms;
-        WinHttpSetTimeouts(hSession, tmo, tmo, tmo, tmo);
-    }
-
-    hConnect = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
-    if (!hConnect) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpConnect failed for '%s' (win32=%lu)",
-                 url, (unsigned long)GetLastError());
-        goto done;
-    }
-
-    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    hRequest = WinHttpOpenRequest(hConnect, w_method, full_path, NULL,
-                                  WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hRequest) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpenRequest failed (win32=%lu)",
-                 (unsigned long)GetLastError());
-        goto done;
-    }
-
-    if (w_headers && w_headers[0] != L'\0') {
-        size_t hlen = wcslen(w_headers);
-        while (hlen > 0 && (w_headers[hlen - 1] == L'\r' || w_headers[hlen - 1] == L'\n')) {
-            w_headers[--hlen] = L'\0';
-        }
-        if (hlen > 0) {
-            if (!WinHttpAddRequestHeaders(hRequest, w_headers, (DWORD)-1L,
-                                          WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
-                snprintf(err_msg, sizeof(err_msg), "HttpError: failed setting request headers (win32=%lu)",
-                         (unsigned long)GetLastError());
-                goto done;
-            }
-        }
-    }
-
-    LPVOID opt_data = (body_len > 0 && body) ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA;
-    DWORD opt_len = (DWORD)body_len;
-    if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                            opt_data, opt_len, opt_len, 0)) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: failed sending request to '%s' (win32=%lu)",
-                 url, (unsigned long)GetLastError());
-        goto done;
-    }
-
-    if (!WinHttpReceiveResponse(hRequest, NULL)) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: failed receiving response from '%s' (win32=%lu)",
-                 url, (unsigned long)GetLastError());
-        goto done;
-    }
-
-    DWORD status_code = 0;
-    DWORD status_sz = sizeof(status_code);
-    if (!WinHttpQueryHeaders(hRequest,
-                             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX,
-                             &status_code, &status_sz, WINHTTP_NO_HEADER_INDEX)) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: failed reading HTTP status (win32=%lu)",
-                 (unsigned long)GetLastError());
-        goto done;
-    }
-
-    DWORD hdr_bytes = 0;
-    WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF,
-                        WINHTTP_HEADER_NAME_BY_INDEX, NULL, &hdr_bytes, WINHTTP_NO_HEADER_INDEX);
-    if (hdr_bytes > 0) {
-        raw_hdrs_w = (wchar_t*)malloc(hdr_bytes + sizeof(wchar_t));
-        if (!raw_hdrs_w) {
-            snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory reading response headers");
-            goto done;
-        }
-        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_RAW_HEADERS_CRLF,
-                                WINHTTP_HEADER_NAME_BY_INDEX, raw_hdrs_w, &hdr_bytes, WINHTTP_NO_HEADER_INDEX)) {
-            raw_hdrs_w[hdr_bytes / sizeof(wchar_t)] = L'\0';
-            raw_hdrs_u8 = np_wide_to_utf8_alloc(raw_hdrs_w);
-        }
-    }
-    if (!raw_hdrs_u8) {
-        raw_hdrs_u8 = (char*)malloc(1);
-        if (raw_hdrs_u8) raw_hdrs_u8[0] = '\0';
-    }
-
-    while (1) {
-        DWORD avail = 0;
-        if (!WinHttpQueryDataAvailable(hRequest, &avail)) {
-            snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpQueryDataAvailable failed (win32=%lu)",
-                     (unsigned long)GetLastError());
-            goto done;
-        }
-        if (avail == 0) break;
-
-        if (resp_len + (int64_t)avail > resp_cap) {
-            int64_t next_cap = resp_cap == 0 ? 4096 : resp_cap;
-            while (next_cap < resp_len + (int64_t)avail) next_cap *= 2;
-            uint8_t* nb = (uint8_t*)realloc(resp_body, (size_t)next_cap);
-            if (!nb) {
-                snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory buffering response body");
-                goto done;
-            }
-            resp_body = nb;
-            resp_cap = next_cap;
-        }
-
-        DWORD did_read = 0;
-        if (!WinHttpReadData(hRequest, resp_body + resp_len, avail, &did_read)) {
-            snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpReadData failed (win32=%lu)",
-                     (unsigned long)GetLastError());
-            goto done;
-        }
-        if (did_read == 0) break;
-        resp_len += (int64_t)did_read;
-    }
-
-    result = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
-    if (!result) {
-        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory allocating response");
-        goto done;
-    }
-    result->status = (int64_t)status_code;
-    result->raw_headers = raw_hdrs_u8;
-    result->body = resp_body;
-    result->body_len = resp_len;
-    raw_hdrs_u8 = NULL;
-    resp_body = NULL;
-
-done:
-    if (hRequest) WinHttpCloseHandle(hRequest);
-    if (hConnect) WinHttpCloseHandle(hConnect);
-    if (hSession) WinHttpCloseHandle(hSession);
-    free(raw_hdrs_w);
-    free(raw_hdrs_u8);
-    free(resp_body);
-    free(full_path);
-    free(extra_buf);
-    free(path_buf);
-    free(host_buf);
-    free(w_headers);
-    free(w_method);
-    free(w_url);
-
-    if (!result) {
-        np_throwf("%s", err_msg[0] ? err_msg : "HttpError: HTTP request failed");
-    }
-    return result;
-}
-#else
-static bool np_strcasestr_header(const char* hdrs, const char* needle) {
-    if (!hdrs || !needle) return false;
-    size_t nlen = strlen(needle);
-    for (const char* p = hdrs; *p; ++p) {
-        if (p == hdrs || p[-1] == '\n') {
-            size_t i = 0;
-            while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
-                ++i;
-            }
-            if (i == nlen) return true;
-        }
-    }
-    return false;
-}
-
-static bool np_header_contains_ci(const char* val, const char* sub) {
-    if (!val || !sub) return false;
-    size_t slen = strlen(sub);
-    for (const char* p = val; *p; ++p) {
-        size_t i = 0;
-        while (i < slen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)sub[i])) {
-            ++i;
-        }
-        if (i == slen) return true;
-    }
-    return false;
-}
-
-void* np_http_request(
-    const char* method,
-    const char* url,
-    const char* headers_crlf,
-    const void* body,
-    int64_t body_len,
-    int64_t timeout_ms
-) {
-    np_net_ensure_init();
-    if (!url || url[0] == '\0') np_throw("HttpError: empty URL");
-    if (!method || method[0] == '\0') method = "GET";
-    if (body_len < 0) body_len = 0;
-
-    if (strncmp(url, "https://", 8) == 0) {
-        np_throw("HttpError: HTTPS requires WinHTTP on Windows or a TLS backend on POSIX");
-    }
-    if (strncmp(url, "http://", 7) != 0) {
-        np_throwf("HttpError: invalid or unsupported URL '%s'", url);
-    }
-
-    const char* rest = url + 7;
-    const char* slash = strchr(rest, '/');
-    const char* qmark = strchr(rest, '?');
-    const char* path_start = slash;
-    if (!path_start || (qmark && qmark < path_start)) path_start = qmark;
-
-    size_t hostport_len = path_start ? (size_t)(path_start - rest) : strlen(rest);
-    if (hostport_len == 0 || hostport_len >= 512) {
-        np_throwf("HttpError: invalid host in URL '%s'", url);
-    }
-
-    char host[512];
-    int64_t port = 80;
-    if (rest[0] == '[') {
-        const char* rbr = (const char*)memchr(rest, ']', hostport_len);
-        if (!rbr) np_throwf("HttpError: invalid IPv6 host in URL '%s'", url);
-        size_t hlen = (size_t)(rbr - (rest + 1));
-        memcpy(host, rest + 1, hlen);
-        host[hlen] = '\0';
-        if ((size_t)(rbr + 1 - rest) < hostport_len && rbr[1] == ':') {
-            port = strtoll(rbr + 2, NULL, 10);
-        }
-    } else {
-        const char* colon = (const char*)memchr(rest, ':', hostport_len);
-        if (colon) {
-            size_t hlen = (size_t)(colon - rest);
-            memcpy(host, rest, hlen);
-            host[hlen] = '\0';
-            port = strtoll(colon + 1, NULL, 10);
-        } else {
-            memcpy(host, rest, hostport_len);
-            host[hostport_len] = '\0';
-        }
-    }
-    if (port <= 0 || port > 65535) {
-        np_throwf("HttpError: invalid port in URL '%s'", url);
-    }
-
-    const char* path_str = "/";
-    char* alloc_path = NULL;
-    if (path_start && path_start[0] != '\0') {
-        if (path_start[0] == '?') {
-            size_t plen = strlen(path_start);
-            alloc_path = (char*)malloc(plen + 2);
-            alloc_path[0] = '/';
-            memcpy(alloc_path + 1, path_start, plen + 1);
-            path_str = alloc_path;
-        } else {
-            path_str = path_start;
-        }
-    }
-
-    size_t hdr_cap = strlen(method) + strlen(path_str) + strlen(host) +
-                     (headers_crlf ? strlen(headers_crlf) : 0) + 256;
-    char* req_hdr = (char*)malloc(hdr_cap);
-    if (!req_hdr) {
-        free(alloc_path);
-        np_throw("HttpError: out of memory building request");
-    }
-
-    int pos = snprintf(req_hdr, hdr_cap, "%s %s HTTP/1.1\r\n", method, path_str);
-    if (!headers_crlf || !np_strcasestr_header(headers_crlf, "host:")) {
-        if (port == 80) pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Host: %s\r\n", host);
-        else pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Host: %s:%lld\r\n", host, (long long)port);
-    }
-    if (!headers_crlf || !np_strcasestr_header(headers_crlf, "connection:")) {
-        pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Connection: close\r\n");
-    }
-    if (body_len > 0 && (!headers_crlf || !np_strcasestr_header(headers_crlf, "content-length:"))) {
-        pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Content-Length: %lld\r\n", (long long)body_len);
-    }
-    if (headers_crlf && headers_crlf[0] != '\0') {
-        size_t hlen = strlen(headers_crlf);
-        memcpy(req_hdr + pos, headers_crlf, hlen);
-        pos += (int)hlen;
-        if (!(hlen >= 2 && headers_crlf[hlen - 2] == '\r' && headers_crlf[hlen - 1] == '\n')) {
-            memcpy(req_hdr + pos, "\r\n", 2);
-            pos += 2;
-        }
-    }
-    memcpy(req_hdr + pos, "\r\n", 2);
-    pos += 2;
-
-    free(alloc_path);
-
-    int64_t fd = np_net_tcp_connect(host, port, timeout_ms);
-    if (timeout_ms > 0) np_net_set_timeout(fd, timeout_ms);
-    np_net_tcp_send_all(fd, req_hdr, (int64_t)pos);
-    free(req_hdr);
-    if (body_len > 0 && body) {
-        np_net_tcp_send_all(fd, body, body_len);
-    }
-
-    size_t raw_cap = 4096;
-    size_t raw_len = 0;
-    uint8_t* raw = (uint8_t*)malloc(raw_cap);
-    if (!raw) {
-        np_net_close(fd);
-        np_throw("HttpError: out of memory reading HTTP response");
-    }
-    while (1) {
-        if (raw_len + 4096 > raw_cap) {
-            raw_cap *= 2;
-            uint8_t* nb = (uint8_t*)realloc(raw, raw_cap);
-            if (!nb) {
-                free(raw);
-                np_net_close(fd);
-                np_throw("HttpError: out of memory growing HTTP response");
-            }
-            raw = nb;
-        }
-        int64_t n = np_net_tcp_recv(fd, raw + raw_len, 4096);
-        if (n <= 0) break;
-        raw_len += (size_t)n;
-    }
-    np_net_close(fd);
-
-    size_t hdr_end = 0;
-    size_t sep_len = 0;
-    for (size_t i = 0; i + 3 < raw_len; ++i) {
-        if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
-            hdr_end = i;
-            sep_len = 4;
-            break;
-        }
-    }
-    if (sep_len == 0) {
-        free(raw);
-        np_throw("HttpError: malformed HTTP response (missing header terminator)");
-    }
-
-    char* raw_hdrs = (char*)malloc(hdr_end + 1);
-    if (!raw_hdrs) {
-        free(raw);
-        np_throw("HttpError: out of memory storing HTTP headers");
-    }
-    memcpy(raw_hdrs, raw, hdr_end);
-    raw_hdrs[hdr_end] = '\0';
-
-    int64_t status_code = 0;
-    const char* sp = strchr(raw_hdrs, ' ');
-    if (sp) status_code = strtoll(sp + 1, NULL, 10);
-
-    bool is_chunked = false;
-    int64_t content_len = -1;
-    for (const char* p = raw_hdrs; *p; ++p) {
-        if (p == raw_hdrs || p[-1] == '\n') {
-            const char* line_end = strchr(p, '\n');
-            size_t llen = line_end ? (size_t)(line_end - p) : strlen(p);
-            char* line = (char*)malloc(llen + 1);
-            memcpy(line, p, llen);
-            line[llen] = '\0';
-            char* colon = strchr(line, ':');
-            if (colon) {
-                *colon = '\0';
-                char* val = colon + 1;
-                while (*val == ' ' || *val == '\t') val++;
-                if (np_header_contains_ci(line, "transfer-encoding") && np_header_contains_ci(val, "chunked")) {
-                    is_chunked = true;
-                } else if (np_header_contains_ci(line, "content-length")) {
-                    content_len = strtoll(val, NULL, 10);
-                }
-            }
-            free(line);
-        }
-    }
-
-    size_t body_start = hdr_end + sep_len;
-    size_t avail_body = raw_len - body_start;
-    uint8_t* resp_body = NULL;
-    int64_t resp_len = 0;
-
-    if (is_chunked) {
-        resp_body = (uint8_t*)malloc(avail_body + 1);
-        size_t cur = body_start;
-        while (cur < raw_len) {
-            size_t line_end = cur;
-            while (line_end + 1 < raw_len && !(raw[line_end] == '\r' && raw[line_end + 1] == '\n')) {
-                line_end++;
-            }
-            char len_buf[32];
-            size_t lsz = (line_end - cur < 31) ? (line_end - cur) : 31;
-            memcpy(len_buf, raw + cur, lsz);
-            len_buf[lsz] = '\0';
-            unsigned long chunk_sz = strtoul(len_buf, NULL, 16);
-            cur = line_end + 2;
-            if (chunk_sz == 0) break;
-            if (cur + chunk_sz > raw_len) chunk_sz = (unsigned long)(raw_len - cur);
-            memcpy(resp_body + resp_len, raw + cur, chunk_sz);
-            resp_len += (int64_t)chunk_sz;
-            cur += chunk_sz + 2;
-        }
-    } else {
-        size_t take = avail_body;
-        if (content_len >= 0 && (size_t)content_len < take) take = (size_t)content_len;
-        if (take > 0) {
-            resp_body = (uint8_t*)malloc(take);
-            memcpy(resp_body, raw + body_start, take);
-            resp_len = (int64_t)take;
-        }
-    }
-    free(raw);
-
-    NpHttpResponse* res_obj = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
-    res_obj->status = status_code;
-    res_obj->raw_headers = raw_hdrs;
-    res_obj->body = resp_body;
-    res_obj->body_len = resp_len;
-    return res_obj;
-}
-#endif
-
-int64_t np_http_resp_status(void* h) {
-    NpHttpResponse* r = (NpHttpResponse*)h;
-    return r ? r->status : 0;
-}
-
-char* np_http_resp_headers(void* h) {
-    NpHttpResponse* r = (NpHttpResponse*)h;
-    return (r && r->raw_headers) ? np_strdup_gc(r->raw_headers) : np_strdup_gc("");
-}
-
-int64_t np_http_resp_body_len(void* h) {
-    NpHttpResponse* r = (NpHttpResponse*)h;
-    return r ? r->body_len : 0;
-}
-
-void np_http_resp_copy_body(void* h, void* dst, int64_t nbytes) {
-    NpHttpResponse* r = (NpHttpResponse*)h;
-    if (!r || !r->body || !dst || nbytes <= 0) return;
-    int64_t take = nbytes < r->body_len ? nbytes : r->body_len;
-    if (take > 0) {
-        memcpy(dst, r->body, (size_t)take);
-    }
-}
-
-void np_http_resp_close(void* h) {
-    NpHttpResponse* r = (NpHttpResponse*)h;
-    if (!r) return;
-    free(r->raw_headers);
-    free(r->body);
-    free(r);
-}
-
-
-/* =========================================================================
  * Milestone 12: Struct Runtime Helpers, Raw FFI Buffers, and C-ABI Checks
  * ========================================================================= */
 
@@ -4762,1390 +3488,6 @@ int32_t np_abi_invoke_point_cb(NpAbiPoint p, NpAbiPoint (*cb)(NpAbiPoint)) {
 
 
 /* =========================================================================
- * Milestone 13: Zero-Dependency Bytecode Regular Expression Engine
- * ========================================================================= */
-
-#define NP_RE_IGNORECASE 1
-#define NP_RE_MULTILINE  2
-#define NP_RE_DOTALL     4
-#define NP_RE_MAX_GROUPS 32
-#define NP_RE_MAX_SLOTS  (NP_RE_MAX_GROUPS * 2)
-#define NP_RE_MAX_STEPS  2000000
-
-enum {
-    NP_RE_OP_LIT = 0,
-    NP_RE_OP_ANY,
-    NP_RE_OP_CLASS,
-    NP_RE_OP_BOL,
-    NP_RE_OP_EOL,
-    NP_RE_OP_WBOUND,
-    NP_RE_OP_NWBOUND,
-    NP_RE_OP_SPLIT,
-    NP_RE_OP_JMP,
-    NP_RE_OP_SAVE,
-    NP_RE_OP_MATCH
-};
-
-typedef struct NpReClass {
-    uint8_t bits[32];
-    uint8_t negated;
-} NpReClass;
-
-typedef struct NpReInst {
-    uint8_t op;
-    uint8_t ch;
-    int32_t x;
-    int32_t y;
-} NpReInst;
-
-typedef struct NpRegex {
-    NpReInst* insts;
-    int32_t inst_len;
-    NpReClass* classes;
-    int32_t class_len;
-    int32_t num_groups;
-    int64_t flags;
-} NpRegex;
-
-typedef struct NpReMatch {
-    int32_t num_groups;
-    int64_t starts[NP_RE_MAX_GROUPS];
-    int64_t ends[NP_RE_MAX_GROUPS];
-} NpReMatch;
-
-typedef struct NpReCompiler {
-    const char* pat;
-    size_t len;
-    size_t pos;
-    int64_t flags;
-    NpReInst* insts;
-    int32_t inst_len;
-    int32_t inst_cap;
-    NpReClass* classes;
-    int32_t class_len;
-    int32_t class_cap;
-    int32_t num_groups;
-} NpReCompiler;
-
-static bool np_re_is_word_byte(unsigned char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-           (c >= '0' && c <= '9') || c == '_';
-}
-
-static bool np_re_is_space_byte(unsigned char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
-}
-
-static void np_re_class_set(NpReClass* cls, unsigned char c) {
-    cls->bits[c >> 3] |= (uint8_t)(1u << (c & 7u));
-}
-
-static bool np_re_class_test(const NpReClass* cls, unsigned char c, bool icase) {
-    bool hit = (cls->bits[c >> 3] & (uint8_t)(1u << (c & 7u))) != 0;
-    if (!hit && icase) {
-        if (c >= 'a' && c <= 'z') {
-            unsigned char u = (unsigned char)(c - 32);
-            hit = (cls->bits[u >> 3] & (uint8_t)(1u << (u & 7u))) != 0;
-        } else if (c >= 'A' && c <= 'Z') {
-            unsigned char l = (unsigned char)(c + 32);
-            hit = (cls->bits[l >> 3] & (uint8_t)(1u << (l & 7u))) != 0;
-        }
-    }
-    return cls->negated ? !hit : hit;
-}
-
-static int32_t np_re_emit(NpReCompiler* c, uint8_t op, uint8_t ch, int32_t x, int32_t y) {
-    if (c->inst_len >= c->inst_cap) {
-        int32_t ncap = c->inst_cap == 0 ? 64 : c->inst_cap * 2;
-        NpReInst* ni = (NpReInst*)np_alloc((int64_t)ncap * (int64_t)sizeof(NpReInst));
-        if (c->inst_len > 0) memcpy(ni, c->insts, (size_t)c->inst_len * sizeof(NpReInst));
-        c->insts = ni;
-        c->inst_cap = ncap;
-    }
-    int32_t idx = c->inst_len++;
-    c->insts[idx].op = op;
-    c->insts[idx].ch = ch;
-    c->insts[idx].x = x;
-    c->insts[idx].y = y;
-    return idx;
-}
-
-static int32_t np_re_add_class(NpReCompiler* c, const NpReClass* cls) {
-    if (c->class_len >= c->class_cap) {
-        int32_t ncap = c->class_cap == 0 ? 16 : c->class_cap * 2;
-        NpReClass* nc = (NpReClass*)np_alloc((int64_t)ncap * (int64_t)sizeof(NpReClass));
-        if (c->class_len > 0) memcpy(nc, c->classes, (size_t)c->class_len * sizeof(NpReClass));
-        c->classes = nc;
-        c->class_cap = ncap;
-    }
-    int32_t idx = c->class_len++;
-    c->classes[idx] = *cls;
-    return idx;
-}
-
-static void np_re_fill_shorthand(NpReClass* cls, char code) {
-    for (int i = 0; i < 256; ++i) {
-        unsigned char b = (unsigned char)i;
-        bool m = false;
-        if (code == 'd') m = (b >= '0' && b <= '9');
-        else if (code == 'D') m = !(b >= '0' && b <= '9');
-        else if (code == 'w') m = np_re_is_word_byte(b);
-        else if (code == 'W') m = !np_re_is_word_byte(b);
-        else if (code == 's') m = np_re_is_space_byte(b);
-        else if (code == 'S') m = !np_re_is_space_byte(b);
-        if (m) np_re_class_set(cls, b);
-    }
-}
-
-static int np_re_parse_escape_byte(NpReCompiler* c) {
-    if (c->pos >= c->len) {
-        np_throw("RegexError: trailing backslash in pattern");
-    }
-    char ch = c->pat[c->pos++];
-    if (ch == 'n') return '\n';
-    if (ch == 'r') return '\r';
-    if (ch == 't') return '\t';
-    if (ch == 'f') return '\f';
-    if (ch == 'v') return '\v';
-    return (unsigned char)ch;
-}
-
-static void np_re_parse_class(NpReCompiler* c) {
-    NpReClass cls;
-    memset(&cls, 0, sizeof(cls));
-    if (c->pos < c->len && c->pat[c->pos] == '^') {
-        cls.negated = 1;
-        c->pos++;
-    }
-    bool first = true;
-    while (c->pos < c->len) {
-        if (c->pat[c->pos] == ']' && !first) {
-            c->pos++;
-            int32_t cid = np_re_add_class(c, &cls);
-            np_re_emit(c, NP_RE_OP_CLASS, 0, cid, 0);
-            return;
-        }
-        first = false;
-        int start_b = -1;
-        if (c->pat[c->pos] == '\\') {
-            c->pos++;
-            if (c->pos >= c->len) np_throw("RegexError: unterminated character class");
-            char esc = c->pat[c->pos];
-            if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
-                c->pos++;
-                np_re_fill_shorthand(&cls, esc);
-                continue;
-            }
-            start_b = np_re_parse_escape_byte(c);
-        } else {
-            start_b = (unsigned char)c->pat[c->pos++];
-        }
-
-        if (c->pos + 1 < c->len && c->pat[c->pos] == '-' && c->pat[c->pos + 1] != ']') {
-            c->pos++; /* skip '-' */
-            int end_b = -1;
-            if (c->pat[c->pos] == '\\') {
-                c->pos++;
-                end_b = np_re_parse_escape_byte(c);
-            } else {
-                end_b = (unsigned char)c->pat[c->pos++];
-            }
-            if (end_b < start_b) {
-                np_throw("RegexError: invalid character range in [...]");
-            }
-            for (int b = start_b; b <= end_b; ++b) {
-                np_re_class_set(&cls, (unsigned char)b);
-            }
-        } else {
-            np_re_class_set(&cls, (unsigned char)start_b);
-        }
-    }
-    np_throw("RegexError: unterminated '[' character class");
-}
-
-static void np_re_parse_alt(NpReCompiler* c);
-
-static void np_re_clone_range(NpReCompiler* c, int32_t start, int32_t end) {
-    int32_t base = c->inst_len;
-    int32_t delta = base - start;
-    for (int32_t i = start; i < end; ++i) {
-        NpReInst ins = c->insts[i];
-        if (ins.op == NP_RE_OP_JMP) {
-            ins.x += delta;
-        } else if (ins.op == NP_RE_OP_SPLIT) {
-            ins.x += delta;
-            ins.y += delta;
-        }
-        np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
-    }
-}
-
-static void np_re_parse_atom(NpReCompiler* c) {
-    if (c->pos >= c->len) return;
-    char ch = c->pat[c->pos];
-    if (ch == '(') {
-        c->pos++;
-        bool non_cap = false;
-        if (c->pos + 1 < c->len && c->pat[c->pos] == '?' && c->pat[c->pos + 1] == ':') {
-            non_cap = true;
-            c->pos += 2;
-        }
-        int32_t gid = -1;
-        if (!non_cap) {
-            gid = c->num_groups++;
-            if (gid >= NP_RE_MAX_GROUPS) {
-                np_throw("RegexError: too many capture groups (max 31)");
-            }
-            np_re_emit(c, NP_RE_OP_SAVE, 0, gid * 2, 0);
-        }
-        np_re_parse_alt(c);
-        if (c->pos >= c->len || c->pat[c->pos] != ')') {
-            np_throw("RegexError: unmatched '(' in pattern");
-        }
-        c->pos++;
-        if (!non_cap) {
-            np_re_emit(c, NP_RE_OP_SAVE, 0, gid * 2 + 1, 0);
-        }
-    } else if (ch == '[') {
-        c->pos++;
-        np_re_parse_class(c);
-    } else if (ch == '.') {
-        c->pos++;
-        np_re_emit(c, NP_RE_OP_ANY, 0, 0, 0);
-    } else if (ch == '^') {
-        c->pos++;
-        np_re_emit(c, NP_RE_OP_BOL, 0, 0, 0);
-    } else if (ch == '$') {
-        c->pos++;
-        np_re_emit(c, NP_RE_OP_EOL, 0, 0, 0);
-    } else if (ch == '\\') {
-        c->pos++;
-        if (c->pos >= c->len) np_throw("RegexError: trailing backslash in pattern");
-        char esc = c->pat[c->pos];
-        if (esc == 'b') {
-            c->pos++;
-            np_re_emit(c, NP_RE_OP_WBOUND, 0, 0, 0);
-        } else if (esc == 'B') {
-            c->pos++;
-            np_re_emit(c, NP_RE_OP_NWBOUND, 0, 0, 0);
-        } else if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' || esc == 's' || esc == 'S') {
-            c->pos++;
-            NpReClass cls;
-            memset(&cls, 0, sizeof(cls));
-            np_re_fill_shorthand(&cls, esc);
-            int32_t cid = np_re_add_class(c, &cls);
-            np_re_emit(c, NP_RE_OP_CLASS, 0, cid, 0);
-        } else {
-            int b = np_re_parse_escape_byte(c);
-            np_re_emit(c, NP_RE_OP_LIT, (uint8_t)b, 0, 0);
-        }
-    } else if (ch == '*' || ch == '+' || ch == '?') {
-        np_throwf("RegexError: nothing to repeat before '%c'", ch);
-    } else {
-        c->pos++;
-        np_re_emit(c, NP_RE_OP_LIT, (uint8_t)ch, 0, 0);
-    }
-}
-
-static bool np_re_parse_braced_quant(NpReCompiler* c, int32_t* out_min, int32_t* out_max) {
-    size_t save = c->pos;
-    if (c->pos >= c->len || c->pat[c->pos] != '{') return false;
-    c->pos++;
-    if (c->pos >= c->len || !isdigit((unsigned char)c->pat[c->pos])) {
-        c->pos = save;
-        return false;
-    }
-    int32_t min_v = 0;
-    while (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
-        min_v = min_v * 10 + (c->pat[c->pos++] - '0');
-        if (min_v > 1000) np_throw("RegexError: quantifier repetition count too large");
-    }
-    int32_t max_v = min_v;
-    if (c->pos < c->len && c->pat[c->pos] == ',') {
-        c->pos++;
-        if (c->pos < c->len && c->pat[c->pos] == '}') {
-            max_v = -1; /* unbounded */
-        } else if (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
-            max_v = 0;
-            while (c->pos < c->len && isdigit((unsigned char)c->pat[c->pos])) {
-                max_v = max_v * 10 + (c->pat[c->pos++] - '0');
-                if (max_v > 1000) np_throw("RegexError: quantifier repetition count too large");
-            }
-            if (max_v < min_v) np_throw("RegexError: invalid quantifier range {m,n} with n < m");
-        } else {
-            np_throw("RegexError: invalid '{...}' quantifier");
-        }
-    }
-    if (c->pos >= c->len || c->pat[c->pos] != '}') {
-        np_throw("RegexError: unterminated '{...}' quantifier");
-    }
-    c->pos++;
-    *out_min = min_v;
-    *out_max = max_v;
-    return true;
-}
-
-static void np_re_parse_quant(NpReCompiler* c) {
-    int32_t atom_start = c->inst_len;
-    np_re_parse_atom(c);
-    int32_t atom_end = c->inst_len;
-    if (atom_end == atom_start) return;
-
-    while (c->pos < c->len) {
-        char q = c->pat[c->pos];
-        if (q == '*' || q == '+' || q == '?') {
-            c->pos++;
-            bool lazy = false;
-            if (c->pos < c->len && c->pat[c->pos] == '?') {
-                lazy = true;
-                c->pos++;
-            }
-            int32_t len = atom_end - atom_start;
-            if (q == '*') {
-                /* Shift atom right by 1 to insert SPLIT at atom_start */
-                np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
-                for (int32_t i = atom_end - 1; i >= atom_start; --i) {
-                    NpReInst ins = c->insts[i];
-                    if (ins.op == NP_RE_OP_JMP) ins.x += 1;
-                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
-                    c->insts[i + 1] = ins;
-                }
-                int32_t jmp_idx = np_re_emit(c, NP_RE_OP_JMP, 0, atom_start, 0);
-                int32_t after = jmp_idx + 1;
-                c->insts[atom_start].op = NP_RE_OP_SPLIT;
-                c->insts[atom_start].x = lazy ? after : (atom_start + 1);
-                c->insts[atom_start].y = lazy ? (atom_start + 1) : after;
-                atom_end = after;
-            } else if (q == '+') {
-                int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
-                int32_t after = sp + 1;
-                c->insts[sp].x = lazy ? after : atom_start;
-                c->insts[sp].y = lazy ? atom_start : after;
-                atom_end = after;
-            } else { /* '?' */
-                np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
-                for (int32_t i = atom_end - 1; i >= atom_start; --i) {
-                    NpReInst ins = c->insts[i];
-                    if (ins.op == NP_RE_OP_JMP) ins.x += 1;
-                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
-                    c->insts[i + 1] = ins;
-                }
-                int32_t after = atom_start + 1 + len;
-                c->insts[atom_start].op = NP_RE_OP_SPLIT;
-                c->insts[atom_start].x = lazy ? after : (atom_start + 1);
-                c->insts[atom_start].y = lazy ? (atom_start + 1) : after;
-                atom_end = after;
-            }
-        } else if (q == '{') {
-            int32_t min_v = 0, max_v = 0;
-            if (!np_re_parse_braced_quant(c, &min_v, &max_v)) break;
-            bool lazy = false;
-            if (c->pos < c->len && c->pat[c->pos] == '?') {
-                lazy = true;
-                c->pos++;
-            }
-            /* Save a snapshot of the atom instructions */
-            int32_t alen = atom_end - atom_start;
-            NpReInst* saved = (NpReInst*)malloc((size_t)alen * sizeof(NpReInst));
-            memcpy(saved, c->insts + atom_start, (size_t)alen * sizeof(NpReInst));
-            c->inst_len = atom_start;
-
-            /* Emit min_v mandatory copies */
-            for (int32_t k = 0; k < min_v; ++k) {
-                int32_t base = c->inst_len;
-                int32_t delta = base - atom_start;
-                for (int32_t i = 0; i < alen; ++i) {
-                    NpReInst ins = saved[i];
-                    if (ins.op == NP_RE_OP_JMP) ins.x += delta;
-                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
-                    np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
-                }
-            }
-            if (max_v < 0) {
-                /* Unbounded tail: atom* */
-                int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
-                int32_t body_start = c->inst_len;
-                int32_t delta = body_start - atom_start;
-                for (int32_t i = 0; i < alen; ++i) {
-                    NpReInst ins = saved[i];
-                    if (ins.op == NP_RE_OP_JMP) ins.x += delta;
-                    else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
-                    np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
-                }
-                int32_t jmp = np_re_emit(c, NP_RE_OP_JMP, 0, sp, 0);
-                int32_t after = jmp + 1;
-                c->insts[sp].x = lazy ? after : body_start;
-                c->insts[sp].y = lazy ? body_start : after;
-            } else {
-                /* Emit (max_v - min_v) optional copies */
-                for (int32_t k = min_v; k < max_v; ++k) {
-                    int32_t sp = np_re_emit(c, NP_RE_OP_SPLIT, 0, 0, 0);
-                    int32_t body_start = c->inst_len;
-                    int32_t delta = body_start - atom_start;
-                    for (int32_t i = 0; i < alen; ++i) {
-                        NpReInst ins = saved[i];
-                        if (ins.op == NP_RE_OP_JMP) ins.x += delta;
-                        else if (ins.op == NP_RE_OP_SPLIT) { ins.x += delta; ins.y += delta; }
-                        np_re_emit(c, ins.op, ins.ch, ins.x, ins.y);
-                    }
-                    int32_t after = c->inst_len;
-                    c->insts[sp].x = lazy ? after : body_start;
-                    c->insts[sp].y = lazy ? body_start : after;
-                }
-            }
-            free(saved);
-            atom_end = c->inst_len;
-        } else {
-            break;
-        }
-    }
-    (void)np_re_clone_range;
-}
-
-static void np_re_parse_concat(NpReCompiler* c) {
-    while (c->pos < c->len && c->pat[c->pos] != '|' && c->pat[c->pos] != ')') {
-        np_re_parse_quant(c);
-    }
-}
-
-static void np_re_parse_alt(NpReCompiler* c) {
-    int32_t left_start = c->inst_len;
-    np_re_parse_concat(c);
-    if (c->pos >= c->len || c->pat[c->pos] != '|') return;
-
-    int32_t left_end = c->inst_len;
-    /* Shift left branch right by 1 for SPLIT */
-    np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
-    for (int32_t i = left_end - 1; i >= left_start; --i) {
-        NpReInst ins = c->insts[i];
-        if (ins.op == NP_RE_OP_JMP) ins.x += 1;
-        else if (ins.op == NP_RE_OP_SPLIT) { ins.x += 1; ins.y += 1; }
-        c->insts[i + 1] = ins;
-    }
-    int32_t jmp_idx = np_re_emit(c, NP_RE_OP_JMP, 0, 0, 0);
-    c->pos++; /* skip '|' */
-    int32_t right_start = c->inst_len;
-    np_re_parse_alt(c);
-    int32_t after = c->inst_len;
-
-    c->insts[left_start].op = NP_RE_OP_SPLIT;
-    c->insts[left_start].x = left_start + 1;
-    c->insts[left_start].y = right_start;
-    c->insts[jmp_idx].x = after;
-}
-
-void* np_re_compile(const char* pattern, int64_t flags) {
-    if (!pattern) pattern = "";
-    NpReCompiler c;
-    memset(&c, 0, sizeof(c));
-    c.pat = pattern;
-    c.len = strlen(pattern);
-    c.flags = flags;
-    c.num_groups = 1; /* group 0 = full match */
-
-    np_re_emit(&c, NP_RE_OP_SAVE, 0, 0, 0);
-    np_re_parse_alt(&c);
-    if (c.pos < c.len) {
-        np_throwf("RegexError: unexpected '%c' in pattern", c.pat[c.pos]);
-    }
-    np_re_emit(&c, NP_RE_OP_SAVE, 0, 1, 0);
-    np_re_emit(&c, NP_RE_OP_MATCH, 0, 0, 0);
-
-    NpRegex* re = (NpRegex*)np_alloc((int64_t)sizeof(NpRegex));
-    re->insts = c.insts;
-    re->inst_len = c.inst_len;
-    re->classes = c.classes;
-    re->class_len = c.class_len;
-    re->num_groups = c.num_groups;
-    re->flags = flags;
-    return re;
-}
-
-typedef struct NpReState {
-    int32_t pc;
-    int64_t sp;
-    int64_t saved[NP_RE_MAX_SLOTS];
-} NpReState;
-
-static bool np_re_vm_run(
-    const NpRegex* re,
-    const char* text,
-    int64_t tlen,
-    int64_t start_pos,
-    int64_t out_saved[NP_RE_MAX_SLOTS]
-) {
-    bool icase = (re->flags & NP_RE_IGNORECASE) != 0;
-    bool mline = (re->flags & NP_RE_MULTILINE) != 0;
-    bool dotall = (re->flags & NP_RE_DOTALL) != 0;
-
-    int32_t cap = 64;
-    int32_t top = 0;
-    NpReState* stack = (NpReState*)malloc((size_t)cap * sizeof(NpReState));
-    if (!stack) return false;
-
-    stack[0].pc = 0;
-    stack[0].sp = start_pos;
-    for (int i = 0; i < NP_RE_MAX_SLOTS; ++i) stack[0].saved[i] = -1;
-    top = 1;
-
-    int steps = 0;
-    bool matched = false;
-    while (top > 0) {
-        if (++steps > NP_RE_MAX_STEPS) {
-            free(stack);
-            np_throw("RegexError: regex execution step limit exceeded");
-        }
-        NpReState st = stack[--top];
-        while (st.pc >= 0 && st.pc < re->inst_len) {
-            const NpReInst* ins = &re->insts[st.pc];
-            switch (ins->op) {
-                case NP_RE_OP_LIT: {
-                    if (st.sp >= tlen) goto fail_state;
-                    unsigned char tc = (unsigned char)text[st.sp];
-                    unsigned char pc_ch = ins->ch;
-                    if (icase) {
-                        if (tc >= 'A' && tc <= 'Z') tc = (unsigned char)(tc + 32);
-                        if (pc_ch >= 'A' && pc_ch <= 'Z') pc_ch = (unsigned char)(pc_ch + 32);
-                    }
-                    if (tc != pc_ch) goto fail_state;
-                    st.sp++;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_ANY: {
-                    if (st.sp >= tlen) goto fail_state;
-                    if (!dotall && text[st.sp] == '\n') goto fail_state;
-                    st.sp++;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_CLASS: {
-                    if (st.sp >= tlen) goto fail_state;
-                    if (!np_re_class_test(&re->classes[ins->x], (unsigned char)text[st.sp], icase)) {
-                        goto fail_state;
-                    }
-                    st.sp++;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_BOL: {
-                    bool ok = (st.sp == 0) || (mline && st.sp > 0 && text[st.sp - 1] == '\n');
-                    if (!ok) goto fail_state;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_EOL: {
-                    bool ok = (st.sp == tlen) || (mline && st.sp < tlen && text[st.sp] == '\n');
-                    if (!ok) goto fail_state;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_WBOUND:
-                case NP_RE_OP_NWBOUND: {
-                    bool left_w = (st.sp > 0) && np_re_is_word_byte((unsigned char)text[st.sp - 1]);
-                    bool right_w = (st.sp < tlen) && np_re_is_word_byte((unsigned char)text[st.sp]);
-                    bool is_b = (left_w != right_w);
-                    if (ins->op == NP_RE_OP_WBOUND ? !is_b : is_b) goto fail_state;
-                    st.pc++;
-                    break;
-                }
-                case NP_RE_OP_JMP:
-                    st.pc = ins->x;
-                    break;
-                case NP_RE_OP_SPLIT: {
-                    if (top >= cap) {
-                        cap *= 2;
-                        NpReState* ns = (NpReState*)realloc(stack, (size_t)cap * sizeof(NpReState));
-                        if (!ns) {
-                            free(stack);
-                            np_throw("RegexError: out of memory in regex VM");
-                        }
-                        stack = ns;
-                    }
-                    stack[top] = st;
-                    stack[top].pc = ins->y;
-                    top++;
-                    st.pc = ins->x;
-                    break;
-                }
-                case NP_RE_OP_SAVE:
-                    if (ins->x >= 0 && ins->x < NP_RE_MAX_SLOTS) {
-                        st.saved[ins->x] = st.sp;
-                    }
-                    st.pc++;
-                    break;
-                case NP_RE_OP_MATCH:
-                    memcpy(out_saved, st.saved, sizeof(st.saved));
-                    matched = true;
-                    goto done_vm;
-                default:
-                    goto fail_state;
-            }
-        }
-    fail_state:
-        continue;
-    }
-
-done_vm:
-    free(stack);
-    return matched;
-}
-
-void* np_re_exec(void* re_h, const char* text, int64_t start_pos, int64_t anchored) {
-    NpRegex* re = (NpRegex*)re_h;
-    if (!re) np_throw("RegexError: null regex handle");
-    if (!text) text = "";
-    int64_t tlen = (int64_t)strlen(text);
-    if (start_pos < 0) start_pos = 0;
-    if (start_pos > tlen) return NULL;
-
-    int64_t saved[NP_RE_MAX_SLOTS];
-    if (anchored) {
-        if (!np_re_vm_run(re, text, tlen, start_pos, saved)) return NULL;
-    } else {
-        bool ok = false;
-        for (int64_t p = start_pos; p <= tlen; ++p) {
-            if (np_re_vm_run(re, text, tlen, p, saved)) {
-                ok = true;
-                break;
-            }
-        }
-        if (!ok) return NULL;
-    }
-
-    NpReMatch* m = (NpReMatch*)np_alloc((int64_t)sizeof(NpReMatch));
-    m->num_groups = re->num_groups;
-    for (int i = 0; i < re->num_groups && i < NP_RE_MAX_GROUPS; ++i) {
-        m->starts[i] = saved[i * 2];
-        m->ends[i] = saved[i * 2 + 1];
-    }
-    return m;
-}
-
-int64_t np_re_group_count(void* m_h) {
-    NpReMatch* m = (NpReMatch*)m_h;
-    return m ? (int64_t)m->num_groups : 0;
-}
-
-int64_t np_re_group_start(void* m_h, int64_t idx) {
-    NpReMatch* m = (NpReMatch*)m_h;
-    if (!m || idx < 0 || idx >= m->num_groups) return -1;
-    return m->starts[idx];
-}
-
-int64_t np_re_group_end(void* m_h, int64_t idx) {
-    NpReMatch* m = (NpReMatch*)m_h;
-    if (!m || idx < 0 || idx >= m->num_groups) return -1;
-    return m->ends[idx];
-}
-
-char* np_re_escape(const char* s) {
-    if (!s) return np_strdup_gc("");
-    size_t len = strlen(s);
-    char* out = (char*)np_alloc((int64_t)(len * 2 + 1));
-    size_t j = 0;
-    for (size_t i = 0; i < len; ++i) {
-        char c = s[i];
-        if (strchr("\\.^$*+?()[]{}|", c) != NULL) {
-            out[j++] = '\\';
-        }
-        out[j++] = c;
-    }
-    out[j] = '\0';
-    return out;
-}
-
-
-/* =========================================================================
- * Milestone 14: Dynamic SQLite3 Database Runtime (std/db)
- * ========================================================================= */
-
-#define NP_SQLITE_OK         0
-#define NP_SQLITE_ROW        100
-#define NP_SQLITE_DONE       101
-#define NP_SQLITE_TRANSIENT  ((void (*)(void*))-1)
-
-typedef int (*np_sq_open_fn)(const char*, void**);
-typedef int (*np_sq_close_fn)(void*);
-typedef const char* (*np_sq_errmsg_fn)(void*);
-typedef int (*np_sq_exec_fn)(void*, const char*, void*, void*, char**);
-typedef void (*np_sq_free_fn)(void*);
-typedef int (*np_sq_prepare_v2_fn)(void*, const char*, int, void**, const char**);
-typedef int (*np_sq_finalize_fn)(void*);
-typedef int (*np_sq_step_fn)(void*);
-typedef int (*np_sq_bind_null_fn)(void*, int);
-typedef int (*np_sq_bind_int64_fn)(void*, int, int64_t);
-typedef int (*np_sq_bind_double_fn)(void*, int, double);
-typedef int (*np_sq_bind_text_fn)(void*, int, const char*, int, void (*)(void*));
-typedef int (*np_sq_bind_blob_fn)(void*, int, const void*, int, void (*)(void*));
-typedef int (*np_sq_col_count_fn)(void*);
-typedef const char* (*np_sq_col_name_fn)(void*, int);
-typedef int (*np_sq_col_type_fn)(void*, int);
-typedef int64_t (*np_sq_col_int64_fn)(void*, int);
-typedef double (*np_sq_col_double_fn)(void*, int);
-typedef const unsigned char* (*np_sq_col_text_fn)(void*, int);
-typedef const void* (*np_sq_col_blob_fn)(void*, int);
-typedef int (*np_sq_col_bytes_fn)(void*, int);
-typedef int64_t (*np_sq_last_rowid_fn)(void*);
-typedef int (*np_sq_changes_fn)(void*);
-
-typedef struct NpSqliteApi {
-    void* lib;
-    np_sq_open_fn open;
-    np_sq_close_fn close;
-    np_sq_errmsg_fn errmsg;
-    np_sq_exec_fn exec;
-    np_sq_free_fn sq_free;
-    np_sq_prepare_v2_fn prepare_v2;
-    np_sq_finalize_fn finalize;
-    np_sq_step_fn step;
-    np_sq_bind_null_fn bind_null;
-    np_sq_bind_int64_fn bind_int64;
-    np_sq_bind_double_fn bind_double;
-    np_sq_bind_text_fn bind_text;
-    np_sq_bind_blob_fn bind_blob;
-    np_sq_col_count_fn col_count;
-    np_sq_col_name_fn col_name;
-    np_sq_col_type_fn col_type;
-    np_sq_col_int64_fn col_int64;
-    np_sq_col_double_fn col_double;
-    np_sq_col_text_fn col_text;
-    np_sq_col_blob_fn col_blob;
-    np_sq_col_bytes_fn col_bytes;
-    np_sq_last_rowid_fn last_rowid;
-    np_sq_changes_fn changes;
-} NpSqliteApi;
-
-typedef struct NpDbConn {
-    NpSqliteApi api;
-    void* db;
-} NpDbConn;
-
-static void* np_db_sym_req(void* lib, const char* name) {
-    void* p = np_ffi_dlsym(lib, name);
-    if (!p) {
-        np_throwf("DbError: SQLite library missing symbol '%s'", name);
-    }
-    return p;
-}
-
-static bool np_db_load_api(NpSqliteApi* api, const char* lib_path) {
-    memset(api, 0, sizeof(*api));
-    void* lib = NULL;
-    if (lib_path && lib_path[0] != '\0') {
-        lib = np_ffi_dlopen(lib_path);
-        if (!lib) {
-            np_throwf("DbError: failed to load SQLite library '%s'", lib_path);
-        }
-    } else {
-#ifdef _WIN32
-        const char* cands[] = {"sqlite3.dll", "winsqlite3.dll", NULL};
-#elif defined(__APPLE__)
-        const char* cands[] = {"libsqlite3.dylib", "/usr/lib/libsqlite3.dylib", NULL};
-#else
-        const char* cands[] = {"libsqlite3.so.0", "libsqlite3.so", NULL};
-#endif
-        for (int i = 0; cands[i] != NULL; ++i) {
-            lib = np_ffi_dlopen(cands[i]);
-            if (lib) break;
-        }
-        if (!lib) {
-            np_throw("DbError: could not load SQLite library (tried sqlite3.dll / winsqlite3.dll / libsqlite3.so)");
-        }
-    }
-
-    api->lib = lib;
-    {
-        typedef int (*np_sq_init_fn)(void);
-        np_sq_init_fn init_fn = (np_sq_init_fn)np_ffi_dlsym(lib, "sqlite3_initialize");
-        if (init_fn) {
-            int irc = init_fn();
-            if (irc != NP_SQLITE_OK) {
-                np_throwf("DbError: sqlite3_initialize failed (%d)", irc);
-            }
-        }
-    }
-    api->open = (np_sq_open_fn)np_db_sym_req(lib, "sqlite3_open");
-    api->close = (np_sq_close_fn)np_ffi_dlsym(lib, "sqlite3_close_v2");
-    if (!api->close) api->close = (np_sq_close_fn)np_db_sym_req(lib, "sqlite3_close");
-    api->errmsg = (np_sq_errmsg_fn)np_db_sym_req(lib, "sqlite3_errmsg");
-    api->exec = (np_sq_exec_fn)np_db_sym_req(lib, "sqlite3_exec");
-    api->sq_free = (np_sq_free_fn)np_db_sym_req(lib, "sqlite3_free");
-    api->prepare_v2 = (np_sq_prepare_v2_fn)np_db_sym_req(lib, "sqlite3_prepare_v2");
-    api->finalize = (np_sq_finalize_fn)np_db_sym_req(lib, "sqlite3_finalize");
-    api->step = (np_sq_step_fn)np_db_sym_req(lib, "sqlite3_step");
-    api->bind_null = (np_sq_bind_null_fn)np_db_sym_req(lib, "sqlite3_bind_null");
-    api->bind_int64 = (np_sq_bind_int64_fn)np_db_sym_req(lib, "sqlite3_bind_int64");
-    api->bind_double = (np_sq_bind_double_fn)np_db_sym_req(lib, "sqlite3_bind_double");
-    api->bind_text = (np_sq_bind_text_fn)np_db_sym_req(lib, "sqlite3_bind_text");
-    api->bind_blob = (np_sq_bind_blob_fn)np_db_sym_req(lib, "sqlite3_bind_blob");
-    api->col_count = (np_sq_col_count_fn)np_db_sym_req(lib, "sqlite3_column_count");
-    api->col_name = (np_sq_col_name_fn)np_db_sym_req(lib, "sqlite3_column_name");
-    api->col_type = (np_sq_col_type_fn)np_db_sym_req(lib, "sqlite3_column_type");
-    api->col_int64 = (np_sq_col_int64_fn)np_db_sym_req(lib, "sqlite3_column_int64");
-    api->col_double = (np_sq_col_double_fn)np_db_sym_req(lib, "sqlite3_column_double");
-    api->col_text = (np_sq_col_text_fn)np_db_sym_req(lib, "sqlite3_column_text");
-    api->col_blob = (np_sq_col_blob_fn)np_db_sym_req(lib, "sqlite3_column_blob");
-    api->col_bytes = (np_sq_col_bytes_fn)np_db_sym_req(lib, "sqlite3_column_bytes");
-    api->last_rowid = (np_sq_last_rowid_fn)np_db_sym_req(lib, "sqlite3_last_insert_rowid");
-    api->changes = (np_sq_changes_fn)np_db_sym_req(lib, "sqlite3_changes");
-    return true;
-}
-
-static NpDbConn* np_db_req_conn(void* h) {
-    NpDbConn* c = (NpDbConn*)h;
-    if (!c || !c->db) {
-        np_throw("DbError: database connection is closed");
-    }
-    return c;
-}
-
-void* np_db_open(const char* path, const char* lib_path) {
-    if (!path || path[0] == '\0') path = ":memory:";
-    NpSqliteApi api;
-    np_db_load_api(&api, lib_path);
-    void* db = NULL;
-    int rc = api.open(path, &db);
-    if (rc != NP_SQLITE_OK) {
-        const char* msg = db ? api.errmsg(db) : "failed opening database";
-        char buf[512];
-        snprintf(buf, sizeof(buf), "DbError: %s", msg ? msg : "open failed");
-        if (db) api.close(db);
-        np_throwf("%s", buf);
-    }
-    NpDbConn* conn = (NpDbConn*)malloc(sizeof(NpDbConn));
-    if (!conn) {
-        api.close(db);
-        fprintf(stderr, "NewPy Runtime Error: out of memory allocating DbConn\n");
-        exit(1);
-    }
-    conn->api = api;
-    conn->db = db;
-    return conn;
-}
-
-void np_db_close(void* h) {
-    NpDbConn* c = (NpDbConn*)h;
-    if (!c) return;
-    if (c->db) {
-        c->api.close(c->db);
-        c->db = NULL;
-    }
-    free(c);
-}
-
-void np_db_exec(void* h, const char* sql) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (!sql) sql = "";
-    char* errmsg = NULL;
-    int rc = c->api.exec(c->db, sql, NULL, NULL, &errmsg);
-    if (rc != NP_SQLITE_OK) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "DbError: %s", errmsg ? errmsg : c->api.errmsg(c->db));
-        if (errmsg) c->api.sq_free(errmsg);
-        np_throwf("%s", buf);
-    }
-}
-
-int64_t np_db_last_insert_id(void* h) {
-    NpDbConn* c = np_db_req_conn(h);
-    return c->api.last_rowid(c->db);
-}
-
-int64_t np_db_changes(void* h) {
-    NpDbConn* c = np_db_req_conn(h);
-    return (int64_t)c->api.changes(c->db);
-}
-
-void* np_db_prepare(void* h, const char* sql) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (!sql) sql = "";
-    void* stmt = NULL;
-    int rc = c->api.prepare_v2(c->db, sql, -1, &stmt, NULL);
-    if (rc != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-    return stmt;
-}
-
-void np_db_finalize(void* h, void* stmt) {
-    NpDbConn* c = (NpDbConn*)h;
-    if (!c || !stmt) return;
-    c->api.finalize(stmt);
-}
-
-void np_db_bind_null(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (c->api.bind_null(stmt, (int)idx) != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-}
-
-void np_db_bind_int(void* h, void* stmt, int64_t idx, int64_t val) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (c->api.bind_int64(stmt, (int)idx, val) != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-}
-
-void np_db_bind_float(void* h, void* stmt, int64_t idx, double val) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (c->api.bind_double(stmt, (int)idx, val) != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-}
-
-void np_db_bind_str(void* h, void* stmt, int64_t idx, const char* val) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (!val) val = "";
-    if (c->api.bind_text(stmt, (int)idx, val, -1, NP_SQLITE_TRANSIENT) != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-}
-
-void np_db_bind_bytes(void* h, void* stmt, int64_t idx, const void* data, int64_t len) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (len < 0) len = 0;
-    const void* src = (len > 0 && data) ? data : "";
-    if (c->api.bind_blob(stmt, (int)idx, src, (int)len, NP_SQLITE_TRANSIENT) != NP_SQLITE_OK) {
-        np_throwf("DbError: %s", c->api.errmsg(c->db));
-    }
-}
-
-int64_t np_db_step(void* h, void* stmt) {
-    NpDbConn* c = np_db_req_conn(h);
-    int rc = c->api.step(stmt);
-    if (rc == NP_SQLITE_ROW) return 1;
-    if (rc == NP_SQLITE_DONE) return 0;
-    np_throwf("DbError: %s", c->api.errmsg(c->db));
-    return 0;
-}
-
-int64_t np_db_col_count(void* h, void* stmt) {
-    NpDbConn* c = np_db_req_conn(h);
-    return (int64_t)c->api.col_count(stmt);
-}
-
-char* np_db_col_name(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    const char* n = c->api.col_name(stmt, (int)idx);
-    return np_strdup_gc(n ? n : "");
-}
-
-int64_t np_db_col_type(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    return (int64_t)c->api.col_type(stmt, (int)idx);
-}
-
-int64_t np_db_col_int(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    return c->api.col_int64(stmt, (int)idx);
-}
-
-double np_db_col_float(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    return c->api.col_double(stmt, (int)idx);
-}
-
-char* np_db_col_str(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    const unsigned char* s = c->api.col_text(stmt, (int)idx);
-    return np_strdup_gc(s ? (const char*)s : "");
-}
-
-int64_t np_db_col_bytes_len(void* h, void* stmt, int64_t idx) {
-    NpDbConn* c = np_db_req_conn(h);
-    return (int64_t)c->api.col_bytes(stmt, (int)idx);
-}
-
-void np_db_col_bytes_copy(void* h, void* stmt, int64_t idx, void* dst, int64_t len) {
-    NpDbConn* c = np_db_req_conn(h);
-    if (!dst || len <= 0) return;
-    const void* blob = c->api.col_blob(stmt, (int)idx);
-    if (blob) {
-        memcpy(dst, blob, (size_t)len);
-    }
-}
-
-/* =========================================================================
- * Milestone 16: DateTime, Base64, SHA-256, HMAC-SHA256, UUIDv4
- * ========================================================================= */
-#include <time.h>
-
-static NpList* np_dt_tm_to_list(const struct tm* t) {
-    NpList* lst = np_list_new(8);
-    int wday = (t->tm_wday + 6) % 7; /* 0=Monday .. 6=Sunday */
-    np_list_push(lst, (int64_t)(t->tm_year + 1900));
-    np_list_push(lst, (int64_t)(t->tm_mon + 1));
-    np_list_push(lst, (int64_t)t->tm_mday);
-    np_list_push(lst, (int64_t)t->tm_hour);
-    np_list_push(lst, (int64_t)t->tm_min);
-    np_list_push(lst, (int64_t)t->tm_sec);
-    np_list_push(lst, (int64_t)wday);
-    np_list_push(lst, (int64_t)(t->tm_yday + 1));
-    return lst;
-}
-
-static int np_dt_ts_to_tm(int64_t ts, int64_t is_utc, struct tm* out) {
-    time_t tt = (time_t)ts;
-#ifdef _WIN32
-    errno_t rc = is_utc ? gmtime_s(out, &tt) : localtime_s(out, &tt);
-    return rc == 0;
-#else
-    struct tm* r = is_utc ? gmtime_r(&tt, out) : localtime_r(&tt, out);
-    return r != NULL;
-#endif
-}
-
-NpList* np_dt_from_timestamp(int64_t ts, int64_t is_utc) {
-    struct tm t;
-    if (!np_dt_ts_to_tm(ts, is_utc, &t)) {
-        np_throw("ValueError: timestamp out of range");
-    }
-    return np_dt_tm_to_list(&t);
-}
-
-NpList* np_dt_now_parts(int64_t is_utc) {
-    time_t now = time(NULL);
-    return np_dt_from_timestamp((int64_t)now, is_utc);
-}
-
-int64_t np_dt_to_timestamp(int64_t year, int64_t month, int64_t day,
-                           int64_t hour, int64_t minute, int64_t second,
-                           int64_t is_utc) {
-    struct tm t;
-    memset(&t, 0, sizeof(t));
-    t.tm_year = (int)(year - 1900);
-    t.tm_mon = (int)(month - 1);
-    t.tm_mday = (int)day;
-    t.tm_hour = (int)hour;
-    t.tm_min = (int)minute;
-    t.tm_sec = (int)second;
-    t.tm_isdst = -1;
-    time_t res;
-    if (is_utc) {
-#ifdef _WIN32
-        res = _mkgmtime(&t);
-#else
-        res = timegm(&t);
-#endif
-    } else {
-        res = mktime(&t);
-    }
-    return (int64_t)res;
-}
-
-char* np_dt_format(int64_t ts, int64_t is_utc, const char* fmt) {
-    struct tm t;
-    if (!np_dt_ts_to_tm(ts, is_utc, &t)) {
-        np_throw("ValueError: timestamp out of range");
-    }
-    char buf[512];
-    size_t n = strftime(buf, sizeof(buf), fmt ? fmt : "", &t);
-    if (n == 0 && fmt && fmt[0] != '\0') {
-        return np_strdup_gc("");
-    }
-    buf[n] = '\0';
-    return np_strdup_gc(buf);
-}
-
-/* ---- Base64 (RFC 4648) ---- */
-static const char np_b64_enc_tbl[65] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-char* np_b64_encode(NpBytes* b) {
-    int64_t len = b ? b->len : 0;
-    const uint8_t* src = b ? b->data : (const uint8_t*)"";
-    int64_t out_len = ((len + 2) / 3) * 4;
-    char* out = (char*)np_alloc(out_len + 1);
-    int64_t i = 0, j = 0;
-    while (i + 3 <= len) {
-        uint32_t v = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1] << 8) | (uint32_t)src[i + 2];
-        out[j++] = np_b64_enc_tbl[(v >> 18) & 63];
-        out[j++] = np_b64_enc_tbl[(v >> 12) & 63];
-        out[j++] = np_b64_enc_tbl[(v >> 6) & 63];
-        out[j++] = np_b64_enc_tbl[v & 63];
-        i += 3;
-    }
-    if (i < len) {
-        uint32_t v = (uint32_t)src[i] << 16;
-        if (i + 1 < len) v |= (uint32_t)src[i + 1] << 8;
-        out[j++] = np_b64_enc_tbl[(v >> 18) & 63];
-        out[j++] = np_b64_enc_tbl[(v >> 12) & 63];
-        out[j++] = (i + 1 < len) ? np_b64_enc_tbl[(v >> 6) & 63] : '=';
-        out[j++] = '=';
-    }
-    out[j] = '\0';
-    return out;
-}
-
-static int np_b64_val(unsigned char c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
-}
-
-NpBytes* np_b64_decode(const char* s) {
-    if (!s) return np_bytes_new(0);
-    size_t slen = strlen(s);
-    /* Strip ASCII whitespace */
-    uint8_t* clean = (uint8_t*)malloc(slen + 1);
-    if (!clean) np_throw("MemoryError: out of memory");
-    size_t clen = 0;
-    for (size_t i = 0; i < slen; ++i) {
-        unsigned char ch = (unsigned char)s[i];
-        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
-        clean[clen++] = ch;
-    }
-    if (clen % 4 != 0) {
-        free(clean);
-        np_throw("ValueError: invalid base64 length");
-    }
-    if (clen == 0) {
-        free(clean);
-        return np_bytes_new(0);
-    }
-    size_t pad = 0;
-    if (clean[clen - 1] == '=') pad++;
-    if (clean[clen - 2] == '=') pad++;
-    size_t out_len = (clen / 4) * 3 - pad;
-    NpBytes* out = np_bytes_new((int64_t)out_len);
-    size_t oi = 0;
-    for (size_t i = 0; i < clen; i += 4) {
-        int a = np_b64_val(clean[i]);
-        int b = np_b64_val(clean[i + 1]);
-        int c = (clean[i + 2] == '=') ? 0 : np_b64_val(clean[i + 2]);
-        int d = (clean[i + 3] == '=') ? 0 : np_b64_val(clean[i + 3]);
-        if (a < 0 || b < 0 || c < 0 || d < 0) {
-            free(clean);
-            np_throw("ValueError: invalid base64 character");
-        }
-        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
-        if (oi < out_len) out->data[oi++] = (uint8_t)((v >> 16) & 0xFF);
-        if (oi < out_len) out->data[oi++] = (uint8_t)((v >> 8) & 0xFF);
-        if (oi < out_len) out->data[oi++] = (uint8_t)(v & 0xFF);
-    }
-    free(clean);
-    return out;
-}
-
-/* ---- SHA-256 (FIPS 180-4) & HMAC-SHA256 (RFC 2104) ---- */
-typedef struct {
-    uint32_t h[8];
-    uint64_t bitlen;
-    uint8_t buf[64];
-    size_t buflen;
-} NpSha256Ctx;
-
-static const uint32_t np_sha256_k[64] = {
-    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
-    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
-    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
-    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
-    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
-    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
-    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
-    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
-};
-
-static uint32_t np_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
-
-static void np_sha256_compress(NpSha256Ctx* ctx, const uint8_t blk[64]) {
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i) {
-        w[i] = ((uint32_t)blk[i * 4] << 24) | ((uint32_t)blk[i * 4 + 1] << 16) |
-               ((uint32_t)blk[i * 4 + 2] << 8) | (uint32_t)blk[i * 4 + 3];
-    }
-    for (int i = 16; i < 64; ++i) {
-        uint32_t s0 = np_rotr32(w[i - 15], 7) ^ np_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-        uint32_t s1 = np_rotr32(w[i - 2], 17) ^ np_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
-    uint32_t e = ctx->h[4], f = ctx->h[5], g = ctx->h[6], h = ctx->h[7];
-    for (int i = 0; i < 64; ++i) {
-        uint32_t S1 = np_rotr32(e, 6) ^ np_rotr32(e, 11) ^ np_rotr32(e, 25);
-        uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = h + S1 + ch + np_sha256_k[i] + w[i];
-        uint32_t S0 = np_rotr32(a, 2) ^ np_rotr32(a, 13) ^ np_rotr32(a, 22);
-        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-        uint32_t t2 = S0 + maj;
-        h = g; g = f; f = e; e = d + t1;
-        d = c; c = b; b = a; a = t1 + t2;
-    }
-    ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
-    ctx->h[4] += e; ctx->h[5] += f; ctx->h[6] += g; ctx->h[7] += h;
-}
-
-static void np_sha256_init(NpSha256Ctx* ctx) {
-    ctx->h[0] = 0x6a09e667u; ctx->h[1] = 0xbb67ae85u; ctx->h[2] = 0x3c6ef372u; ctx->h[3] = 0xa54ff53au;
-    ctx->h[4] = 0x510e527fu; ctx->h[5] = 0x9b05688cu; ctx->h[6] = 0x1f83d9abu; ctx->h[7] = 0x5be0cd19u;
-    ctx->bitlen = 0;
-    ctx->buflen = 0;
-}
-
-static void np_sha256_update(NpSha256Ctx* ctx, const uint8_t* data, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
-        ctx->buf[ctx->buflen++] = data[i];
-        if (ctx->buflen == 64) {
-            np_sha256_compress(ctx, ctx->buf);
-            ctx->bitlen += 512;
-            ctx->buflen = 0;
-        }
-    }
-}
-
-static void np_sha256_final(NpSha256Ctx* ctx, uint8_t out[32]) {
-    ctx->bitlen += (uint64_t)ctx->buflen * 8;
-    ctx->buf[ctx->buflen++] = 0x80;
-    if (ctx->buflen > 56) {
-        while (ctx->buflen < 64) ctx->buf[ctx->buflen++] = 0;
-        np_sha256_compress(ctx, ctx->buf);
-        ctx->buflen = 0;
-    }
-    while (ctx->buflen < 56) ctx->buf[ctx->buflen++] = 0;
-    for (int i = 7; i >= 0; --i) {
-        ctx->buf[56 + (7 - i)] = (uint8_t)((ctx->bitlen >> (i * 8)) & 0xFF);
-    }
-    np_sha256_compress(ctx, ctx->buf);
-    for (int i = 0; i < 8; ++i) {
-        out[i * 4 + 0] = (uint8_t)((ctx->h[i] >> 24) & 0xFF);
-        out[i * 4 + 1] = (uint8_t)((ctx->h[i] >> 16) & 0xFF);
-        out[i * 4 + 2] = (uint8_t)((ctx->h[i] >> 8) & 0xFF);
-        out[i * 4 + 3] = (uint8_t)(ctx->h[i] & 0xFF);
-    }
-}
-
-NpBytes* np_sha256(NpBytes* data) {
-    NpSha256Ctx ctx;
-    np_sha256_init(&ctx);
-    if (data && data->len > 0) {
-        np_sha256_update(&ctx, data->data, (size_t)data->len);
-    }
-    NpBytes* out = np_bytes_new(32);
-    np_sha256_final(&ctx, out->data);
-    return out;
-}
-
-NpBytes* np_hmac_sha256(NpBytes* key, NpBytes* msg) {
-    uint8_t kblk[64];
-    memset(kblk, 0, sizeof(kblk));
-    size_t klen = key ? (size_t)key->len : 0;
-    if (klen > 64) {
-        NpSha256Ctx kctx;
-        np_sha256_init(&kctx);
-        np_sha256_update(&kctx, key->data, klen);
-        np_sha256_final(&kctx, kblk);
-    } else if (klen > 0) {
-        memcpy(kblk, key->data, klen);
-    }
-    uint8_t ipad[64], opad[64];
-    for (int i = 0; i < 64; ++i) {
-        ipad[i] = (uint8_t)(kblk[i] ^ 0x36);
-        opad[i] = (uint8_t)(kblk[i] ^ 0x5c);
-    }
-    uint8_t inner[32];
-    NpSha256Ctx ictx;
-    np_sha256_init(&ictx);
-    np_sha256_update(&ictx, ipad, 64);
-    if (msg && msg->len > 0) {
-        np_sha256_update(&ictx, msg->data, (size_t)msg->len);
-    }
-    np_sha256_final(&ictx, inner);
-
-    NpBytes* out = np_bytes_new(32);
-    NpSha256Ctx octx;
-    np_sha256_init(&octx);
-    np_sha256_update(&octx, opad, 64);
-    np_sha256_update(&octx, inner, 32);
-    np_sha256_final(&octx, out->data);
-    return out;
-}
-
-/* ---- UUIDv4 ---- */
-static void np_os_random_bytes(uint8_t* dst, size_t n) {
-#ifdef _WIN32
-    typedef BOOLEAN (WINAPI *RtlGenRandomFn)(PVOID, ULONG);
-    static RtlGenRandomFn fn = NULL;
-    static int tried = 0;
-    if (!tried) {
-        tried = 1;
-        HMODULE adv = LoadLibraryA("advapi32.dll");
-        if (adv) fn = (RtlGenRandomFn)GetProcAddress(adv, "SystemFunction036");
-    }
-    if (fn && fn(dst, (ULONG)n)) return;
-#else
-    FILE* f = fopen("/dev/urandom", "rb");
-    if (f) {
-        size_t got = fread(dst, 1, n, f);
-        fclose(f);
-        if (got == n) return;
-    }
-#endif
-    uint64_t st = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)dst << 13) ^ 0x9e3779b97f4a7c15ULL;
-    for (size_t i = 0; i < n; ++i) {
-        st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
-        dst[i] = (uint8_t)((st * 2685821657736338717ULL) >> 56);
-    }
-}
-
-char* np_uuid4(void) {
-    uint8_t b[16];
-    np_os_random_bytes(b, 16);
-    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40); /* version 4 */
-    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80); /* variant RFC 4122 */
-    char buf[37];
-    snprintf(buf, sizeof(buf),
-             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-             b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
-    return np_strdup_gc(buf);
-}
-
-int64_t np_dt_now_ts(void) {
-    return (int64_t)time(NULL);
-}
-
-char* np_dt_parts_str(int64_t ts, int64_t is_utc) {
-    struct tm t;
-    if (!np_dt_ts_to_tm(ts, is_utc, &t)) {
-        np_throw("ValueError: timestamp out of range");
-    }
-    int wday = (t.tm_wday + 6) % 7;
-    char buf[128];
-    snprintf(buf, sizeof(buf), "%d %d %d %d %d %d %d %d",
-             t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
-             t.tm_hour, t.tm_min, t.tm_sec, wday, t.tm_yday + 1);
-    return np_strdup_gc(buf);
-}
-
-char* np_b64_encode_hex(const char* hex) {
-    NpBytes* b = np_bytes_from_hex(hex);
-    return np_b64_encode(b);
-}
-
-char* np_b64_decode_hex(const char* b64) {
-    NpBytes* b = np_b64_decode(b64);
-    return np_bytes_to_hex(b);
-}
-
-char* np_sha256_hex_in(const char* hex) {
-    NpBytes* b = np_bytes_from_hex(hex);
-    NpBytes* d = np_sha256(b);
-    return np_bytes_to_hex(d);
-}
-
-char* np_hmac_sha256_hex_in(const char* key_hex, const char* msg_hex) {
-    NpBytes* k = np_bytes_from_hex(key_hex);
-    NpBytes* m = np_bytes_from_hex(msg_hex);
-    NpBytes* d = np_hmac_sha256(k, m);
-    return np_bytes_to_hex(d);
-}
-
-/* =========================================================================
  * Milestone 17: Concurrency (OS Threads, Mutex, Channel)
  * ========================================================================= */
 
@@ -6165,15 +3507,21 @@ typedef struct {
 
 #ifdef _WIN32
 static unsigned __stdcall np_thread_entry(void* p) {
+    int stack_anchor = 0;
+    np_gc_register_thread(&stack_anchor);
     NpThreadHandle* th = (NpThreadHandle*)p;
     th->result = th->fn(th->arg);
+    np_gc_unregister_thread();
     InterlockedDecrement(&g_np_active_threads);
     return 0;
 }
 #else
 static void* np_thread_entry(void* p) {
+    int stack_anchor = 0;
+    np_gc_register_thread(&stack_anchor);
     NpThreadHandle* th = (NpThreadHandle*)p;
     th->result = th->fn(th->arg);
+    np_gc_unregister_thread();
     __sync_sub_and_fetch(&g_np_active_threads, 1);
     return NULL;
 }
@@ -6210,12 +3558,14 @@ int64_t np_thread_join(void* handle) {
     NpThreadHandle* th = (NpThreadHandle*)handle;
     if (th->joined) np_throw("ThreadError: thread already joined");
     th->joined = 1;
+    np_gc_park_enter();
 #ifdef _WIN32
     WaitForSingleObject(th->handle, INFINITE);
     CloseHandle(th->handle);
 #else
     pthread_join(th->handle, NULL);
 #endif
+    np_gc_park_exit();
     int64_t res = th->result;
     free(th);
     return res;
@@ -6242,11 +3592,13 @@ int64_t np_thread_cpu_count(void) {
 
 void np_thread_sleep_ms(int64_t ms) {
     if (ms <= 0) return;
+    np_gc_park_enter();
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
     usleep((useconds_t)(ms * 1000));
 #endif
+    np_gc_park_exit();
 }
 
 /* ---- Mutex ---- */

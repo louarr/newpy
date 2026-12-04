@@ -98,13 +98,28 @@ Build as a console-free Windows GUI executable:
 newpyc counter.np --windows -o counter.exe
 ```
 
-## 6. Useful CLI Commands
+## 6. Image Processing (`std/image`)
+
+```python
+import image
+
+img = image.new(320, 180, 24, 28, 36, 255)
+img.fill_rect(20, 20, 120, 120, 59, 130, 246, 255)
+img.draw_circle(220, 90, 50, 34, 197, 94, 220, True)
+img.draw_text(24, 148, "Hello from NewPy!", "Segoe UI", 18, 255, 255, 255, 255)
+img.save("demo.png")
+img.close()
+```
+
+## 7. Useful CLI Commands
 
 | Command | Description |
 | :--- | :--- |
 | `newpyc run app.np` | Compile and run a file (incremental cache) |
-| `newpyc build` | Build project defined in `newpy.toml` |
-| `newpyc test [filter]` | Run project tests |
+| `newpyc build [folder] [--force]` | Build project defined in `newpy.toml` (current dir or `[folder]`) |
+| `newpyc test [folder] [filter]` | Run project tests |
+| `newpyc clean [folder]` | Remove `target/` build directory |
+| `newpyc lsp` / `newpyc dap` | Start built-in native LSP or DAP server over stdio |
 | `newpyc fmt app.np` | Format NewPy source code in place |
 | `newpyc doc <module>` | Print stdlib module documentation |
 | `newpyc repl` | Start interactive REPL |

@@ -4442,7 +4442,148 @@ print("phase2_ok")
     "phase2_ok"
 )
 
+# Custom modal & modeless dialogs in std/gui
+Run-Inline "stdlib_gui_modal_and_modeless_dialogs" @"
+import gui
+
+win = gui.Window("Main App", 400, 300)
+
+# Modeless dialog
+find_dlg = win.dialog("Find", 280, 110, resizable=True)
+find_dlg.label("Search:", 12, 14, 60, 22)
+find_dlg.input("", 76, 12, 180, 24)
+find_dlg.show()
+find_dlg.close()
+
+# Modal dialog with auto-close timer returning result code 42
+modal_dlg = win.dialog("Settings", 300, 140)
+modal_dlg.label("Modal test", 16, 16, 200, 24)
+modal_dlg.set_timer_fn(30, fn() -> void
+    modal_dlg.end_modal(42)
+end)
+rc = modal_dlg.show_modal()
+assert(rc == 42)
+
+win.close()
+print("gui_dialogs_ok")
+"@ @(
+    "gui_dialogs_ok"
+)
+
+# --- DAP Debugger End-to-End ---
+Write-Host "Running dap_e2e..." -NoNewline
+$dapSrc = Join-Path $TmpDir "dap_e2e.np"
+$dapExe = Join-Path $TmpDir "dap_e2e.exe"
+@"
+def add_one(x: int) -> int
+    res: int = x + 1
+    return res
+end
+
+def main() -> int
+    total: int = 0
+    for i in range(2)
+        total = total + add_one(i)
+    end
+    return total
+end
+"@ | Set-Content -Path $dapSrc -Encoding UTF8
+
+& $Compiler -g $dapSrc -o $dapExe 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dapExe)) {
+    Write-Host " FAIL (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Compiler
+    $psi.Arguments = "dap"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    function Send-Dap($p, $seq, $cmd, $argsJson) {
+        $body = "{`"seq`":$seq,`"type`":`"request`",`"command`":`"$cmd`",`"arguments`":$argsJson}"
+        $frame = "Content-Length: $($body.Length)`r`n`r`n$body"
+        $p.StandardInput.Write($frame)
+        $p.StandardInput.Flush()
+    }
+
+    $escExe = $dapExe.Replace("\", "\\")
+    $escSrc = $dapSrc.Replace("\", "\\")
+    Send-Dap $proc 1 "initialize" "{}"
+    Send-Dap $proc 2 "launch" "{`"program`":`"$escExe`"}"
+    Send-Dap $proc 3 "setBreakpoints" "{`"source`":{`"path`":`"$escSrc`"},`"breakpoints`":[{`"line`":2}]}"
+    Send-Dap $proc 4 "configurationDone" "{}"
+    Start-Sleep -Milliseconds 300
+    Send-Dap $proc 5 "threads" "{}"
+    Send-Dap $proc 6 "stackTrace" "{`"threadId`":1}"
+    Send-Dap $proc 7 "scopes" "{`"frameId`":1}"
+    Send-Dap $proc 8 "variables" "{`"variablesReference`":2}"
+    Send-Dap $proc 9 "variables" "{`"variablesReference`":3}"
+    Send-Dap $proc 10 "continue" "{`"threadId`":1}"
+    Start-Sleep -Milliseconds 300
+    Send-Dap $proc 11 "disconnect" "{}"
+    $proc.StandardInput.Close()
+    $out = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit(5000) | Out-Null
+    if (-not $proc.HasExited) { $proc.Kill() }
+
+    $bpHits = ([regex]::Matches($out, '"reason":"breakpoint"')).Count
+    $ok = ($out -match '"event":"initialized"') -and
+          ($out -match '"verified":true') -and
+          ($bpHits -ge 2) -and
+          ($out -match '"Main Thread"') -and
+          ($out -match 'add_one') -and
+          ($out -match '"name":"Locals"') -and
+          ($out -match '"name":"Registers"') -and
+          ($out -match '"name":"RIP"')
+    if ($ok) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (unexpected DAP output: bpHits=$bpHits)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
 Write-Host ""
+
+# Bitwise operator unit tests (examples/test_bitwise.np)
+Write-Host -NoNewline "Test: examples/test_bitwise.np ..."
+& $Compiler (Join-Path $Root "examples\test_bitwise.np") -O0 -o (Join-Path $TmpDir "test_bitwise.exe") --run | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Host " PASS" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+    $Failed++
+}
+
+# Image stdlib unit tests (examples/test_image.np)
+Write-Host -NoNewline "Test: examples/test_image.np ..."
+& $Compiler (Join-Path $Root "examples\test_image.np") -O0 -o (Join-Path $TmpDir "test_image.exe") --run | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Host " PASS" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+    $Failed++
+}
+Remove-Item -Force -ErrorAction SilentlyContinue "test_image_out.png","test_image_out.jpg","test_image_out.bmp"
+
+# Mini-IDE unit tests (mini_ide/tests/basic_test.np)
+Write-Host -NoNewline "Test: mini_ide/tests/basic_test.np ..."
+& $Compiler (Join-Path $Root "mini_ide\tests\basic_test.np") -I (Join-Path $Root "mini_ide\src") -O0 -o (Join-Path $TmpDir "mini_ide_basic_test.exe") --run | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Host " PASS" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+    $Failed++
+}
+
 Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
 if ($Failed -gt 0) {
     exit 1

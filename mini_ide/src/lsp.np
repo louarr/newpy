@@ -8,12 +8,22 @@ class _LspClient
     compiler: str
     next_id: int
     buf: str
+    opened_uris: list[str]
+    doc_version: int
+    pending_ids: list[int]
+    pending_kinds: list[str]
+    pending_meta: list[str]
 
     def __init__(self)
         self.proc = None
         self.compiler = ""
         self.next_id = 2
         self.buf = ""
+        self.opened_uris = []
+        self.doc_version = 1
+        self.pending_ids = []
+        self.pending_kinds = []
+        self.pending_meta = []
     end
 end
 
@@ -25,10 +35,17 @@ def shutdown() -> void
         if p.poll() == None
             p.write(_frame("{\"jsonrpc\":\"2.0\",\"id\":99999,\"method\":\"shutdown\"}") + _frame("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"))
             time.sleep_ms(20)
-            p.kill()
+            if p.poll() == None
+                p.kill()
+            end
         end
         _client.proc = None
         _client.buf = ""
+        _client.opened_uris = []
+        _client.doc_version = 1
+        _client.pending_ids = []
+        _client.pending_kinds = []
+        _client.pending_meta = []
     end
 end
 
@@ -52,22 +69,98 @@ def _path_to_uri(fpath: str) -> str
     return "file:///" + fpath.replace("\\", "/")
 end
 
-def _extract_response_by_id(raw: str, target_id: int) -> str
-    needle = f"\"id\":{target_id}"
-    idx = raw.find(needle)
-    if idx < 0
+def _uri_to_path(uri: str) -> str
+    if uri == ""
         return ""
     end
-    # Walk backwards to '{'
-    start = idx
-    while start > 0 and raw[start:start + 1] != "{"
-        start = start - 1
+    p = uri
+    if p.startswith("file:///")
+        p = p[8:]
+    elif p.startswith("file://")
+        p = p[7:]
     end
-    # Walk forward to next Content-Length: or end
-    tail = raw[idx:]
-    rel_stop = tail.find("Content-Length:")
-    stop = len(raw) if rel_stop < 0 else idx + rel_stop
-    return raw[start:stop].strip()
+    p = p.replace("%20", " ").replace("%3A", ":").replace("%3a", ":")
+    return p
+end
+
+def _pop_lsp_messages() -> list[str]
+    msgs: list[str] = []
+    while True
+        hdr_end = _client.buf.find("\r\n\r\n")
+        sep_len = 4
+        if hdr_end < 0
+            hdr_end = _client.buf.find("\n\n")
+            sep_len = 2
+        end
+        if hdr_end < 0
+            break
+        end
+        hdr = _client.buf[0:hdr_end]
+        cl_idx = hdr.find("Content-Length:")
+        if cl_idx < 0
+            _client.buf = _client.buf[hdr_end + sep_len:]
+            continue
+        end
+        val_start = cl_idx + len("Content-Length:")
+        rest_hdr = hdr[val_start:]
+        val_end = rest_hdr.find("\n")
+        if val_end < 0
+            val_end = len(rest_hdr)
+        end
+        val_str = rest_hdr[0:val_end].strip()
+        cl = 0
+        try
+            cl = int(val_str)
+        catch err
+            _client.buf = _client.buf[hdr_end + sep_len:]
+            continue
+        end
+        body_start = hdr_end + sep_len
+        if len(_client.buf) < body_start + cl
+            break
+        end
+        body = _client.buf[body_start:body_start + cl]
+        _client.buf = _client.buf[body_start + cl:]
+        msgs.append(body)
+    end
+    return msgs
+end
+
+def _wait_response_by_id(p: subprocess.Popen, target_id: int, max_tries: int) -> str
+    tries = 0
+    while tries < max_tries
+        chunk = p.read_available()
+        if chunk != ""
+            _client.buf = _client.buf + chunk
+            msgs = _pop_lsp_messages()
+            for msg in msgs
+                try
+                    root = json.parse(msg)
+                    if json.get_int(root, "id", -1) == target_id
+                        return msg
+                    end
+                catch err
+                end
+            end
+        end
+        if p.poll() != None
+            break
+        end
+        time.sleep_ms(5)
+        tries = tries + 1
+    end
+    return ""
+end
+
+def _is_uri_opened(uri: str) -> bool
+    i = 0
+    while i < len(_client.opened_uris)
+        if _client.opened_uris[i] == uri
+            return True
+        end
+        i = i + 1
+    end
+    return False
 end
 
 def _ensure_client(compiler: str) -> bool
@@ -82,6 +175,11 @@ def _ensure_client(compiler: str) -> bool
     _client.compiler = compiler
     _client.next_id = 2
     _client.buf = ""
+    _client.opened_uris = []
+    _client.doc_version = 1
+    _client.pending_ids = []
+    _client.pending_kinds = []
+    _client.pending_meta = []
     proc = subprocess.Popen([compiler, "lsp"])
     _client.proc = proc
     init_msg = _frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
@@ -89,26 +187,16 @@ def _ensure_client(compiler: str) -> bool
         shutdown()
         return False
     end
-    tries = 0
-    while tries < 60
-        chunk = proc.read_available()
-        if chunk != ""
-            _client.buf = _client.buf + chunk
-            resp = _extract_response_by_id(_client.buf, 1)
-            if resp != ""
-                _client.buf = ""
-                return True
-            end
-        end
-        time.sleep_ms(5)
-        tries = tries + 1
-    end
     return True
 end
 
-def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int, col_1: int) -> str
-    if not fs.exists(compiler)
-        return ""
+def send_async(compiler: str, fpath: str, src: str, req_method: str, line_1: int, col_1: int, kind: str, meta: str = "") -> int
+    if not _ensure_client(compiler)
+        return 0
+    end
+    p = _client.proc
+    if p == None
+        return 0
     end
     uri = _path_to_uri(fpath)
     esc_uri = _json_escape(uri)
@@ -122,46 +210,148 @@ def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int
         col0 = 0
     end
 
-    if _ensure_client(compiler)
-        p = _client.proc
-        if p != None
-            req_id = _client.next_id
-            _client.next_id = _client.next_id + 1
-            m_open = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":1,\"text\":\"" + esc_src + "\"}}}"
-            m_req = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{req_id}" + ",\"method\":\"" + req_method + "\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"},\"position\":{\"line\":" + f"{ln0}" + ",\"character\":" + f"{col0}" + "}}}"
-            _client.buf = ""
-            if p.write(_frame(m_open) + _frame(m_req)) >= 0
-                tries = 0
-                while tries < 120
-                    chunk = p.read_available()
-                    if chunk != ""
-                        _client.buf = _client.buf + chunk
-                        resp = _extract_response_by_id(_client.buf, req_id)
-                        if resp != ""
-                            _client.buf = ""
-                            return resp
-                        end
-                    end
-                    time.sleep_ms(5)
-                    tries = tries + 1
-                end
-            end
-        end
+    req_id = _client.next_id
+    _client.next_id = _client.next_id + 1
+    _client.doc_version = _client.doc_version + 1
+    ver = _client.doc_version
+
+    m_sync = ""
+    if _is_uri_opened(uri)
+        m_sync = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"version\":" + f"{ver}" + "},\"contentChanges\":[{\"text\":\"" + esc_src + "\"}]}}"
+    else
+        _client.opened_uris.append(uri)
+        m_sync = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":" + f"{ver}" + ",\"text\":\"" + esc_src + "\"}}}"
     end
+    m_req = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{req_id}" + ",\"method\":\"" + req_method + "\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"},\"position\":{\"line\":" + f"{ln0}" + ",\"character\":" + f"{col0}" + "}}}"
 
-    m1 = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"
-    m2 = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":1,\"text\":\"" + esc_src + "\"}}}"
-    m3 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"" + req_method + "\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"},\"position\":{\"line\":" + f"{ln0}" + ",\"character\":" + f"{col0}" + "}}}"
-    m4 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}"
-    m5 = "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"
-
-    payload = _frame(m1) + _frame(m2) + _frame(m3) + _frame(m4) + _frame(m5)
-    res = subprocess.run([compiler, "lsp"], input_text=payload)
-    return _extract_response_by_id(res.stdout, 2)
+    if p.write(_frame(m_sync) + _frame(m_req)) < 0
+        shutdown()
+        return 0
+    end
+    if kind == "hover" or kind == "sig" or kind == "complete" or kind == "complete_silent"
+        nids: list[int] = []
+        nkinds: list[str] = []
+        nmeta: list[str] = []
+        pi = 0
+        while pi < len(_client.pending_ids)
+            if _client.pending_kinds[pi] != kind
+                nids.append(_client.pending_ids[pi])
+                nkinds.append(_client.pending_kinds[pi])
+                nmeta.append(_client.pending_meta[pi])
+            end
+            pi = pi + 1
+        end
+        _client.pending_ids = nids
+        _client.pending_kinds = nkinds
+        _client.pending_meta = nmeta
+    end
+    _client.pending_ids.append(req_id)
+    _client.pending_kinds.append(kind)
+    _client.pending_meta.append(meta)
+    return req_id
 end
 
-def lsp_hover(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
-    resp = _query_lsp(compiler, fpath, src, "textDocument/hover", line_1, col_1)
+def notify_open(compiler: str, fpath: str, src: str) -> void
+    if not _ensure_client(compiler)
+        return
+    end
+    p = _client.proc
+    if p == None
+        return
+    end
+    uri = _path_to_uri(fpath)
+    esc_uri = _json_escape(uri)
+    esc_src = _json_escape(src)
+    _client.doc_version = _client.doc_version + 1
+    ver = _client.doc_version
+    msg = ""
+    if _is_uri_opened(uri)
+        msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"version\":" + f"{ver}" + "},\"contentChanges\":[{\"text\":\"" + esc_src + "\"}]}}"
+    else
+        _client.opened_uris.append(uri)
+        msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\",\"languageId\":\"newpy\",\"version\":" + f"{ver}" + ",\"text\":\"" + esc_src + "\"}}}"
+    end
+    if p.write(_frame(msg)) < 0
+        shutdown()
+    end
+end
+
+def notify_save(compiler: str, fpath: str, src: str) -> void
+    notify_open(compiler, fpath, src)
+    p = _client.proc
+    if p == None
+        return
+    end
+    esc_uri = _json_escape(_path_to_uri(fpath))
+    msg = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{\"textDocument\":{\"uri\":\"" + esc_uri + "\"}}}"
+    if p.write(_frame(msg)) < 0
+        shutdown()
+    end
+end
+
+def poll_responses() -> list[tuple[str, str, str]]
+    out: list[tuple[str, str, str]] = []
+    p = _client.proc
+    if p == None
+        return out
+    end
+    chunk = p.read_available()
+    if chunk == ""
+        return out
+    end
+    _client.buf = _client.buf + chunk
+    msgs = _pop_lsp_messages()
+    for msg in msgs
+        try
+            root = json.parse(msg)
+            rid = json.get_int(root, "id", -1)
+            if rid <= 1
+                meth = json.get_str(root, "method", "")
+                if meth == "textDocument/publishDiagnostics"
+                    params_v = json.get(root, "params")
+                    if params_v != None
+                        duri = json.get_str(params_v, "uri", "")
+                        out.append(("diag", _uri_to_path(duri), msg))
+                    end
+                end
+                continue
+            end
+            idx = -1
+            i = 0
+            while i < len(_client.pending_ids)
+                if _client.pending_ids[i] == rid
+                    idx = i
+                    break
+                end
+                i = i + 1
+            end
+            if idx >= 0
+                kind = _client.pending_kinds[idx]
+                meta = _client.pending_meta[idx]
+                out.append((kind, meta, msg))
+                nids: list[int] = []
+                nkinds: list[str] = []
+                nmeta: list[str] = []
+                j = 0
+                while j < len(_client.pending_ids)
+                    if j != idx
+                        nids.append(_client.pending_ids[j])
+                        nkinds.append(_client.pending_kinds[j])
+                        nmeta.append(_client.pending_meta[j])
+                    end
+                    j = j + 1
+                end
+                _client.pending_ids = nids
+                _client.pending_kinds = nkinds
+                _client.pending_meta = nmeta
+            end
+        catch err
+        end
+    end
+    return out
+end
+
+def parse_hover_resp(resp: str) -> str
     if resp == ""
         return ""
     end
@@ -181,34 +371,34 @@ def lsp_hover(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> s
     return ""
 end
 
-def lsp_definition(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> int
-    resp = _query_lsp(compiler, fpath, src, "textDocument/definition", line_1, col_1)
+def parse_definition_resp(resp: str) -> tuple[str, int]
     if resp == ""
-        return 0
+        return ("", 0)
     end
     try
         root = json.parse(resp)
         res_v = json.get(root, "result")
         if res_v == None
-            return 0
+            return ("", 0)
         end
+        def_uri = json.get_str(res_v, "uri", "")
+        def_path = _uri_to_path(def_uri)
         rng = json.get(res_v, "range")
         if rng == None
-            return 0
+            return ("", 0)
         end
         st = json.get(rng, "start")
         if st == None
-            return 0
+            return ("", 0)
         end
-        return json.get_int(st, "line", -1) + 1
+        return (def_path, json.get_int(st, "line", -1) + 1)
     catch err
     end
-    return 0
+    return ("", 0)
 end
 
-def lsp_complete(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> list[str]
+def parse_completion_resp(resp: str) -> list[str]
     out: list[str] = []
-    resp = _query_lsp(compiler, fpath, src, "textDocument/completion", line_1, col_1)
     if resp == ""
         return out
     end
@@ -231,15 +421,7 @@ def lsp_complete(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -
     return out
 end
 
-def is_ident_char(ch: str) -> bool
-    if len(ch) == 0
-        return False
-    end
-    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
-end
-
-def lsp_signature_help(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
-    resp = _query_lsp(compiler, fpath, src, "textDocument/signatureHelp", line_1, col_1)
+def parse_signature_resp(resp: str) -> str
     if resp == ""
         return ""
     end
@@ -260,6 +442,41 @@ def lsp_signature_help(compiler: str, fpath: str, src: str, line_1: int, col_1: 
     catch err
     end
     return ""
+end
+
+def _query_lsp(compiler: str, fpath: str, src: str, req_method: str, line_1: int, col_1: int) -> str
+    rid = send_async(compiler, fpath, src, req_method, line_1, col_1, "sync")
+    if rid == 0
+        return ""
+    end
+    p = _client.proc
+    if p == None
+        return ""
+    end
+    return _wait_response_by_id(p, rid, 50)
+end
+
+def lsp_hover(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
+    return parse_hover_resp(_query_lsp(compiler, fpath, src, "textDocument/hover", line_1, col_1))
+end
+
+def lsp_definition(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> tuple[str, int]
+    return parse_definition_resp(_query_lsp(compiler, fpath, src, "textDocument/definition", line_1, col_1))
+end
+
+def lsp_complete(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> list[str]
+    return parse_completion_resp(_query_lsp(compiler, fpath, src, "textDocument/completion", line_1, col_1))
+end
+
+def lsp_signature_help(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
+    return parse_signature_resp(_query_lsp(compiler, fpath, src, "textDocument/signatureHelp", line_1, col_1))
+end
+
+def is_ident_char(ch: str) -> bool
+    if len(ch) == 0
+        return False
+    end
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == "_"
 end
 
 def char_before_caret(src: str, line_1: int, col_1: int) -> str

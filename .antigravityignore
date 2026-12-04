@@ -1,0 +1,84 @@
+# --- Build Directories ---
+build/
+cmake-build-*/
+out/
+bin/
+lib/
+obj/
+Debug/
+Release/
+RelWithDebInfo/
+MinSizeRel/
+
+# --- CMake & Ninja Auto-Generated Files (Huge Token Wasters) ---
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+rules.ninja
+Makefile
+
+# --- Compiled Objects, Libraries & Binaries ---
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.pdb
+*.ilk
+*.exp
+
+# --- Precompiled Headers & Compiler Caches ---
+*.gch
+*.pch
+*.ipch
+.ccache/
+.sccache/
+.cache/
+
+# --- Package Managers & Third-Party Dependencies ---
+vcpkg_installed/
+.vcpkg/
+conan/
+.conan/
+.conan2/
+conanbuildinfo.*
+conan.lock
+_deps/
+external/
+third_party/
+vendor/
+
+# --- Sanitizers, Profiling & Crash Dumps ---
+*.gcno
+*.gcda
+*.gcov
+*.profraw
+*.profdata
+vgcore.*
+core
+core.*
+*.dmp
+
+# --- IDE, Static Analysis & Git Metadata ---
+.git/
+.vs/
+.vscode/
+.idea/
+.clangd/
+.ccls-cache/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+.DS_Store

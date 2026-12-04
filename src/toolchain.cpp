@@ -258,7 +258,7 @@ fs::path get_executable_dir() {
     return get_self_dir();
 }
 
-static std::string trim_str(std::string s) {
+[[maybe_unused]] static std::string trim_str(std::string s) {
     while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) {
         s.pop_back();
     }

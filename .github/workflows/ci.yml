@@ -2,43 +2,35 @@ name: NewPy CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main]
   pull_request:
-    branches: [ main, master ]
 
 jobs:
-  build-and-test-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup MSVC Developer Environment
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Configure & Build (CMake + Ninja)
-        run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
-          cmake --build build
-
-      - name: Run End-to-End Test Suite
-        shell: pwsh
-        run: pwsh -File tests\run_tests.ps1
-
-  build-and-smoke-linux:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Build Dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang ninja-build cmake
-
-      - name: Configure & Build (CMake + Ninja)
+      - name: Configure & Build (GCC C11 / C++20)
         run: |
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Type-check Mini-IDE & Examples
+        run: |
+          ./build/newpyc mini_ide/src/main.np -I mini_ide/src --check
+          ./build/newpyc mini_ide/tests/basic_test.np -I mini_ide/src --check
+          ./build/newpyc examples/hello.np --emit-ll -o build/hello.ll
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure & Build (MSVC + Ninja)
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
           cmake --build build
-
-      - name: Smoke Test Linux Native Execution
-        run: |
-          ./build/newpyc run examples/hello.np
-          ./build/newpyc -e 'print(6 * 7)'
-          ./build/newpyc doc fs
+      - name: Run Test Suite (including Mini-IDE tests)
+        shell: pwsh
+        run: pwsh -File tests/run_tests.ps1

@@ -67,6 +67,12 @@ enum class TokenKind {
     SlashSlash,  // //
     Percent,     // %
     StarStar,    // **
+    Amp,         // &
+    Pipe,        // |
+    Caret,       // ^
+    Tilde,       // ~
+    ShiftLeft,   // <<
+    ShiftRight,  // >>
 
     Equal,       // =
     PlusEq,      // +=
@@ -74,6 +80,11 @@ enum class TokenKind {
     StarEq,      // *=
     SlashEq,     // /=
     PercentEq,   // %=
+    AmpEq,       // &=
+    PipeEq,      // |=
+    CaretEq,     // ^=
+    ShiftLeftEq, // <<=
+    ShiftRightEq,// >>=
 
     EqEq,        // ==
     BangEq,      // !=
@@ -163,12 +174,23 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::SlashSlash: return "'//'";
         case TokenKind::Percent: return "'%'";
         case TokenKind::StarStar: return "'**'";
+        case TokenKind::Amp: return "'&'";
+        case TokenKind::Pipe: return "'|'";
+        case TokenKind::Caret: return "'^'";
+        case TokenKind::Tilde: return "'~'";
+        case TokenKind::ShiftLeft: return "'<<'";
+        case TokenKind::ShiftRight: return "'>>'";
         case TokenKind::Equal: return "'='";
         case TokenKind::PlusEq: return "'+='";
         case TokenKind::MinusEq: return "'-='";
         case TokenKind::StarEq: return "'*='";
         case TokenKind::SlashEq: return "'/='";
         case TokenKind::PercentEq: return "'%='";
+        case TokenKind::AmpEq: return "'&='";
+        case TokenKind::PipeEq: return "'|='";
+        case TokenKind::CaretEq: return "'^='";
+        case TokenKind::ShiftLeftEq: return "'<<='";
+        case TokenKind::ShiftRightEq: return "'>>='";
         case TokenKind::EqEq: return "'=='";
         case TokenKind::BangEq: return "'!='";
         case TokenKind::Less: return "'<'";
@@ -188,6 +210,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::Dot: return "'.'";
         case TokenKind::Semicolon: return "';'";
         case TokenKind::Question: return "'?'";
+        case TokenKind::QuestionQuestion: return "'??'";
     }
     return "unknown";
 }

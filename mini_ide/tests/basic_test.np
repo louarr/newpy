@@ -31,12 +31,16 @@ def main() -> void
     assert(not explorer.is_supported_file("target/app.exe"), ".exe unsupported")
     assert(explorer.detect_language("test.py") == "python", "detect python")
     assert(explorer.detect_language("main.np") == "newpy", "detect newpy")
+    assert(explorer.is_supported_file("app.manifest"), ".manifest supported")
+    assert(explorer.detect_language("app.manifest") == "xml", "detect manifest as xml")
 
     # 4. lsp helpers
     src = "io.prin\n"
     assert(lsp.completion_prefix(src, 1, 8) == "prin", "completion_prefix")
     assert(lsp.char_before_caret("io.", 1, 4) == ".", "char_before_caret")
     assert(lsp.word_at("hello world", 1, 2) == "hello", "word_at")
+    assert(lsp._uri_to_path("file:///C:/proj/main.np") == "C:/proj/main.np", "uri_to_path")
+    assert(config._esc("a\nb\t\"c\"") == "a\\nb\\t\\\"c\\\"", "config json escape")
 end
 
 main()

@@ -222,6 +222,18 @@ typedef struct CeEditor {
     int hover_pending;
     int sig_tip_active;
     HWND hover_tip;
+    int mouse_tracking;
+    int sb_max_y;
+    int sb_vis_lines;
+    int sb_max_x;
+    int sb_text_w;
+    int sb_drag;      /* 0=none, 1=vert, 2=horz */
+    int sb_drag_off;
+    int sb_hover;     /* 0=none, 1=vert, 2=horz */
+    char ctx_labels[32][96];
+    CeVoidCb ctx_cbs[32];
+    int ctx_is_sep[32];
+    int ctx_count;
 } CeEditor;
 
 /* =========================================================================
@@ -773,7 +785,7 @@ int np_codeedit_parse_lang(const char* lang) {
     if (_stricmp(lang, "js") == 0 || _stricmp(lang, "javascript") == 0 || _stricmp(lang, "ts") == 0 || _stricmp(lang, "typescript") == 0) return LANG_JS;
     if (_stricmp(lang, "json") == 0) return LANG_JSON;
     if (_stricmp(lang, "sql") == 0) return LANG_SQL;
-    if (_stricmp(lang, "html") == 0 || _stricmp(lang, "xml") == 0 || _stricmp(lang, "htm") == 0) return LANG_HTML;
+    if (_stricmp(lang, "html") == 0 || _stricmp(lang, "xml") == 0 || _stricmp(lang, "htm") == 0 || _stricmp(lang, "manifest") == 0) return LANG_HTML;
     if (_stricmp(lang, "custom") == 0) return LANG_CUSTOM;
     return LANG_PLAIN;
 }
@@ -1012,11 +1024,14 @@ static int ce_visual_to_col(CeEditor* ed, int line, int target_vis) {
     return i;
 }
 
+#define CE_SB_SIZE 10
+
 static void ce_update_scrollbars(CeEditor* ed) {
     if (!ed->hwnd) return;
     RECT rc; GetClientRect(ed->hwnd, &rc);
-    int vh = rc.bottom - rc.top;
-    int vw = rc.right - rc.left;
+    int vh = (rc.bottom - rc.top) - CE_SB_SIZE;
+    int vw = (rc.right - rc.left) - CE_SB_SIZE;
+    if (vh < ed->line_h) vh = ed->line_h;
     int vis_lines = vh / ed->line_h;
     if (vis_lines < 1) vis_lines = 1;
 
@@ -1025,31 +1040,71 @@ static void ce_update_scrollbars(CeEditor* ed) {
     if (ed->scroll_y > max_y) ed->scroll_y = max_y;
     if (ed->scroll_y < 0) ed->scroll_y = 0;
 
-    SCROLLINFO si;
-    memset(&si, 0, sizeof(si));
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin = 0;
-    si.nMax = ed->line_count + vis_lines / 2;
-    si.nPage = (UINT)vis_lines;
-    si.nPos = ed->scroll_y;
-    SetScrollInfo(ed->hwnd, SB_VERT, &si, TRUE);
-
-    int max_vis = 80;
-    int end_l = ed->scroll_y + vis_lines + 5;
+    int max_vis = 40;
+    int end_l = ed->scroll_y + vis_lines + 10;
     if (end_l > ed->line_count) end_l = ed->line_count;
     for (int i = ed->scroll_y; i < end_l; ++i) {
         int v = ce_col_to_visual(ed, i, ed->lines[i].len);
-        if (v + 8 > max_vis) max_vis = v + 8;
+        if (v + 6 > max_vis) max_vis = v + 6;
     }
     int gutter = ce_calc_gutter(ed);
     int text_w = vw - gutter;
     if (text_w < 40) text_w = 40;
-    si.nMin = 0;
-    si.nMax = max_vis * ed->char_w;
-    si.nPage = (UINT)text_w;
-    si.nPos = ed->scroll_x;
-    SetScrollInfo(ed->hwnd, SB_HORZ, &si, TRUE);
+    int max_x = max_vis * ed->char_w - text_w;
+    if (max_x < 0) max_x = 0;
+    if (ed->scroll_x > max_x) ed->scroll_x = max_x;
+    if (ed->scroll_x < 0) ed->scroll_x = 0;
+
+    ed->sb_max_y = max_y;
+    ed->sb_vis_lines = vis_lines;
+    ed->sb_max_x = max_x;
+    ed->sb_text_w = text_w;
+}
+
+static COLORREF ce_blend_color(COLORREF a, COLORREF b, int num, int den) {
+    int r = (GetRValue(a) * (den - num) + GetRValue(b) * num) / den;
+    int g = (GetGValue(a) * (den - num) + GetGValue(b) * num) / den;
+    int bl = (GetBValue(a) * (den - num) + GetBValue(b) * num) / den;
+    return RGB(r, g, bl);
+}
+
+static int ce_vscroll_thumb(CeEditor* ed, int w, int h, RECT* out) {
+    int track_h = h - CE_SB_SIZE;
+    if (track_h < 20 || ed->line_count <= ed->sb_vis_lines) return 0;
+    int total = ed->line_count + ed->sb_vis_lines / 2;
+    if (total < 1) total = 1;
+    int th = (ed->sb_vis_lines * track_h) / total;
+    if (th < 28) th = 28;
+    if (th > track_h) th = track_h;
+    int travel = track_h - th;
+    int max_y = ed->sb_max_y > 0 ? ed->sb_max_y : 1;
+    int ty = (travel > 0) ? (ed->scroll_y * travel) / max_y : 0;
+    if (ty > travel) ty = travel;
+    out->left = w - CE_SB_SIZE + 2;
+    out->right = w - 2;
+    out->top = ty + 1;
+    out->bottom = ty + th - 1;
+    return 1;
+}
+
+static int ce_hscroll_thumb(CeEditor* ed, int w, int h, RECT* out) {
+    int gutter = ce_calc_gutter(ed);
+    int track_x = gutter;
+    int track_w = (w - CE_SB_SIZE) - track_x;
+    if (track_w < 20 || ed->sb_max_x <= 0) return 0;
+    int total = ed->sb_text_w + ed->sb_max_x;
+    if (total < 1) total = 1;
+    int tw = (ed->sb_text_w * track_w) / total;
+    if (tw < 28) tw = 28;
+    if (tw > track_w) tw = track_w;
+    int travel = track_w - tw;
+    int tx = (travel > 0) ? (ed->scroll_x * travel) / ed->sb_max_x : 0;
+    if (tx > travel) tx = travel;
+    out->left = track_x + tx + 1;
+    out->right = track_x + tx + tw - 1;
+    out->top = h - CE_SB_SIZE + 2;
+    out->bottom = h - 2;
+    return 1;
 }
 
 static void ce_ensure_caret_visible(CeEditor* ed) {
@@ -1566,6 +1621,33 @@ static void ce_paint(CeEditor* ed, HDC paint_dc) {
         }
     }
 
+    SelectClipRgn(hdc, NULL);
+    /* Custom slim themed scrollbars (10px track, 6px thumb pill) */
+    {
+        COLORREF track_c = ce_blend_color(ed->colors[COL_BG], ed->colors[COL_GUTTER_BG], 1, 2);
+        COLORREF thumb_c = ce_blend_color(ed->colors[COL_BG], ed->colors[COL_GUTTER_FG], 2, 5);
+        COLORREF thumb_hot = ce_blend_color(ed->colors[COL_BG], ed->colors[COL_GUTTER_FG], 3, 4);
+        HBRUSH trk_br = CreateSolidBrush(track_c);
+        RECT vtrack = { w - CE_SB_SIZE, 0, w, h };
+        RECT htrack = { 0, h - CE_SB_SIZE, w, h };
+        FillRect(hdc, &vtrack, trk_br);
+        FillRect(hdc, &htrack, trk_br);
+        DeleteObject(trk_br);
+
+        RECT vt;
+        if (ce_vscroll_thumb(ed, w, h, &vt)) {
+            HBRUSH tb = CreateSolidBrush((ed->sb_hover == 1 || ed->sb_drag == 1) ? thumb_hot : thumb_c);
+            FillRect(hdc, &vt, tb);
+            DeleteObject(tb);
+        }
+        RECT ht;
+        if (ce_hscroll_thumb(ed, w, h, &ht)) {
+            HBRUSH tb = CreateSolidBrush((ed->sb_hover == 2 || ed->sb_drag == 2) ? thumb_hot : thumb_c);
+            FillRect(hdc, &ht, tb);
+            DeleteObject(tb);
+        }
+    }
+
     DeleteObject(text_rgn);
     DeleteObject(active_br);
     DeleteObject(sel_br);
@@ -1762,6 +1844,16 @@ static void ce_point_to_pos(CeEditor* ed, int px, int py, int* out_line, int* ou
 
 #define CE_CARET_TIMER 1001
 
+static void ce_hide_tooltip(CeEditor* ed) {
+    if (!ed) return;
+    if (ed->hwnd) KillTimer(ed->hwnd, 99);
+    ed->hover_pending = 0;
+    ed->sig_tip_active = 0;
+    if (ed->hover_tip && IsWindow(ed->hover_tip)) {
+        ShowWindow(ed->hover_tip, SW_HIDE);
+    }
+}
+
 static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     CeEditor* ed = (CeEditor*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
@@ -1788,7 +1880,20 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (ed) {
                 KillTimer(hwnd, CE_CARET_TIMER);
                 ed->caret_visible = 0;
+                ce_hide_tooltip(ed);
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        case WM_SHOWWINDOW:
+            if (ed && !wp) {
+                ce_hide_tooltip(ed);
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (ed) {
+                ed->mouse_tracking = 0;
+                if (ed->sb_hover) { ed->sb_hover = 0; InvalidateRect(hwnd, NULL, FALSE); }
+                ce_hide_tooltip(ed);
             }
             return 0;
         case WM_TIMER:
@@ -1813,14 +1918,68 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SETCURSOR:
             if (ed && LOWORD(lp) == HTCLIENT) {
                 POINT pt; GetCursorPos(&pt); ScreenToClient(hwnd, &pt);
-                SetCursor(LoadCursorW(NULL, (pt.x < ce_calc_gutter(ed)) ? MAKEINTRESOURCEW(32512) : MAKEINTRESOURCEW(32513)));
+                RECT cr; GetClientRect(hwnd, &cr);
+                int over_sb = (pt.x >= cr.right - CE_SB_SIZE || pt.y >= cr.bottom - CE_SB_SIZE);
+                SetCursor(LoadCursorW(NULL, (pt.x < ce_calc_gutter(ed) || over_sb) ? MAKEINTRESOURCEW(32512) : MAKEINTRESOURCEW(32513)));
                 return TRUE;
             }
             break;
         case WM_LBUTTONDOWN:
             if (ed) {
+                ce_hide_tooltip(ed);
                 SetFocus(hwnd);
                 int px = GET_X_LPARAM(lp), py = GET_Y_LPARAM(lp);
+                RECT cr; GetClientRect(hwnd, &cr);
+                int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+                if (px >= cw - CE_SB_SIZE && py < ch - CE_SB_SIZE) {
+                    RECT vt;
+                    if (ce_vscroll_thumb(ed, cw, ch, &vt)) {
+                        if (py >= vt.top && py <= vt.bottom) {
+                            ed->sb_drag = 1;
+                            ed->sb_drag_off = py - vt.top;
+                        } else {
+                            int th = vt.bottom - vt.top;
+                            int travel = (ch - CE_SB_SIZE) - th;
+                            if (travel > 0) {
+                                int ny = ((py - th / 2) * ed->sb_max_y) / travel;
+                                if (ny < 0) ny = 0;
+                                if (ny > ed->sb_max_y) ny = ed->sb_max_y;
+                                ed->scroll_y = ny;
+                                ce_update_scrollbars(ed);
+                            }
+                            ed->sb_drag = 1;
+                            ed->sb_drag_off = th / 2;
+                        }
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                    return 0;
+                }
+                if (py >= ch - CE_SB_SIZE && px < cw - CE_SB_SIZE) {
+                    RECT ht;
+                    if (ce_hscroll_thumb(ed, cw, ch, &ht)) {
+                        int gutter = ce_calc_gutter(ed);
+                        if (px >= ht.left && px <= ht.right) {
+                            ed->sb_drag = 2;
+                            ed->sb_drag_off = px - ht.left;
+                        } else {
+                            int tw = ht.right - ht.left;
+                            int travel = (cw - CE_SB_SIZE - gutter) - tw;
+                            if (travel > 0) {
+                                int nx = ((px - gutter - tw / 2) * ed->sb_max_x) / travel;
+                                if (nx < 0) nx = 0;
+                                if (nx > ed->sb_max_x) nx = ed->sb_max_x;
+                                ed->scroll_x = nx;
+                                ce_update_scrollbars(ed);
+                            }
+                            ed->sb_drag = 2;
+                            ed->sb_drag_off = tw / 2;
+                        }
+                        SetCapture(hwnd);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                    return 0;
+                }
                 if (px < ce_calc_gutter(ed)) {
                     int ln = ed->scroll_y + py / ed->line_h;
                     if (ln >= 0 && ln < ed->line_count) {
@@ -1863,7 +2022,57 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEMOVE:
             if (ed) {
+                if (!ed->mouse_tracking) {
+                    TRACKMOUSEEVENT tme;
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    tme.dwHoverTime = HOVER_DEFAULT;
+                    if (TrackMouseEvent(&tme)) ed->mouse_tracking = 1;
+                }
                 int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
+                RECT cr; GetClientRect(hwnd, &cr);
+                int cw = cr.right - cr.left, ch = cr.bottom - cr.top;
+                if (ed->sb_drag == 1) {
+                    RECT vt;
+                    if (ce_vscroll_thumb(ed, cw, ch, &vt)) {
+                        int th = vt.bottom - vt.top;
+                        int travel = (ch - CE_SB_SIZE) - th;
+                        if (travel > 0) {
+                            int ny = ((my - ed->sb_drag_off) * ed->sb_max_y) / travel;
+                            if (ny < 0) ny = 0;
+                            if (ny > ed->sb_max_y) ny = ed->sb_max_y;
+                            ed->scroll_y = ny;
+                            ce_update_scrollbars(ed);
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        }
+                    }
+                    return 0;
+                }
+                if (ed->sb_drag == 2) {
+                    RECT ht;
+                    if (ce_hscroll_thumb(ed, cw, ch, &ht)) {
+                        int gutter = ce_calc_gutter(ed);
+                        int tw = ht.right - ht.left;
+                        int travel = (cw - CE_SB_SIZE - gutter) - tw;
+                        if (travel > 0) {
+                            int nx = ((mx - gutter - ed->sb_drag_off) * ed->sb_max_x) / travel;
+                            if (nx < 0) nx = 0;
+                            if (nx > ed->sb_max_x) nx = ed->sb_max_x;
+                            ed->scroll_x = nx;
+                            ce_update_scrollbars(ed);
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        }
+                    }
+                    return 0;
+                }
+                int new_hov = 0;
+                if (mx >= cw - CE_SB_SIZE && my < ch - CE_SB_SIZE) new_hov = 1;
+                else if (my >= ch - CE_SB_SIZE && mx < cw - CE_SB_SIZE) new_hov = 2;
+                if (new_hov != ed->sb_hover) {
+                    ed->sb_hover = new_hov;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
                 if (abs(mx - ed->hover_x) > 4 || abs(my - ed->hover_y) > 4) {
                     ed->sig_tip_active = 0;
                     if (ed->hover_tip && IsWindowVisible(ed->hover_tip)) {
@@ -1896,13 +2105,16 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONUP:
-            if (ed && ed->dragging) {
+            if (ed && (ed->dragging || ed->sb_drag)) {
                 ed->dragging = 0;
+                ed->sb_drag = 0;
                 ReleaseCapture();
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         case WM_MOUSEWHEEL:
             if (ed) {
+                ce_hide_tooltip(ed);
                 int delta = GET_WHEEL_DELTA_WPARAM(wp);
                 if (GetKeyState(VK_CONTROL) & 0x8000) {
                     ed->font_size += (delta > 0) ? 1 : -1;
@@ -1964,6 +2176,9 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_KEYDOWN:
             if (ed) {
+                if (wp != VK_SHIFT && wp != VK_CONTROL && wp != VK_MENU) {
+                    ce_hide_tooltip(ed);
+                }
                 int ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 int alt   = (GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -2165,9 +2380,85 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
             }
             return 0;
+        case WM_RBUTTONDOWN:
+            if (ed) {
+                ce_hide_tooltip(ed);
+                SetFocus(hwnd);
+                if (!ce_has_sel(ed)) {
+                    int ln = 0, col = 0;
+                    ce_point_to_pos(ed, (int)(short)LOWORD(lp), (int)(short)HIWORD(lp), &ln, &col);
+                    ed->cur_line = ed->anc_line = ln;
+                    ed->cur_col = ed->anc_col = col;
+                    ed->preferred_col = ce_col_to_visual(ed, ln, col);
+                    ce_notify_cursor(ed);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CONTEXTMENU:
+            if (ed) {
+                POINT pt;
+                pt.x = (int)(short)LOWORD(lp);
+                pt.y = (int)(short)HIWORD(lp);
+                if (pt.x == -1 && pt.y == -1) {
+                    GetCursorPos(&pt);
+                }
+                HMENU pm = CreatePopupMenu();
+                if (pm) {
+                    UINT fl_edit = ed->read_only ? (MF_STRING | MF_GRAYED) : MF_STRING;
+                    UINT fl_sel = ce_has_sel(ed) ? MF_STRING : (MF_STRING | MF_GRAYED);
+                    AppendMenuW(pm, (ed->read_only || !ce_has_sel(ed)) ? (MF_STRING | MF_GRAYED) : MF_STRING, 1001, L"Cut\tCtrl+X");
+                    AppendMenuW(pm, fl_sel, 1002, L"Copy\tCtrl+C");
+                    AppendMenuW(pm, fl_edit, 1003, L"Paste\tCtrl+V");
+                    AppendMenuW(pm, MF_STRING, 1004, L"Select All\tCtrl+A");
+                    if (ed->ctx_count > 0) {
+                        AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+                        for (int ci = 0; ci < ed->ctx_count; ++ci) {
+                            if (ed->ctx_is_sep[ci]) {
+                                AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+                            } else {
+                                wchar_t* wlbl = ce_u8_to_w(ed->ctx_labels[ci], -1, NULL);
+                                AppendMenuW(pm, MF_STRING, (UINT_PTR)(2000 + ci), wlbl ? wlbl : L"");
+                                free(wlbl);
+                            }
+                        }
+                    }
+                    UINT cmd = (UINT)TrackPopupMenu(pm, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+                    DestroyMenu(pm);
+                    if (cmd == 1001) {
+                        if (!ed->read_only && ce_has_sel(ed)) {
+                            ce_copy_clipboard(ed);
+                            ce_push_undo(ed);
+                            ce_delete_selection_no_undo(ed);
+                            ce_ensure_caret_visible(ed);
+                            ce_notify_change(ed);
+                            ce_notify_cursor(ed);
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        }
+                    } else if (cmd == 1002) {
+                        ce_copy_clipboard(ed);
+                    } else if (cmd == 1003) {
+                        if (!ed->read_only) ce_paste_clipboard(ed);
+                    } else if (cmd == 1004) {
+                        ed->anc_line = 0; ed->anc_col = 0;
+                        ed->cur_line = ed->line_count - 1;
+                        ed->cur_col = ed->lines[ed->cur_line].len;
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    } else if (cmd >= 2000 && (int)(cmd - 2000) < ed->ctx_count) {
+                        CeVoidCb cb = ed->ctx_cbs[cmd - 2000];
+                        if (cb) cb();
+                    }
+                }
+            }
+            return 0;
         case WM_DESTROY:
             if (ed) {
                 KillTimer(hwnd, CE_CARET_TIMER);
+                KillTimer(hwnd, 99);
+                if (ed->hover_tip && IsWindow(ed->hover_tip)) {
+                    DestroyWindow(ed->hover_tip);
+                    ed->hover_tip = NULL;
+                }
                 if (ed->font) DeleteObject(ed->font);
                 if (ed->font_bold) DeleteObject(ed->font_bold);
                 ce_clear_lines(ed);
@@ -2217,7 +2508,7 @@ void* np_gui_codeedit_new(void* win_or_panel, int64_t x, int64_t y, int64_t w, i
 
     ed->hwnd = CreateWindowExW(
         WS_EX_CLIENTEDGE, L"NewPyCodeEditor", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | WS_CLIPSIBLINGS,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS,
         (int)x, (int)y, (int)w, (int)h,
         parent, NULL, GetModuleHandleW(NULL), NULL
     );
@@ -2550,16 +2841,37 @@ void np_gui_codeedit_on_cursor(void* p, void* cb)       { CeEditor* ed = (CeEdit
 void np_gui_codeedit_on_gutter_click(void* p, void* cb) { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_gutter_click = (CeIntCb)cb; }
 void np_gui_codeedit_on_save(void* p, void* cb)         { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_save = (CeVoidCb)cb; }
 void np_gui_codeedit_on_hover(void* p, void* cb)        { CeEditor* ed = (CeEditor*)p; if (ed) ed->on_hover = (CeInt2Cb)cb; }
+void np_gui_codeedit_add_context_item(void* p, const char* label, void* cb) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed || !label || ed->ctx_count >= 32) return;
+    int i = ed->ctx_count++;
+    snprintf(ed->ctx_labels[i], sizeof(ed->ctx_labels[i]), "%s", label);
+    ed->ctx_cbs[i] = (CeVoidCb)cb;
+    ed->ctx_is_sep[i] = 0;
+}
+void np_gui_codeedit_add_context_sep(void* p) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed || ed->ctx_count >= 32) return;
+    int i = ed->ctx_count++;
+    ed->ctx_labels[i][0] = '\0';
+    ed->ctx_cbs[i] = NULL;
+    ed->ctx_is_sep[i] = 1;
+}
+void np_gui_codeedit_clear_context_menu(void* p) {
+    CeEditor* ed = (CeEditor*)p;
+    if (ed) ed->ctx_count = 0;
+}
 
 static void ce_show_tooltip_at(CeEditor* ed, const char* text, int client_x, int client_y) {
     if (!ed || !ed->hwnd) return;
-    if (!text || !text[0]) {
-        if (ed->hover_tip && IsWindow(ed->hover_tip)) ShowWindow(ed->hover_tip, SW_HIDE);
+    if (!text || !text[0] || !IsWindowVisible(ed->hwnd) ||
+        GetForegroundWindow() != GetAncestor(ed->hwnd, GA_ROOT)) {
+        ce_hide_tooltip(ed);
         return;
     }
     if (!ed->hover_tip || !IsWindow(ed->hover_tip)) {
         ed->hover_tip = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"",
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"",
             WS_POPUP | WS_BORDER | SS_CENTER | SS_NOPREFIX,
             0, 0, 200, 24, ed->hwnd, NULL, GetModuleHandleW(NULL), NULL);
         if (!ed->hover_tip) return;
@@ -2593,7 +2905,7 @@ static void ce_show_tooltip_at(CeEditor* ed, const char* text, int client_x, int
     pt.x = client_x;
     pt.y = client_y;
     ClientToScreen(ed->hwnd, &pt);
-    SetWindowPos(ed->hover_tip, HWND_TOPMOST, pt.x, pt.y, tw, th, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+    SetWindowPos(ed->hover_tip, HWND_TOP, pt.x, pt.y, tw, th, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
     ShowWindow(ed->hover_tip, SW_SHOWNOACTIVATE);
     InvalidateRect(ed->hover_tip, NULL, TRUE);
     UpdateWindow(ed->hover_tip);
@@ -2664,6 +2976,9 @@ void np_gui_codeedit_on_cursor(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_gutter_click(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_save(void* p, void* c) { (void)p;(void)c; }
 void np_gui_codeedit_on_hover(void* p, void* c) { (void)p;(void)c; }
+void np_gui_codeedit_add_context_item(void* p, const char* l, void* c) { (void)p;(void)l;(void)c; }
+void np_gui_codeedit_add_context_sep(void* p) { (void)p; }
+void np_gui_codeedit_clear_context_menu(void* p) { (void)p; }
 void np_gui_codeedit_show_tooltip(void* p, const char* t) { (void)p;(void)t; }
 void np_gui_codeedit_show_caret_tooltip(void* p, const char* t) { (void)p;(void)t; }
 #endif

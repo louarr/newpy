@@ -6,13 +6,18 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <fstream>
 #include <sstream>
+#include <unordered_map>
+#include <thread>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dbghelp.h>
 #include <fcntl.h>
 #include <io.h>
 #endif
@@ -117,6 +122,56 @@ std::vector<int> extract_int_array(const std::string& json, const std::string& k
     return out;
 }
 
+[[maybe_unused]] std::vector<int> extract_breakpoints_lines(const std::string& json) {
+    std::vector<int> out;
+    std::string needle = "\"breakpoints\"";
+    size_t pos = json.find(needle);
+    if (pos != std::string::npos) {
+        size_t arr_start = json.find('[', pos + needle.size());
+        size_t arr_end = (arr_start != std::string::npos) ? json.find(']', arr_start) : std::string::npos;
+        if (arr_start != std::string::npos && arr_end != std::string::npos) {
+            std::string sub = json.substr(arr_start + 1, arr_end - arr_start - 1);
+            size_t cur = 0;
+            while (cur < sub.size()) {
+                size_t lpos = sub.find("\"line\"", cur);
+                if (lpos == std::string::npos) break;
+                size_t colon = sub.find(':', lpos + 6);
+                if (colon == std::string::npos) break;
+                size_t p = colon + 1;
+                while (p < sub.size() && std::isspace(static_cast<unsigned char>(sub[p]))) ++p;
+                size_t e = p;
+                while (e < sub.size() && std::isdigit(static_cast<unsigned char>(sub[e]))) ++e;
+                if (e > p) {
+                    out.push_back(std::stoi(sub.substr(p, e - p)));
+                }
+                cur = e;
+            }
+            if (!out.empty()) return out;
+        }
+    }
+    return extract_int_array(json, "lines");
+}
+
+[[maybe_unused]] std::string normalize_path(const std::string& p) {
+    std::string out;
+    out.reserve(p.size());
+    for (unsigned char c : p) {
+        if (c == '/') out.push_back('\\');
+        else out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+}
+
+[[maybe_unused]] std::string path_basename(const std::string& p) {
+    size_t slash = p.find_last_of("\\/");
+    return (slash == std::string::npos) ? p : p.substr(slash + 1);
+}
+
+[[maybe_unused]] std::string path_dirname(const std::string& p) {
+    size_t slash = p.find_last_of("\\/");
+    return (slash == std::string::npos) ? "" : p.substr(0, slash);
+}
+
 void send_dap_message(const std::string& body) {
     std::cout << "Content-Length: " << body.size() << "\r\n\r\n" << body;
     std::cout.flush();
@@ -144,9 +199,11 @@ bool read_dap_message(std::string& body) {
     return std::cin.gcount() == content_length;
 }
 
+std::mutex g_dap_send_mtx;
 int g_event_seq = 1;
 
 void send_response(int req_seq, const std::string& command, bool success, const std::string& body_json = "{}") {
+    std::lock_guard<std::mutex> lk(g_dap_send_mtx);
     std::ostringstream oss;
     oss << "{\"seq\":" << (g_event_seq++) << ",\"type\":\"response\",\"request_seq\":" << req_seq
         << ",\"success\":" << (success ? "true" : "false")
@@ -154,7 +211,8 @@ void send_response(int req_seq, const std::string& command, bool success, const 
     send_dap_message(oss.str());
 }
 
-void send_event(const std::string& event_name, const std::string& body_json = "{}") {
+[[maybe_unused]] void send_event(const std::string& event_name, const std::string& body_json = "{}") {
+    std::lock_guard<std::mutex> lk(g_dap_send_mtx);
     std::ostringstream oss;
     oss << "{\"seq\":" << (g_event_seq++) << ",\"type\":\"event\",\"event\":\"" << json_escape(event_name)
         << "\",\"body\":" << body_json << "}";
@@ -169,17 +227,35 @@ struct DbgHelpApi {
     using SymInitializeWFn = BOOL (WINAPI*)(HANDLE, PCWSTR, BOOL);
     using SymCleanupFn = BOOL (WINAPI*)(HANDLE);
     using SymLoadModule64Fn = DWORD64 (WINAPI*)(HANDLE, HANDLE, PCSTR, PCSTR, DWORD64, DWORD);
-    using SymGetLineFromName64Fn = BOOL (WINAPI*)(HANDLE, PCSTR, PCSTR, DWORD, PLONG, void*);
-    using SymGetLineFromAddr64Fn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD, void*);
-    using SymFromAddrFn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD64, void*);
+    using SymUnloadModule64Fn = BOOL (WINAPI*)(HANDLE, DWORD64);
+    using SymGetLineFromName64Fn = BOOL (WINAPI*)(HANDLE, PCSTR, PCSTR, DWORD, PLONG, PIMAGEHLP_LINE64);
+    using SymGetLineFromAddr64Fn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD, PIMAGEHLP_LINE64);
+    using SymFromAddrFn = BOOL (WINAPI*)(HANDLE, DWORD64, PDWORD64, PSYMBOL_INFO);
+    using SymFromNameFn = BOOL (WINAPI*)(HANDLE, PCSTR, PSYMBOL_INFO);
+    using StackWalk64Fn = BOOL (WINAPI*)(DWORD, HANDLE, HANDLE, LPSTACKFRAME64, PVOID,
+                                         PREAD_PROCESS_MEMORY_ROUTINE64,
+                                         PFUNCTION_TABLE_ACCESS_ROUTINE64,
+                                         PGET_MODULE_BASE_ROUTINE64,
+                                         PTRANSLATE_ADDRESS_ROUTINE64);
+    using SymFunctionTableAccess64Fn = PVOID (WINAPI*)(HANDLE, DWORD64);
+    using SymGetModuleBase64Fn = DWORD64 (WINAPI*)(HANDLE, DWORD64);
+    using SymSetContextFn = BOOL (WINAPI*)(HANDLE, PIMAGEHLP_STACK_FRAME, PIMAGEHLP_CONTEXT);
+    using SymEnumSymbolsFn = BOOL (WINAPI*)(HANDLE, ULONG64, PCSTR, PSYM_ENUMERATESYMBOLS_CALLBACK, PVOID);
 
     SymSetOptionsFn SymSetOptions = nullptr;
     SymInitializeWFn SymInitializeW = nullptr;
     SymCleanupFn SymCleanup = nullptr;
     SymLoadModule64Fn SymLoadModule64 = nullptr;
+    SymUnloadModule64Fn SymUnloadModule64 = nullptr;
     SymGetLineFromName64Fn SymGetLineFromName64 = nullptr;
     SymGetLineFromAddr64Fn SymGetLineFromAddr64 = nullptr;
     SymFromAddrFn SymFromAddr = nullptr;
+    SymFromNameFn SymFromName = nullptr;
+    StackWalk64Fn StackWalk64 = nullptr;
+    SymFunctionTableAccess64Fn SymFunctionTableAccess64 = nullptr;
+    SymGetModuleBase64Fn SymGetModuleBase64 = nullptr;
+    SymSetContextFn SymSetContext = nullptr;
+    SymEnumSymbolsFn SymEnumSymbols = nullptr;
 
     bool load() {
         if (mod) return true;
@@ -189,42 +265,23 @@ struct DbgHelpApi {
         SymInitializeW = (SymInitializeWFn)GetProcAddress(mod, "SymInitializeW");
         SymCleanup = (SymCleanupFn)GetProcAddress(mod, "SymCleanup");
         SymLoadModule64 = (SymLoadModule64Fn)GetProcAddress(mod, "SymLoadModule64");
+        SymUnloadModule64 = (SymUnloadModule64Fn)GetProcAddress(mod, "SymUnloadModule64");
         SymGetLineFromName64 = (SymGetLineFromName64Fn)GetProcAddress(mod, "SymGetLineFromName64");
         SymGetLineFromAddr64 = (SymGetLineFromAddr64Fn)GetProcAddress(mod, "SymGetLineFromAddr64");
         SymFromAddr = (SymFromAddrFn)GetProcAddress(mod, "SymFromAddr");
+        SymFromName = (SymFromNameFn)GetProcAddress(mod, "SymFromName");
+        StackWalk64 = (StackWalk64Fn)GetProcAddress(mod, "StackWalk64");
+        SymFunctionTableAccess64 = (SymFunctionTableAccess64Fn)GetProcAddress(mod, "SymFunctionTableAccess64");
+        SymGetModuleBase64 = (SymGetModuleBase64Fn)GetProcAddress(mod, "SymGetModuleBase64");
+        SymSetContext = (SymSetContextFn)GetProcAddress(mod, "SymSetContext");
+        SymEnumSymbols = (SymEnumSymbolsFn)GetProcAddress(mod, "SymEnumSymbols");
         return SymSetOptions && SymInitializeW && SymCleanup && SymLoadModule64 &&
                SymGetLineFromName64 && SymGetLineFromAddr64 && SymFromAddr;
     }
 };
 
-#pragma pack(push, 8)
-struct NpImageHlpLine64 {
-    DWORD SizeOfStruct;
-    PVOID Key;
-    DWORD LineNumber;
-    PCHAR FileName;
-    DWORD64 Address;
-};
-struct NpSymbolInfo {
-    ULONG SizeOfStruct;
-    ULONG TypeIndex;
-    ULONG64 Reserved[2];
-    ULONG Index;
-    ULONG Size;
-    ULONG64 ModBase;
-    ULONG Flags;
-    ULONG64 Value;
-    ULONG64 Address;
-    ULONG Register;
-    ULONG Scope;
-    ULONG Tag;
-    ULONG NameLen;
-    ULONG MaxNameLen;
-    CHAR Name[256];
-};
-#pragma pack(pop)
-
 struct BreakpointEntry {
+    int id = 0;
     DWORD64 addr = 0;
     BYTE orig_byte = 0;
     std::string file;
@@ -232,20 +289,64 @@ struct BreakpointEntry {
     bool active = false;
 };
 
+struct StackFrameInfo {
+    int id = 0;
+    DWORD64 rip = 0;
+    DWORD64 rsp = 0;
+    DWORD64 rbp = 0;
+    std::string func;
+    std::string file;
+    int line = 0;
+};
+
+enum class StepMode {
+    None,
+    StepIn,
+    StepOver,
+    StepOut
+};
+
+struct DbgFieldMeta {
+    std::string name;
+    std::string type_tag;
+    size_t offset = 0;
+};
+
+struct DbgGlobalMeta {
+    std::string name;
+    std::string llvm_name;
+    std::string type_tag;
+};
+
 struct DapState {
+    std::unordered_map<std::string, std::vector<DbgFieldMeta>> dbg_classes;
+    std::vector<DbgGlobalMeta> dbg_globals;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> dbg_locals;
     DbgHelpApi dbg;
     HANDLE hProcess = nullptr;
     HANDLE hThread = nullptr;
+    HANDLE hOutRead = nullptr;
+    std::thread out_thread;
     DWORD pid = 0;
+    DWORD64 main_mod_base = 0;
     DWORD tid = 0;
     bool running = false;
     bool sym_init = false;
+    int next_bp_id = 1;
     std::vector<BreakpointEntry> bps;
+    DWORD64 rearm_bp_addr = 0;
+    DWORD64 temp_bp_addr = 0;
+    BYTE temp_bp_orig = 0;
+    bool temp_bp_active = false;
+    std::vector<DWORD> threads;
+    StepMode step_mode = StepMode::None;
+    size_t step_start_depth = 0;
+    DWORD step_thread_id = 0;
     int last_stop_line = -1;
     std::string last_stop_file;
-    bool single_stepping = false;
     bool has_pending_event = false;
     DEBUG_EVENT pending_ev{};
+    std::vector<StackFrameInfo> cached_frames;
 };
 
 std::wstring u8_to_w(const std::string& s) {
@@ -256,48 +357,186 @@ std::wstring u8_to_w(const std::string& s) {
     return w;
 }
 
-bool patch_bp(DapState& st, BreakpointEntry& bp) {
-    if (!st.hProcess || bp.addr == 0 || bp.active) return false;
-    BYTE orig = 0;
+bool patch_byte(HANDLE hProcess, DWORD64 addr, BYTE new_byte, BYTE& orig_byte) {
+    if (!hProcess || addr == 0) return false;
     SIZE_T rd = 0;
-    if (!ReadProcessMemory(st.hProcess, (LPCVOID)bp.addr, &orig, 1, &rd) || rd != 1) return false;
-    BYTE int3 = 0xCC;
+    if (!ReadProcessMemory(hProcess, (LPCVOID)addr, &orig_byte, 1, &rd) || rd != 1) return false;
     SIZE_T wr = 0;
-    if (!WriteProcessMemory(st.hProcess, (LPVOID)bp.addr, &int3, 1, &wr) || wr != 1) return false;
-    FlushInstructionCache(st.hProcess, (LPCVOID)bp.addr, 1);
-    bp.orig_byte = orig;
+    if (!WriteProcessMemory(hProcess, (LPVOID)addr, &new_byte, 1, &wr) || wr != 1) return false;
+    FlushInstructionCache(hProcess, (LPCVOID)addr, 1);
+    return true;
+}
+
+bool unpatch_byte(HANDLE hProcess, DWORD64 addr, BYTE orig_byte) {
+    if (!hProcess || addr == 0) return false;
+    SIZE_T wr = 0;
+    if (!WriteProcessMemory(hProcess, (LPVOID)addr, &orig_byte, 1, &wr) || wr != 1) return false;
+    FlushInstructionCache(hProcess, (LPCVOID)addr, 1);
+    return true;
+}
+
+bool patch_bp(DapState& st, BreakpointEntry& bp) {
+    if (bp.active) return false;
+    if (!patch_byte(st.hProcess, bp.addr, 0xCC, bp.orig_byte)) return false;
     bp.active = true;
     return true;
 }
 
 bool unpatch_bp(DapState& st, BreakpointEntry& bp) {
-    if (!st.hProcess || bp.addr == 0 || !bp.active) return false;
-    SIZE_T wr = 0;
-    if (!WriteProcessMemory(st.hProcess, (LPVOID)bp.addr, &bp.orig_byte, 1, &wr) || wr != 1) return false;
-    FlushInstructionCache(st.hProcess, (LPCVOID)bp.addr, 1);
+    if (!bp.active) return false;
+    if (!unpatch_byte(st.hProcess, bp.addr, bp.orig_byte)) return false;
     bp.active = false;
     return true;
+}
+
+bool set_temp_bp(DapState& st, DWORD64 addr) {
+    for (const auto& bp : st.bps) {
+        if (bp.active && bp.addr == addr) {
+            return false;
+        }
+    }
+    if (st.temp_bp_active) {
+        unpatch_byte(st.hProcess, st.temp_bp_addr, st.temp_bp_orig);
+        st.temp_bp_active = false;
+    }
+    if (!patch_byte(st.hProcess, addr, 0xCC, st.temp_bp_orig)) return false;
+    st.temp_bp_addr = addr;
+    st.temp_bp_active = true;
+    return true;
+}
+
+void clear_temp_bp(DapState& st) {
+    if (st.temp_bp_active) {
+        unpatch_byte(st.hProcess, st.temp_bp_addr, st.temp_bp_orig);
+        st.temp_bp_active = false;
+        st.temp_bp_addr = 0;
+    }
+}
+
+void set_trap_flag(DWORD tid, bool enable) {
+    HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, tid);
+    if (!th) return;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    if (GetThreadContext(th, &ctx)) {
+        if (enable) ctx.EFlags |= 0x100;
+        else ctx.EFlags &= ~0x100UL;
+        SetThreadContext(th, &ctx);
+    }
+    CloseHandle(th);
+}
+
+void rewind_rip(DWORD tid, DWORD64 addr) {
+    HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, tid);
+    if (!th) return;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_CONTROL;
+    if (GetThreadContext(th, &ctx)) {
+        ctx.Rip = addr;
+        SetThreadContext(th, &ctx);
+    }
+    CloseHandle(th);
 }
 
 void query_location(DapState& st, DWORD64 addr, std::string& out_func, std::string& out_file, int& out_line) {
     out_func = "<unknown>";
     out_file.clear();
     out_line = 0;
-    if (!st.sym_init || !st.hProcess) return;
-    NpSymbolInfo sym{};
-    sym.SizeOfStruct = sizeof(NpSymbolInfo) - 255;
-    sym.MaxNameLen = 255;
+    if (!st.sym_init || !st.hProcess || addr == 0) return;
+
+    alignas(SYMBOL_INFO) char sym_buf[sizeof(SYMBOL_INFO) + 256]{};
+    PSYMBOL_INFO sym = reinterpret_cast<PSYMBOL_INFO>(sym_buf);
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 255;
     DWORD64 disp64 = 0;
-    if (st.dbg.SymFromAddr(st.hProcess, addr, &disp64, &sym)) {
-        out_func = sym.Name;
+    if (st.dbg.SymFromAddr(st.hProcess, addr, &disp64, sym)) {
+        out_func = sym->Name;
     }
-    NpImageHlpLine64 ln{};
-    ln.SizeOfStruct = sizeof(NpImageHlpLine64);
+
+    IMAGEHLP_LINE64 ln{};
+    ln.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
     DWORD disp32 = 0;
     if (st.dbg.SymGetLineFromAddr64(st.hProcess, addr, &disp32, &ln) && ln.FileName) {
-        out_file = ln.FileName;
-        out_line = static_cast<int>(ln.LineNumber);
+        DWORD lnum = ln.LineNumber;
+        if (lnum != 0 && lnum != 0xFEEFEE && lnum != 0xF00F00) {
+            out_file = ln.FileName;
+            out_line = static_cast<int>(lnum);
+        }
     }
+}
+
+std::vector<StackFrameInfo> capture_stack(DapState& st, DWORD tid, int max_frames = 64) {
+    std::vector<StackFrameInfo> frames;
+    if (!st.hProcess) return frames;
+    HANDLE th = OpenThread(THREAD_GET_CONTEXT, FALSE, tid);
+    if (!th) return frames;
+
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_FULL;
+    if (!GetThreadContext(th, &ctx)) {
+        CloseHandle(th);
+        return frames;
+    }
+
+    if (st.dbg.StackWalk64 && st.dbg.SymFunctionTableAccess64 && st.dbg.SymGetModuleBase64) {
+        STACKFRAME64 sf{};
+        sf.AddrPC.Offset = ctx.Rip;
+        sf.AddrPC.Mode = AddrModeFlat;
+        sf.AddrFrame.Offset = ctx.Rbp;
+        sf.AddrFrame.Mode = AddrModeFlat;
+        sf.AddrStack.Offset = ctx.Rsp;
+        sf.AddrStack.Mode = AddrModeFlat;
+
+        CONTEXT walk_ctx = ctx;
+        for (int i = 0; i < max_frames; ++i) {
+            if (!st.dbg.StackWalk64(IMAGE_FILE_MACHINE_AMD64, st.hProcess, th, &sf, &walk_ctx,
+                                    nullptr, st.dbg.SymFunctionTableAccess64, st.dbg.SymGetModuleBase64, nullptr)) {
+                break;
+            }
+            if (sf.AddrPC.Offset == 0) break;
+            StackFrameInfo info;
+            info.id = i + 1;
+            info.rip = sf.AddrPC.Offset;
+            info.rsp = sf.AddrStack.Offset;
+            info.rbp = sf.AddrFrame.Offset;
+            DWORD64 query_addr = (i == 0) ? sf.AddrPC.Offset : (sf.AddrPC.Offset - 1);
+            query_location(st, query_addr, info.func, info.file, info.line);
+            frames.push_back(std::move(info));
+        }
+    }
+
+    if (frames.empty()) {
+        StackFrameInfo info;
+        info.id = 1;
+        info.rip = ctx.Rip;
+        info.rsp = ctx.Rsp;
+        info.rbp = ctx.Rbp;
+        query_location(st, ctx.Rip, info.func, info.file, info.line);
+        frames.push_back(std::move(info));
+    }
+
+    CloseHandle(th);
+    return frames;
+}
+
+void stop_output_reader(DapState& st) {
+    if (st.hOutRead) {
+        CloseHandle(st.hOutRead);
+        st.hOutRead = nullptr;
+    }
+    if (st.out_thread.joinable()) {
+        st.out_thread.join();
+    }
+}
+
+void emit_stopped(const char* reason, DWORD tid, const std::string& desc = "") {
+    std::ostringstream oss;
+    oss << "{\"reason\":\"" << reason << "\",\"threadId\":" << tid << ",\"allThreadsStopped\":true";
+    if (!desc.empty()) {
+        oss << ",\"description\":\"" << json_escape(desc) << "\"";
+    }
+    oss << "}";
+    send_event("stopped", oss.str());
 }
 
 void run_until_stop(DapState& st) {
@@ -308,74 +547,507 @@ void run_until_stop(DapState& st) {
         }
         DEBUG_EVENT ev{};
         if (!WaitForDebugEvent(&ev, INFINITE)) break;
-        if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+
+        if (ev.dwDebugEventCode == CREATE_THREAD_DEBUG_EVENT) {
+            st.threads.push_back(ev.dwThreadId);
+        } else if (ev.dwDebugEventCode == EXIT_THREAD_DEBUG_EVENT) {
+            st.threads.erase(std::remove(st.threads.begin(), st.threads.end(), ev.dwThreadId), st.threads.end());
+        } else if (ev.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT) {
+            if (st.sym_init && ev.u.LoadDll.lpBaseOfDll) {
+                st.dbg.SymLoadModule64(st.hProcess, ev.u.LoadDll.hFile, nullptr, nullptr,
+                                       (DWORD64)ev.u.LoadDll.lpBaseOfDll, 0);
+            }
+            if (ev.u.LoadDll.hFile) CloseHandle(ev.u.LoadDll.hFile);
+        } else if (ev.dwDebugEventCode == UNLOAD_DLL_DEBUG_EVENT) {
+            if (st.sym_init && st.dbg.SymUnloadModule64 && ev.u.UnloadDll.lpBaseOfDll) {
+                st.dbg.SymUnloadModule64(st.hProcess, (DWORD64)ev.u.UnloadDll.lpBaseOfDll);
+            }
+        } else if (ev.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
+            DWORD exit_code = ev.u.ExitProcess.dwExitCode;
             st.running = false;
+            ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
             send_event("terminated", "{}");
-            send_event("exited", "{\"exitCode\":0}");
+            std::ostringstream oss;
+            oss << "{\"exitCode\":" << exit_code << "}";
+            send_event("exited", oss.str());
             break;
-        }
-        if (ev.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
+        } else if (ev.dwDebugEventCode == EXCEPTION_DEBUG_EVENT) {
             DWORD code = ev.u.Exception.ExceptionRecord.ExceptionCode;
+            DWORD64 ex_addr = (DWORD64)ev.u.Exception.ExceptionRecord.ExceptionAddress;
+
             if (code == EXCEPTION_BREAKPOINT) {
-                DWORD64 ex_addr = (DWORD64)ev.u.Exception.ExceptionRecord.ExceptionAddress;
+                if (st.temp_bp_active && ex_addr == st.temp_bp_addr) {
+                    clear_temp_bp(st);
+                    rewind_rip(ev.dwThreadId, ex_addr);
+                    std::string fn, fl;
+                    int ln = 0;
+                    query_location(st, ex_addr, fn, fl, ln);
+                    bool same_line = (ln == 0) ||
+                                     (ln == st.last_stop_line &&
+                                      normalize_path(fl) == normalize_path(st.last_stop_file));
+                    if (st.step_mode == StepMode::StepOver && same_line) {
+                        set_trap_flag(ev.dwThreadId, true);
+                        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                        continue;
+                    }
+                    st.pending_ev = ev;
+                    st.has_pending_event = true;
+                    st.step_mode = StepMode::None;
+                    st.step_thread_id = 0;
+                    st.last_stop_file = fl;
+                    st.last_stop_line = ln;
+                    emit_stopped("step", ev.dwThreadId);
+                    break;
+                }
+
                 bool hit_user_bp = false;
                 for (auto& bp : st.bps) {
                     if (bp.active && bp.addr == ex_addr) {
                         unpatch_bp(st, bp);
-                        HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, ev.dwThreadId);
-                        if (th) {
-                            CONTEXT ctx{};
-                            ctx.ContextFlags = CONTEXT_CONTROL;
-                            if (GetThreadContext(th, &ctx)) {
-                                ctx.Rip = ex_addr;
-                                SetThreadContext(th, &ctx);
-                            }
-                            CloseHandle(th);
-                        }
+                        rewind_rip(ev.dwThreadId, ex_addr);
+                        st.rearm_bp_addr = ex_addr;
                         hit_user_bp = true;
                         break;
                     }
                 }
                 if (hit_user_bp) {
+                    clear_temp_bp(st);
                     st.pending_ev = ev;
                     st.has_pending_event = true;
-                    st.single_stepping = false;
+                    st.step_mode = StepMode::None;
+                    st.step_thread_id = 0;
                     std::string fn, fl;
                     int ln = 0;
                     query_location(st, ex_addr, fn, fl, ln);
                     st.last_stop_file = fl;
                     st.last_stop_line = ln;
-                    send_event("stopped", "{\"reason\":\"breakpoint\",\"threadId\":1,\"allThreadsStopped\":true}");
+                    emit_stopped("breakpoint", ev.dwThreadId);
                     break;
                 }
-            } else if (code == EXCEPTION_SINGLE_STEP && st.single_stepping) {
-                DWORD64 ex_addr = (DWORD64)ev.u.Exception.ExceptionRecord.ExceptionAddress;
-                std::string fn, fl;
-                int ln = 0;
-                query_location(st, ex_addr, fn, fl, ln);
-                if (ln > 0 && (ln != st.last_stop_line || fl != st.last_stop_file)) {
+            } else if (code == EXCEPTION_SINGLE_STEP) {
+                if (st.rearm_bp_addr != 0) {
+                    for (auto& bp : st.bps) {
+                        if (bp.addr == st.rearm_bp_addr && !bp.active) {
+                            patch_bp(st, bp);
+                            break;
+                        }
+                    }
+                    st.rearm_bp_addr = 0;
+                    if (st.step_mode == StepMode::None) {
+                        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                        continue;
+                    }
+                }
+
+                if (st.step_mode != StepMode::None &&
+                    (st.step_thread_id == 0 || ev.dwThreadId == st.step_thread_id)) {
+                    std::string fn, fl;
+                    int ln = 0;
+                    query_location(st, ex_addr, fn, fl, ln);
+
+                    if (st.step_mode == StepMode::StepOver && st.step_start_depth > 0) {
+                        auto frames = capture_stack(st, ev.dwThreadId, 64);
+                        if (frames.size() > st.step_start_depth) {
+                            if (frames.size() >= 2 && frames[1].rip != 0 && set_temp_bp(st, frames[1].rip)) {
+                                ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                                continue;
+                            }
+                            set_trap_flag(ev.dwThreadId, true);
+                            ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                            continue;
+                        }
+                    }
+
+                    bool line_changed = (ln > 0) &&
+                                        (ln != st.last_stop_line ||
+                                         normalize_path(fl) != normalize_path(st.last_stop_file));
+                    if (line_changed) {
+                        st.pending_ev = ev;
+                        st.has_pending_event = true;
+                        st.step_mode = StepMode::None;
+                        st.step_thread_id = 0;
+                        st.last_stop_file = fl;
+                        st.last_stop_line = ln;
+                        emit_stopped("step", ev.dwThreadId);
+                        break;
+                    }
+                    set_trap_flag(ev.dwThreadId, true);
+                }
+            } else {
+                if (!ev.u.Exception.dwFirstChance) {
                     st.pending_ev = ev;
                     st.has_pending_event = true;
-                    st.single_stepping = false;
-                    st.last_stop_file = fl;
-                    st.last_stop_line = ln;
-                    send_event("stopped", "{\"reason\":\"step\",\"threadId\":1,\"allThreadsStopped\":true}");
+                    st.step_mode = StepMode::None;
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "Unhandled exception 0x%08lx", (unsigned long)code);
+                    emit_stopped("exception", ev.dwThreadId, buf);
                     break;
                 }
-                HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, ev.dwThreadId);
-                if (th) {
-                    CONTEXT ctx{};
-                    ctx.ContextFlags = CONTEXT_CONTROL;
-                    if (GetThreadContext(th, &ctx)) {
-                        ctx.EFlags |= 0x100;
-                        SetThreadContext(th, &ctx);
-                    }
-                    CloseHandle(th);
-                }
+                ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_EXCEPTION_NOT_HANDLED);
+                continue;
             }
         }
         ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
     }
+}
+
+void load_npdbg_sidecar(DapState& st, const std::string& exe_path) {
+    st.dbg_classes.clear();
+    st.dbg_globals.clear();
+    st.dbg_locals.clear();
+    std::ifstream in(exe_path + ".npdbg");
+    if (!in) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        std::vector<std::string> parts;
+        size_t start = 0;
+        while (true) {
+            size_t tab = line.find('\t', start);
+            if (tab == std::string::npos) {
+                parts.push_back(line.substr(start));
+                break;
+            }
+            parts.push_back(line.substr(start, tab - start));
+            start = tab + 1;
+        }
+        if (parts.size() >= 5 && parts[0] == "C") {
+            DbgFieldMeta fm;
+            fm.name = parts[2];
+            fm.type_tag = parts[3];
+            fm.offset = static_cast<size_t>(std::stoull(parts[4]));
+            st.dbg_classes[parts[1]].push_back(std::move(fm));
+        } else if (parts.size() >= 4 && parts[0] == "G") {
+            DbgGlobalMeta gm{parts[1], parts[2], parts[3]};
+            st.dbg_globals.push_back(std::move(gm));
+        } else if (parts.size() >= 4 && parts[0] == "L") {
+            st.dbg_locals[parts[1]][parts[2]] = parts[3];
+        }
+    }
+}
+
+std::string format_sym_value(DapState& st, DWORD64 addr, ULONG sz);
+
+std::string lookup_local_type(const DapState& st, const std::string& func_name, const std::string& var_name) {
+    auto it = st.dbg_locals.find(func_name);
+    if (it != st.dbg_locals.end()) {
+        auto vit = it->second.find(var_name);
+        if (vit != it->second.end()) return vit->second;
+    }
+    return "";
+}
+
+std::string format_typed_value(DapState& st, const std::string& type_tag, DWORD64 addr, int depth = 0) {
+    if (addr == 0 || !st.hProcess) return "<unavailable>";
+    if (type_tag.empty()) return format_sym_value(st, addr, 8);
+
+    if (type_tag == "bool") {
+        uint8_t b = 0;
+        SIZE_T rd = 0;
+        if (ReadProcessMemory(st.hProcess, (LPCVOID)addr, &b, 1, &rd) && rd == 1) {
+            return b ? "True" : "False";
+        }
+        return "<unavailable>";
+    }
+    if (type_tag == "int") {
+        int64_t v = 0;
+        SIZE_T rd = 0;
+        if (ReadProcessMemory(st.hProcess, (LPCVOID)addr, &v, 8, &rd) && rd == 8) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%lld", (long long)v);
+            return buf;
+        }
+        return "<unavailable>";
+    }
+    if (type_tag == "float") {
+        double d = 0.0;
+        SIZE_T rd = 0;
+        if (ReadProcessMemory(st.hProcess, (LPCVOID)addr, &d, 8, &rd) && rd == 8) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%.6g", d);
+            std::string s(buf);
+            if (s.find('.') == std::string::npos && s.find('e') == std::string::npos &&
+                s.find('E') == std::string::npos && s != "nan" && s != "inf" && s != "-inf") {
+                s += ".0";
+            }
+            return s;
+        }
+        return "<unavailable>";
+    }
+    if (type_tag == "str") {
+        uint64_t ptr = 0;
+        SIZE_T rd = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)addr, &ptr, 8, &rd) || rd != 8) return "<unavailable>";
+        if (ptr == 0) return "None";
+        char sbuf[129]{};
+        SIZE_T srd = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)ptr, sbuf, 128, &srd) || srd == 0) {
+            char pbuf[32];
+            std::snprintf(pbuf, sizeof(pbuf), "str@0x%llx", (unsigned long long)ptr);
+            return pbuf;
+        }
+        sbuf[srd] = '\0';
+        std::string out = "\"";
+        for (size_t i = 0; i < srd && sbuf[i] != '\0'; ++i) {
+            unsigned char ch = static_cast<unsigned char>(sbuf[i]);
+            if (ch == '\n') out += "\\n";
+            else if (ch == '\r') out += "\\r";
+            else if (ch == '\t') out += "\\t";
+            else if (ch == '\"') out += "\\\"";
+            else if (ch >= 32 && ch < 127) out.push_back(static_cast<char>(ch));
+            else out.push_back('?');
+        }
+        out += "\"";
+        return out;
+    }
+    if (type_tag == "list" || type_tag.rfind("list:", 0) == 0) {
+        std::string elem_tag = (type_tag.size() > 5) ? type_tag.substr(5) : "int";
+        uint64_t ptr = 0;
+        SIZE_T rd = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)addr, &ptr, 8, &rd) || rd != 8) return "<unavailable>";
+        if (ptr == 0) return "None";
+        uint64_t data_ptr = 0;
+        int64_t len = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)ptr, &data_ptr, 8, &rd) || rd != 8 ||
+            !ReadProcessMemory(st.hProcess, (LPCVOID)(ptr + 8), &len, 8, &rd) || rd != 8 ||
+            len < 0 || len > 100000000) {
+            char pbuf[32];
+            std::snprintf(pbuf, sizeof(pbuf), "list@0x%llx", (unsigned long long)ptr);
+            return pbuf;
+        }
+        if (depth >= 2 || data_ptr == 0) {
+            return "list(len=" + std::to_string(len) + ")";
+        }
+        std::string out = "[";
+        int64_t show_n = (len < 6) ? len : 6;
+        for (int64_t i = 0; i < show_n; ++i) {
+            if (i > 0) out += ", ";
+            out += format_typed_value(st, elem_tag, data_ptr + static_cast<uint64_t>(i) * 8, depth + 1);
+        }
+        if (len > show_n) {
+            out += ", ... (len=" + std::to_string(len) + ")";
+        }
+        out += "]";
+        return out;
+    }
+    if (type_tag == "dict" || type_tag.rfind("dict:", 0) == 0) {
+        std::string key_tag = "str";
+        std::string val_tag = "int";
+        if (type_tag.size() > 5) {
+            std::string rest = type_tag.substr(5);
+            size_t bar = rest.find('|');
+            if (bar != std::string::npos) {
+                key_tag = rest.substr(0, bar);
+                val_tag = rest.substr(bar + 1);
+            }
+        }
+        uint64_t ptr = 0;
+        SIZE_T rd = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)addr, &ptr, 8, &rd) || rd != 8) return "<unavailable>";
+        if (ptr == 0) return "None";
+        uint64_t entries_ptr = 0;
+        int64_t entries_len = 0;
+        int64_t count = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)(ptr + 8), &entries_ptr, 8, &rd) || rd != 8 ||
+            !ReadProcessMemory(st.hProcess, (LPCVOID)(ptr + 16), &entries_len, 8, &rd) || rd != 8 ||
+            !ReadProcessMemory(st.hProcess, (LPCVOID)(ptr + 32), &count, 8, &rd) || rd != 8 ||
+            entries_len < 0 || entries_len > 100000000 || count < 0 || count > 100000000) {
+            char pbuf[32];
+            std::snprintf(pbuf, sizeof(pbuf), "dict@0x%llx", (unsigned long long)ptr);
+            return pbuf;
+        }
+        if (depth >= 2 || entries_ptr == 0) {
+            return "dict(len=" + std::to_string(count) + ")";
+        }
+        std::string out = "{";
+        int shown = 0;
+        int64_t scan_limit = (entries_len < 64) ? entries_len : 64;
+        for (int64_t i = 0; i < scan_limit && shown < 6; ++i) {
+            uint64_t ent_addr = entries_ptr + static_cast<uint64_t>(i) * 24;
+            uint8_t del = 0;
+            if (!ReadProcessMemory(st.hProcess, (LPCVOID)(ent_addr + 16), &del, 1, &rd) || rd != 1) break;
+            if (del != 0) continue;
+            if (shown > 0) out += ", ";
+            out += format_typed_value(st, key_tag, ent_addr, depth + 1);
+            out += ": ";
+            out += format_typed_value(st, val_tag, ent_addr + 8, depth + 1);
+            shown++;
+        }
+        if (count > shown) {
+            out += ", ... (len=" + std::to_string(count) + ")";
+        }
+        out += "}";
+        return out;
+    }
+    if (type_tag.rfind("class:", 0) == 0) {
+        std::string cls_name = type_tag.substr(6);
+        uint64_t obj = 0;
+        SIZE_T rd = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)addr, &obj, 8, &rd) || rd != 8) return "<unavailable>";
+        if (obj == 0) return "None";
+        auto cit = st.dbg_classes.find(cls_name);
+        if (cit == st.dbg_classes.end() || depth >= 2) {
+            char pbuf[64];
+            std::snprintf(pbuf, sizeof(pbuf), "%s@0x%llx", cls_name.c_str(), (unsigned long long)obj);
+            return pbuf;
+        }
+        std::string out = cls_name + "(";
+        for (size_t i = 0; i < cit->second.size(); ++i) {
+            if (i > 0) out += ", ";
+            const auto& f = cit->second[i];
+            out += f.name + "=" + format_typed_value(st, f.type_tag, obj + f.offset, depth + 1);
+        }
+        out += ")";
+        return out;
+    }
+    return format_sym_value(st, addr, 8);
+}
+
+struct EnumLocalsCtx {
+    DapState* st;
+    const StackFrameInfo* frame;
+    std::vector<std::pair<std::string, std::string>> vars;
+    std::unordered_map<std::string, DWORD64> addrs;
+};
+
+BOOL CALLBACK enum_locals_cb(PSYMBOL_INFO pSymInfo, ULONG /*SymbolSize*/, PVOID UserContext) {
+    auto* ctx = static_cast<EnumLocalsCtx*>(UserContext);
+    if (!pSymInfo || !pSymInfo->NameLen) return TRUE;
+    std::string name(pSymInfo->Name, pSymInfo->NameLen);
+
+    DWORD64 addr = 0;
+    if (pSymInfo->Flags & SYMFLAG_REGREL) {
+        // x64 CV_AMD64_RBP = 334, CV_AMD64_RSP = 335
+        DWORD64 base = (pSymInfo->Register == 335) ? ctx->frame->rsp : ctx->frame->rbp;
+        addr = static_cast<DWORD64>(static_cast<int64_t>(base) + static_cast<int64_t>(pSymInfo->Address));
+    } else if (pSymInfo->Flags & SYMFLAG_LOCAL) {
+        addr = pSymInfo->Address;
+    } else if (pSymInfo->Address != 0) {
+        addr = pSymInfo->Address;
+    }
+
+    if (addr != 0) ctx->addrs[name] = addr;
+    std::string ttag = ctx->frame ? lookup_local_type(*ctx->st, ctx->frame->func, name) : "";
+    std::string val_str = !ttag.empty()
+        ? format_typed_value(*ctx->st, ttag, addr)
+        : format_sym_value(*ctx->st, addr, pSymInfo->Size);
+    ctx->vars.emplace_back(std::move(name), std::move(val_str));
+    return TRUE;
+}
+
+std::vector<std::pair<std::string, std::string>> collect_locals(DapState& st, const StackFrameInfo& frame) {
+    EnumLocalsCtx ctx{&st, &frame, {}, {}};
+    if (!st.sym_init || !st.hProcess || !st.dbg.SymSetContext || !st.dbg.SymEnumSymbols || frame.rip == 0) {
+        return ctx.vars;
+    }
+    IMAGEHLP_STACK_FRAME sf{};
+    sf.InstructionOffset = frame.rip;
+    if (st.dbg.SymSetContext(st.hProcess, &sf, nullptr)) {
+        st.dbg.SymEnumSymbols(st.hProcess, 0, nullptr, enum_locals_cb, &ctx);
+    }
+    return ctx.vars;
+}
+
+std::string format_sym_value(DapState& st, DWORD64 addr, ULONG sz) {
+    if (addr == 0 || !st.hProcess) return "<unavailable>";
+    uint64_t raw = 0;
+    if (sz == 0 || sz > 8) sz = 8;
+    SIZE_T rd = 0;
+    if (!ReadProcessMemory(st.hProcess, (LPCVOID)addr, &raw, sz, &rd) || rd != sz) {
+        return "<unavailable>";
+    }
+    char buf[64];
+    if (sz == 1) {
+        std::snprintf(buf, sizeof(buf), "%u (0x%02x)", (unsigned)(raw & 0xFF), (unsigned)(raw & 0xFF));
+    } else if (sz == 4) {
+        int32_t v32 = static_cast<int32_t>(raw & 0xFFFFFFFFULL);
+        std::snprintf(buf, sizeof(buf), "%d (0x%x)", v32, (unsigned)v32);
+    } else {
+        int64_t v64 = static_cast<int64_t>(raw);
+        std::snprintf(buf, sizeof(buf), "%lld (0x%llx)", (long long)v64, (unsigned long long)raw);
+    }
+    return buf;
+}
+
+BOOL CALLBACK enum_globals_cb(PSYMBOL_INFO pSymInfo, ULONG /*SymbolSize*/, PVOID UserContext) {
+    auto* ctx = static_cast<EnumLocalsCtx*>(UserContext);
+    if (!pSymInfo || !pSymInfo->NameLen || pSymInfo->Address == 0) return TRUE;
+    std::string name(pSymInfo->Name, pSymInfo->NameLen);
+    if (name.rfind("np_glob_", 0) == 0) {
+        name = name.substr(8);
+    }
+    ctx->vars.emplace_back(std::move(name), format_sym_value(*ctx->st, pSymInfo->Address, pSymInfo->Size));
+    return TRUE;
+}
+
+DWORD64 resolve_global_addr(DapState& st, const std::string& name, const std::string& llvm_name) {
+    if (!st.sym_init || !st.hProcess || !st.dbg.SymFromName) return 0;
+    alignas(SYMBOL_INFO) char sym_buf[sizeof(SYMBOL_INFO) + 256]{};
+    PSYMBOL_INFO sym = reinterpret_cast<PSYMBOL_INFO>(sym_buf);
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 255;
+    if (st.dbg.SymFromName(st.hProcess, name.c_str(), sym) && sym->Address != 0) {
+        return sym->Address;
+    }
+    if (!llvm_name.empty() && st.dbg.SymFromName(st.hProcess, llvm_name.c_str(), sym) && sym->Address != 0) {
+        return sym->Address;
+    }
+    return 0;
+}
+
+std::vector<std::pair<std::string, std::string>> collect_globals(DapState& st) {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!st.sym_init || !st.hProcess) return out;
+    if (!st.dbg_globals.empty()) {
+        for (const auto& g : st.dbg_globals) {
+            DWORD64 addr = resolve_global_addr(st, g.name, g.llvm_name);
+            if (addr != 0) {
+                out.emplace_back(g.name, format_typed_value(st, g.type_tag, addr));
+            }
+        }
+        return out;
+    }
+    if (!st.dbg.SymEnumSymbols || st.main_mod_base == 0) return out;
+    EnumLocalsCtx ctx{&st, nullptr, {}, {}};
+    st.dbg.SymEnumSymbols(st.hProcess, st.main_mod_base, "np_glob_*", enum_globals_cb, &ctx);
+    return ctx.vars;
+}
+
+std::vector<std::pair<std::string, std::string>> collect_registers(DapState& st) {
+    std::vector<std::pair<std::string, std::string>> regs;
+    if (!st.has_pending_event) return regs;
+    HANDLE th = OpenThread(THREAD_GET_CONTEXT, FALSE, st.pending_ev.dwThreadId);
+    if (!th) return regs;
+    CONTEXT ctx{};
+    ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
+    if (GetThreadContext(th, &ctx)) {
+        auto add_reg = [&](const char* name, DWORD64 val) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)val);
+            regs.emplace_back(name, buf);
+        };
+        add_reg("RIP", ctx.Rip);
+        add_reg("RSP", ctx.Rsp);
+        add_reg("RBP", ctx.Rbp);
+        add_reg("RAX", ctx.Rax);
+        add_reg("RBX", ctx.Rbx);
+        add_reg("RCX", ctx.Rcx);
+        add_reg("RDX", ctx.Rdx);
+        add_reg("RSI", ctx.Rsi);
+        add_reg("RDI", ctx.Rdi);
+        add_reg("R8", ctx.R8);
+        add_reg("R9", ctx.R9);
+        add_reg("R10", ctx.R10);
+        add_reg("R11", ctx.R11);
+        add_reg("R12", ctx.R12);
+        add_reg("R13", ctx.R13);
+        add_reg("R14", ctx.R14);
+        add_reg("R15", ctx.R15);
+        add_reg("RFLAGS", ctx.EFlags);
+    }
+    CloseHandle(th);
+    return regs;
 }
 
 #endif
@@ -399,35 +1071,90 @@ int run_dap_server(const std::string& self_exe) {
         extract_json_int(msg, "seq", req_seq);
 
         if (cmd == "initialize") {
-            send_response(req_seq, cmd, true, "{\"supportsConfigurationDoneRequest\":true}");
+            send_response(req_seq, cmd, true,
+                          "{\"supportsConfigurationDoneRequest\":true,\"supportsTerminateRequest\":true,\"supportsEvaluateForHovers\":true}");
             send_event("initialized", "{}");
         } else if (cmd == "launch") {
-            std::string prog;
+            std::string prog, cwd, args_str;
             extract_json_string(msg, "program", prog);
+            extract_json_string(msg, "cwd", cwd);
+            extract_json_string(msg, "args", args_str);
+
             std::wstring wprog = u8_to_w(prog);
+            std::wstring wcwd = u8_to_w(cwd);
+            std::wstring wcmdline;
+            if (!args_str.empty()) {
+                wcmdline = L"\"" + wprog + L"\" " + u8_to_w(args_str);
+            }
+
+            stop_output_reader(st);
+            HANDLE hPipeRead = nullptr;
+            HANDLE hPipeWrite = nullptr;
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+            BOOL has_pipe = CreatePipe(&hPipeRead, &hPipeWrite, &sa, 0);
+            if (has_pipe) {
+                SetHandleInformation(hPipeRead, HANDLE_FLAG_INHERIT, 0);
+            }
+
             STARTUPINFOW si{};
             si.cb = sizeof(si);
+            if (has_pipe) {
+                si.dwFlags = STARTF_USESTDHANDLES;
+                si.hStdOutput = hPipeWrite;
+                si.hStdError = hPipeWrite;
+                si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            }
             PROCESS_INFORMATION pi{};
-            BOOL ok = CreateProcessW(wprog.c_str(), nullptr, nullptr, nullptr, FALSE,
-                                     DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+            BOOL ok = CreateProcessW(
+                wprog.c_str(),
+                wcmdline.empty() ? nullptr : wcmdline.data(),
+                nullptr, nullptr, has_pipe ? TRUE : FALSE,
+                DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW,
+                nullptr,
+                wcwd.empty() ? nullptr : wcwd.c_str(),
+                &si, &pi);
+            if (hPipeWrite) CloseHandle(hPipeWrite);
             if (!ok) {
+                if (hPipeRead) CloseHandle(hPipeRead);
                 send_response(req_seq, cmd, false, "{\"message\":\"Failed to launch debug target\"}");
                 continue;
             }
             st.hProcess = pi.hProcess;
             st.hThread = pi.hThread;
+            if (hPipeRead) {
+                st.hOutRead = hPipeRead;
+                st.out_thread = std::thread([hPipeRead]() {
+                    char buf[2048];
+                    DWORD nread = 0;
+                    while (ReadFile(hPipeRead, buf, sizeof(buf) - 1, &nread, nullptr) && nread > 0) {
+                        std::string chunk(buf, nread);
+                        send_event("output", "{\"category\":\"stdout\",\"output\":\"" + json_escape(chunk) + "\"}");
+                    }
+                });
+            }
             st.pid = pi.dwProcessId;
             st.tid = pi.dwThreadId;
+            st.threads.clear();
+            st.threads.push_back(st.tid);
             st.running = true;
+            load_npdbg_sidecar(st, prog);
+
             if (st.dbg.load()) {
-                st.dbg.SymSetOptions(0x00000010 /* SYMOPT_LOAD_LINES */ | 0x00000002 /* SYMOPT_UNDNAME */);
-                st.sym_init = st.dbg.SymInitializeW(st.hProcess, nullptr, FALSE) != FALSE;
+                st.dbg.SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_FAIL_CRITICAL_ERRORS);
+                std::wstring wsym_dir = u8_to_w(path_dirname(prog));
+                st.sym_init = st.dbg.SymInitializeW(st.hProcess, wsym_dir.empty() ? nullptr : wsym_dir.c_str(), FALSE) != FALSE;
             }
             DEBUG_EVENT ev{};
             if (WaitForDebugEvent(&ev, 5000)) {
-                if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT && st.sym_init) {
-                    st.dbg.SymLoadModule64(st.hProcess, ev.u.CreateProcessInfo.hFile, prog.c_str(), nullptr,
-                                           (DWORD64)ev.u.CreateProcessInfo.lpBaseOfImage, 0);
+                if (ev.dwDebugEventCode == CREATE_PROCESS_DEBUG_EVENT) {
+                    if (st.sym_init) {
+                        st.main_mod_base = (DWORD64)ev.u.CreateProcessInfo.lpBaseOfImage;
+                        st.dbg.SymLoadModule64(st.hProcess, ev.u.CreateProcessInfo.hFile, prog.c_str(), nullptr,
+                                               st.main_mod_base, 0);
+                    }
+                    if (ev.u.CreateProcessInfo.hFile) CloseHandle(ev.u.CreateProcessInfo.hFile);
                 }
                 st.pending_ev = ev;
                 st.has_pending_event = true;
@@ -436,111 +1163,331 @@ int run_dap_server(const std::string& self_exe) {
         } else if (cmd == "setBreakpoints") {
             std::string src_path;
             extract_json_string(msg, "path", src_path);
-            auto lines = extract_int_array(msg, "lines");
-            for (auto& bp : st.bps) unpatch_bp(st, bp);
-            st.bps.clear();
+            auto lines = extract_breakpoints_lines(msg);
+            std::string norm_target = normalize_path(src_path);
+
+            for (auto it = st.bps.begin(); it != st.bps.end();) {
+                if (normalize_path(it->file) == norm_target) {
+                    unpatch_bp(st, *it);
+                    it = st.bps.erase(it);
+                } else {
+                    ++it;
+                }
+            }
 
             std::ostringstream oss;
             oss << "{\"breakpoints\":[";
             for (size_t i = 0; i < lines.size(); ++i) {
                 if (i > 0) oss << ",";
                 bool verified = false;
+                int bp_id = st.next_bp_id++;
+                int resolved_line = lines[i];
                 if (st.sym_init && st.hProcess && !src_path.empty()) {
-                    NpImageHlpLine64 ln{};
-                    ln.SizeOfStruct = sizeof(NpImageHlpLine64);
+                    IMAGEHLP_LINE64 ln{};
+                    ln.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
                     LONG disp = 0;
                     BOOL found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, src_path.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
                     if (!found_ln) {
-                        size_t slash = src_path.find_last_of("\\/");
-                        if (slash != std::string::npos) {
-                            std::string base = src_path.substr(slash + 1);
+                        std::string base = path_basename(src_path);
+                        if (!base.empty() && base != src_path) {
                             found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, base.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
                         }
                     }
                     if (found_ln) {
                         BreakpointEntry bp;
+                        bp.id = bp_id;
                         bp.addr = ln.Address;
                         bp.file = src_path;
-                        bp.line = lines[i];
+                        bp.line = static_cast<int>(ln.LineNumber);
                         if (patch_bp(st, bp)) {
                             st.bps.push_back(bp);
                             verified = true;
+                            resolved_line = bp.line;
                         }
                     }
                 }
-                oss << "{\"verified\":" << (verified ? "true" : "false") << ",\"line\":" << lines[i] << "}";
+                oss << "{\"id\":" << bp_id << ",\"verified\":" << (verified ? "true" : "false") << ",\"line\":" << resolved_line << "}";
             }
             oss << "]}";
             send_response(req_seq, cmd, true, oss.str());
         } else if (cmd == "configurationDone" || cmd == "continue") {
             send_response(req_seq, cmd, true, "{\"allThreadsContinued\":true}");
+            st.step_mode = StepMode::None;
+            if (st.rearm_bp_addr != 0 && st.has_pending_event) {
+                set_trap_flag(st.pending_ev.dwThreadId, true);
+            }
             run_until_stop(st);
         } else if (cmd == "next" || cmd == "stepIn") {
             send_response(req_seq, cmd, true, "{}");
             if (st.running && st.has_pending_event) {
-                HANDLE th = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, st.pending_ev.dwThreadId);
-                if (th) {
-                    CONTEXT ctx{};
-                    ctx.ContextFlags = CONTEXT_CONTROL;
-                    if (GetThreadContext(th, &ctx)) {
-                        ctx.EFlags |= 0x100;
-                        SetThreadContext(th, &ctx);
-                    }
-                    CloseHandle(th);
+                st.step_mode = (cmd == "next") ? StepMode::StepOver : StepMode::StepIn;
+                st.step_thread_id = st.pending_ev.dwThreadId;
+                st.step_start_depth = 0;
+                auto start_frames = capture_stack(st, st.pending_ev.dwThreadId, 64);
+                if (!start_frames.empty() && start_frames[0].line > 0) {
+                    st.last_stop_file = start_frames[0].file;
+                    st.last_stop_line = start_frames[0].line;
                 }
-                st.single_stepping = true;
+                if (cmd == "next") {
+                    st.step_start_depth = start_frames.size();
+                }
+                set_trap_flag(st.pending_ev.dwThreadId, true);
                 run_until_stop(st);
             }
-        } else if (cmd == "stackTrace") {
-            DWORD64 rip = 0;
-            if (st.has_pending_event) {
-                HANDLE th = OpenThread(THREAD_GET_CONTEXT, FALSE, st.pending_ev.dwThreadId);
-                if (th) {
-                    CONTEXT ctx{};
-                    ctx.ContextFlags = CONTEXT_CONTROL;
-                    if (GetThreadContext(th, &ctx)) rip = ctx.Rip;
-                    CloseHandle(th);
+        } else if (cmd == "stepOut") {
+            send_response(req_seq, cmd, true, "{}");
+            if (st.running && st.has_pending_event) {
+                auto frames = capture_stack(st, st.pending_ev.dwThreadId, 2);
+                if (frames.size() >= 2 && frames[1].rip != 0 && set_temp_bp(st, frames[1].rip)) {
+                    st.step_mode = StepMode::StepOut;
+                    if (st.rearm_bp_addr != 0) {
+                        set_trap_flag(st.pending_ev.dwThreadId, true);
+                    }
+                    run_until_stop(st);
+                } else {
+                    st.step_mode = StepMode::StepIn;
+                    set_trap_flag(st.pending_ev.dwThreadId, true);
+                    run_until_stop(st);
                 }
             }
-            std::string fn, fl;
-            int ln = 0;
-            query_location(st, rip, fn, fl, ln);
+        } else if (cmd == "threads") {
             std::ostringstream oss;
-            oss << "{\"stackFrames\":[{\"id\":1,\"name\":\"" << json_escape(fn)
-                << "\",\"source\":{\"path\":\"" << json_escape(fl)
-                << "\"},\"line\":" << ln << ",\"column\":1}],\"totalFrames\":1}";
-            send_response(req_seq, cmd, true, oss.str());
-        } else if (cmd == "scopes") {
-            send_response(req_seq, cmd, true, "{\"scopes\":[{\"name\":\"Registers\",\"variablesReference\":1,\"expensive\":false}]}");
-        } else if (cmd == "variables") {
-            std::ostringstream oss;
-            oss << "{\"variables\":[";
-            if (st.has_pending_event) {
-                HANDLE th = OpenThread(THREAD_GET_CONTEXT, FALSE, st.pending_ev.dwThreadId);
-                if (th) {
-                    CONTEXT ctx{};
-                    ctx.ContextFlags = CONTEXT_INTEGER | CONTEXT_CONTROL;
-                    if (GetThreadContext(th, &ctx)) {
-                        auto add_reg = [&](const char* name, DWORD64 val, bool comma) {
-                            char buf[32];
-                            std::snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)val);
-                            if (comma) oss << ",";
-                            oss << "{\"name\":\"" << name << "\",\"value\":\"" << buf << "\",\"variablesReference\":0}";
-                        };
-                        add_reg("RIP", ctx.Rip, false);
-                        add_reg("RSP", ctx.Rsp, true);
-                        add_reg("RBP", ctx.Rbp, true);
-                        add_reg("RAX", ctx.Rax, true);
-                        add_reg("RBX", ctx.Rbx, true);
-                        add_reg("RCX", ctx.Rcx, true);
-                        add_reg("RDX", ctx.Rdx, true);
-                    }
-                    CloseHandle(th);
-                }
+            oss << "{\"threads\":[";
+            for (size_t i = 0; i < st.threads.size(); ++i) {
+                if (i > 0) oss << ",";
+                DWORD t = st.threads[i];
+                oss << "{\"id\":" << t << ",\"name\":\"" << (t == st.tid ? "Main Thread" : ("Thread " + std::to_string(t))) << "\"}";
             }
             oss << "]}";
             send_response(req_seq, cmd, true, oss.str());
+        } else if (cmd == "stackTrace") {
+            if (st.has_pending_event) {
+                st.cached_frames = capture_stack(st, st.pending_ev.dwThreadId);
+            } else {
+                st.cached_frames.clear();
+            }
+            std::ostringstream oss;
+            oss << "{\"stackFrames\":[";
+            for (size_t i = 0; i < st.cached_frames.size(); ++i) {
+                if (i > 0) oss << ",";
+                const auto& f = st.cached_frames[i];
+                char rip_buf[32];
+                std::snprintf(rip_buf, sizeof(rip_buf), "0x%llx", (unsigned long long)f.rip);
+                oss << "{\"id\":" << f.id << ",\"name\":\"" << json_escape(f.func) << "\"";
+                if (!f.file.empty()) {
+                    oss << ",\"source\":{\"name\":\"" << json_escape(path_basename(f.file))
+                        << "\",\"path\":\"" << json_escape(f.file) << "\"}";
+                }
+                oss << ",\"line\":" << f.line << ",\"column\":1,\"instructionPointerReference\":\"" << rip_buf << "\"}";
+            }
+            oss << "],\"totalFrames\":" << st.cached_frames.size() << "}";
+            send_response(req_seq, cmd, true, oss.str());
+        } else if (cmd == "scopes") {
+            int frame_id = 1;
+            extract_json_int(msg, "frameId", frame_id);
+            if (frame_id < 1) frame_id = 1;
+            int locals_ref = frame_id * 2;
+            int regs_ref = frame_id * 2 + 1;
+            std::ostringstream oss;
+            oss << "{\"scopes\":["
+                << "{\"name\":\"Locals\",\"variablesReference\":" << locals_ref << ",\"expensive\":false},"
+                << "{\"name\":\"Globals\",\"variablesReference\":100000,\"expensive\":false},"
+                << "{\"name\":\"Registers\",\"variablesReference\":" << regs_ref << ",\"expensive\":false}"
+                << "]}";
+            send_response(req_seq, cmd, true, oss.str());
+        } else if (cmd == "variables") {
+            int var_ref = 1;
+            extract_json_int(msg, "variablesReference", var_ref);
+            std::vector<std::pair<std::string, std::string>> vars;
+            if (var_ref == 100000) {
+                vars = collect_globals(st);
+            } else if (var_ref % 2 == 0) {
+                size_t frame_idx = static_cast<size_t>((var_ref / 2) - 1);
+                if (frame_idx < st.cached_frames.size()) {
+                    vars = collect_locals(st, st.cached_frames[frame_idx]);
+                }
+            } else {
+                vars = collect_registers(st);
+            }
+            std::ostringstream oss;
+            oss << "{\"variables\":[";
+            for (size_t i = 0; i < vars.size(); ++i) {
+                if (i > 0) oss << ",";
+                oss << "{\"name\":\"" << json_escape(vars[i].first)
+                    << "\",\"value\":\"" << json_escape(vars[i].second)
+                    << "\",\"variablesReference\":0}";
+            }
+            oss << "]}";
+            send_response(req_seq, cmd, true, oss.str());
+        } else if (cmd == "evaluate") {
+            std::string expr;
+            extract_json_string(msg, "expression", expr);
+            int frame_id = 1;
+            extract_json_int(msg, "frameId", frame_id);
+            std::string result = "<not available>";
+            bool found = false;
+
+            // Split dotted expressions (e.g. b.label, a.x, self.y)
+            std::vector<std::string> chain;
+            size_t cstart = 0;
+            while (cstart <= expr.size()) {
+                size_t dot = expr.find('.', cstart);
+                if (dot == std::string::npos) {
+                    chain.push_back(expr.substr(cstart));
+                    break;
+                }
+                chain.push_back(expr.substr(cstart, dot - cstart));
+                cstart = dot + 1;
+            }
+            std::string root_name = chain.empty() ? expr : chain[0];
+            DWORD64 cur_addr = 0;
+            std::string cur_type;
+
+            size_t frame_idx = (frame_id >= 1) ? static_cast<size_t>(frame_id - 1) : 0;
+            if (frame_idx < st.cached_frames.size() && st.sym_init && st.hProcess && st.dbg.SymSetContext && st.dbg.SymEnumSymbols) {
+                EnumLocalsCtx lctx{&st, &st.cached_frames[frame_idx], {}, {}};
+                IMAGEHLP_STACK_FRAME sf{};
+                sf.InstructionOffset = st.cached_frames[frame_idx].rip;
+                if (st.dbg.SymSetContext(st.hProcess, &sf, nullptr)) {
+                    st.dbg.SymEnumSymbols(st.hProcess, 0, nullptr, enum_locals_cb, &lctx);
+                }
+                auto ait = lctx.addrs.find(root_name);
+                if (ait != lctx.addrs.end()) {
+                    cur_addr = ait->second;
+                    cur_type = lookup_local_type(st, st.cached_frames[frame_idx].func, root_name);
+                }
+            }
+            if (cur_addr == 0) {
+                for (const auto& g : st.dbg_globals) {
+                    if (g.name == root_name) {
+                        cur_addr = resolve_global_addr(st, g.name, g.llvm_name);
+                        cur_type = g.type_tag;
+                        break;
+                    }
+                }
+            }
+            if (cur_addr == 0) {
+                cur_addr = resolve_global_addr(st, root_name, "np_glob_" + root_name);
+            }
+
+            auto apply_list_index = [&](const std::string& seg_raw, std::string& out_name, int64_t& out_idx, bool& has_idx) {
+                has_idx = false;
+                out_idx = 0;
+                size_t lb = seg_raw.find('[');
+                size_t rb = seg_raw.find(']');
+                if (lb != std::string::npos && rb != std::string::npos && rb > lb + 1) {
+                    out_name = seg_raw.substr(0, lb);
+                    try {
+                        out_idx = std::stoll(seg_raw.substr(lb + 1, rb - lb - 1));
+                        has_idx = true;
+                    } catch (...) {
+                        out_name = seg_raw;
+                    }
+                } else {
+                    out_name = seg_raw;
+                }
+            };
+            auto step_list_index = [&](int64_t idx) -> bool {
+                if (cur_type.rfind("list:", 0) != 0) return false;
+                uint64_t lptr = 0, dptr = 0;
+                int64_t llen = 0;
+                SIZE_T rd = 0;
+                if (!ReadProcessMemory(st.hProcess, (LPCVOID)cur_addr, &lptr, 8, &rd) || rd != 8 || lptr == 0) return false;
+                if (!ReadProcessMemory(st.hProcess, (LPCVOID)lptr, &dptr, 8, &rd) || rd != 8 || dptr == 0) return false;
+                if (!ReadProcessMemory(st.hProcess, (LPCVOID)(lptr + 8), &llen, 8, &rd) || rd != 8) return false;
+                if (idx < 0) idx += llen;
+                if (idx < 0 || idx >= llen) return false;
+                cur_addr = dptr + static_cast<uint64_t>(idx) * 8;
+                cur_type = cur_type.substr(5);
+                return true;
+            };
+
+            // Re-check root_name if it had [index] (e.g. nums[0])
+            int64_t root_idx = 0;
+            bool root_has_idx = false;
+            std::string root_clean;
+            apply_list_index(root_name, root_clean, root_idx, root_has_idx);
+            if (root_has_idx && cur_addr == 0) {
+                if (frame_idx < st.cached_frames.size() && st.sym_init && st.hProcess && st.dbg.SymSetContext && st.dbg.SymEnumSymbols) {
+                    EnumLocalsCtx lctx{&st, &st.cached_frames[frame_idx], {}, {}};
+                    IMAGEHLP_STACK_FRAME sf{};
+                    sf.InstructionOffset = st.cached_frames[frame_idx].rip;
+                    if (st.dbg.SymSetContext(st.hProcess, &sf, nullptr)) {
+                        st.dbg.SymEnumSymbols(st.hProcess, 0, nullptr, enum_locals_cb, &lctx);
+                    }
+                    auto ait = lctx.addrs.find(root_clean);
+                    if (ait != lctx.addrs.end()) {
+                        cur_addr = ait->second;
+                        cur_type = lookup_local_type(st, st.cached_frames[frame_idx].func, root_clean);
+                    }
+                }
+                if (cur_addr == 0) {
+                    for (const auto& g : st.dbg_globals) {
+                        if (g.name == root_clean) {
+                            cur_addr = resolve_global_addr(st, g.name, g.llvm_name);
+                            cur_type = g.type_tag;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (cur_addr != 0) {
+                bool ok_chain = true;
+                if (root_has_idx) {
+                    ok_chain = step_list_index(root_idx);
+                }
+                for (size_t ci = 1; ok_chain && ci < chain.size(); ++ci) {
+                    std::string fname;
+                    int64_t fidx = 0;
+                    bool fhas_idx = false;
+                    apply_list_index(chain[ci], fname, fidx, fhas_idx);
+                    if (cur_type.rfind("class:", 0) != 0) { ok_chain = false; break; }
+                    std::string cname = cur_type.substr(6);
+                    auto cit = st.dbg_classes.find(cname);
+                    if (cit == st.dbg_classes.end()) { ok_chain = false; break; }
+                    uint64_t obj = 0;
+                    SIZE_T rd = 0;
+                    if (!ReadProcessMemory(st.hProcess, (LPCVOID)cur_addr, &obj, 8, &rd) || rd != 8 || obj == 0) {
+                        ok_chain = false;
+                        break;
+                    }
+                    bool ffound = false;
+                    for (const auto& fm : cit->second) {
+                        if (fm.name == fname) {
+                            cur_addr = obj + fm.offset;
+                            cur_type = fm.type_tag;
+                            ffound = true;
+                            break;
+                        }
+                    }
+                    if (!ffound) { ok_chain = false; break; }
+                    if (fhas_idx) {
+                        ok_chain = step_list_index(fidx);
+                    }
+                }
+                if (ok_chain) {
+                    result = format_typed_value(st, cur_type, cur_addr);
+                    found = true;
+                }
+            }
+            if (!found && chain.size() == 1) {
+                std::string upper_expr = expr;
+                for (char& c : upper_expr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                for (const auto& kv : collect_registers(st)) {
+                    if (kv.first == upper_expr) {
+                        result = kv.second;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            std::ostringstream oss;
+            oss << "{\"result\":\"" << json_escape(result) << "\",\"variablesReference\":0}";
+            send_response(req_seq, cmd, true, oss.str());
         } else if (cmd == "disconnect" || cmd == "terminate") {
+            clear_temp_bp(st);
+            for (auto& bp : st.bps) unpatch_bp(st, bp);
             if (st.running && st.hProcess) {
                 TerminateProcess(st.hProcess, 0);
                 st.running = false;
@@ -551,6 +1498,7 @@ int run_dap_server(const std::string& self_exe) {
             }
             if (st.hThread) { CloseHandle(st.hThread); st.hThread = nullptr; }
             if (st.hProcess) { CloseHandle(st.hProcess); st.hProcess = nullptr; }
+            stop_output_reader(st);
             send_response(req_seq, cmd, true, "{}");
             break;
         } else {

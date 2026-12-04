@@ -70,6 +70,11 @@ extern
     def np_gui_set_visible(ctrl: ptr, vis: int) -> void
     def np_gui_set_anchor(win: ptr, ctrl: ptr, flags: int) -> void
     def np_gui_fill(win: ptr, ctrl: ptr) -> void
+    def np_gui_fill_below(w: ptr, ctrl: ptr, top_px: int) -> void
+    def np_gui_table_set_col_width(t: ptr, col: int, width: int) -> void
+    def np_gui_ctx_add_item(key: ptr, label: str, cb: ptr, is_str_cb: int) -> void
+    def np_gui_ctx_add_sep(key: ptr) -> void
+    def np_gui_ctx_clear(key: ptr) -> void
     def np_gui_menu_add_popup(win: ptr, title: str) -> ptr
     def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> void
     def np_gui_menu_add_sep(popup: ptr) -> void
@@ -77,6 +82,9 @@ extern
     def np_gui_load_icon(path: str, size: int) -> ptr
     def np_gui_load_bitmap(path: str) -> ptr
     def np_gui_stock_icon(name: str) -> ptr
+    def np_gui_action_bitmap(name: str) -> ptr
+    def np_gui_imagelist_add_bitmap(il: ptr, bmp: ptr) -> int
+    def np_gui_menu_add_item_icon(win: ptr, popup: ptr, label: str, icon: str, fn_ptr: ptr) -> void
     def np_gui_window_set_icon(win: ptr, icon: ptr) -> void
     def np_gui_imagelist_new(size: int) -> ptr
     def np_gui_imagelist_add_icon(il: ptr, icon: ptr) -> int
@@ -90,7 +98,12 @@ extern
     def np_gui_toolbar_add_sep(tb: ptr) -> void
     def np_gui_statusbar_new(win: ptr) -> ptr
     def np_gui_statusbar_set_text(sb: ptr, text: str, part: int) -> void
+    def np_gui_statusbar_set_parts(sb: ptr, p0: int, p1: int, p2: int) -> void
+    def np_gui_set_theme(win: ptr, name: str) -> void
+    def np_gui_set_mono_font(ctrl: ptr, pt_size: int) -> void
+    def np_gui_textarea_scroll_end(ctrl: ptr) -> void
     def np_gui_image(win: ptr, img: ptr, x: int, y: int, w: int, h: int, is_icon: int) -> ptr
+    def np_gui_image_view(win: ptr, hbmp: ptr, img_w: int, img_h: int) -> ptr
 
     def np_gui_groupbox(win: ptr, title: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_panel_new(win: ptr, x: int, y: int, w: int, h: int, border: int) -> ptr
@@ -261,6 +274,9 @@ extern
     def np_gui_codeedit_on_gutter_click(ce: ptr, cb: ptr) -> void
     def np_gui_codeedit_on_save(ce: ptr, cb: ptr) -> void
     def np_gui_codeedit_on_hover(ce: ptr, cb: ptr) -> void
+    def np_gui_codeedit_add_context_item(ce: ptr, label: str, cb: ptr) -> void
+    def np_gui_codeedit_add_context_sep(ce: ptr) -> void
+    def np_gui_codeedit_clear_context_menu(ce: ptr) -> void
     def np_gui_codeedit_show_tooltip(ce: ptr, text: str) -> void
     def np_gui_codeedit_show_caret_tooltip(ce: ptr, text: str) -> void
 
@@ -288,6 +304,10 @@ def stock_icon(name: str) -> ptr
     return np_gui_stock_icon(name)
 end
 
+def action_bitmap(name: str) -> ptr
+    return np_gui_action_bitmap(name)
+end
+
 class ImageList
     handle: ptr
 
@@ -297,6 +317,10 @@ class ImageList
 
     def add_icon(self, icon: ptr) -> int
         return np_gui_imagelist_add_icon(self.handle, icon)
+    end
+
+    def add_bitmap(self, bmp: ptr) -> int
+        return np_gui_imagelist_add_bitmap(self.handle, bmp)
     end
 end
 
@@ -323,6 +347,14 @@ class StatusBar
     def set_text(self, text: str, part: int = 0) -> void
         np_gui_statusbar_set_text(self.handle, text, part)
     end
+
+    def set_parts(self, p0: int, p1: int, p2: int) -> void
+        np_gui_statusbar_set_parts(self.handle, p0, p1, p2)
+    end
+end
+
+def set_clipboard(text: str) -> void
+    np_gui_clipboard_set(text)
 end
 
 def alert(title: str, message: str) -> void
@@ -471,6 +503,14 @@ class Input
     def focus(self) -> void
         np_gui_ctrl_focus(self.handle)
     end
+
+    def set_mono_font(self, pt_size: int = 10) -> void
+        np_gui_set_mono_font(self.handle, pt_size)
+    end
+
+    def scroll_to_end(self) -> void
+        np_gui_textarea_scroll_end(self.handle)
+    end
 end
 
 class Checkbox
@@ -521,6 +561,18 @@ class Table
         return np_gui_table_selected(self.handle)
     end
 
+    def set_col_width(self, col: int, width: int) -> void
+        np_gui_table_set_col_width(self.handle, col, width)
+    end
+
+    def add_context_item(self, label: str, cb: ptr) -> void
+        np_gui_ctx_add_item(self.handle, label, cb, 0)
+    end
+
+    def add_context_separator(self) -> void
+        np_gui_ctx_add_sep(self.handle)
+    end
+
     def on_select(self, cb: ptr) -> void
         np_gui_table_on_select(self.win_handle, self.handle, cb)
     end
@@ -558,6 +610,14 @@ class TreeView
 
     def on_select(self, cb: ptr) -> void
         np_gui_tree_on_select(self.win_handle, self.handle, cb)
+    end
+
+    def add_context_item(self, label: str, cb: ptr) -> void
+        np_gui_ctx_add_item(self.handle, label, cb, 1)
+    end
+
+    def add_context_separator(self) -> void
+        np_gui_ctx_add_sep(self.handle)
     end
 end
 
@@ -665,6 +725,10 @@ class Menu
 
     def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
         np_gui_menu_add_item(self.win_handle, self.handle, label, on_click)
+    end
+
+    def item_icon(self, label: str, icon: str, on_click: ptr = fn_ptr(_noop_click)) -> void
+        np_gui_menu_add_item_icon(self.win_handle, self.handle, label, icon, on_click)
     end
 
     def item_fn(self, label: str, on_click: () -> void) -> void
@@ -1346,6 +1410,18 @@ class CodeEditor
         np_gui_codeedit_show_caret_tooltip(self.handle, text)
     end
 
+    def add_context_item(self, label: str, cb: ptr) -> void
+        np_gui_codeedit_add_context_item(self.handle, label, cb)
+    end
+
+    def add_context_separator(self) -> void
+        np_gui_codeedit_add_context_sep(self.handle)
+    end
+
+    def clear_context_menu(self) -> void
+        np_gui_codeedit_clear_context_menu(self.handle)
+    end
+
     def focus(self) -> void
         np_gui_focus(self.hwnd())
     end
@@ -1453,6 +1529,14 @@ class Panel
     def fill(self, ctrl_handle: ptr) -> void
         np_gui_fill(self.handle, ctrl_handle)
     end
+
+    def image_view(self, hbmp: ptr, img_w: int, img_h: int) -> ptr
+        return np_gui_image_view(self.handle, hbmp, img_w, img_h)
+    end
+
+    def fill_below(self, ctrl_handle: ptr, top_px: int) -> void
+        np_gui_fill_below(self.handle, ctrl_handle, top_px)
+    end
 end
 
 class Splitter
@@ -1544,6 +1628,14 @@ class DockHost
 
     def on_tab_change(self, cb: ptr) -> void
         np_gui_dock_on_tab_change(self.handle, cb)
+    end
+
+    def add_tab_context_item(self, label: str, cb: ptr) -> void
+        np_gui_ctx_add_item(self.handle, label, cb, 0)
+    end
+
+    def add_tab_context_separator(self) -> void
+        np_gui_ctx_add_sep(self.handle)
     end
 
     def center(self) -> Panel
@@ -1727,6 +1819,14 @@ class Window
         np_gui_fill(self.handle, ctrl_handle)
     end
 
+    def image_view(self, hbmp: ptr, img_w: int, img_h: int) -> ptr
+        return np_gui_image_view(self.handle, hbmp, img_w, img_h)
+    end
+
+    def fill_below(self, ctrl_handle: ptr, top_px: int) -> void
+        np_gui_fill_below(self.handle, ctrl_handle, top_px)
+    end
+
     def set_timer(self, interval_ms: int, cb: ptr) -> int
         return np_gui_window_set_timer(self.handle, interval_ms, cb)
     end
@@ -1810,6 +1910,14 @@ class Window
 
     def close(self) -> void
         np_gui_window_close(self.handle)
+    end
+
+    def on_command(self, ctrl_hwnd: ptr, code: int, cb: ptr) -> void
+        np_gui_on_command(self.handle, ctrl_hwnd, code, cb)
+    end
+
+    def set_theme(self, name: str) -> void
+        np_gui_set_theme(self.handle, name)
     end
 
     def run(self) -> void

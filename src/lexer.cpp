@@ -74,6 +74,23 @@ Token Lexer::lex_number() {
         return tok;
     }
 
+    if (peek() == '0' && (peek(1) == 'o' || peek(1) == 'O')) {
+        advance(); advance();
+        while (!at_end() && ((peek() >= '0' && peek() <= '7') || peek() == '_')) {
+            char c = advance();
+            if (c != '_') text.push_back(c);
+        }
+        if (text.empty()) {
+            throw CompileError(loc, "invalid octal literal");
+        }
+        Token tok;
+        tok.loc = loc;
+        tok.text = "0o" + text;
+        tok.kind = TokenKind::IntLit;
+        tok.int_val = static_cast<int64_t>(std::strtoull(text.c_str(), nullptr, 8));
+        return tok;
+    }
+
     while (!at_end() && (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')) {
         char c = advance();
         if (c != '_') text.push_back(c);
@@ -543,12 +560,31 @@ std::vector<Token> Lexer::tokenize() {
                 else throw CompileError(loc, "unexpected character '!' (use 'not' for logical negation or '!=')");
                 break;
             case '<':
-                if (next == '=') emit(TokenKind::LessEq, "<=", 2);
+                if (next == '<' && peek(2) == '=') emit(TokenKind::ShiftLeftEq, "<<=", 3);
+                else if (next == '<') emit(TokenKind::ShiftLeft, "<<", 2);
+                else if (next == '=') emit(TokenKind::LessEq, "<=", 2);
                 else emit(TokenKind::Less, "<", 1);
                 break;
             case '>':
-                if (next == '=') emit(TokenKind::GreaterEq, ">=", 2);
+                if (next == '>' && peek(2) == '=') emit(TokenKind::ShiftRightEq, ">>=", 3);
+                else if (next == '>') emit(TokenKind::ShiftRight, ">>", 2);
+                else if (next == '=') emit(TokenKind::GreaterEq, ">=", 2);
                 else emit(TokenKind::Greater, ">", 1);
+                break;
+            case '&':
+                if (next == '=') emit(TokenKind::AmpEq, "&=", 2);
+                else emit(TokenKind::Amp, "&", 1);
+                break;
+            case '|':
+                if (next == '=') emit(TokenKind::PipeEq, "|=", 2);
+                else emit(TokenKind::Pipe, "|", 1);
+                break;
+            case '^':
+                if (next == '=') emit(TokenKind::CaretEq, "^=", 2);
+                else emit(TokenKind::Caret, "^", 1);
+                break;
+            case '~':
+                emit(TokenKind::Tilde, "~", 1);
                 break;
             case '(':
                 paren_depth_++;

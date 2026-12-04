@@ -11,25 +11,13 @@ const STDLIB_MODULES = [
   'tui', 'ui', 'webview', 'zip'
 ];
 
-const BUILTIN_DOCS = {
-  print: 'print(*args) -> void — Print values to stdout.',
-  len: 'len(x) -> int — Length of str, bytes, list, dict, tuple, or fixed array.',
-  range: 'range(stop) | range(start, stop[, step]) — Integer range iterator.',
-  fn_ptr: 'fn_ptr(func) -> ptr — C-callable function pointer to a top-level annotated def.',
-  sizeof: 'sizeof(T) -> int — Byte size of a C-layout struct or FFI scalar type.',
-  addr_of: 'addr_of(x) -> ptr — Raw pointer to a C-layout struct instance.',
-  map: 'map(fn, list[T]) -> list[U] — Apply function to each element.',
-  filter: 'filter(pred, list[T]) -> list[T] — Keep elements where pred(x) is True.',
-  sort: 'sort(list[T][, key]) -> list[T] — Return a sorted copy of a list.'
-};
-
 function resolveCompiler(doc) {
   const cfg = vscode.workspace.getConfiguration('newpy');
   const configured = cfg.get('compilerPath', 'newpyc');
   if (configured && configured !== 'newpyc' && fs.existsSync(configured)) {
     return configured;
   }
-  const ws = vscode.workspace.getWorkspaceFolder(doc.uri);
+  const ws = doc ? vscode.workspace.getWorkspaceFolder(doc.uri) : (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]);
   if (ws) {
     const localWin = path.join(ws.uri.fsPath, 'build', 'newpyc.exe');
     if (fs.existsSync(localWin)) return localWin;
@@ -39,128 +27,274 @@ function resolveCompiler(doc) {
   return configured || 'newpyc';
 }
 
-function collectSymbols(doc) {
-  const symbols = new Map();
-  const re = /^\s*(def|class|struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)(.*)$/;
-  for (let i = 0; i < doc.lineCount; i++) {
-    const text = doc.lineAt(i).text;
-    const m = text.match(re);
-    if (m) {
-      symbols.set(m[2], { kind: m[1], name: m[2], sig: text.trim(), line: i });
+class NewPyLspClient {
+  constructor(diagCollection) {
+    this.diagCollection = diagCollection;
+    this.proc = null;
+    this.compiler = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.openedUris = new Set();
+    this.buf = Buffer.alloc(0);
+    this.initialized = false;
+  }
+
+  ensureStarted(doc) {
+    const compiler = resolveCompiler(doc);
+    if (this.proc && !this.proc.killed && this.compiler === compiler) {
+      return true;
+    }
+    this.stop();
+    this.compiler = compiler;
+    try {
+      this.proc = cp.spawn(compiler, ['lsp'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    } catch (_) {
+      this.proc = null;
+      return false;
+    }
+    this.buf = Buffer.alloc(0);
+    this.openedUris.clear();
+    this.initialized = false;
+
+    this.proc.stdout.on('data', (chunk) => {
+      this.buf = Buffer.concat([this.buf, chunk]);
+      this._drainBuffer();
+    });
+    this.proc.on('exit', () => {
+      for (const [, entry] of this.pending) {
+        clearTimeout(entry.timer);
+        entry.resolve(null);
+      }
+      this.pending.clear();
+      this.proc = null;
+      this.initialized = false;
+    });
+    this.proc.on('error', () => {
+      this.proc = null;
+    });
+
+    this.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} })
+      .then(() => { this.initialized = true; })
+      .catch(() => {});
+    return true;
+  }
+
+  _sendRaw(obj) {
+    if (!this.proc || this.proc.killed || !this.proc.stdin.writable) return false;
+    const json = JSON.stringify(obj);
+    const len = Buffer.byteLength(json, 'utf8');
+    this.proc.stdin.write(`Content-Length: ${len}\r\n\r\n${json}`);
+    return true;
+  }
+
+  sendNotification(method, params) {
+    this._sendRaw({ jsonrpc: '2.0', method, params });
+  }
+
+  sendRequest(method, params, timeoutMs = 2000) {
+    return new Promise((resolve) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve(null);
+      }, timeoutMs);
+      this.pending.set(id, { resolve, timer });
+      if (!this._sendRaw({ jsonrpc: '2.0', id, method, params })) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        resolve(null);
+      }
+    });
+  }
+
+  syncDocument(doc) {
+    if (!doc || doc.languageId !== 'newpy') return false;
+    if (!this.ensureStarted(doc)) return false;
+    const uri = doc.uri.toString();
+    if (!this.openedUris.has(uri)) {
+      this.openedUris.add(uri);
+      this.sendNotification('textDocument/didOpen', {
+        textDocument: { uri, languageId: 'newpy', version: doc.version, text: doc.getText() }
+      });
+    } else {
+      this.sendNotification('textDocument/didChange', {
+        textDocument: { uri, version: doc.version },
+        contentChanges: [{ text: doc.getText() }]
+      });
+    }
+    return true;
+  }
+
+  _drainBuffer() {
+    while (true) {
+      const sep = this.buf.indexOf('\r\n\r\n');
+      if (sep < 0) break;
+      const header = this.buf.slice(0, sep).toString('ascii');
+      const m = header.match(/Content-Length:\s*(\d+)/i);
+      if (!m) {
+        this.buf = this.buf.slice(sep + 4);
+        continue;
+      }
+      const cl = parseInt(m[1], 10);
+      const bodyStart = sep + 4;
+      if (this.buf.length < bodyStart + cl) break;
+      const body = this.buf.slice(bodyStart, bodyStart + cl).toString('utf8');
+      this.buf = this.buf.slice(bodyStart + cl);
+      try {
+        const msg = JSON.parse(body);
+        if (typeof msg.id === 'number' && this.pending.has(msg.id)) {
+          const entry = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          entry.resolve(msg.result ?? null);
+        } else if (msg.method === 'textDocument/publishDiagnostics' && msg.params) {
+          this._applyDiagnostics(msg.params);
+        }
+      } catch (_) {}
     }
   }
-  return symbols;
+
+  _applyDiagnostics(params) {
+    if (!params.uri) return;
+    const uri = vscode.Uri.parse(params.uri);
+    const diags = (params.diagnostics || []).map((d) => {
+      const r = d.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } };
+      const range = new vscode.Range(
+        Math.max(0, r.start.line || 0),
+        Math.max(0, r.start.character || 0),
+        Math.max(0, r.end.line || 0),
+        Math.max(0, r.end.character || 1)
+      );
+      const sev = d.severity === 2 ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error;
+      return new vscode.Diagnostic(range, d.message || 'Error', sev);
+    });
+    this.diagCollection.set(uri, diags);
+  }
+
+  stop() {
+    if (this.proc && !this.proc.killed) {
+      try {
+        this._sendRaw({ jsonrpc: '2.0', id: 99999, method: 'shutdown' });
+        this._sendRaw({ jsonrpc: '2.0', method: 'exit' });
+      } catch (_) {}
+      try { this.proc.kill(); } catch (_) {}
+    }
+    this.proc = null;
+    this.openedUris.clear();
+  }
+}
+
+let lspClient = null;
+
+function mapCompletionKind(k) {
+  if (k === 3) return vscode.CompletionItemKind.Function;
+  if (k === 6) return vscode.CompletionItemKind.Variable;
+  if (k === 7) return vscode.CompletionItemKind.Class;
+  if (k === 9) return vscode.CompletionItemKind.Module;
+  if (k === 14) return vscode.CompletionItemKind.Keyword;
+  return vscode.CompletionItemKind.Text;
 }
 
 function activate(context) {
   const diagCollection = vscode.languages.createDiagnosticCollection('newpy');
+  lspClient = new NewPyLspClient(diagCollection);
   context.subscriptions.push(diagCollection);
 
-  function checkDocument(doc) {
-    if (!doc || doc.languageId !== 'newpy' || doc.isUntitled) return;
-    const compiler = resolveCompiler(doc);
-    cp.execFile(compiler, ['--check', '--json', doc.uri.fsPath], { timeout: 5000 }, (_err, stdout) => {
-      const diags = [];
-      try {
-        const items = JSON.parse((stdout || '[]').trim());
-        for (const item of items) {
-          const line = Math.max(0, (item.line || 1) - 1);
-          const col = Math.max(0, (item.col || 1) - 1);
-          const range = new vscode.Range(line, col, line, col + 12);
-          diags.push(new vscode.Diagnostic(range, item.message || 'Compile error', vscode.DiagnosticSeverity.Error));
-        }
-      } catch (_) {}
-      diagCollection.set(doc.uri, diags);
-    });
-  }
-
   context.subscriptions.push(
-    vscode.workspace.onDidOpenTextDocument(checkDocument),
-    vscode.workspace.onDidSaveTextDocument(checkDocument)
+    vscode.workspace.onDidOpenTextDocument((doc) => {
+      if (doc.languageId === 'newpy') lspClient.syncDocument(doc);
+    }),
+    vscode.workspace.onDidChangeTextDocument((ev) => {
+      if (ev.document.languageId === 'newpy') lspClient.syncDocument(ev.document);
+    }),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      if (doc.languageId === 'newpy' && lspClient.syncDocument(doc)) {
+        lspClient.sendNotification('textDocument/didSave', { textDocument: { uri: doc.uri.toString() } });
+      }
+    })
   );
-  if (vscode.window.activeTextEditor) {
-    checkDocument(vscode.window.activeTextEditor.document);
+
+  if (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.languageId === 'newpy') {
+    lspClient.syncDocument(vscode.window.activeTextEditor.document);
   }
 
   context.subscriptions.push(
     vscode.languages.registerHoverProvider('newpy', {
-      provideHover(doc, pos) {
-        const range = doc.getWordRangeAtPosition(pos);
-        if (!range) return null;
-        const word = doc.getText(range);
-        if (BUILTIN_DOCS[word]) {
-          return new vscode.Hover(new vscode.MarkdownString('```newpy\n' + BUILTIN_DOCS[word] + '\n```'));
-        }
-        const syms = collectSymbols(doc);
-        if (syms.has(word)) {
-          return new vscode.Hover(new vscode.MarkdownString('```newpy\n' + syms.get(word).sig + '\n```'));
-        }
-        return null;
+      async provideHover(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/hover', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!res || !res.contents) return null;
+        const val = typeof res.contents === 'string' ? res.contents : (res.contents.value || '');
+        return val ? new vscode.Hover(new vscode.MarkdownString(val)) : null;
       }
     }),
     vscode.languages.registerDefinitionProvider('newpy', {
-      provideDefinition(doc, pos) {
-        const range = doc.getWordRangeAtPosition(pos);
-        if (!range) return null;
-        const word = doc.getText(range);
-        const syms = collectSymbols(doc);
-        if (syms.has(word)) {
-          const s = syms.get(word);
-          return new vscode.Location(doc.uri, new vscode.Position(s.line, 0));
-        }
-        return null;
+      async provideDefinition(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/definition', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!res || !res.range || !res.range.start) return null;
+        const targetUri = res.uri ? vscode.Uri.parse(res.uri) : doc.uri;
+        return new vscode.Location(targetUri, new vscode.Position(res.range.start.line || 0, res.range.start.character || 0));
       }
     }),
     vscode.languages.registerCompletionItemProvider('newpy', {
-      provideCompletionItems(doc) {
-        const items = [];
-        for (const mod of STDLIB_MODULES) {
-          items.push(new vscode.CompletionItem(mod, vscode.CompletionItemKind.Module));
+      async provideCompletionItems(doc, pos) {
+        if (lspClient.syncDocument(doc)) {
+          const res = await lspClient.sendRequest('textDocument/completion', {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character }
+          });
+          if (Array.isArray(res) && res.length > 0) {
+            return res.map((it) => {
+              const item = new vscode.CompletionItem(it.label, mapCompletionKind(it.kind));
+              if (it.detail) item.detail = it.detail;
+              return item;
+            });
+          }
         }
-        for (const k of Object.keys(BUILTIN_DOCS)) {
-          const it = new vscode.CompletionItem(k, vscode.CompletionItemKind.Function);
-          it.detail = BUILTIN_DOCS[k];
-          items.push(it);
-        }
-        for (const [name, sym] of collectSymbols(doc)) {
-          const kind = sym.kind === 'def' ? vscode.CompletionItemKind.Function : vscode.CompletionItemKind.Class;
-          items.push(new vscode.CompletionItem(name, kind));
-        }
-        return items;
+        return STDLIB_MODULES.map((m) => new vscode.CompletionItem(m, vscode.CompletionItemKind.Module));
       }
-    }),
+    }, '.'),
+    vscode.languages.registerSignatureHelpProvider('newpy', {
+      async provideSignatureHelp(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/signatureHelp', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!res || !Array.isArray(res.signatures) || res.signatures.length === 0) return null;
+        const sh = new vscode.SignatureHelp();
+        sh.signatures = res.signatures.map((s) => new vscode.SignatureInformation(s.label));
+        sh.activeSignature = res.activeSignature || 0;
+        sh.activeParameter = res.activeParameter || 0;
+        return sh;
+      }
+    }, '(', ','),
     vscode.languages.registerDocumentFormattingEditProvider('newpy', {
       provideDocumentFormattingEdits(doc) {
         const compiler = resolveCompiler(doc);
         const original = doc.getText();
         const tmpFile = path.join(os.tmpdir(), `newpy_fmt_${process.pid}_${Date.now()}.np`);
         return new Promise((resolve) => {
-          try {
-            fs.writeFileSync(tmpFile, original, 'utf8');
-          } catch (_) {
-            resolve([]);
-            return;
-          }
+          try { fs.writeFileSync(tmpFile, original, 'utf8'); } catch (_) { resolve([]); return; }
           cp.execFile(compiler, ['fmt', tmpFile], { timeout: 5000 }, (err) => {
             let formatted = null;
             try {
-              if (!err && fs.existsSync(tmpFile)) {
-                formatted = fs.readFileSync(tmpFile, 'utf8');
-              }
+              if (!err && fs.existsSync(tmpFile)) formatted = fs.readFileSync(tmpFile, 'utf8');
             } catch (_) {
               formatted = null;
             } finally {
               try { fs.unlinkSync(tmpFile); } catch (_) {}
             }
-            if (formatted === null || formatted === original) {
-              resolve([]);
-              return;
-            }
+            if (formatted === null || formatted === original) { resolve([]); return; }
             const lastLine = Math.max(0, doc.lineCount - 1);
-            const fullRange = new vscode.Range(
-              new vscode.Position(0, 0),
-              doc.lineAt(lastLine).range.end
-            );
+            const fullRange = new vscode.Range(new vscode.Position(0, 0), doc.lineAt(lastLine).range.end);
             resolve([vscode.TextEdit.replace(fullRange, formatted)]);
           });
         });
@@ -180,11 +314,8 @@ function activate(context) {
       await editor.document.save();
       const compiler = resolveCompiler(editor.document);
       cp.execFile(compiler, ['fmt', editor.document.uri.fsPath], { timeout: 5000 }, (err, _stdout, stderr) => {
-        if (err) {
-          vscode.window.showErrorMessage(`NewPy format failed: ${stderr || err.message}`);
-        } else {
-          vscode.window.setStatusBarMessage('NewPy: Formatted file', 2500);
-        }
+        if (err) vscode.window.showErrorMessage(`NewPy format failed: ${stderr || err.message}`);
+        else vscode.window.setStatusBarMessage('NewPy: Formatted file', 2500);
       });
     }),
     vscode.commands.registerCommand('newpy.runTests', () => {
@@ -198,6 +329,11 @@ function activate(context) {
   );
 }
 
-function deactivate() {}
+function deactivate() {
+  if (lspClient) {
+    lspClient.stop();
+    lspClient = null;
+  }
+}
 
 module.exports = { activate, deactivate };

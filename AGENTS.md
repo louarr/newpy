@@ -30,9 +30,9 @@
 
 ## Directory Structure
 - `src/` — C++20 compiler (`newpyc`): lexer, parser, AST, module loader, typechecker, LLVM IR codegen, toolchain, and CLI (`main.cpp`).
-- `runtime/` — C11 static runtime library (`newpy_rt.lib`): GC, containers, regex, sockets/WinHTTP, SQLite/PDFium/CPython bridges, Win32 GUI (`newpy_gui.c`, `newpy_htmllite.c`, `newpy_canvas.c`), WebView2, TUI, ZIP, and subprocess.
+- `runtime/` — C11 static runtime library (`newpy_rt.lib`): GC & containers (`newpy_rt.c`), networking (`newpy_net.c`), regex (`newpy_re.c`), SQLite (`newpy_db.c`), crypto (`newpy_crypto.c`), WIC image engine (`newpy_image.c`), PDFium/CPython bridges, Win32 GUI (`newpy_gui.c`, `newpy_codeedit.c`, `newpy_htmllite.c`, `newpy_canvas.c`, `newpy_scintilla.c`), WebView2, TUI, ZIP, and subprocess.
 - `std/` — Built-in NewPy standard library modules (`*.np`), synced into `build/std/` on build.
-- `editors/vscode/` — Zero-dependency VS Code extension, TextMate grammar, and stdio LSP server (`lsp/server.js`).
+- `editors/vscode/` — Zero-dependency VS Code extension and TextMate grammar backed by native `newpyc lsp`.
 - `examples/` — Runnable `.np` example programs and desktop GUI/TUI demos.
 - `tests/` — End-to-end test suite (`run_tests.ps1`).
 - `scripts/` — Helper/install scripts (e.g. `install.ps1`).

@@ -36,11 +36,26 @@ def resolve_newpyc() -> str
 end
 
 def config_path() -> str
+    appdata = os.getenv("APPDATA") ?? ""
+    if appdata != ""
+        cfg_dir = path.join(appdata, "NewPyMiniIDE")
+        fs.mkdir_all(cfg_dir)
+        return path.join(cfg_dir, "settings.json")
+    end
+    home = os.home_dir()
+    if home != ""
+        return path.join(home, ".newpy-ide.json")
+    end
     return path.join(path.dirname(sys.exe_path()), ".newpy-ide.json")
 end
 
 def _esc(s: str) -> str
-    return s.replace("\\", "\\\\").replace("\"", "\\\"")
+    out = s.replace("\\", "\\\\")
+    out = out.replace("\"", "\\\"")
+    out = out.replace("\r", "\\r")
+    out = out.replace("\n", "\\n")
+    out = out.replace("\t", "\\t")
+    return out
 end
 
 def _json_str_array(items: list[str]) -> str
@@ -106,7 +121,10 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + "  \"recent_files\": " + _json_str_array(cfg.recent_files) + ",\n"
     body = body + "  \"recent_folders\": " + _json_str_array(cfg.recent_folders) + "\n"
     body = body + "}\n"
-    fs.write_text(config_path(), body)
+    try
+        fs.write_text(config_path(), body)
+    catch err
+    end
 end
 
 def load_settings(default_ws: str) -> IdeSettings

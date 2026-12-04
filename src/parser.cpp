@@ -844,6 +844,11 @@ StmtPtr Parser::parse_simple_stmt() {
         if (match(TokenKind::StarEq)) return BinOp::Mul;
         if (match(TokenKind::SlashEq)) return BinOp::Div;
         if (match(TokenKind::PercentEq)) return BinOp::Mod;
+        if (match(TokenKind::AmpEq)) return BinOp::BitAnd;
+        if (match(TokenKind::PipeEq)) return BinOp::BitOr;
+        if (match(TokenKind::CaretEq)) return BinOp::BitXor;
+        if (match(TokenKind::ShiftLeftEq)) return BinOp::Shl;
+        if (match(TokenKind::ShiftRightEq)) return BinOp::Shr;
         return std::nullopt;
     };
 
@@ -995,7 +1000,7 @@ ExprPtr Parser::parse_not() {
 }
 
 ExprPtr Parser::parse_comparison() {
-    ExprPtr lhs = parse_additive();
+    ExprPtr lhs = parse_bitor();
     while (true) {
         BinOp op;
         if (match(TokenKind::EqEq)) op = BinOp::Eq;
@@ -1021,8 +1026,49 @@ ExprPtr Parser::parse_comparison() {
         else break;
 
         SourceLoc loc = lhs->loc;
-        ExprPtr rhs = parse_additive();
+        ExprPtr rhs = parse_bitor();
         lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs)});
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_bitor() {
+    ExprPtr lhs = parse_bitxor();
+    while (check(TokenKind::Pipe)) {
+        SourceLoc loc = advance().loc;
+        ExprPtr rhs = parse_bitxor();
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::BitOr, std::move(lhs), std::move(rhs), ""});
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_bitxor() {
+    ExprPtr lhs = parse_bitand();
+    while (check(TokenKind::Caret)) {
+        SourceLoc loc = advance().loc;
+        ExprPtr rhs = parse_bitand();
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::BitXor, std::move(lhs), std::move(rhs), ""});
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_bitand() {
+    ExprPtr lhs = parse_shift();
+    while (check(TokenKind::Amp)) {
+        SourceLoc loc = advance().loc;
+        ExprPtr rhs = parse_shift();
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::BitAnd, std::move(lhs), std::move(rhs), ""});
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_shift() {
+    ExprPtr lhs = parse_additive();
+    while (check(TokenKind::ShiftLeft) || check(TokenKind::ShiftRight)) {
+        Token tok = advance();
+        BinOp op = (tok.kind == TokenKind::ShiftLeft) ? BinOp::Shl : BinOp::Shr;
+        ExprPtr rhs = parse_additive();
+        lhs = std::make_unique<Expr>(tok.loc, BinaryExpr{op, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1069,6 +1115,11 @@ ExprPtr Parser::parse_unary() {
         SourceLoc loc = advance().loc;
         ExprPtr operand = parse_unary();
         return std::make_unique<Expr>(loc, UnaryExpr{UnaryOp::Pos, std::move(operand)});
+    }
+    if (check(TokenKind::Tilde)) {
+        SourceLoc loc = advance().loc;
+        ExprPtr operand = parse_unary();
+        return std::make_unique<Expr>(loc, UnaryExpr{UnaryOp::BitNot, std::move(operand)});
     }
     return parse_power();
 }

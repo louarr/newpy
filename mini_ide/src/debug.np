@@ -1,7 +1,7 @@
 import fs
-import json
 import subprocess
 import state
+import time
 
 def _esc(s: str) -> str
     return s.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -11,37 +11,126 @@ def _frame(body: str) -> str
     return f"Content-Length: {len(body)}\r\n\r\n{body}"
 end
 
-def send_req(st: state.IdeState, cmd: str, args_json: str = "{}") -> void
+def send_req_seq(st: state.IdeState, cmd: str, args_json: str = "{}") -> int
     p = st.dbg_proc
     if p == None
-        return
+        return 0
     end
     st.dbg_seq = st.dbg_seq + 1
     body = "{\"seq\":" + f"{st.dbg_seq}" + ",\"type\":\"request\",\"command\":\"" + cmd + "\",\"arguments\":" + args_json + "}"
     p.write(_frame(body))
+    return st.dbg_seq
 end
 
-def start_session(st: state.IdeState, exe_path: str, bp_file: str, bp_lines: list[int]) -> bool
+def send_req(st: state.IdeState, cmd: str, args_json: str = "{}") -> void
+    send_req_seq(st, cmd, args_json)
+end
+
+def sync_breakpoints_for_file(st: state.IdeState, file_path: str) -> void
+    if st.dbg_proc == None or file_path == ""
+        return
+    end
+    bp_objs: list[str] = []
+    for bp in st.breakpoints
+        if bp.file == file_path
+            bp_objs.append("{\"line\":" + f"{bp.line}" + "}")
+        end
+    end
+    bp_args = "{\"source\":{\"path\":\"" + _esc(file_path) + "\"},\"breakpoints\":[" + ", ".join(bp_objs) + "]}"
+    bseq = send_req_seq(st, "setBreakpoints", bp_args)
+    if bseq > 0
+        st.dbg_bp_reqs.append(state.BpSyncReq(bseq, file_path))
+    end
+end
+
+def start_session(st: state.IdeState, exe_path: str, cwd: str) -> bool
     if not fs.exists(st.compiler) or not fs.exists(exe_path)
         return False
     end
     stop_session(st)
     st.dbg_seq = 0
     st.dbg_buf = ""
+    st.dbg_thread_id = 1
+    st.dbg_frames = []
+    st.dbg_var_reqs = []
+    st.dbg_paused = False
+    st.dbg_cur_file = ""
+    st.dbg_cur_line = 0
+    st.dbg_active_frame_id = 1
+    st.dbg_eval_reqs = []
+    st.dbg_bp_reqs = []
+
     p = subprocess.Popen([st.compiler, "dap"])
     st.dbg_proc = p
     send_req(st, "initialize", "{}")
-    send_req(st, "launch", "{\"program\":\"" + _esc(exe_path) + "\"}")
-    if bp_file != "" and len(bp_lines) > 0
-        ln_strs: list[str] = []
-        for ln in bp_lines
-            ln_strs.append(f"{ln}")
-        end
-        bp_args = "{\"source\":{\"path\":\"" + _esc(bp_file) + "\"},\"lines\":[" + ", ".join(ln_strs) + "]}"
-        send_req(st, "setBreakpoints", bp_args)
+    launch_args = "{\"program\":\"" + _esc(exe_path) + "\""
+    if cwd != ""
+        launch_args = launch_args + ",\"cwd\":\"" + _esc(cwd) + "\""
     end
+    launch_args = launch_args + "}"
+    send_req(st, "launch", launch_args)
+
+    synced: list[str] = []
+    for bp in st.breakpoints
+        fp = bp.file
+        seen = False
+        for sfp in synced
+            if sfp == fp
+                seen = True
+                break
+            end
+        end
+        if not seen
+            synced.append(fp)
+            sync_breakpoints_for_file(st, fp)
+        end
+    end
+
     send_req(st, "configurationDone", "{}")
     return True
+end
+
+def pop_messages(st: state.IdeState) -> list[str]
+    msgs: list[str] = []
+    while True
+        hdr_end = st.dbg_buf.find("\r\n\r\n")
+        sep_len = 4
+        if hdr_end < 0
+            hdr_end = st.dbg_buf.find("\n\n")
+            sep_len = 2
+        end
+        if hdr_end < 0
+            break
+        end
+        hdr = st.dbg_buf[0:hdr_end]
+        cl_idx = hdr.find("Content-Length:")
+        if cl_idx < 0
+            st.dbg_buf = st.dbg_buf[hdr_end + sep_len:]
+            continue
+        end
+        val_start = cl_idx + len("Content-Length:")
+        rest_hdr = hdr[val_start:]
+        val_end = rest_hdr.find("\n")
+        if val_end < 0
+            val_end = len(rest_hdr)
+        end
+        val_str = rest_hdr[0:val_end].strip()
+        cl = 0
+        try
+            cl = int(val_str)
+        catch err
+            st.dbg_buf = st.dbg_buf[hdr_end + sep_len:]
+            continue
+        end
+        body_start = hdr_end + sep_len
+        if len(st.dbg_buf) < body_start + cl
+            break
+        end
+        body = st.dbg_buf[body_start:body_start + cl]
+        st.dbg_buf = st.dbg_buf[body_start + cl:]
+        msgs.append(body)
+    end
+    return msgs
 end
 
 def stop_session(st: state.IdeState) -> void
@@ -49,9 +138,30 @@ def stop_session(st: state.IdeState) -> void
     if p != None
         if p.poll() == None
             send_req(st, "disconnect", "{}")
-            p.kill()
+            time.sleep_ms(30)
+            if p.poll() == None
+                p.kill()
+            end
         end
         st.dbg_proc = None
         st.dbg_buf = ""
     end
+    st.dbg_paused = False
+    st.dbg_cur_file = ""
+    st.dbg_cur_line = 0
+    st.dbg_active_frame_id = 1
+    st.dbg_eval_reqs = []
+    st.dbg_bp_reqs = []
+end
+
+def send_eval(st: state.IdeState, expr: str, frame_id: int, mode: str) -> int
+    if st.dbg_proc == None or expr == ""
+        return 0
+    end
+    args = "{\"expression\":\"" + _esc(expr) + "\",\"frameId\":" + f"{frame_id}" + ",\"context\":\"" + mode + "\"}"
+    eseq = send_req_seq(st, "evaluate", args)
+    if eseq > 0
+        st.dbg_eval_reqs.append(state.EvalRequest(eseq, expr, mode))
+    end
+    return eseq
 end

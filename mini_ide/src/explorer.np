@@ -10,34 +10,48 @@ def find_project_dir(workspace: str) -> str
     return ""
 end
 
+def _has_tree_label(st: state.IdeState, lbl: str) -> bool
+    for entry in st.tree_entries
+        if entry.label == lbl
+            return True
+        end
+    end
+    return False
+end
+
+def _unique_label(st: state.IdeState, name: str, rel_prefix: str) -> str
+    if not _has_tree_label(st, name) or rel_prefix == ""
+        return name
+    end
+    return f"{name} ({rel_prefix})"
+end
+
 def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_path: str, rel_prefix: str, depth: int, ico_folder: int, ico_file: int) -> void
-    if depth > 2
+    if depth > 5
         return
     end
     entries = fs.listdir(dir_path)
     for name in entries
-        if name == "target" or name == ".git" or name == "build"
+        if name == "target" or name == ".git" or name == "build" or name == "node_modules" or name == "__pycache__" or name == ".vs"
             continue
         end
         full = path.join(dir_path, name)
         rel_lbl = name if rel_prefix == "" else rel_prefix + "/" + name
+        disp = _unique_label(st, name, rel_prefix)
         if fs.is_dir(full)
-            node = tv.add_child(parent_node, name, ico_folder)
-            st.tree_labels.append(name)
-            st.tree_paths.append(full)
+            node = tv.add_child(parent_node, disp, ico_folder)
+            st.tree_entries.append(state.TreeEntry(disp, full))
             _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file)
         else
-            node = tv.add_child(parent_node, name, ico_file)
-            st.tree_labels.append(name)
-            st.tree_paths.append(full)
+            node = tv.add_child(parent_node, disp, ico_file)
+            st.tree_entries.append(state.TreeEntry(disp, full))
         end
     end
 end
 
 def refresh(st: state.IdeState, tv: gui.TreeView, ico_folder: int, ico_file: int) -> void
     tv.clear()
-    st.tree_labels = []
-    st.tree_paths = []
+    st.tree_entries = []
     root_name = path.basename(st.workspace)
     if root_name == "" or root_name == "."
         root_name = "Workspace"
@@ -46,19 +60,16 @@ def refresh(st: state.IdeState, tv: gui.TreeView, ico_folder: int, ico_file: int
         root_name = root_name + " [Project]"
     end
     root = tv.add_root(root_name, ico_folder)
-    st.tree_labels.append(root_name)
-    st.tree_paths.append(st.workspace)
+    st.tree_entries.append(state.TreeEntry(root_name, st.workspace))
     _populate_dir(st, tv, root, st.workspace, "", 0, ico_folder, ico_file)
     tv.expand(root)
 end
 
 def resolve_label(st: state.IdeState, label: str) -> str
-    i = 0
-    while i < len(st.tree_labels)
-        if st.tree_labels[i] == label
-            return st.tree_paths[i]
+    for entry in st.tree_entries
+        if entry.label == label
+            return entry.path
         end
-        i = i + 1
     end
     return ""
 end
@@ -70,7 +81,7 @@ def is_supported_file(fpath: str) -> bool
     end
     exts = [
         ".np", ".toml", ".json", ".md", ".txt", ".c", ".h", ".cpp", ".hpp",
-        ".py", ".js", ".ts", ".html", ".htm", ".css", ".sql", ".xml",
+        ".py", ".js", ".ts", ".html", ".htm", ".css", ".sql", ".xml", ".manifest",
         ".yml", ".yaml", ".ps1", ".sh", ".bat", ".ini", ".cfg", ".csv"
     ]
     for ext in exts
@@ -93,7 +104,9 @@ def detect_language(fpath: str) -> str
         return "json"
     elif low.endswith(".sql")
         return "sql"
-    elif low.endswith(".html") or low.endswith(".htm") or low.endswith(".xml")
+    elif low.endswith(".xml") or low.endswith(".manifest")
+        return "xml"
+    elif low.endswith(".html") or low.endswith(".htm")
         return "html"
     end
     return "newpy"

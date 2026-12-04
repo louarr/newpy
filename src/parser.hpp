@@ -55,6 +55,10 @@ private:
     ExprPtr parse_and();
     ExprPtr parse_not();
     ExprPtr parse_comparison();
+    ExprPtr parse_bitor();
+    ExprPtr parse_bitxor();
+    ExprPtr parse_bitand();
+    ExprPtr parse_shift();
     ExprPtr parse_additive();
     ExprPtr parse_multiplicative();
     ExprPtr parse_unary();

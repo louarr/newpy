@@ -1,43 +1,5 @@
 # NewPy Standard Library Reference
 
-Auto-generated via `newpyc doc --markdown <module>`.
-
-## Modules
-
-- [cli](#cli)
-- [csv](#csv)
-- [datetime](#datetime)
-- [db](#db)
-- [encoding](#encoding)
-- [err](#err)
-- [ffi](#ffi)
-- [fs](#fs)
-- [gui](#gui)
-- [http](#http)
-- [io](#io)
-- [json](#json)
-- [math](#math)
-- [net](#net)
-- [os](#os)
-- [path](#path)
-- [pdf](#pdf)
-- [py](#py)
-- [random](#random)
-- [re](#re)
-- [scintilla](#scintilla)
-- [soup](#soup)
-- [subprocess](#subprocess)
-- [sys](#sys)
-- [thread](#thread)
-- [time](#time)
-- [toml](#toml)
-- [tui](#tui)
-- [ui](#ui)
-- [webview](#webview)
-- [zip](#zip)
-
----
-
 ## `std/cli`
 
 ```ruby
@@ -62,8 +24,6 @@ class CliParser
   def usage(self, prog: str = "app") -> str
 ```
 
----
-
 ## `std/csv`
 
 ```ruby
@@ -74,8 +34,6 @@ def stringify(rows: list[list[str]], delimiter: str = ",") -> str
 def load(path: str, delimiter: str = ",") -> list[list[str]]
 def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
 ```
-
----
 
 ## `std/datetime`
 
@@ -96,8 +54,6 @@ def now() -> DateTime
 def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True) -> DateTime
 def parse_iso(s: str) -> DateTime
 ```
-
----
 
 ## `std/db`
 
@@ -139,8 +95,6 @@ class Connection
 def open(path: str = ":memory:", lib_path: str = "") -> Connection
 ```
 
----
-
 ## `std/encoding`
 
 ```ruby
@@ -157,8 +111,6 @@ def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
 def uuid4() -> str
 ```
 
----
-
 ## `std/err`
 
 ```ruby
@@ -171,8 +123,6 @@ def parse(raw: str) -> Error
 def is_kind(raw: str, expected: str) -> bool
 def format(kind: str, message: str) -> str
 ```
-
----
 
 ## `std/ffi`
 
@@ -253,8 +203,6 @@ def out_i64() -> Buffer
 def out_f64() -> Buffer
 ```
 
----
-
 ## `std/fs`
 
 ```ruby
@@ -300,8 +248,6 @@ class File
 def open(path: str, mode: str = "r") -> File
 ```
 
----
-
 ## `std/gui`
 
 ```ruby
@@ -309,10 +255,12 @@ def open(path: str, mode: str = "r") -> File
 def load_icon(path: str, size: int = 16) -> ptr
 def load_bitmap(path: str) -> ptr
 def stock_icon(name: str) -> ptr
+def action_bitmap(name: str) -> ptr
 
 class ImageList
   def __init__(self, size: int = 16)
   def add_icon(self, icon: ptr) -> int
+  def add_bitmap(self, bmp: ptr) -> int
 
 class Toolbar
   def set_image_list(self, il: ImageList) -> void
@@ -321,11 +269,14 @@ class Toolbar
 
 class StatusBar
   def set_text(self, text: str, part: int = 0) -> void
+  def set_parts(self, p0: int, p1: int, p2: int) -> void
+def set_clipboard(text: str) -> void
 def alert(title: str, message: str) -> void
 def clipboard_set(text: str) -> void
 def clipboard_get() -> str
 def color_dialog(initial_rgb: int = 0) -> int?
 def confirm(title: str, message: str) -> bool
+def yes_no_cancel(title: str, message: str) -> int
 def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
 def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
 def open_folder_dialog(title: str = "Select Folder") -> str?
@@ -356,6 +307,8 @@ class Input
   def set_visible(self, visible: bool) -> void
   def set_bounds(self, x: int, y: int, w: int, h: int) -> void
   def focus(self) -> void
+  def set_mono_font(self, pt_size: int = 10) -> void
+  def scroll_to_end(self) -> void
 
 class Checkbox
   def is_checked(self) -> bool
@@ -371,6 +324,9 @@ class Table
   def add_row(self, cells: list[str]) -> void
   def clear(self) -> void
   def selected_row(self) -> int
+  def set_col_width(self, col: int, width: int) -> void
+  def add_context_item(self, label: str, cb: ptr) -> void
+  def add_context_separator(self) -> void
   def on_select(self, cb: ptr) -> void
 
 class TreeView
@@ -380,11 +336,16 @@ class TreeView
   def expand(self, item: ptr) -> void
   def clear(self) -> void
   def on_select(self, cb: ptr) -> void
+  def add_context_item(self, label: str, cb: ptr) -> void
+  def add_context_separator(self) -> void
 
 class Menu
   def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
+  def item_icon(self, label: str, icon: str, on_click: ptr = fn_ptr(_noop_click)) -> void
   def item_fn(self, label: str, on_click: () -> void) -> void
   def separator(self) -> void
+  def submenu(self, label: str) -> Menu
+  def clear(self) -> void
   def popup(self, x: int = -1, y: int = -1) -> void
 
 class VStack
@@ -527,6 +488,8 @@ class CodeEditor
   def goto_line(self, line: int, col: int = 1) -> void
   def cursor_line(self) -> int
   def cursor_col(self) -> int
+  def caret_screen_x(self) -> int
+  def caret_screen_y(self) -> int
   def selected_text(self) -> str
   def insert_text(self, text: str) -> void
   def undo(self) -> void
@@ -547,6 +510,12 @@ class CodeEditor
   def on_cursor(self, cb: ptr) -> void
   def on_gutter_click(self, cb: ptr) -> void
   def on_save(self, cb: ptr) -> void
+  def on_hover(self, cb: ptr) -> void
+  def show_tooltip(self, text: str) -> void
+  def show_caret_tooltip(self, text: str) -> void
+  def add_context_item(self, label: str, cb: ptr) -> void
+  def add_context_separator(self) -> void
+  def clear_context_menu(self) -> void
   def focus(self) -> void
   def invalidate(self) -> void
 
@@ -574,6 +543,8 @@ class Panel
   def dock_host(self, x: int, y: int, w: int, h: int) -> DockHost
   def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
   def fill(self, ctrl_handle: ptr) -> void
+  def image_view(self, hbmp: ptr, img_w: int, img_h: int) -> ptr
+  def fill_below(self, ctrl_handle: ptr, top_px: int) -> void
 
 class Splitter
   def left(self) -> Panel
@@ -596,15 +567,24 @@ class DockHost
   def float_pane(self, idx: int) -> void
   def dock_pane(self, idx: int, side: str) -> void
   def pane_count(self) -> int
+  def set_pane_title(self, idx: int, title: str) -> void
+  def zone_size(self, side: str) -> int
   def active_pane(self, side: str) -> int
   def on_tab_change(self, cb: ptr) -> void
+  def add_tab_context_item(self, label: str, cb: ptr) -> void
+  def add_tab_context_separator(self) -> void
   def center(self) -> Panel
   def hwnd(self) -> ptr
 
 class Window
-  def __init__(self, title: str, width: int = 760, height: int = 480)
+  def __init__(self, title: str, width: int = 760, height: int = 480, _handle: ptr = None)
   def hwnd(self) -> ptr
   def set_title(self, title: str) -> void
+  def x(self) -> int
+  def y(self) -> int
+  def width(self) -> int
+  def height(self) -> int
+  def set_bounds(self, x: int, y: int, w: int, h: int) -> void
   def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
   def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
   def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
@@ -633,6 +613,8 @@ class Window
   def menu(self, title: str) -> Menu
   def anchor(self, ctrl_handle: ptr, left: bool = True, top: bool = True, right: bool = False, bottom: bool = False) -> void
   def fill(self, ctrl_handle: ptr) -> void
+  def image_view(self, hbmp: ptr, img_w: int, img_h: int) -> ptr
+  def fill_below(self, ctrl_handle: ptr, top_px: int) -> void
   def set_timer(self, interval_ms: int, cb: ptr) -> int
   def set_timer_fn(self, interval_ms: int, cb: () -> void) -> int
   def kill_timer(self, timer_id: int) -> void
@@ -647,11 +629,17 @@ class Window
   def on_drop_files(self, cb: ptr) -> void
   def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
   def popup_menu(self) -> Menu
+  def completion_popup(self, items: list[str], x: int, y: int, on_pick: ptr) -> void
+  def completion_hide(self) -> void
+  def dialog(self, title: str, width: int = 400, height: int = 260, resizable: bool = False) -> Window
+  def show(self) -> void
+  def show_modal(self) -> int
+  def end_modal(self, result: int = 0) -> void
   def close(self) -> void
+  def on_command(self, ctrl_hwnd: ptr, code: int, cb: ptr) -> void
+  def set_theme(self, name: str) -> void
   def run(self) -> void
 ```
-
----
 
 ## `std/http`
 
@@ -745,7 +733,51 @@ def read_request(conn: net.TcpStream) -> ServerRequest
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
 ```
 
----
+## `std/image`
+
+```ruby
+# NewPy Standard Library: image (Pillow-inspired native RGBA image module)
+# Windows: SIMD-accelerated WIC (PNG, JPEG, BMP, GIF, TIFF, ICO, WebP) + HBITMAP bridge
+# POSIX:   BMP codec fallback
+
+class Color
+  def __init__(self, r: int, g: int, b: int, a: int = 255)
+
+class Image
+  def is_valid(self) -> bool
+  def width(self) -> int
+  def height(self) -> int
+  def close(self) -> void
+  def clone(self) -> Image
+  def save(self, path: str, quality: int = 90) -> bool
+  def get_pixel(self, x: int, y: int) -> Color
+  def set_pixel(self, x: int, y: int, r: int, g: int, b: int, a: int = 255) -> void
+  def resize(self, new_w: int, new_h: int, mode: int = 1) -> Image
+  def thumbnail(self, max_w: int, max_h: int, mode: int = 1) -> Image
+  def crop(self, x: int, y: int, w: int, h: int) -> Image
+  def flip_h(self) -> Image
+  def flip_v(self) -> Image
+  def rotate_90(self, times: int = 1) -> Image
+  def paste(self, src: Image, x: int, y: int, alpha_blend: bool = True) -> Image
+  def grayscale(self) -> Image
+  def invert(self) -> Image
+  def brightness(self, factor: float) -> Image
+  def contrast(self, factor: float) -> Image
+  def blur(self, radius: int = 2) -> Image
+  def sharpen(self, amount: float = 1.0) -> Image
+  def fill_rect(self, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int = 255) -> Image
+  def draw_rect(self, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int = 255, thickness: int = 1) -> Image
+  def draw_line(self, x0: int, y0: int, x1: int, y1: int, r: int, g: int, b: int, a: int = 255) -> Image
+  def draw_circle(self, cx: int, cy: int, radius: int, r: int, g: int, b: int, a: int = 255, filled: bool = True) -> Image
+  def rotate(self, degrees: float, expand: bool = True) -> Image
+  def draw_text(self, x: int, y: int, text: str, font: str = "Segoe UI", size: int = 18, r: int = 255, g: int = 255, b: int = 255, a: int = 255) -> Image
+  def to_bytes(self, fmt: str = "png", quality: int = 90) -> bytes
+  def to_hbitmap(self) -> ptr
+  def to_preview_hbitmap(self) -> ptr
+def from_bytes(data: bytes) -> Image
+def new(w: int, h: int, r: int = 0, g: int = 0, b: int = 0, a: int = 255) -> Image
+def open(path: str) -> Image
+```
 
 ## `std/io`
 
@@ -761,8 +793,6 @@ def ewriteln(s: str) -> void
 def flush() -> void
 def eflush() -> void
 ```
-
----
 
 ## `std/json`
 
@@ -800,8 +830,6 @@ def get_float(v: Json, key: str, default: float = 0.0) -> float
 def get_bool(v: Json, key: str, default: bool = False) -> bool
 ```
 
----
-
 ## `std/math`
 
 ```ruby
@@ -831,8 +859,6 @@ def degrees(rad: float) -> float
 def radians(deg: float) -> float
 def clamp(x, lo, hi)
 ```
-
----
 
 ## `std/net`
 
@@ -906,8 +932,6 @@ def join_host_port(host: str, port: int) -> str
 def split_host_port(addr: str) -> tuple[str, int]
 ```
 
----
-
 ## `std/os`
 
 ```ruby
@@ -923,8 +947,6 @@ def capture(cmd: str) -> tuple[int, str]
 def home_dir() -> str
 ```
 
----
-
 ## `std/path`
 
 ```ruby
@@ -938,8 +960,6 @@ def stem(p: str) -> str
 def normalize(p: str) -> str
 def join_all(parts: list[str]) -> str
 ```
-
----
 
 ## `std/pdf`
 
@@ -981,8 +1001,6 @@ def open(path: str, password: str = "") -> Document
 def open_bytes(data: bytes, password: str = "") -> Document
 ```
 
----
-
 ## `std/py`
 
 ```ruby
@@ -1014,8 +1032,6 @@ class PyObj
   def __str__(self) -> str
 ```
 
----
-
 ## `std/random`
 
 ```ruby
@@ -1028,8 +1044,6 @@ def randbool() -> bool
 def choice[T](xs: list[T]) -> T
 def shuffle[T](xs: list[T]) -> void
 ```
-
----
 
 ## `std/re`
 
@@ -1059,8 +1073,6 @@ def sub(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> s
 def split(pattern: str, text: str, maxsplit: int = 0, flags: int = 0) -> list[str]
 def escape(text: str) -> str
 ```
-
----
 
 ## `std/scintilla`
 
@@ -1107,8 +1119,6 @@ class ScintillaEditor
 def create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> ScintillaEditor
 ```
 
----
-
 ## `std/soup`
 
 ```ruby
@@ -1139,8 +1149,6 @@ class Element
 def parse(html: str) -> Element
 ```
 
----
-
 ## `std/subprocess`
 
 ```ruby
@@ -1160,10 +1168,10 @@ class Popen
   def poll(self) -> int?
   def wait(self, timeout_ms: int = 0) -> int
   def kill(self) -> void
+  def write(self, text: str) -> int
+  def read_available(self) -> str
   def __exit__(self) -> void
 ```
-
----
 
 ## `std/sys`
 
@@ -1177,8 +1185,6 @@ def exe_path() -> str
 def gc_collect() -> int
 def gc_stats() -> tuple[int, int]
 ```
-
----
 
 ## `std/thread`
 
@@ -1227,8 +1233,6 @@ class Channel[T]
 def spawn_fn(f: () -> void) -> Thread
 ```
 
----
-
 ## `std/time`
 
 ```ruby
@@ -1245,8 +1249,6 @@ class Stopwatch
   def elapsed_s(self) -> float
   def reset(self) -> void
 ```
-
----
 
 ## `std/toml`
 
@@ -1285,8 +1287,6 @@ def get_int(v: Toml, key: str, default: int = 0) -> int
 def get_float(v: Toml, key: str, default: float = 0.0) -> float
 def get_bool(v: Toml, key: str, default: bool = False) -> bool
 ```
-
----
 
 ## `std/tui`
 
@@ -1352,8 +1352,6 @@ class Screen
   def to_plain_text(self) -> str
 ```
 
----
-
 ## `std/ui`
 
 ```ruby
@@ -1412,8 +1410,6 @@ class App
   def run(self) -> void
 ```
 
----
-
 ## `std/webview`
 
 ```ruby
@@ -1435,8 +1431,6 @@ class Window
   def close(self) -> void
   def run(self) -> void
 ```
-
----
 
 ## `std/zip`
 
@@ -1472,5 +1466,4 @@ def zip_dir(src_dir: str, out_zip: str, compress: bool = True) -> void
 def unzip(zip_path: str, dest_dir: str) -> void
 def list_names(zip_path: str) -> list[str]
 ```
-
 

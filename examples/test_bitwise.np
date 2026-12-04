@@ -1,0 +1,35 @@
+def main() -> void
+    assert((0xFF & 0x0F) == 0x0F, "bitand failed")
+    assert((0xF0 | 0x0F) == 0xFF, "bitor failed")
+    assert((0xFF ^ 0x0F) == 0xF0, "bitxor failed")
+    assert((~0) == -1, "bitnot 0 failed")
+    assert((~5) == -6, "bitnot 5 failed")
+    assert((1 << 8) == 256, "shl failed")
+    assert((256 >> 3) == 32, "shr failed")
+    assert((1 | 2 & 3) == 3, "precedence | vs & failed")
+    assert((1 << 4 | 1 << 2) == 20, "precedence << vs | failed")
+    rgba = (200 << 24) | (100 << 16) | (50 << 8) | 255
+    assert(((rgba >> 24) & 255) == 200, "unpack R failed")
+    assert(((rgba >> 16) & 255) == 100, "unpack G failed")
+    assert(((rgba >> 8) & 255) == 50, "unpack B failed")
+    assert((rgba & 255) == 255, "unpack A failed")
+    # Octal, binary, and underscore digit separators
+    assert(0o755 == 493, "octal literal failed")
+    assert(0b1010_0101 == 165, "binary underscore literal failed")
+    assert(0xFF_00 == 65280, "hex underscore literal failed")
+    # Bitwise compound assignments
+    x = 0x0F
+    x |= 0xF0
+    assert(x == 0xFF, "|= failed")
+    x &= 0x3C
+    assert(x == 0x3C, "&= failed")
+    x ^= 0xFF
+    assert(x == 0xC3, "^= failed")
+    x <<= 2
+    assert(x == 780, "<<= failed")
+    x >>= 3
+    assert(x == 97, ">>= failed")
+    print("test_bitwise PASSED!")
+end
+
+main()
