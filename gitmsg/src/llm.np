@@ -1,0 +1,187 @@
+# LLM backends (Ollama, Gemini API, OpenAI-compatible) over std/http + std/json
+import http
+import json
+import config
+import git_diff
+from err import Result
+
+def _json_escape(s: str) -> str
+    out = s.replace("\\", "\\\\")
+    out = out.replace("\"", "\\\"")
+    out = out.replace("\r", "\\r")
+    out = out.replace("\n", "\\n")
+    out = out.replace("\t", "\\t")
+    return out
+end
+
+def build_prompt(ctx: git_diff.GitContext, conventional: bool, include_body: bool) -> str
+    lines: list[str] = []
+    lines.append("Write a concise, practical git commit message for the staged changes below.")
+    if conventional
+        lines.append("Use Conventional Commits format: <type>(<optional scope>): <short imperative summary> (<= 72 chars).")
+    else
+        lines.append("Use a short imperative subject line (<= 72 chars).")
+    end
+    if include_body
+        lines.append("Include a blank line followed by 2-4 concise bullet points summarizing key changes.")
+    else
+        lines.append("Output ONLY the single-line commit subject with no markdown fences, quotes, or commentary.")
+    end
+
+    lines.append("\nStaged files:")
+    for ch in ctx.changes
+        lines.append(f"  {ch.status}\t{ch.filepath}")
+    end
+    if ctx.recent_log != ""
+        lines.append("\nRecent commits (for style reference):")
+        lines.append(ctx.recent_log)
+    end
+    if ctx.diff_text != ""
+        lines.append("\nStaged diff:")
+        lines.append(ctx.diff_text)
+    end
+    return "\n".join(lines)
+end
+
+def clean_llm_message(raw: str) -> str
+    t = raw.strip()
+    if t.startswith("```")
+        parts = t.splitlines()
+        cleaned: list[str] = []
+        for i in range(1, len(parts))
+            if parts[i].strip() == "```"
+                break
+            end
+            cleaned.append(parts[i])
+        end
+        t = "\n".join(cleaned).strip()
+    end
+    t = t.removeprefix("\"").removesuffix("\"").strip()
+    return t
+end
+
+def parse_ollama_response(body: str) -> Result[str, str]
+    r = json.try_parse(body)
+    if r.is_err()
+        return Result[str, str].Err("invalid Ollama JSON: " + r.unwrap_err())
+    end
+    root = r.unwrap()
+    if let msg_v = json.get(root, "message")
+        txt = json.get_str(msg_v, "content", "")
+        if txt != ""
+            return Result[str, str].Ok(clean_llm_message(txt))
+        end
+    end
+    gen = json.get_str(root, "response", "")
+    if gen != ""
+        return Result[str, str].Ok(clean_llm_message(gen))
+    end
+    return Result[str, str].Err("Ollama response contained no message content")
+end
+
+def parse_openai_response(body: str) -> Result[str, str]
+    r = json.try_parse(body)
+    if r.is_err()
+        return Result[str, str].Err("invalid OpenAI JSON: " + r.unwrap_err())
+    end
+    root = r.unwrap()
+    if let ch_v = json.get(root, "choices")
+        if let arr = json.as_array(ch_v)
+            if len(arr) > 0
+                if let msg_v = json.get(arr[0], "message")
+                    txt = json.get_str(msg_v, "content", "")
+                    if txt != ""
+                        return Result[str, str].Ok(clean_llm_message(txt))
+                    end
+                end
+            end
+        end
+    end
+    return Result[str, str].Err("OpenAI response contained no choices[0].message.content")
+end
+
+def parse_gemini_response(body: str) -> Result[str, str]
+    r = json.try_parse(body)
+    if r.is_err()
+        return Result[str, str].Err("invalid Gemini JSON: " + r.unwrap_err())
+    end
+    root = r.unwrap()
+    if let cands_v = json.get(root, "candidates")
+        if let arr = json.as_array(cands_v)
+            if len(arr) > 0
+                if let content_v = json.get(arr[0], "content")
+                    if let parts_v = json.get(content_v, "parts")
+                        if let parts = json.as_array(parts_v)
+                            if len(parts) > 0
+                                txt = json.get_str(parts[0], "text", "")
+                                if txt != ""
+                                    return Result[str, str].Ok(clean_llm_message(txt))
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return Result[str, str].Err("Gemini response contained no candidates[0].content.parts[0].text")
+end
+
+def generate_with_ollama(cfg: config.Config, prompt: str) -> Result[str, str]
+    model = config.default_model_for("ollama", cfg.model)
+    base = cfg.ollama_url.removesuffix("/")
+    url = base + "/api/chat"
+    payload = "{\"model\":\"" + _json_escape(model) + "\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"" + _json_escape(prompt) + "\"}]}"
+    hdrs = {"Content-Type": "application/json"}
+    try
+        resp = http.post(url, payload, hdrs, cfg.timeout_ms)
+        if resp.status < 200 or resp.status >= 300
+            return Result[str, str].Err(f"Ollama HTTP {resp.status}: {resp.text()}")
+        end
+        return parse_ollama_response(resp.text())
+    catch e
+        return Result[str, str].Err("Ollama request failed: " + e)
+    end
+end
+
+def generate_with_openai(cfg: config.Config, prompt: str) -> Result[str, str]
+    if cfg.openai_key == ""
+        return Result[str, str].Err("OPENAI_API_KEY is not set")
+    end
+    model = config.default_model_for("openai", cfg.model)
+    base = cfg.openai_url.removesuffix("/")
+    url = base + "/chat/completions"
+    payload = "{\"model\":\"" + _json_escape(model) + "\",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":\"You write concise, accurate git commit messages.\"},{\"role\":\"user\",\"content\":\"" + _json_escape(prompt) + "\"}]}"
+    hdrs = {
+        "Content-Type": "application/json",
+        "Authorization": http.bearer_auth_header(cfg.openai_key)
+    }
+    try
+        resp = http.post(url, payload, hdrs, cfg.timeout_ms)
+        if resp.status < 200 or resp.status >= 300
+            return Result[str, str].Err(f"OpenAI HTTP {resp.status}: {resp.text()}")
+        end
+        return parse_openai_response(resp.text())
+    catch e
+        return Result[str, str].Err("OpenAI request failed: " + e)
+    end
+end
+
+def generate_with_gemini(cfg: config.Config, prompt: str) -> Result[str, str]
+    if cfg.gemini_key == ""
+        return Result[str, str].Err("GEMINI_API_KEY is not set")
+    end
+    model = config.default_model_for("gemini", cfg.model)
+    url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + http.url_encode(cfg.gemini_key)
+    payload = "{\"contents\":[{\"parts\":[{\"text\":\"" + _json_escape(prompt) + "\"}]}]}"
+    hdrs = {"Content-Type": "application/json"}
+    try
+        resp = http.post(url, payload, hdrs, cfg.timeout_ms)
+        if resp.status < 200 or resp.status >= 300
+            return Result[str, str].Err(f"Gemini HTTP {resp.status}: {resp.text()}")
+        end
+        return parse_gemini_response(resp.text())
+    catch e
+        return Result[str, str].Err("Gemini request failed: " + e)
+    end
+end

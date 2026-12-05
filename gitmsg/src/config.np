@@ -1,0 +1,180 @@
+# gitmsg configuration (env vars + ~/.gitmsg.toml)
+import fs
+import os
+import path
+import toml
+
+class Config
+    provider: str
+    model: str
+    ollama_url: str
+    openai_url: str
+    gemini_key: str
+    openai_key: str
+    max_diff_chars: int
+    conventional: bool
+    include_body: bool
+    timeout_ms: int
+
+    def __init__(self)
+        self.provider = "offline"
+        self.model = ""
+        self.ollama_url = "http://localhost:11434"
+        self.openai_url = "https://api.openai.com/v1"
+        self.gemini_key = ""
+        self.openai_key = ""
+        self.max_diff_chars = 8000
+        self.conventional = True
+        self.include_body = False
+        self.timeout_ms = 120000
+    end
+end
+
+def default_config_path() -> str
+    home = os.home_dir()
+    if home == ""
+        return ".gitmsg.toml"
+    end
+    return path.join(home, ".gitmsg.toml")
+end
+
+def starter_toml() -> str
+    return """# gitmsg configuration
+# provider: "auto", "ollama", "gemini", "openai", or "offline"
+provider = "offline"
+model = ""
+ollama_url = "http://localhost:11434"
+openai_url = "https://api.openai.com/v1"
+max_diff_chars = 8000
+conventional = true
+include_body = false
+timeout_ms = 120000
+"""
+end
+
+def apply_toml_text(cfg: Config, text: str) -> bool
+    r = toml.try_parse(text)
+    if r.is_err()
+        return False
+    end
+    doc = r.unwrap()
+    p = toml.get_str(doc, "provider", "")
+    if p != ""
+        cfg.provider = p
+    end
+    m = toml.get_str(doc, "model", "")
+    if m != ""
+        cfg.model = m
+    end
+    ou = toml.get_str(doc, "ollama_url", "")
+    if ou != ""
+        cfg.ollama_url = ou
+    end
+    au = toml.get_str(doc, "openai_url", "")
+    if au != ""
+        cfg.openai_url = au
+    end
+    gk = toml.get_str(doc, "gemini_key", "")
+    if gk != ""
+        cfg.gemini_key = gk
+    end
+    ok = toml.get_str(doc, "openai_key", "")
+    if ok != ""
+        cfg.openai_key = ok
+    end
+    md = toml.get_int(doc, "max_diff_chars", cfg.max_diff_chars)
+    if md >= 500
+        cfg.max_diff_chars = md
+    end
+    cfg.conventional = toml.get_bool(doc, "conventional", cfg.conventional)
+    cfg.include_body = toml.get_bool(doc, "include_body", cfg.include_body)
+    tm = toml.get_int(doc, "timeout_ms", cfg.timeout_ms)
+    if tm >= 1000
+        cfg.timeout_ms = tm
+    end
+    return True
+end
+
+def load_config(config_file: str = "") -> Config
+    cfg = Config()
+    cpath = config_file if config_file != "" else default_config_path()
+    if fs.exists(cpath)
+        res = fs.try_read_text(cpath)
+        if res.is_ok()
+            _ = apply_toml_text(cfg, res.unwrap())
+        end
+    end
+
+    # Environment overrides
+    if let env_p = os.getenv("GITMSG_PROVIDER")
+        if env_p != ""
+            cfg.provider = env_p
+        end
+    end
+    if let env_m = os.getenv("GITMSG_MODEL")
+        if env_m != ""
+            cfg.model = env_m
+        end
+    end
+    if let env_ou = os.getenv("OLLAMA_HOST")
+        if env_ou != ""
+            cfg.ollama_url = env_ou
+        end
+    end
+    if let env_om = os.getenv("OLLAMA_MODEL")
+        if env_om != "" and cfg.model == ""
+            cfg.model = env_om
+        end
+    end
+    if let env_au = os.getenv("OPENAI_BASE_URL")
+        if env_au != ""
+            cfg.openai_url = env_au
+        end
+    end
+    if let env_gk = os.getenv("GEMINI_API_KEY")
+        if env_gk != ""
+            cfg.gemini_key = env_gk
+        end
+    end
+    if let env_ok = os.getenv("OPENAI_API_KEY")
+        if env_ok != ""
+            cfg.openai_key = env_ok
+        end
+    end
+    return cfg
+end
+
+def resolve_provider(cfg: Config) -> str
+    p = cfg.provider.lower().strip()
+    if p != "" and p != "auto"
+        return p
+    end
+    if cfg.gemini_key != ""
+        return "gemini"
+    end
+    if cfg.openai_key != ""
+        return "openai"
+    end
+    if let env_om = os.getenv("OLLAMA_MODEL")
+        if env_om != ""
+            return "ollama"
+        end
+    end
+    return "offline"
+end
+
+def default_model_for(provider: str, configured: str) -> str
+    if configured != ""
+        return configured
+    end
+    if provider == "gemini"
+        return "gemini-2.5-flash"
+    end
+    if provider == "openai"
+        return "gpt-4o-mini"
+    end
+    if provider == "ollama"
+        return "qwen2.5-coder:7b"
+    end
+    return "heuristic"
+end

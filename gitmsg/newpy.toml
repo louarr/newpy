@@ -1,0 +1,6 @@
+[package]
+name = "gitmsg"
+version = "0.2.0"
+entry = "src/main.np"
+opt = 2
+include_dirs = ["src"]

@@ -1,0 +1,191 @@
+# Git staged diff collection, filtering, and hook installation
+import fs
+import path
+import subprocess
+from err import Result
+
+class FileChange
+    status: str
+    filepath: str
+
+    def __init__(self, status: str, filepath: str)
+        self.status = status
+        self.filepath = filepath
+    end
+end
+
+class GitContext
+    repo_root: str
+    branch: str
+    changes: list[FileChange]
+    stat_text: str
+    diff_text: str
+    recent_log: str
+    truncated: bool
+
+    def __init__(self, repo_root: str, branch: str, changes: list[FileChange],
+                 stat_text: str, diff_text: str, recent_log: str, truncated: bool)
+        self.repo_root = repo_root
+        self.branch = branch
+        self.changes = changes
+        self.stat_text = stat_text
+        self.diff_text = diff_text
+        self.recent_log = recent_log
+        self.truncated = truncated
+    end
+end
+
+def is_noisy_file(fp: str) -> bool
+    low = fp.lower()
+    noisy_suffixes = [
+        "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "cargo.lock",
+        ".png", ".jpg", ".jpeg", ".gif", ".ico", ".bmp", ".webp",
+        ".exe", ".dll", ".lib", ".obj", ".pdb", ".zip", ".pdf"
+    ]
+    for s in noisy_suffixes
+        if low.endswith(s)
+            return True
+        end
+    end
+    return False
+end
+
+def parse_name_status(raw: str) -> list[FileChange]
+    out: list[FileChange] = []
+    for line in raw.splitlines()
+        t = line.strip()
+        if t == ""
+            continue
+        end
+        parts = t.split("\t")
+        if len(parts) >= 2
+            st = parts[0].strip()
+            fp = parts[len(parts) - 1].strip()
+            if len(st) > 1
+                st = st[:1]
+            end
+            out.append(FileChange(st, fp))
+        end
+    end
+    return out
+end
+
+def truncate_diff(raw_diff: str, max_chars: int) -> tuple[str, bool]
+    if len(raw_diff) <= max_chars
+        return (raw_diff, False)
+    end
+    out_lines: list[str] = []
+    total = 0
+    for line in raw_diff.splitlines()
+        add_len = len(line) + 1
+        if total + add_len > max_chars
+            break
+        end
+        out_lines.append(line)
+        total = total + add_len
+    end
+    out_lines.append("... [diff truncated]")
+    return ("\n".join(out_lines), True)
+end
+
+def _git(args: list[str], cwd: str) -> subprocess.CompletedProcess
+    full: list[str] = ["git"]
+    full.extend(args)
+    return subprocess.run(full, cwd=cwd)
+end
+
+def stage_tracked(cwd: str) -> Result[bool, str]
+    res = _git(["add", "-u"], cwd)
+    if not res.ok()
+        return Result[bool, str].Err("git add -u failed: " + res.stderr.strip())
+    end
+    return Result[bool, str].Ok(True)
+end
+
+def collect_staged(cwd: str, max_diff_chars: int) -> Result[GitContext, str]
+    top = _git(["rev-parse", "--show-toplevel"], cwd)
+    if not top.ok()
+        return Result[GitContext, str].Err("not inside a git repository")
+    end
+    repo_root = top.stdout.strip()
+
+    br = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
+    branch = br.stdout.strip() if br.ok() else "HEAD"
+
+    ns = _git(["diff", "--cached", "--name-status"], repo_root)
+    if not ns.ok()
+        return Result[GitContext, str].Err("git diff --cached --name-status failed: " + ns.stderr.strip())
+    end
+    changes = parse_name_status(ns.stdout)
+    if len(changes) == 0
+        return Result[GitContext, str].Err("no staged changes (run 'git add ...' or pass --all)")
+    end
+
+    stat = _git(["diff", "--cached", "--stat"], repo_root)
+    stat_text = stat.stdout.strip() if stat.ok() else ""
+
+    diff_args: list[str] = ["diff", "--cached", "--unified=3", "--"]
+    included = 0
+    for ch in changes
+        if not is_noisy_file(ch.filepath)
+            diff_args.append(ch.filepath)
+            included = included + 1
+        end
+    end
+    raw_diff = ""
+    if included > 0
+        df = _git(diff_args, repo_root)
+        if df.ok()
+            raw_diff = df.stdout
+        end
+    end
+    diff_text, truncated = truncate_diff(raw_diff, max_diff_chars)
+
+    lg = _git(["log", "-n", "5", "--oneline"], repo_root)
+    recent_log = lg.stdout.strip() if lg.ok() else ""
+
+    return Result[GitContext, str].Ok(
+        GitContext(repo_root, branch, changes, stat_text, diff_text, recent_log, truncated)
+    )
+end
+
+def run_commit(repo_root: str, message: str) -> Result[str, str]
+    res = _git(["commit", "-m", message], repo_root)
+    if not res.ok()
+        err_txt = res.stderr.strip()
+        if err_txt == ""
+            err_txt = res.stdout.strip()
+        end
+        return Result[str, str].Err("git commit failed: " + err_txt)
+    end
+    return Result[str, str].Ok(res.stdout.strip())
+end
+
+def install_prepare_commit_hook(cwd: str, gitmsg_exe: str) -> Result[str, str]
+    top = _git(["rev-parse", "--show-toplevel"], cwd)
+    if not top.ok()
+        return Result[str, str].Err("not inside a git repository")
+    end
+    repo_root = top.stdout.strip()
+    hooks_dir = path.join(path.join(repo_root, ".git"), "hooks")
+    fs.mkdir_all(hooks_dir)
+    hook_path = path.join(hooks_dir, "prepare-commit-msg")
+    exe_posix = gitmsg_exe.replace("\\", "/")
+    script = "#!/bin/sh\n"
+    script = script + "# Auto-generated by gitmsg --install-hook\n"
+    script = script + "COMMIT_MSG_FILE=\"$1\"\n"
+    script = script + "COMMIT_SOURCE=\"$2\"\n"
+    script = script + "if [ -z \"$COMMIT_SOURCE\" ]; then\n"
+    script = script + "  MSG=$(\"" + exe_posix + "\" --dry-run 2>/dev/null)\n"
+    script = script + "  if [ -n \"$MSG\" ]; then\n"
+    script = script + "    printf '%s\\n\\n' \"$MSG\" > \"$COMMIT_MSG_FILE.tmp\"\n"
+    script = script + "    cat \"$COMMIT_MSG_FILE\" >> \"$COMMIT_MSG_FILE.tmp\"\n"
+    script = script + "    mv \"$COMMIT_MSG_FILE.tmp\" \"$COMMIT_MSG_FILE\"\n"
+    script = script + "  fi\n"
+    script = script + "fi\n"
+    wr = fs.try_write_text(hook_path, script)
+    if wr.is_err()
+        return Result[str, str].Err(wr.unwrap_err())
+    end
+    return Result[str, str].Ok(hook_path)
+end

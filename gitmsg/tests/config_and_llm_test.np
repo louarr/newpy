@@ -1,0 +1,49 @@
+# Unit tests for TOML config, provider selection, prompt builder, and LLM JSON parsers
+import config
+import git_diff
+import llm
+
+# 1. Default provider is fast offline mode
+def_cfg = config.Config()
+assert(config.resolve_provider(def_cfg) == "offline")
+assert(def_cfg.timeout_ms == 120000)
+
+# 2. TOML config parsing
+cfg = config.Config()
+ok = config.apply_toml_text(cfg, "provider = \"ollama\"\nmodel = \"llama3.2\"\nmax_diff_chars = 4000\ninclude_body = true\n")
+assert(ok)
+assert(cfg.provider == "ollama" and cfg.model == "llama3.2")
+assert(cfg.max_diff_chars == 4000 and cfg.include_body == True)
+assert(config.resolve_provider(cfg) == "ollama")
+
+# 3. Auto provider priority (gemini > openai > offline)
+cfg2 = config.Config()
+cfg2.provider = "auto"
+cfg2.gemini_key = "test_key"
+assert(config.resolve_provider(cfg2) == "gemini")
+assert(config.default_model_for("gemini", "") == "gemini-2.5-flash")
+
+cfg3 = config.Config()
+cfg3.provider = "auto"
+cfg3.openai_key = "sk-test"
+assert(config.resolve_provider(cfg3) == "openai")
+assert(config.default_model_for("openai", "") == "gpt-4o-mini")
+
+# 4. Clean markdown fences & parse Ollama / OpenAI / Gemini JSON responses
+assert(llm.clean_llm_message("```\nfeat(cli): add watch mode\n```") == "feat(cli): add watch mode")
+
+r_ol = llm.parse_ollama_response("{\"message\":{\"role\":\"assistant\",\"content\":\"fix(gui): clamp slider bounds\"}}")
+assert(r_ol.is_ok() and r_ol.unwrap() == "fix(gui): clamp slider bounds")
+
+r_oa = llm.parse_openai_response("{\"choices\":[{\"message\":{\"content\":\"refactor(lsp): unify symbol index\"}}]}")
+assert(r_oa.is_ok() and r_oa.unwrap() == "refactor(lsp): unify symbol index")
+
+r_gm = llm.parse_gemini_response("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"docs: update quickstart examples\"}]}}]}")
+assert(r_gm.is_ok() and r_gm.unwrap() == "docs: update quickstart examples")
+
+# 5. Prompt builder includes staged files and diff
+ctx = git_diff.GitContext(".", "main", [git_diff.FileChange("M", "src/main.np")], "", "+print(42)", "abc1234 feat: init", False)
+prompt = llm.build_prompt(ctx, True, False)
+assert("src/main.np" in prompt and "+print(42)" in prompt and "Conventional Commits" in prompt)
+
+print("gitmsg_config_and_llm_test_ok")

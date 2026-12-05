@@ -1,0 +1,197 @@
+# gitmsg - Automatic git commit message generator written in NewPy
+import cli
+import fs
+import os
+import sys
+import config
+import git_diff
+import heuristic
+import llm
+
+APP_VERSION = "0.2.0"
+
+def generate_message(cfg: config.Config, ctx: git_diff.GitContext, provider: str, quiet: bool) -> str
+    if provider == "offline"
+        return heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+    end
+    prompt = llm.build_prompt(ctx, cfg.conventional, cfg.include_body)
+    if provider == "ollama"
+        r = llm.generate_with_ollama(cfg, prompt)
+        if r.is_ok()
+            return r.unwrap()
+        end
+        if not quiet
+            print(f"[gitmsg] {r.unwrap_err()} — falling back to offline heuristic")
+        end
+        return heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+    end
+    if provider == "gemini"
+        r = llm.generate_with_gemini(cfg, prompt)
+        if r.is_ok()
+            return r.unwrap()
+        end
+        if not quiet
+            print(f"[gitmsg] {r.unwrap_err()} — falling back to offline heuristic")
+        end
+        return heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+    end
+    if provider == "openai"
+        r = llm.generate_with_openai(cfg, prompt)
+        if r.is_ok()
+            return r.unwrap()
+        end
+        if not quiet
+            print(f"[gitmsg] {r.unwrap_err()} — falling back to offline heuristic")
+        end
+        return heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+    end
+    return heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+end
+
+def main() -> int
+    p = cli.CliParser()
+    p.flag("help", "h", "Show usage help")
+    p.flag("version", "V", "Show version")
+    p.flag("dry-run", "d", "Print generated message only (do not commit)")
+    p.flag("yes", "y", "Commit immediately without confirmation prompt")
+    p.flag("all", "a", "Stage modified tracked files (git add -u) before generating")
+    p.flag("offline", "o", "Force instant offline heuristic mode (no network/API)")
+    p.flag("body", "b", "Include bullet-point body lines")
+    p.flag("no-conventional", "", "Disable Conventional Commits prefix")
+    p.flag("install-hook", "", "Install .git/hooks/prepare-commit-msg in current repo")
+    p.flag("init-config", "", "Create starter ~/.gitmsg.toml config file")
+    p.option("provider", "p", "", "Provider: auto, ollama, gemini, openai, offline")
+    p.option("model", "m", "", "Model name override")
+    p.option("config", "c", "", "Path to custom gitmsg.toml config file")
+    p.option("max-diff", "", "0", "Max staged diff characters sent to generator")
+
+    res = p.parse(sys.args())
+
+    if res.has("help")
+        print(f"gitmsg {APP_VERSION} — Automatic git commit message generator (built in NewPy)\n")
+        print(p.usage("gitmsg"))
+        return 0
+    end
+    if res.has("version")
+        print(f"gitmsg {APP_VERSION}")
+        return 0
+    end
+
+    if res.has("init-config")
+        cpath = res.get("config", "")
+        if cpath == ""
+            cpath = config.default_config_path()
+        end
+        wr = fs.try_write_text(cpath, config.starter_toml())
+        if wr.is_err()
+            print("error: " + wr.unwrap_err())
+            return 1
+        end
+        print("Wrote starter config to " + cpath)
+        return 0
+    end
+
+    cwd = os.getcwd()
+    if res.has("install-hook")
+        hk = git_diff.install_prepare_commit_hook(cwd, sys.exe_path())
+        if hk.is_err()
+            print("error: " + hk.unwrap_err())
+            return 1
+        end
+        print("Installed prepare-commit-msg hook at " + hk.unwrap())
+        return 0
+    end
+
+    cfg = config.load_config(res.get("config", ""))
+    opt_p = res.get("provider", "")
+    if opt_p != ""
+        cfg.provider = opt_p
+    end
+    if res.has("offline")
+        cfg.provider = "offline"
+    end
+    opt_m = res.get("model", "")
+    if opt_m != ""
+        cfg.model = opt_m
+    end
+    if res.has("body")
+        cfg.include_body = True
+    end
+    if res.has("no-conventional")
+        cfg.conventional = False
+    end
+    md = res.get_int("max-diff", 0)
+    if md >= 500
+        cfg.max_diff_chars = md
+    end
+
+    if res.has("all")
+        sr = git_diff.stage_tracked(cwd)
+        if sr.is_err()
+            print("error: " + sr.unwrap_err())
+            return 1
+        end
+    end
+
+    ctx_r = git_diff.collect_staged(cwd, cfg.max_diff_chars)
+    if ctx_r.is_err()
+        print("error: " + ctx_r.unwrap_err())
+        return 1
+    end
+    ctx = ctx_r.unwrap()
+
+    provider = config.resolve_provider(cfg)
+    dry_run = res.has("dry-run")
+    msg = generate_message(cfg, ctx, provider, dry_run)
+
+    if dry_run
+        print(msg)
+        return 0
+    end
+
+    if res.has("yes")
+        cr = git_diff.run_commit(ctx.repo_root, msg)
+        if cr.is_err()
+            print("error: " + cr.unwrap_err())
+            return 1
+        end
+        print(cr.unwrap())
+        return 0
+    end
+
+    model = config.default_model_for(provider, cfg.model)
+    while True
+        print(f"\n[{provider}/{model}] Staged: {len(ctx.changes)} file(s) on '{ctx.branch}'")
+        print("Proposed commit message:")
+        print("  " + msg.replace("\n", "\n  "))
+        ans = input("\n[c]ommit / [r]egenerate / [e]dit / [o]ffline / [q]uit > ").strip().lower()
+        if ans == "c" or ans == "y" or ans == ""
+            cr = git_diff.run_commit(ctx.repo_root, msg)
+            if cr.is_err()
+                print("error: " + cr.unwrap_err())
+                return 1
+            end
+            print(cr.unwrap())
+            return 0
+        elif ans == "r"
+            msg = generate_message(cfg, ctx, provider, False)
+        elif ans == "o"
+            provider = "offline"
+            model = "heuristic"
+            msg = heuristic.generate_offline(ctx, cfg.conventional, cfg.include_body)
+        elif ans == "e"
+            edited = input("Enter commit message > ").strip()
+            if edited != ""
+                msg = edited
+            end
+        elif ans == "q"
+            print("Commit cancelled.")
+            return 0
+        else
+            print("Choose c, r, e, o, or q.")
+        end
+    end
+    return 0
+end
+
+sys.exit(main())

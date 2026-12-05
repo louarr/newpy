@@ -1,0 +1,51 @@
+# Unit tests for git_diff parsing and offline heuristic commit generation (v0.2.0)
+import git_diff
+import heuristic
+
+# 1. parse_name_status & is_noisy_file
+ns = git_diff.parse_name_status("A\tsrc/lsp.cpp\nM\tsrc/main.cpp\nR100\told.np\tnew.np\n")
+assert(len(ns) == 3)
+assert(ns[0].status == "A" and ns[0].filepath == "src/lsp.cpp")
+assert(ns[2].status == "R" and ns[2].filepath == "new.np")
+assert(git_diff.is_noisy_file("package-lock.json") and git_diff.is_noisy_file("assets/logo.png"))
+assert(not git_diff.is_noisy_file("src/main.np"))
+
+# 2. truncate_diff
+short_d, tr1 = git_diff.truncate_diff("a\nb\n", 100)
+assert(not tr1 and short_d == "a\nb\n")
+long_d, tr2 = git_diff.truncate_diff("line1\nline2\nline3\nline4\n", 14)
+assert(tr2 and "[diff truncated]" in long_d)
+
+# 3. Docs-only commit -> docs(...)
+doc_ctx = git_diff.GitContext(".", "main", [git_diff.FileChange("M", "docs/QUICKSTART.md")], "", "+updated guide", "", False)
+doc_msg = heuristic.generate_offline(doc_ctx, True, False)
+assert(doc_msg.startswith("docs(quickstart):"))
+
+# 4. Test-only commit -> test(...)
+t_ctx = git_diff.GitContext(".", "main", [git_diff.FileChange("A", "tests/lsp_test.np")], "", "+def test_refs()", "", False)
+t_msg = heuristic.generate_offline(t_ctx, True, False)
+assert(t_msg.startswith("test(lsp):"))
+assert("test_refs" in t_msg)
+
+# 5. No doubled verbs ("add add_inlay_hint" -> "add_inlay_hint")
+dv_diff = "+def add_inlay_hint(line: int) -> void\n+end\n"
+dv_ctx = git_diff.GitContext(".", "main", [git_diff.FileChange("M", "std/gui.np")], "", dv_diff, "", False)
+dv_msg = heuristic.generate_offline(dv_ctx, True, False)
+assert(dv_msg == "feat(gui): add_inlay_hint")
+
+# 6. C/C++ symbol extraction + grouped summary body
+cpp_diff = "+static int run_doctor_command(const std::string& exe) {\n+    return 0;\n+}\n"
+cpp_changes = [
+    git_diff.FileChange("M", "README.md"),
+    git_diff.FileChange("M", "src/main.cpp"),
+    git_diff.FileChange("M", "runtime/newpy_rt.c")
+]
+cpp_ctx = git_diff.GitContext(".", "main", cpp_changes, "", cpp_diff, "", False)
+cpp_msg = heuristic.generate_offline(cpp_ctx, True, True)
+assert("run_doctor_command" in cpp_msg)
+assert("- src (1): main.cpp" in cpp_msg)
+assert("- runtime (1): newpy_rt.c" in cpp_msg)
+assert("- docs (1): README.md" in cpp_msg)
+assert("+3 / -0" in cpp_msg)
+
+print("gitmsg_heuristic_test_ok")

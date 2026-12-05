@@ -1,0 +1,285 @@
+# Offline deterministic Conventional Commit message generator (v0.2.0)
+import path
+import re
+import git_diff
+
+def _is_doc_file(fp: str) -> bool
+    low = fp.lower()
+    return low.endswith(".md") or low.endswith(".txt") or low.startswith("docs/") or "/docs/" in low
+end
+
+def _is_test_file(fp: str) -> bool
+    low = fp.lower()
+    return low.startswith("tests/") or "/tests/" in low or "_test." in low or ".test." in low or "spec." in low
+end
+
+def _is_build_file(fp: str) -> bool
+    low = fp.lower()
+    base = path.basename(low)
+    return base == "cmakelists.txt" or base == "newpy.toml" or base == "cargo.toml" or base == "package.json" or base == "makefile" or low.startswith(".github/")
+end
+
+def infer_type(changes: list[git_diff.FileChange], diff_text: str) -> str
+    if len(changes) == 0
+        return "chore"
+    end
+    all_docs = True
+    all_tests = True
+    all_build = True
+    all_added = True
+    all_deleted = True
+
+    for ch in changes
+        if not _is_doc_file(ch.filepath)
+            all_docs = False
+        end
+        if not _is_test_file(ch.filepath)
+            all_tests = False
+        end
+        if not _is_build_file(ch.filepath)
+            all_build = False
+        end
+        if ch.status != "A"
+            all_added = False
+        end
+        if ch.status != "D"
+            all_deleted = False
+        end
+    end
+
+    if all_docs
+        return "docs"
+    end
+    if all_tests
+        return "test"
+    end
+    if all_build
+        return "build"
+    end
+    if all_added
+        return "feat"
+    end
+    if all_deleted
+        return "refactor"
+    end
+
+    low_diff = diff_text.lower()
+    fix_hits = 0
+    for kw in ["fix", "bug", "crash", "null", "guard", "clamp", "fallback", "prevent"]
+        if kw in low_diff
+            fix_hits = fix_hits + 1
+        end
+    end
+    if fix_hits >= 2
+        return "fix"
+    end
+
+    if "def " in diff_text or "class " in diff_text or "function " in diff_text or "fn " in diff_text
+        return "feat"
+    end
+    return "chore"
+end
+
+def infer_scope(changes: list[git_diff.FileChange]) -> str
+    if len(changes) == 0
+        return ""
+    end
+    scopes: list[str] = []
+    for ch in changes
+        norm = ch.filepath.replace("\\", "/")
+        parts = norm.split("/")
+        sc = ""
+        if len(parts) >= 2
+            p0 = parts[0]
+            if p0 == "src" or p0 == "std" or p0 == "runtime" or p0 == "docs" or p0 == "tests"
+                sc = path.stem(parts[len(parts) - 1])
+            else
+                sc = p0
+            end
+        else
+            sc = path.stem(parts[0])
+        end
+        sc = sc.lower().removesuffix("_test")
+        if sc != "" and sc not in scopes
+            scopes.append(sc)
+        end
+    end
+    if len(scopes) == 1
+        return scopes[0]
+    end
+    return ""
+end
+
+def _is_ignored_sym(name: str) -> bool
+    if name == "" or name.startswith("_")
+        return True
+    end
+    ignored = ["if", "while", "for", "switch", "return", "catch", "sizeof", "main"]
+    return name in ignored
+end
+
+def extract_added_symbols(diff_text: str, max_syms: int = 3) -> list[str]
+    syms: list[str] = []
+    pat_script = re.compile("^\\+\\s*(?:def|class|struct|enum|trait|function|fn|export\\s+def)\\s+([A-Za-z_][A-Za-z0-9_]*)")
+    pat_cpp = re.compile("^\\+\\s*(?:static\\s+|inline\\s+)?(?:void|int|int64_t|bool|char\\*|std::string|TypePtr)\\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?([A-Za-z_][A-Za-z0-9_]*)\\s*\\(")
+    for line in diff_text.splitlines()
+        if not line.startswith("+") or line.startswith("+++")
+            continue
+        end
+        name = ""
+        if let m = pat_script.search(line)
+            name = m.group(1)
+        else
+            if let m2 = pat_cpp.search(line)
+                name = m2.group(1)
+            end
+        end
+        if not _is_ignored_sym(name) and name not in syms
+            syms.append(name)
+            if len(syms) >= max_syms
+                break
+            end
+        end
+    end
+    return syms
+end
+
+def _count_diff_lines(diff_text: str) -> tuple[int, int]
+    ins = 0
+    dels = 0
+    for line in diff_text.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+            ins = ins + 1
+        elif line.startswith("-") and not line.startswith("---")
+            dels = dels + 1
+        end
+    end
+    return (ins, dels)
+end
+
+def _area_of(fp: str) -> str
+    norm = fp.replace("\\", "/")
+    parts = norm.split("/")
+    if len(parts) >= 2
+        return parts[0]
+    end
+    if _is_doc_file(norm)
+        return "docs"
+    end
+    return "root"
+end
+
+def _starts_with_verb(sym: str, verb: str) -> bool
+    low = sym.lower()
+    return low.startswith(verb + "_") or low == verb
+end
+
+def generate_offline(ctx: git_diff.GitContext, conventional: bool = True, include_body: bool = False) -> str
+    ctype = infer_type(ctx.changes, ctx.diff_text)
+    scope = infer_scope(ctx.changes)
+    syms = extract_added_symbols(ctx.diff_text, 3)
+
+    verb = "update"
+    if len(ctx.changes) == 1
+        st = ctx.changes[0].status
+        if st == "A"
+            verb = "add"
+        elif st == "D"
+            verb = "remove"
+        elif st == "R"
+            verb = "rename"
+        elif ctype == "feat" and len(syms) > 0
+            verb = "add"
+        elif ctype == "fix"
+            verb = "fix"
+        end
+    elif ctype == "feat"
+        verb = "add"
+    elif ctype == "fix"
+        verb = "fix"
+    end
+
+    summary = ""
+    if len(syms) > 0
+        if _starts_with_verb(syms[0], verb)
+            summary = ", ".join(syms)
+        else
+            summary = verb + " " + ", ".join(syms)
+        end
+    elif len(ctx.changes) == 1
+        summary = verb + " " + path.basename(ctx.changes[0].filepath)
+    else
+        names: list[str] = []
+        for ch in ctx.changes
+            b = path.basename(ch.filepath)
+            if len(names) < 3 and b not in names
+                names.append(b)
+            end
+        end
+        summary = verb + " " + ", ".join(names)
+        if len(ctx.changes) > 3
+            extra = len(ctx.changes) - 3
+            summary = summary + f" (+{extra} more)"
+        end
+    end
+
+    header = summary
+    if conventional
+        if scope != ""
+            header = f"{ctype}({scope}): {summary}"
+        else
+            header = f"{ctype}: {summary}"
+        end
+    end
+
+    if not include_body
+        return header
+    end
+
+    # Group files by top-level area in a clean, readable order
+    groups: dict[str, list[str]] = {}
+    area_order: list[str] = []
+    for ch in ctx.changes
+        area = _area_of(ch.filepath)
+        if area not in groups
+            groups[area] = []
+            area_order.append(area)
+        end
+        groups[area].append(path.basename(ch.filepath))
+    end
+
+    preferred = ["src", "runtime", "std", "mini_ide", "editors", "tests", "docs", "root"]
+    ordered_areas: list[str] = []
+    for pa in preferred
+        if pa in groups
+            ordered_areas.append(pa)
+        end
+    end
+    for oa in area_order
+        if oa not in ordered_areas
+            ordered_areas.append(oa)
+        end
+    end
+
+    ins, dels = _count_diff_lines(ctx.diff_text)
+    body_lines: list[str] = [header, ""]
+    for area in ordered_areas
+        files = groups[area]
+        shown: list[str] = []
+        for f in files
+            if len(shown) < 5
+                shown.append(f)
+            end
+        end
+        line = f"- {area} ({len(files)}): " + ", ".join(shown)
+        if len(files) > 5
+            more = len(files) - 5
+            line = line + f" (+{more} more)"
+        end
+        body_lines.append(line)
+    end
+    if ins > 0 or dels > 0
+        body_lines.append(f"\nDiff stats: +{ins} / -{dels} lines")
+    end
+    return "\n".join(body_lines)
+end
