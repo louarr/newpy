@@ -2,41 +2,108 @@
   "scopeName": "source.newpy",
   "name": "NewPy",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#numbers" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#constants" },
-    { "include": "#builtins" },
-    { "include": "#functions" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#functions"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        { "name": "comment.line.number-sign.newpy", "match": "#.*$" }
+        {
+          "name": "comment.line.number-sign.newpy",
+          "match": "#.*$"
+        }
       ]
     },
     "strings": {
       "patterns": [
-        { "name": "string.quoted.triple.newpy", "begin": "[fFrRbB]?\"\"\"", "end": "\"\"\"" },
-        { "name": "string.quoted.triple.newpy", "begin": "[fFrRbB]?'''", "end": "'''" },
-        { "name": "string.quoted.double.newpy", "begin": "[fFrRbB]?\"", "end": "\"", "patterns": [{ "name": "constant.character.escape.newpy", "match": "\\\\." }] },
-        { "name": "string.quoted.single.newpy", "begin": "[fFrRbB]?'", "end": "'", "patterns": [{ "name": "constant.character.escape.newpy", "match": "\\\\." }] }
+        {
+          "name": "string.quoted.triple.newpy",
+          "begin": "[fFrRbB]?\"\"\"",
+          "end": "\"\"\""
+        },
+        {
+          "name": "string.quoted.triple.newpy",
+          "begin": "[fFrRbB]?'''",
+          "end": "'''"
+        },
+        {
+          "name": "string.quoted.double.newpy",
+          "begin": "[fFrRbB]?\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.newpy",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.newpy",
+          "begin": "[fFrRbB]?'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.newpy",
+              "match": "\\\\."
+            }
+          ]
+        }
       ]
     },
     "numbers": {
       "patterns": [
-        { "name": "constant.numeric.hex.newpy", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
-        { "name": "constant.numeric.float.newpy", "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b" },
-        { "name": "constant.numeric.integer.newpy", "match": "\\b[0-9][0-9_]*\\b" }
+        {
+          "name": "constant.numeric.hex.newpy",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.octal.newpy",
+          "match": "\\b0[oO][0-7_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.newpy",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.newpy",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.newpy",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
       ]
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.newpy",
-          "match": "\\b(def|class|struct|enum|trait|end|if|elif|else|while|for|in|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
+          "match": "\\b(def|class|struct|enum|trait|end|if|elif|else|while|for|in|let|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
         }
       ]
     },
@@ -50,7 +117,10 @@
     },
     "constants": {
       "patterns": [
-        { "name": "constant.language.newpy", "match": "\\b(True|False|None|self)\\b" }
+        {
+          "name": "constant.language.newpy",
+          "match": "\\b(True|False|None|self)\\b"
+        }
       ]
     },
     "builtins": {
@@ -63,8 +133,30 @@
     },
     "functions": {
       "patterns": [
-        { "name": "entity.name.function.newpy", "match": "(?<=\\bdef\\s)[A-Za-z_][A-Za-z0-9_]*" },
-        { "name": "entity.name.type.class.newpy", "match": "(?<=\\b(?:class|struct|enum)\\s)[A-Za-z_][A-Za-z0-9_]*" }
+        {
+          "name": "entity.name.function.newpy",
+          "match": "(?<=\\bdef\\s)[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
+          "name": "entity.name.type.class.newpy",
+          "match": "(?<=\\b(?:class|struct|enum)\\s)[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.newpy",
+          "match": "(=>|->)"
+        },
+        {
+          "name": "keyword.operator.range.newpy",
+          "match": "(\\.\\.=|\\.\\.)"
+        },
+        {
+          "name": "keyword.operator.optional.newpy",
+          "match": "(\\?\\.|\\?\\?)"
+        }
       ]
     }
   }

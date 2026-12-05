@@ -859,7 +859,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.9.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.10.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

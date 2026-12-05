@@ -170,4 +170,17 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **177 passed, 0 failed** (`tests/run_tests.ps1`).
+Current test status: **203 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
+
+---
+
+## Active & Upcoming Milestones (M32–M37)
+
+| Milestone | Target Version | Focus | Status |
+| :--- | :--- | :--- | :--- |
+| **M32** | `newpyc 0.8.1` / `vscode 0.3.2` | Sync & Quick Wins (VS Code grammar, `-Filter` test runner, docs sync) | `[x]` Completed |
+| **M33** | `newpyc 0.8.2` | Compiler & Runtime Modularization (`typechecker*.cpp`, `newpy_gui_*.c`, `newpy_codeedit_lex.c`) | `[x]` Completed |
+| **M34** | `mini_ide 0.4.1` | `mini_ide` Architecture Refactor (`main.np` split) & Headless Unit Tests | `[x]` Completed |
+| **M35** | `newpyc 0.9.0` | Language Ergonomics (Optional chaining `?.`, unreachable-arm warnings, LSP codeAction/rename) | `[x]` Completed |
+| **M36** | `mini_ide 0.5.0` | `mini_ide` Daily-Driver Upgrades (Git branch/badges, LSP Rename `F2` & Quick Fix `Ctrl+.`) | `[x]` Completed |
+| **M37** | `newpyc 0.10.0` | Stability, Stress Suite (`test_stress_0_10.np`) & Release Hardening | `[x]` Completed |

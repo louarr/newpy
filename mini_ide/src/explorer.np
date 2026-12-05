@@ -2,6 +2,7 @@ import gui
 import fs
 import path
 import state
+import git
 
 def find_project_dir(workspace: str) -> str
     if fs.exists(path.join(workspace, "newpy.toml"))
@@ -43,6 +44,9 @@ def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_pa
             st.tree_entries.append(state.TreeEntry(disp, full))
             _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file)
         else
+            if rel_lbl in st.git_status
+                disp = f"{disp} [{st.git_status[rel_lbl]}]"
+            end
             node = tv.add_child(parent_node, disp, ico_file)
             st.tree_entries.append(state.TreeEntry(disp, full))
         end
@@ -52,6 +56,8 @@ end
 def refresh(st: state.IdeState, tv: gui.TreeView, ico_folder: int, ico_file: int) -> void
     tv.clear()
     st.tree_entries = []
+    st.git_branch = git.get_branch(st.workspace)
+    st.git_status = git.get_status_map(st.workspace)
     root_name = path.basename(st.workspace)
     if root_name == "" or root_name == "."
         root_name = "Workspace"

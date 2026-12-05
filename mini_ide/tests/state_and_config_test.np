@@ -1,0 +1,23 @@
+import state
+import config
+
+def main() -> void
+    # 1. IdeState initialization (empty runtime collections, theme synced with settings)
+    st = state.IdeState()
+    assert(st.theme == st.settings.theme and len(st.tabs) == 0 and len(st.breakpoints) == 0, "IdeState init")
+    assert(st.term_hist_idx == len(st.term_history) and st.term_draft == "", "terminal state init")
+
+    # 2. Pure IdeSettings defaults (independent of saved %APPDATA% config)
+    cfg = config.IdeSettings("C:/ws")
+    assert(cfg.workspace == "C:/ws" and cfg.theme == "dark" and cfg.editor_font_size == 11 and cfg.tab_size == 4, "IdeSettings defaults")
+    assert(cfg.show_line_numbers and cfg.auto_complete_dot, "IdeSettings flags")
+
+    # 3. Recent list management
+    xs: list[str] = []
+    xs = config.add_recent(xs, "x.np", 2)
+    xs = config.add_recent(xs, "y.np", 2)
+    xs = config.add_recent(xs, "z.np", 2)
+    assert(len(xs) == 2 and xs[0] == "z.np" and xs[1] == "y.np", "add_recent LRU")
+end
+
+main()

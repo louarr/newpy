@@ -156,6 +156,8 @@ struct CallExpr {
     bool is_builtin = false;
     bool is_constructor = false;
     bool is_method_call = false;          // callee is MemberExpr; receiver is object
+    bool is_optional_chain = false;       // true for obj?.method(...)
+    bool opt_chain_already_optional = false;
     std::string builtin_name;
     std::string class_name;
     std::string init_symbol;              // set when constructor invokes __init__
@@ -189,6 +191,7 @@ struct SliceExpr {
 struct MemberExpr {
     ExprPtr object;
     std::string member;
+    bool is_optional_chain = false;       // true for obj?.member
     // Filled in by typechecker:
     int field_index = -1;
     std::string resolved_global_symbol; // set when mod.GLOBAL reads an imported module's global

@@ -108,6 +108,8 @@ private:
     int label_counter_ = 0;
     int try_depth_ = 0;
     std::vector<const Stmt*> defer_stack_;
+    const Expr* opt_chain_recv_expr_ = nullptr;
+    std::string opt_chain_recv_val_;
     void emit_defers_down_to(size_t target_depth);
 
     // FFI & calling convention helpers

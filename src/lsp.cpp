@@ -886,6 +886,33 @@ static std::vector<size_t> lsp_find_call_cols(const std::string& line, const std
     return cols;
 }
 
+static std::vector<size_t> lsp_find_ident_cols(const std::string& line, const std::string& name) {
+    std::vector<size_t> cols;
+    if (name.empty()) return cols;
+    bool in_str = false;
+    char quote = '\0';
+    size_t n = line.size(), m = name.size();
+    for (size_t i = 0; i < n; ++i) {
+        char c = line[i];
+        if (in_str) {
+            if (c == '\\' && i + 1 < n) { ++i; continue; }
+            if (c == quote) in_str = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') { in_str = true; quote = c; continue; }
+        if (c == '#') break;
+        if (i + m <= n && line.compare(i, m, name) == 0) {
+            bool left_ok = (i == 0 || !lsp_is_ident_ch(line[i - 1]));
+            bool right_ok = (i + m == n || !lsp_is_ident_ch(line[i + m]));
+            if (left_ok && right_ok) {
+                cols.push_back(i);
+                i += m - 1;
+            }
+        }
+    }
+    return cols;
+}
+
 static std::string lsp_path_to_uri(const fs::path& p) {
     std::string s = p.generic_string();
     if (!s.empty() && s[0] == '/') return "file://" + s;
@@ -967,8 +994,10 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"documentSymbolProvider\":true,"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                 "\"callHierarchyProvider\":true,"
+                "\"renameProvider\":true,"
+                "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.7.0\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.10.0\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -1451,6 +1480,109 @@ int run_lsp_server(const std::string& self_exe) {
                         first = false;
                         oss << "{\"label\":\"" << json_escape(s.name) << "\",\"kind\":" << s.kind
                             << ",\"detail\":\"" << json_escape(s.signature) << "\"}";
+                    }
+                }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "textDocument/rename" && has_id) {
+            std::string uri, new_name;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_string(msg, "newName", new_name);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            std::string old_name;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                old_name = word_at(it->second, line0, col0);
+            }
+            if (old_name.empty() || new_name.empty() || old_name == new_name) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":{\"changes\":{}}}");
+            } else {
+                auto ws = lsp_collect_ws_docs(uri, docs);
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":{\"changes\":{";
+                bool first_doc = true;
+                for (const auto& doc : ws) {
+                    auto lines = split_lines(doc.second);
+                    std::vector<std::pair<int, size_t>> edits;
+                    for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
+                        for (size_t col : lsp_find_ident_cols(lines[static_cast<size_t>(ln)], old_name)) {
+                            edits.emplace_back(ln, col);
+                        }
+                    }
+                    if (edits.empty()) continue;
+                    if (!first_doc) oss << ",";
+                    first_doc = false;
+                    oss << "\"" << json_escape(doc.first) << "\":[";
+                    for (size_t ei = 0; ei < edits.size(); ++ei) {
+                        if (ei > 0) oss << ",";
+                        oss << "{\"range\":{\"start\":{\"line\":" << edits[ei].first
+                            << ",\"character\":" << edits[ei].second
+                            << "},\"end\":{\"line\":" << edits[ei].first
+                            << ",\"character\":" << (edits[ei].second + old_name.size())
+                            << "}},\"newText\":\"" << json_escape(new_name) << "\"}";
+                    }
+                    oss << "]";
+                }
+                oss << "}}}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "textDocument/codeAction" && has_id) {
+            std::string uri, diag_msg;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            extract_json_string(msg, "message", diag_msg);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            bool emitted = false;
+            auto it = docs.find(uri);
+            if (it != docs.end() && !diag_msg.empty()) {
+                size_t dym = diag_msg.find("did you mean '");
+                if (dym != std::string::npos) {
+                    size_t s0 = dym + 14;
+                    size_t s1 = diag_msg.find('\'', s0);
+                    if (s1 != std::string::npos && s1 > s0) {
+                        std::string sugg = diag_msg.substr(s0, s1 - s0);
+                        std::string cur_w = word_at(it->second, line0, col0);
+                        auto lines = split_lines(it->second);
+                        if (!cur_w.empty() && line0 >= 0 && static_cast<size_t>(line0) < lines.size()) {
+                            const std::string& ln_txt = lines[static_cast<size_t>(line0)];
+                            size_t c = static_cast<size_t>(std::clamp(col0, 0, static_cast<int>(ln_txt.size())));
+                            while (c > 0 && is_ident_char(ln_txt[c - 1])) --c;
+                            oss << "{\"title\":\"Replace with '" << json_escape(sugg)
+                                << "'\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\""
+                                << json_escape(uri) << "\":[{\"range\":{\"start\":{\"line\":" << line0
+                                << ",\"character\":" << c << "},\"end\":{\"line\":" << line0
+                                << ",\"character\":" << (c + cur_w.size())
+                                << "}},\"newText\":\"" << json_escape(sugg) << "\"}]}}}";
+                            emitted = true;
+                        }
+                    }
+                }
+                size_t unu = diag_msg.find("unused local variable '");
+                if (!emitted && unu != std::string::npos) {
+                    size_t s0 = unu + 23;
+                    size_t s1 = diag_msg.find('\'', s0);
+                    if (s1 != std::string::npos && s1 > s0) {
+                        std::string vname = diag_msg.substr(s0, s1 - s0);
+                        auto lines = split_lines(it->second);
+                        for (int ln = std::max(0, line0); ln < static_cast<int>(lines.size()); ++ln) {
+                            auto cols = lsp_find_ident_cols(lines[static_cast<size_t>(ln)], vname);
+                            if (!cols.empty()) {
+                                oss << "{\"title\":\"Prefix '" << json_escape(vname)
+                                    << "' with '_'\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\""
+                                    << json_escape(uri) << "\":[{\"range\":{\"start\":{\"line\":" << ln
+                                    << ",\"character\":" << cols[0] << "},\"end\":{\"line\":" << ln
+                                    << ",\"character\":" << (cols[0] + vname.size())
+                                    << "}},\"newText\":\"_" << json_escape(vname) << "\"}]}}}";
+                                emitted = true;
+                                break;
+                            }
+                        }
                     }
                 }
             }

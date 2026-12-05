@@ -1,0 +1,137 @@
+# NewPy 0.10.0 End-to-End Compiler & Runtime Stress Suite
+# Combines generics, closures, optional chaining (?.), match expressions,
+# if let / while let, try/catch/defer/with, bitwise ops, set[T], and GC load.
+
+enum Token
+    Num(int)
+    Word(str)
+    Eof
+end
+
+class Box[T]
+    val: T
+    def get(self) -> T
+        return self.val
+    end
+end
+
+class Node
+    label: str
+    next: Node?
+    def tag(self) -> str
+        return f"[{self.label}]"
+    end
+end
+
+class GuardRes
+    name: str
+    closed: bool
+    def close(self) -> void
+        self.closed = True
+    end
+end
+
+def classify_tok(t: Token) -> str
+    return match t
+        case Token.Num(n) if n == 0 => "zero"
+        case Token.Num(n) if n < 0 => "neg"
+        case Token.Num(n) => f"pos:{n}"
+        case Token.Word(w) => f"word:{w}"
+        case Token.Eof => "eof"
+    end
+end
+
+def is_affirm(s: str) -> bool
+    return match s
+        case "ok" | "yes" | "y" => True
+        case _ => False
+    end
+end
+
+def score_band(n: int) -> str
+    return match n
+        case 90..=100 => "A"
+        case 80..90 => "B"
+        case 0..80 => "C"
+        case _ => "X"
+    end
+end
+
+def test_defer_and_with() -> int
+    log: list[str] = []
+    r = GuardRes("db", False)
+    with r as g
+        defer log.append("d1")
+        defer log.append("d2")
+        log.append("body:" + g.name)
+    end
+    assert(r.closed, "with closed")
+    assert(len(log) == 3 and log[0] == "body:db" and log[1] == "d2" and log[2] == "d1", "defer LIFO")
+    return len(log)
+end
+
+def main() -> void
+    # 1. Generics + closures + HOF
+    b_int = Box(21)
+    b_str = Box("newpy")
+    assert(b_int.get() * 2 == 42 and b_str.get().upper() == "NEWPY", "generics")
+    scale = 3
+    nums = map(fn(x: int) -> int => x * scale, [1, 2, 3, 4])
+    evens = filter(fn(x: int) -> bool => (x & 1) == 0, nums)
+    assert(sum(evens) == 18, "closures + bitwise + sum")
+
+    # 2. Optional chaining (?.) + ?? + if let / while let
+    n3 = Node("tail", None)
+    n2 = Node("mid", n3)
+    n1: Node? = Node("head", n2)
+    n0: Node? = None
+    assert((n1?.label ?? "x") == "head", "opt chain field")
+    assert((n1?.next?.next?.tag() ?? "x") == "[tail]", "deep opt chain method")
+    assert((n0?.next?.label ?? "empty") == "empty", "null opt chain")
+
+    cur: Node? = n1
+    visited: list[str] = []
+    while let node = cur
+        visited.append(node.label)
+        cur = node.next
+    end
+    assert(len(visited) == 3 and visited[0] == "head" and visited[2] == "tail", "while let")
+
+    # 3. Match expressions (guards, OR-patterns, ranges)
+    assert(classify_tok(Token.Num(0)) == "zero", "match num 0")
+    assert(classify_tok(Token.Num(-5)) == "neg", "match guard")
+    assert(classify_tok(Token.Word("hi")) == "word:hi", "match word")
+    assert(is_affirm("yes") and is_affirm("ok") and not is_affirm("no"), "match OR")
+    assert(score_band(95) == "A" and score_band(85) == "B" and score_band(50) == "C", "match ranges")
+
+    # 4. Bitwise + octal + set[T]
+    mask = (0o755 & 0xFF) | (1 << 8)
+    assert(((mask >> 8) & 1) == 1, "bitwise + octal")
+    s: set[int] = set([1, 2, 2, 3])
+    s.add(4)
+    assert(len(s) == 4 and 3 in s and 9 not in s, "set[int]")
+
+    # 5. defer + with + try/catch
+    assert(test_defer_and_with() == 3, "defer/with")
+    caught = ""
+    try
+        raise "stress_err"
+    catch e
+        caught = e
+    end
+    assert(caught == "stress_err", "try/catch")
+
+    # 6. GC allocation & collection stress
+    acc = 0
+    for i in range(600)
+        tmp = f"item-{i}-{i * 2}"
+        d = {tmp: i}
+        acc += d[tmp]
+    end
+    assert(acc == 179700, "gc loop sum")
+    freed = gc_collect()
+    assert(freed >= 0, "gc_collect")
+    print("stress_0_10_ok")
+end
+
+main()

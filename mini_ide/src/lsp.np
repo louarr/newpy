@@ -663,3 +663,149 @@ def parse_ch_calls_resp(resp: str, item_key: str) -> list[tuple[str, str, int, i
     end
     return out
 end
+
+def apply_line_edit(text: str, line0: int, col_start: int, col_end: int, new_text: str) -> str
+    lines = text.splitlines()
+    if line0 < 0 or line0 >= len(lines)
+        return text
+    end
+    ln = lines[line0]
+    cs = col_start
+    ce = col_end
+    if cs < 0
+        cs = 0
+    end
+    if cs > len(ln)
+        cs = len(ln)
+    end
+    if ce < cs
+        ce = cs
+    end
+    if ce > len(ln)
+        ce = len(ln)
+    end
+    lines[line0] = ln[0:cs] + new_text + ln[ce:]
+    return "\n".join(lines)
+end
+
+def lsp_rename(compiler: str, fpath: str, src: str, line_1: int, col_1: int, new_name: str) -> list[tuple[str, int, int, int, str]]
+    out: list[tuple[str, int, int, int, str]] = []
+    if not _ensure_client(compiler)
+        return out
+    end
+    p = _client.proc
+    if p == None
+        return out
+    end
+    uri = _path_to_uri(fpath)
+    notify_open(compiler, fpath, src)
+    _client.next_id = _client.next_id + 1
+    rid = _client.next_id
+    l0 = line_1 - 1
+    if l0 < 0
+        l0 = 0
+    end
+    c0 = col_1 - 1
+    if c0 < 0
+        c0 = 0
+    end
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"position\":{\"line\":" + f"{l0}" + ",\"character\":" + f"{c0}" + "},\"newName\":\"" + _json_escape(new_name) + "\"}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 40)
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        if let res = json.get(root, "result")
+            if let chg = json.get(res, "changes")
+                if let obj = json.as_object(chg)
+                    for u_key in obj.keys()
+                        fp = _uri_to_path(u_key)
+                        if let arr = json.as_array(obj[u_key])
+                            for ed_j in arr
+                                nt = json.get_str(ed_j, "newText", new_name)
+                                if let rng = json.get(ed_j, "range")
+                                    if let st_j = json.get(rng, "start")
+                                        if let en_j = json.get(rng, "end")
+                                            ln_i = json.get_int(st_j, "line", 0)
+                                            cs_i = json.get_int(st_j, "character", 0)
+                                            ce_i = json.get_int(en_j, "character", cs_i)
+                                            out.append((fp, ln_i, cs_i, ce_i, nt))
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    catch _
+        return out
+    end
+    return out
+end
+
+def lsp_code_action(compiler: str, fpath: str, src: str, line_1: int, col_1: int, diag_msg: str) -> tuple[str, int, int, int, str]
+    if not _ensure_client(compiler)
+        return ("", -1, 0, 0, "")
+    end
+    p = _client.proc
+    if p == None
+        return ("", -1, 0, 0, "")
+    end
+    uri = _path_to_uri(fpath)
+    notify_open(compiler, fpath, src)
+    _client.next_id = _client.next_id + 1
+    rid = _client.next_id
+    l0 = line_1 - 1
+    if l0 < 0
+        l0 = 0
+    end
+    c0 = col_1 - 1
+    if c0 < 0
+        c0 = 0
+    end
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"range\":{\"start\":{\"line\":" + f"{l0}" + ",\"character\":" + f"{c0}" + "},\"end\":{\"line\":" + f"{l0}" + ",\"character\":" + f"{c0}" + "}},\"context\":{\"diagnostics\":[{\"message\":\"" + _json_escape(diag_msg) + "\"}]}}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 40)
+    if resp == ""
+        return ("", -1, 0, 0, "")
+    end
+    try
+        root = json.parse(resp)
+        if let res = json.get(root, "result")
+            if let arr = json.as_array(res)
+                if len(arr) > 0
+                    act = arr[0]
+                    title = json.get_str(act, "title", "Quick Fix")
+                    if let ed = json.get(act, "edit")
+                        if let chg = json.get(ed, "changes")
+                            if let obj = json.as_object(chg)
+                                for u_key in obj.keys()
+                                    if let earr = json.as_array(obj[u_key])
+                                        if len(earr) > 0
+                                            e0 = earr[0]
+                                            nt = json.get_str(e0, "newText", "")
+                                            if let rng = json.get(e0, "range")
+                                                if let st_j = json.get(rng, "start")
+                                                    if let en_j = json.get(rng, "end")
+                                                        return (title, json.get_int(st_j, "line", 0), json.get_int(st_j, "character", 0), json.get_int(en_j, "character", 0), nt)
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    catch _
+        return ("", -1, 0, 0, "")
+    end
+    return ("", -1, 0, 0, "")
+end

@@ -10,6 +10,9 @@
 namespace newpy {
 
 std::string CodeGen::emit_expr(const Expr& expr) {
+    if (opt_chain_recv_expr_ && &expr == opt_chain_recv_expr_) {
+        return opt_chain_recv_val_;
+    }
     TypePtr raw_ty = expr.wrap_as_optional ? expr.inner_type_before_wrap : expr.inferred_type;
     std::string val = emit_expr_inner(expr, raw_ty);
     if (expr.wrap_as_optional) {
@@ -581,6 +584,47 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 std::string val = next_reg("mglob");
                 emit(val + " = load " + llvm_type(val_ty) + ", ptr " + n.resolved_global_symbol);
                 return val;
+            }
+            if (n.is_optional_chain) {
+                std::string slot = next_reg("ochain");
+                emit(slot + " = alloca ptr");
+                emit("store ptr null, ptr " + slot);
+                std::string opt_ptr = emit_expr(*n.object);
+                std::string is_null = next_reg("ocnull");
+                emit(is_null + " = icmp eq ptr " + opt_ptr + ", null");
+                std::string some_lbl = next_label("ochain.some");
+                std::string end_lbl = next_label("ochain.end");
+                emit("br i1 " + is_null + ", label %" + end_lbl + ", label %" + some_lbl);
+                emit_label(some_lbl);
+                TypePtr inner_obj_ty = n.object->inferred_type->elem;
+                std::string obj = emit_unbox_optional(opt_ptr, inner_obj_ty);
+                std::string fval;
+                TypePtr fty;
+                if (inner_obj_ty->kind == TypeKind::Struct) {
+                    const TypedStruct* ts = struct_map_.at(inner_obj_ty->struct_name);
+                    const TypedStructField& sf = ts->fields[n.field_index];
+                    fty = sf.type;
+                    std::string fptr = next_reg("sfptr");
+                    emit(fptr + " = getelementptr inbounds %struct." + ts->name + ", ptr " + obj +
+                         ", i32 0, i32 " + std::to_string(n.field_index));
+                    fval = emit_struct_field_load(fptr, sf);
+                } else {
+                    const std::string& cname = inner_obj_ty->class_name;
+                    const TypedClass* tcls = class_map_.at(cname);
+                    fty = tcls->fields[n.field_index].type;
+                    std::string fptr = next_reg("fptr");
+                    emit(fptr + " = getelementptr inbounds %class." + cname + ", ptr " + obj +
+                         ", i32 0, i32 " + std::to_string(n.field_index));
+                    fval = next_reg("fval");
+                    emit(fval + " = load " + llvm_type(fty) + ", ptr " + fptr);
+                }
+                std::string boxed = (fty->kind == TypeKind::Optional) ? fval : emit_box_optional(fval, fty);
+                emit("store ptr " + boxed + ", ptr " + slot);
+                emit("br label %" + end_lbl);
+                emit_label(end_lbl);
+                std::string res = next_reg("ochainv");
+                emit(res + " = load ptr, ptr " + slot);
+                return res;
             }
             std::string obj = emit_expr(*n.object);
             if (n.object->inferred_type->kind == TypeKind::Struct) {

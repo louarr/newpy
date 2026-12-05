@@ -12,8 +12,11 @@ import explorer
 import lsp
 import recents
 import debug
+import welcome
+import terminal
+import palettes
 
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 
 st = state.IdeState()
 
@@ -396,7 +399,7 @@ def check_file(fpath: str, ed: gui.CodeEditor) -> void
     for d in items
         ed.add_diagnostic(d.line, d.col, d.col + 6, d.sev_num, d.message)
         prob_tbl.add_row([d.severity, path.basename(fpath), f"{d.line}:{d.col}", d.message])
-        st.problems.append(state.ProblemEntry(fpath, d.line, d.col))
+        st.problems.append(state.ProblemEntry(fpath, d.line, d.col, d.message))
         count = count + 1
     end
     sb.set_text(f"Check: {count} problem(s) | {path.basename(fpath)}")
@@ -443,23 +446,7 @@ def on_gutter_click(ln: int) -> void
 end
 
 def _lang_display_name(fpath: str) -> str
-    lang = explorer.detect_language(fpath)
-    if lang == "newpy"
-        return "NewPy"
-    elif lang == "json"
-        return "JSON"
-    elif lang == "toml"
-        return "TOML"
-    elif lang == "c"
-        return "C / C++"
-    elif lang == "python"
-        return "Python"
-    elif lang == "xml"
-        return "XML"
-    elif lang == "markdown"
-        return "Markdown"
-    end
-    return "Plain Text"
+    return palettes.lang_display_name(fpath)
 end
 
 def update_status_meta() -> void
@@ -474,7 +461,11 @@ def update_status_meta() -> void
         sb.set_text("Ln 1, Col 1", 1)
         sb.set_text("Plain Text", 2)
     end
-    sb.set_text(f"Theme: {st.theme}", 3)
+    if st.git_branch != ""
+        sb.set_text(f"Git: {st.git_branch} | {st.theme}", 3)
+    else
+        sb.set_text(f"Theme: {st.theme}", 3)
+    end
 end
 
 def on_editor_cursor(ln: int, col: int) -> void
@@ -525,8 +516,7 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
 end
 
 def is_image_file(fpath: str) -> bool
-    lo = fpath.lower()
-    return lo.endswith(".png") or lo.endswith(".jpg") or lo.endswith(".jpeg") or lo.endswith(".bmp") or lo.endswith(".gif") or lo.endswith(".tif") or lo.endswith(".tiff") or lo.endswith(".ico") or lo.endswith(".webp")
+    return palettes.is_image_file(fpath)
 end
 
 def open_image_preview_tab(fpath: str) -> void
@@ -658,6 +648,7 @@ dbg_tbl.on_select(fn_ptr(on_dbg_frame_select))
 
 def refresh_explorer() -> void
     explorer.refresh(st, tv, ICO_FOLDER, ICO_FILE)
+    update_status_meta()
 end
 
 def on_tree_select(label: str) -> void
@@ -1513,6 +1504,139 @@ def on_show_callhier(_: int) -> void
     dock.select_pane(PANE_CALLHIER)
 end
 
+def on_rn_cancel(_: int) -> void
+    if let rw = st.rn_win
+        rw.close()
+    end
+    st.rn_win = None
+    st.rn_in = None
+end
+
+def on_rn_ok(_: int) -> void
+    rin = st.rn_in
+    if rin == None
+        return
+    end
+    new_name = rin.value().strip()
+    on_rn_cancel(0)
+    if new_name == "" or new_name == st.rn_old
+        return
+    end
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    ln = tab.editor.cursor_line()
+    col = tab.editor.cursor_col()
+    edits = lsp.lsp_rename(st.compiler, tab.path, tab.editor.text(), ln, col, new_name)
+    if len(edits) == 0
+        sb.set_text("Rename: no occurrences found")
+        return
+    end
+    # Apply edits in reverse order per file so column offsets stay valid
+    applied = 0
+    k = len(edits) - 1
+    while k >= 0
+        fp, l0, cs, ce, nt = edits[k]
+        fp_norm = fp.replace("\\", "/").lower()
+        hit_open = False
+        for ti in range(len(st.tabs))
+            if st.tabs[ti].path.replace("\\", "/").lower() == fp_norm
+                cur_t = st.tabs[ti].editor.text()
+                upd_t = lsp.apply_line_edit(cur_t, l0, cs, ce, nt)
+                st.tabs[ti].editor.set_text(upd_t)
+                st.tabs[ti].dirty = True
+                update_tab_title(ti)
+                hit_open = True
+                applied = applied + 1
+                break
+            end
+        end
+        if not hit_open and fs.exists(fp)
+            disk_t = fs.read_text(fp)
+            upd_d = lsp.apply_line_edit(disk_t, l0, cs, ce, nt)
+            fs.write_text(fp, upd_d)
+            applied = applied + 1
+        end
+        k = k - 1
+    end
+    sb.set_text(f"Renamed '{st.rn_old}' -> '{new_name}' ({applied} edits)")
+end
+
+def on_rn_key(vk: int) -> void
+    if vk == 27
+        on_rn_cancel(0)
+    end
+end
+
+def on_lsp_rename(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    if not is_lsp_file(tab.path)
+        sb.set_text("Rename is available for .np files")
+        return
+    end
+    w = lsp.word_at(tab.editor.text(), tab.editor.cursor_line(), tab.editor.cursor_col())
+    if w == ""
+        sb.set_text("Place cursor on an identifier to rename")
+        return
+    end
+    st.rn_old = w
+    on_rn_cancel(0)
+    dlg = win.dialog(f"Rename Symbol '{w}'", 360, 120, resizable=False)
+    dlg.set_theme(st.theme)
+    dlg.label("New name:", 14, 16, 80, 22)
+    rin = dlg.input(w, 96, 14, 246, 24)
+    rin.on_submit(fn_ptr(on_rn_ok))
+    rin.on_key(fn_ptr(on_rn_key))
+    dlg.button("Rename", 174, 54, 80, 28, fn_ptr(on_rn_ok))
+    dlg.button("Cancel", 262, 54, 80, 28, fn_ptr(on_rn_cancel))
+    st.rn_win = dlg
+    st.rn_in = rin
+    dlg.show()
+    rin.focus()
+    rin.select_all()
+end
+
+def on_lsp_quick_fix(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    if not is_lsp_file(tab.path)
+        return
+    end
+    ln = tab.editor.cursor_line()
+    col = tab.editor.cursor_col()
+    diag_msg = ""
+    for d in st.problems
+        if d.line == ln
+            diag_msg = d.message
+            break
+        end
+    end
+    if diag_msg == ""
+        sb.set_text("Quick Fix: no diagnostic on current line")
+        return
+    end
+    title, l0, cs, ce, nt = lsp.lsp_code_action(st.compiler, tab.path, tab.editor.text(), ln, col, diag_msg)
+    if l0 < 0 or title == ""
+        sb.set_text("Quick Fix: no automated fix available")
+        return
+    end
+    upd = lsp.apply_line_edit(tab.editor.text(), l0, cs, ce, nt)
+    tab.editor.set_text(upd)
+    tab.editor.goto_line(l0 + 1, cs + len(nt) + 1)
+    tab.dirty = True
+    update_tab_title(idx)
+    sb.set_text(f"Applied Quick Fix: {title}")
+end
+
 def on_goto_def(_: int) -> void
     idx = active_tab_index()
     if idx < 0 or idx >= len(st.tabs)
@@ -1559,7 +1683,7 @@ def on_sig_help(_: int) -> void
 end
 
 def is_lsp_file(fpath: str) -> bool
-    return fpath == "" or fpath.lower().endswith(".np")
+    return palettes.is_lsp_file(fpath)
 end
 
 def on_comp_pick(picked: str) -> void
@@ -1711,24 +1835,7 @@ def do_replace_all(_: int) -> void
 end
 
 def _collect_ws_files(dir_path: str, prefix: str, depth: int, out_paths: list[str], out_rels: list[str]) -> void
-    if depth > 5 or len(out_paths) >= 400
-        return
-    end
-    for name in fs.listdir(dir_path)
-        if name == ".git" or name == "build" or name == "target" or name == "node_modules" or name == "__pycache__" or name == ".vs"
-            continue
-        end
-        full = path.join(dir_path, name)
-        rel = name if prefix == "" else prefix + "/" + name
-        if fs.is_dir(full)
-            _collect_ws_files(full, rel, depth + 1, out_paths, out_rels)
-        else
-            if explorer.is_supported_file(full) or is_image_file(full)
-                out_paths.append(full)
-                out_rels.append(rel)
-            end
-        end
-    end
+    palettes.collect_ws_files(dir_path, prefix, depth, out_paths, out_rels)
 end
 
 def on_run_search(_: int) -> void
@@ -1820,39 +1927,19 @@ def on_term_run(_: int) -> void
         return
     end
     term_in.set_value("")
-    if len(st.term_history) == 0 or st.term_history[len(st.term_history) - 1] != cmd
-        st.term_history.append(cmd)
-        if len(st.term_history) > 50
-            st.term_history = st.term_history[len(st.term_history) - 50:]
-        end
-        st.settings.term_history = []
-        for hc in st.term_history
-            st.settings.term_history.append(hc)
-        end
+    if terminal.history_push(st, cmd, 50)
         config.save_settings(st.settings)
     end
-    st.term_hist_idx = len(st.term_history)
-    st.term_draft = ""
-    low = cmd.lower()
-    if low == "cls" or low == "clear"
+    if terminal.is_clear_cmd(cmd)
         on_term_clear(0)
         return
     end
-    if low == "cd"
+    if terminal.is_bare_cd(cmd)
         term_append(f"{st.term_cwd}\r\n")
         return
     end
-    if low.startswith("cd ")
-        arg = cmd[3:].strip()
-        if len(arg) >= 2 and arg.startswith(""") and arg.endswith(""")
-            arg = arg[1:len(arg) - 1]
-        end
-        target = ""
-        if path.is_abs(arg)
-            target = path.normalize(arg)
-        else
-            target = path.normalize(path.join(st.term_cwd, arg))
-        end
+    if let arg = terminal.parse_cd_arg(cmd)
+        target = terminal.resolve_cd_target(st.term_cwd, arg)
         if fs.is_dir(target)
             st.term_cwd = target
             term_cwd_lbl.set_text(st.term_cwd)
@@ -1877,31 +1964,17 @@ def on_term_run(_: int) -> void
 end
 
 def on_term_key(vk: int) -> void
-    n = len(st.term_history)
     if vk == 38
-        if n == 0
-            return
-        end
-        if st.term_hist_idx == n
-            st.term_draft = term_in.value()
-        end
-        if st.term_hist_idx > 0
-            st.term_hist_idx = st.term_hist_idx - 1
-            term_in.set_value(st.term_history[st.term_hist_idx])
+        if let val = terminal.history_prev(st, term_in.value())
+            term_in.set_value(val)
         end
     elif vk == 40
-        if st.term_hist_idx < n
-            st.term_hist_idx = st.term_hist_idx + 1
-            if st.term_hist_idx == n
-                term_in.set_value(st.term_draft)
-            else
-                term_in.set_value(st.term_history[st.term_hist_idx])
-            end
+        if let val = terminal.history_next(st)
+            term_in.set_value(val)
         end
     elif vk == 27
         term_in.set_value("")
-        st.term_hist_idx = n
-        st.term_draft = ""
+        terminal.history_reset_nav(st)
     end
 end
 
@@ -2197,11 +2270,7 @@ def on_run_in_terminal(_: int) -> void
 end
 
 def _parse_int_or(s: str, fallback: int) -> int
-    try
-        return int(s.strip())
-    catch _
-        return fallback
-    end
+    return palettes.parse_int_or(s, fallback)
 end
 
 def apply_all_settings() -> void
@@ -2497,6 +2566,8 @@ m_edit.item_icon("Find in Files...\tCtrl+Shift+H", "find", fn_ptr(on_find_in_fil
 m_edit.item("Go to Line...\tCtrl+G", fn_ptr(on_goto_line))
 m_edit.item("Go to Symbol...\tCtrl+Shift+O", fn_ptr(on_goto_symbol))
 m_edit.item("Go to Definition (LSP)\tF12", fn_ptr(on_goto_def))
+m_edit.item("Rename Symbol (LSP)\tF2", fn_ptr(on_lsp_rename))
+m_edit.item("Quick Fix (LSP)\tCtrl+.", fn_ptr(on_lsp_quick_fix))
 m_edit.item("Call Hierarchy (LSP)\tShift+Alt+H", fn_ptr(on_call_hierarchy))
 m_edit.item("Hover / Docs at Cursor (LSP)\tCtrl+K", fn_ptr(on_hover_info))
 m_edit.item("Autocomplete (LSP)\tCtrl+Space", fn_ptr(on_complete))
@@ -2741,6 +2812,8 @@ win.add_shortcut(80, fn_ptr(on_quick_open), ctrl=True)
 win.add_shortcut(71, fn_ptr(on_goto_line), ctrl=True)
 win.add_shortcut(79, fn_ptr(on_goto_symbol), ctrl=True, shift=True)
 win.add_shortcut(188, fn_ptr(on_open_settings), ctrl=True)
+win.add_shortcut(113, fn_ptr(on_lsp_rename))
+win.add_shortcut(190, fn_ptr(on_lsp_quick_fix), ctrl=True)
 p_search.button("Search", x=252, y=6, w=72, h=24, on_click=fn_ptr(on_run_search))
 search_in.on_submit(fn_ptr(on_run_search))
 search_tbl.on_select(fn_ptr(on_search_select))
@@ -2976,10 +3049,7 @@ def on_tree_ctx_open(label: str) -> void
 end
 
 def _html_esc(s: str) -> str
-    out = s.replace("&", "&amp;")
-    out = out.replace("<", "&lt;")
-    out = out.replace(">", "&gt;")
-    return out
+    return welcome.html_esc(s)
 end
 
 def refresh_welcome_html() -> void
@@ -2987,123 +3057,12 @@ def refresh_welcome_html() -> void
     if hl == None
         return
     end
-    th = st.theme
-    bg_r = 30
-    bg_g = 30
-    bg_b = 30
-    bg_hex = "#1e1e1e"
-    card_hex = "#252526"
-    fg_hex = "#d4d4d4"
-    muted_hex = "#94a3b8"
-    acc_hex = "#38bdf8"
-    bdr_hex = "#3c3c3c"
-    if th == "light"
-        bg_r = 250
-        bg_g = 250
-        bg_b = 252
-        bg_hex = "#fafafc"
-        card_hex = "#ffffff"
-        fg_hex = "#0f172a"
-        muted_hex = "#475569"
-        acc_hex = "#0284c7"
-        bdr_hex = "#cbd5e1"
-    elif th == "monokai"
-        bg_r = 39
-        bg_g = 40
-        bg_b = 34
-        bg_hex = "#272822"
-        card_hex = "#2d2e27"
-        fg_hex = "#f8f8f2"
-        muted_hex = "#a6a28c"
-        acc_hex = "#a6e22e"
-        bdr_hex = "#49483e"
-    elif th == "dracula"
-        bg_r = 40
-        bg_g = 42
-        bg_b = 54
-        bg_hex = "#282a36"
-        card_hex = "#303341"
-        fg_hex = "#f8f8f2"
-        muted_hex = "#94a3b8"
-        acc_hex = "#bd93f9"
-        bdr_hex = "#44475a"
-    elif th == "nord"
-        bg_r = 46
-        bg_g = 52
-        bg_b = 64
-        bg_hex = "#2e3440"
-        card_hex = "#3b4252"
-        fg_hex = "#eceff4"
-        muted_hex = "#a5b1c2"
-        acc_hex = "#88c0d0"
-        bdr_hex = "#4c566a"
-    end
-
-    css = f"body {{ background: {bg_hex}; color: {fg_hex}; font-family: Segoe UI; font-size: 14px; margin: 24px 32px; }}"
-    css = css + f" h1 {{ color: {fg_hex}; font-size: 26px; margin-bottom: 4px; }}"
-    css = css + f" h2 {{ color: {acc_hex}; font-size: 15px; margin-top: 20px; margin-bottom: 8px; border-bottom: 1px solid {bdr_hex}; padding-bottom: 4px; }}"
-    css = css + f" p {{ color: {muted_hex}; margin-top: 0px; margin-bottom: 12px; }}"
-    css = css + f" a {{ color: {acc_hex}; text-decoration: none; }}"
-    css = css + f" table {{ border-color: {bdr_hex}; margin-top: 6px; margin-bottom: 14px; }}"
-    css = css + f" th {{ text-align: left; color: {muted_hex}; background: {card_hex}; padding: 6px 10px; border-color: {bdr_hex}; }}"
-    css = css + f" td {{ padding: 6px 10px; border-color: {bdr_hex}; color: {fg_hex}; }}"
-    css = css + f" code {{ background: {card_hex}; color: {acc_hex}; padding: 2px 6px; font-family: Consolas; }}"
-
+    pal = welcome.palette_for_theme(st.theme)
+    css = welcome.build_css(pal)
     st.welcome_paths = []
     st.welcome_is_dir = []
-    seen_norm: list[str] = []
-    rec_rows = ""
-    for rf in st.settings.recent_files
-        nk = rf.replace("\\", "/").lower()
-        if fs.exists(rf) and not (nk in seen_norm)
-            seen_norm.append(nk)
-            ridx = len(st.welcome_paths)
-            st.welcome_paths.append(rf)
-            st.welcome_is_dir.append(False)
-            disp_dir = path.dirname(rf)
-            if len(disp_dir) > 36
-                disp_dir = "..." + disp_dir[len(disp_dir) - 33:]
-            end
-            rec_rows = rec_rows + f"<tr><td><code>File</code> <a href=\"file:{ridx}\">{_html_esc(path.basename(rf))}</a></td><td>{_html_esc(disp_dir)}</td></tr>"
-        end
-    end
-    for rd in st.settings.recent_folders
-        nk = rd.replace("\\", "/").lower()
-        if fs.is_dir(rd) and not (nk in seen_norm)
-            seen_norm.append(nk)
-            ridx = len(st.welcome_paths)
-            st.welcome_paths.append(rd)
-            st.welcome_is_dir.append(True)
-            disp_rd = rd
-            if len(disp_rd) > 36
-                disp_rd = "..." + disp_rd[len(disp_rd) - 33:]
-            end
-            rec_rows = rec_rows + f"<tr><td><code>Folder</code> <a href=\"dir:{ridx}\">{_html_esc(path.basename(rd))}</a></td><td>{_html_esc(disp_rd)}</td></tr>"
-        end
-    end
-    if rec_rows == ""
-        rec_rows = "<tr><td>No recent files or folders yet.</td><td>&mdash;</td></tr>"
-    end
-
-    html = f"<div style=\"padding: 18px 30px;\"><h1>NewPy Mini-IDE v{APP_VERSION}</h1>"
-    html = html + f"<p>Native LLVM Compiler &amp; Win32 IDE &mdash; Workspace: <code>{_html_esc(st.workspace)}</code></p>"
-    html = html + "<h2>Start</h2>"
-    html = html + "<table><tr><th>Action</th><th>Shortcut</th><th>Action</th><th>Shortcut</th></tr>"
-    html = html + "<tr><td><a href=\"cmd:new_file\">New File...</a></td><td>&mdash;</td><td><a href=\"cmd:open_file\">Open File...</a></td><td><code>Ctrl+O</code></td></tr>"
-    html = html + "<tr><td><a href=\"cmd:new_tab\">New Scratch Tab</a></td><td><code>Ctrl+N</code></td><td><a href=\"cmd:open_folder\">Open Folder...</a></td><td>&mdash;</td></tr>"
-    html = html + "<tr><td><a href=\"cmd:new_project\">New Project...</a></td><td>&mdash;</td><td><a href=\"cmd:quick_open\">Quick Open</a></td><td><code>Ctrl+P</code></td></tr>"
-    html = html + "<tr><td><a href=\"cmd:find_in_files\">Find in Files</a></td><td><code>Ctrl+Shift+H</code></td><td><a href=\"cmd:settings\">Settings...</a></td><td><code>Ctrl+,</code></td></tr>"
-    html = html + "</table>"
-    html = html + "<h2>Recent Files &amp; Folders</h2>"
-    html = html + "<table><tr><th>Name</th><th>Location</th></tr>" + rec_rows + "</table>"
-    html = html + "<h2>Navigation &amp; Debugging</h2>"
-    html = html + "<table><tr><th>Feature</th><th>Shortcut</th><th>Feature</th><th>Shortcut</th></tr>"
-    html = html + "<tr><td>Go to Definition (LSP)</td><td><code>F12</code></td><td>Start Debugging</td><td><code>Ctrl+F5</code></td></tr>"
-    html = html + "<tr><td>Call Hierarchy (LSP)</td><td><code>Shift+Alt+H</code></td><td>Toggle Breakpoint</td><td><code>F9</code></td></tr>"
-    html = html + "<tr><td>Autocomplete (LSP)</td><td><code>Ctrl+Space</code></td><td>Step Over / Into / Out</td><td><code>F10 / F11 / Shift+F11</code></td></tr>"
-    html = html + "</table></div>"
-
-    hl.set_bg(bg_r, bg_g, bg_b)
+    html = welcome.build_html(APP_VERSION, st.workspace, st.settings.recent_files, st.settings.recent_folders, st.welcome_paths, st.welcome_is_dir, True)
+    hl.set_bg(pal.bg_r, pal.bg_g, pal.bg_b)
     hl.set_css(css)
     hl.set_html(html)
 end

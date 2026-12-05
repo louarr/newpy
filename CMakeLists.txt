@@ -17,9 +17,12 @@ add_library(newpy_rt STATIC
     runtime/newpy_crypto.c
     runtime/newpy_webview.c
     runtime/newpy_gui.c
+    runtime/newpy_gui_dock.c
+    runtime/newpy_gui_propgrid.c
     runtime/newpy_htmllite.c
     runtime/newpy_canvas.c
     runtime/newpy_codeedit.c
+    runtime/newpy_codeedit_lex.c
     runtime/newpy_scintilla.c
     runtime/newpy_subprocess.c
     runtime/newpy_py.c
@@ -42,6 +45,9 @@ add_executable(newpyc
     src/parser.cpp
     src/module_loader.cpp
     src/typechecker.cpp
+    src/typechecker_stmt.cpp
+    src/typechecker_expr.cpp
+    src/typechecker_calls.cpp
     src/codegen.cpp
     src/codegen_stmt.cpp
     src/codegen_expr.cpp

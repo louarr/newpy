@@ -620,6 +620,7 @@ std::vector<Token> Lexer::tokenize() {
             case ';': emit(TokenKind::Semicolon, ";", 1); break;
             case '?':
                 if (peek(1) == '?') emit(TokenKind::QuestionQuestion, "??", 2);
+                else if (peek(1) == '.') emit(TokenKind::QuestionDot, "?.", 2);
                 else emit(TokenKind::Question, "?", 1);
                 break;
             default:

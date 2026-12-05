@@ -328,4 +328,19 @@ private:
     std::vector<CompileError> warnings_;
 };
 
+
+struct ModGuard {
+    int& cur;
+    int prev;
+    ModGuard(int& c, int next) : cur(c), prev(c) { cur = next; }
+    ~ModGuard() { cur = prev; }
+};
+
+struct TypeParamGuard {
+    std::unordered_map<std::string, TypePtr>& ref;
+    std::unordered_map<std::string, TypePtr> saved;
+    explicit TypeParamGuard(std::unordered_map<std::string, TypePtr>& r) : ref(r), saved(r) {}
+    ~TypeParamGuard() { ref = std::move(saved); }
+};
+
 } // namespace newpy

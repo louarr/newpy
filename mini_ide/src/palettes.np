@@ -1,0 +1,79 @@
+import fs
+import path
+import explorer
+
+def lang_display_name(fpath: str) -> str
+    lang = explorer.detect_language(fpath)
+    if lang == "newpy"
+        return "NewPy"
+    elif lang == "json"
+        return "JSON"
+    elif lang == "toml"
+        return "TOML"
+    elif lang == "c"
+        return "C / C++"
+    elif lang == "python"
+        return "Python"
+    elif lang == "xml"
+        return "XML"
+    elif lang == "markdown"
+        return "Markdown"
+    end
+    return "Plain Text"
+end
+
+def is_image_file(fpath: str) -> bool
+    lo = fpath.lower()
+    return lo.endswith(".png") or lo.endswith(".jpg") or lo.endswith(".jpeg") or lo.endswith(".bmp") or lo.endswith(".gif") or lo.endswith(".tif") or lo.endswith(".tiff") or lo.endswith(".ico") or lo.endswith(".webp")
+end
+
+def is_lsp_file(fpath: str) -> bool
+    return fpath == "" or fpath.lower().endswith(".np")
+end
+
+def parse_int_or(s: str, fallback: int) -> int
+    t = s.strip()
+    if t == ""
+        return fallback
+    end
+    digits = t
+    if t.startswith("-") or t.startswith("+")
+        digits = t[1:]
+    end
+    if not digits.isdigit()
+        return fallback
+    end
+    return int(t)
+end
+
+def filter_indices(items: list[str], query: str) -> list[int]
+    q = query.strip().lower()
+    out: list[int] = []
+    for i in range(len(items))
+        if q == "" or q in items[i].lower()
+            out.append(i)
+        end
+    end
+    return out
+end
+
+def collect_ws_files(dir_path: str, prefix: str, depth: int, out_paths: list[str], out_rels: list[str]) -> void
+    if depth > 5 or len(out_paths) >= 400
+        return
+    end
+    for name in fs.listdir(dir_path)
+        if name == ".git" or name == "build" or name == "target" or name == "node_modules" or name == "__pycache__" or name == ".vs"
+            continue
+        end
+        full = path.join(dir_path, name)
+        rel = name if prefix == "" else prefix + "/" + name
+        if fs.is_dir(full)
+            collect_ws_files(full, rel, depth + 1, out_paths, out_rels)
+        else
+            if explorer.is_supported_file(full) or is_image_file(full)
+                out_paths.append(full)
+                out_rels.append(rel)
+            end
+        end
+    end
+end

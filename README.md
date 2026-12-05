@@ -25,7 +25,7 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 - **Classes & Methods**: Fields with annotations or inferred defaults, automatic positional constructors, methods with `self`, and object mutation.
 - **Exception Handling (`try`/`catch`/`raise`)**: Colon-free `try ... catch [err] ... end` blocks and `raise msg` catching both user exceptions and recoverable runtime errors (`IOError`, `IndexError`, `KeyError`, `ZeroDivisionError`, `ValueError`, `AssertionError`).
 - **Binary `bytes` & File I/O**: Mutable GC-managed `bytes` (`b"...\x00\xff"`, `bytes(...)`, `bytes_from_hex()`, indexing/slicing, `+`, `in`, `.append`, `.extend`, `.to_str`, `.to_hex`, `.ptr()`, plus `fs.read_bytes` / `fs.write_bytes`).
-- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), keyword arguments, list/dict comprehensions, ternary `a if cond else b`, null-coalescing `??`, `defer`, `with` context managers, `trait`, generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
+- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), keyword arguments, list/dict comprehensions, ternary `a if cond else b`, null-coalescing `??`, optional chaining `?.`, `defer`, `with` context managers, `trait`, generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
 - **Built-in Standard Library (`std`)**: 32 built-in modules shipped in `std/` — `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `datetime`, `random`, `encoding`, `cli`, `err`, `json`, `toml`, `csv`, `re`, `zip`, `pdf`, `soup`, `net`, `http`, `db`, `thread`, `subprocess`, `ffi`, `py`, `tui`, `gui`, `webview`, `ui`, and `scintilla` (run `newpyc doc` to list all modules and `newpyc doc <module>` to inspect any module's public API).
 - **`image`** (`std/image.np`): Pillow-inspired RGBA image processing with Windows WIC PNG/JPEG/BMP/GIF/TIFF/WebP I/O, resize, rotate, filters, `draw_text`, and `std/gui` bitmap bridge.
 - **Package Imports & Native Module Ecosystem**: Directory packages (`pkg/init.np` / `pkg/__init__.np`), `-I <dir>` and `NEWPY_PATH` module search paths, automatic `-L` and local DLL staging next to compiled executables, and `--emit-stub` auto-generated `.np` bindings when building `--shared` DLLs.
@@ -139,5 +139,9 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 ## Running Tests
 
 ```powershell
+# Run full end-to-end test suite (203 tests)
 pwsh -File tests\run_tests.ps1
+
+# Run a filtered subset of tests
+pwsh -File tests\run_tests.ps1 -Filter match
 ```

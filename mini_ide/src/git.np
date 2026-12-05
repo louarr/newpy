@@ -1,0 +1,73 @@
+import subprocess
+
+def parse_branch(out: str) -> str
+    b = out.strip()
+    if b == "" or b == "HEAD"
+        return ""
+    end
+    return b
+end
+
+def parse_status_porcelain(out: str) -> dict[str, str]
+    res: dict[str, str] = {}
+    for raw in out.splitlines()
+        if len(raw) < 4
+            continue
+        end
+        code = raw[0:2].strip()
+        fpath = raw[3:].strip()
+        if fpath.startswith("\"") and fpath.endswith("\"") and len(fpath) >= 2
+            fpath = fpath[1:len(fpath) - 1]
+        end
+        arrow = fpath.find(" -> ")
+        if arrow >= 0
+            fpath = fpath[arrow + 4:].strip()
+        end
+        fpath = fpath.replace("\\", "/")
+        badge = "M"
+        if code == "??"
+            badge = "?"
+        elif "A" in code
+            badge = "A"
+        elif "D" in code
+            badge = "D"
+        elif "R" in code
+            badge = "R"
+        end
+        if fpath != ""
+            res[fpath] = badge
+        end
+    end
+    return res
+end
+
+def get_branch(workspace: str) -> str
+    if workspace == ""
+        return ""
+    end
+    try
+        r = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=workspace, timeout_ms=1500)
+        if r.ok()
+            return parse_branch(r.stdout)
+        end
+    catch _
+        return ""
+    end
+    return ""
+end
+
+def get_status_map(workspace: str) -> dict[str, str]
+    empty: dict[str, str] = {}
+    if workspace == ""
+        return empty
+    end
+    try
+        r = subprocess.run(["git", "status", "--porcelain"], cwd=workspace, timeout_ms=2000)
+        if r.ok()
+            return parse_status_porcelain(r.stdout)
+        end
+    catch _
+        return empty
+    end
+    return empty
+end

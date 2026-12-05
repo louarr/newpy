@@ -1,0 +1,80 @@
+import path
+import state
+
+def is_clear_cmd(cmd: str) -> bool
+    low = cmd.strip().lower()
+    return low == "cls" or low == "clear"
+end
+
+def is_bare_cd(cmd: str) -> bool
+    return cmd.strip().lower() == "cd"
+end
+
+def parse_cd_arg(cmd: str) -> str?
+    trimmed = cmd.strip()
+    if not trimmed.lower().startswith("cd ")
+        return None
+    end
+    arg = trimmed[3:].strip()
+    if len(arg) >= 2 and arg.startswith("\"") and arg.endswith("\"")
+        arg = arg[1:len(arg) - 1]
+    end
+    return arg
+end
+
+def resolve_cd_target(current_cwd: str, arg: str) -> str
+    if path.is_abs(arg)
+        return path.normalize(arg)
+    end
+    return path.normalize(path.join(current_cwd, arg))
+end
+
+def history_push(st: state.IdeState, cmd: str, max_items: int = 50) -> bool
+    changed = False
+    if len(st.term_history) == 0 or st.term_history[len(st.term_history) - 1] != cmd
+        st.term_history.append(cmd)
+        if len(st.term_history) > max_items
+            st.term_history = st.term_history[len(st.term_history) - max_items:]
+        end
+        st.settings.term_history = []
+        for hc in st.term_history
+            st.settings.term_history.append(hc)
+        end
+        changed = True
+    end
+    st.term_hist_idx = len(st.term_history)
+    st.term_draft = ""
+    return changed
+end
+
+def history_prev(st: state.IdeState, current_input: str) -> str?
+    n = len(st.term_history)
+    if n == 0
+        return None
+    end
+    if st.term_hist_idx == n
+        st.term_draft = current_input
+    end
+    if st.term_hist_idx > 0
+        st.term_hist_idx = st.term_hist_idx - 1
+        return st.term_history[st.term_hist_idx]
+    end
+    return None
+end
+
+def history_next(st: state.IdeState) -> str?
+    n = len(st.term_history)
+    if st.term_hist_idx < n
+        st.term_hist_idx = st.term_hist_idx + 1
+        if st.term_hist_idx == n
+            return st.term_draft
+        end
+        return st.term_history[st.term_hist_idx]
+    end
+    return None
+end
+
+def history_reset_nav(st: state.IdeState) -> void
+    st.term_hist_idx = len(st.term_history)
+    st.term_draft = ""
+end

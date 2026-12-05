@@ -1369,6 +1369,9 @@ ExprPtr Parser::parse_postfix() {
             }
             expect(TokenKind::RParen, "expected ')' after call arguments");
             CallExpr call;
+            if (auto* m_opt = std::get_if<MemberExpr>(&expr->node)) {
+                if (m_opt->is_optional_chain) call.is_optional_chain = true;
+            }
             call.callee = std::move(expr);
             call.args = std::move(args);
             call.kwargs = std::move(kwargs);
@@ -1454,12 +1457,18 @@ ExprPtr Parser::parse_postfix() {
                 expect(TokenKind::RBracket, "expected ']' after index expression");
                 expr = std::make_unique<Expr>(loc, IndexExpr{std::move(expr), std::move(start)});
             }
-        } else if (match(TokenKind::Dot)) {
+        } else if (match(TokenKind::Dot) || check(TokenKind::QuestionDot)) {
+            bool is_opt_chain = false;
+            if (check(TokenKind::QuestionDot)) {
+                advance();
+                is_opt_chain = true;
+            }
             SourceLoc loc = expr->loc;
-            Token member = expect(TokenKind::Ident, "expected attribute or method name after '.'");
+            Token member = expect(TokenKind::Ident, is_opt_chain ? "expected attribute or method name after '?.'" : "expected attribute or method name after '.'");
             MemberExpr mem;
             mem.object = std::move(expr);
             mem.member = member.text;
+            mem.is_optional_chain = is_opt_chain;
             expr = std::make_unique<Expr>(loc, std::move(mem));
         } else {
             break;
@@ -1897,6 +1906,7 @@ ExprPtr clone_expr(const Expr& e) {
             CallExpr out;
             out.callee = clone_expr(*n.callee);
             out.type_args = n.type_args;
+            out.is_optional_chain = n.is_optional_chain;
             for (const auto& a : n.args) out.args.push_back(a ? clone_expr(*a) : nullptr);
             for (const auto& [kw, v] : n.kwargs) out.kwargs.emplace_back(kw, clone_expr(*v));
             return std::make_unique<Expr>(e.loc, std::move(out));
@@ -1913,6 +1923,7 @@ ExprPtr clone_expr(const Expr& e) {
             MemberExpr out;
             out.object = clone_expr(*n.object);
             out.member = n.member;
+            out.is_optional_chain = n.is_optional_chain;
             return std::make_unique<Expr>(e.loc, std::move(out));
         } else if constexpr (std::is_same_v<T, MatchExpr>) {
             MatchExpr me;

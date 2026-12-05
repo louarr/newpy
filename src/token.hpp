@@ -111,6 +111,7 @@ enum class TokenKind {
     Semicolon,   // ;
     Question,    // ?
     QuestionQuestion, // ??
+    QuestionDot,      // ?.
 };
 
 struct Token {
@@ -214,7 +215,8 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::DotDotEq: return "'..='";
         case TokenKind::Semicolon: return "';'";
         case TokenKind::Question: return "'?'";
-        case TokenKind::QuestionQuestion: return "'??'";
+        case TokenKind::QuestionQuestion: return "'?\?'";
+        case TokenKind::QuestionDot: return "'?.'";
     }
     return "unknown";
 }

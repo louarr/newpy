@@ -1,0 +1,38 @@
+import welcome
+import palettes
+
+def main() -> void
+    assert(welcome.html_esc("<a & b>") == "&lt;a &amp; b&gt;", "html_esc")
+    assert(welcome.truncate_dir("short", 36) == "short", "truncate short")
+    long_d = "C:/very/long/directory/path/that/exceeds/thirty/six/chars"
+    td = welcome.truncate_dir(long_d, 20)
+    assert(len(td) == 20 and td.startswith("..."), "truncate long")
+
+    p_dark = welcome.palette_for_theme("dark")
+    p_light = welcome.palette_for_theme("light")
+    p_nord = welcome.palette_for_theme("nord")
+    assert(p_dark.bg_r == 30 and p_light.bg_r == 250 and p_nord.acc_hex == "#88c0d0", "theme palettes")
+    css = welcome.build_css(p_nord)
+    assert("#2e3440" in css and "#88c0d0" in css, "build_css")
+
+    out_p: list[str] = []
+    out_d: list[bool] = []
+    html = welcome.build_html("0.4.1", "C:/ws", ["C:/ws/a.np", "C:/ws/a.np"], ["C:/ws/sub"], out_p, out_d, False)
+    assert("v0.4.1" in html and "a.np" in html and "sub" in html, "build_html content")
+    assert(len(out_p) == 2 and not out_d[0] and out_d[1], "build_html dedup & flags")
+
+    assert(palettes.lang_display_name("main.np") == "NewPy", "lang NewPy")
+    assert(palettes.lang_display_name("cfg.json") == "JSON", "lang JSON")
+    assert(palettes.lang_display_name("app.py") == "Python", "lang Python")
+    assert(palettes.lang_display_name("mod.c") == "C / C++", "lang C")
+    assert(palettes.lang_display_name("query.sql") == "Plain Text", "lang fallback")
+    assert(palettes.is_image_file("pic.PNG") and palettes.is_image_file("icon.webp"), "is_image_file")
+    assert(not palettes.is_image_file("main.np"), "not image")
+    assert(palettes.is_lsp_file("a.np") and palettes.is_lsp_file("") and not palettes.is_lsp_file("a.py"), "is_lsp_file")
+    assert(palettes.parse_int_or("  42 ", 0) == 42 and palettes.parse_int_or("bad", 9) == 9, "parse_int_or")
+
+    idxs = palettes.filter_indices(["src/main.np", "src/state.np", "README.md"], "src/")
+    assert(len(idxs) == 2 and idxs[0] == 0 and idxs[1] == 1, "filter_indices")
+end
+
+main()

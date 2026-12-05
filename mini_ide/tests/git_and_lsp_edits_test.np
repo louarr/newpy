@@ -1,0 +1,29 @@
+import git
+import lsp
+
+def main() -> void
+    # 1. git.parse_branch
+    assert(git.parse_branch("main\n") == "main", "parse_branch main")
+    assert(git.parse_branch("  feature/m36  \r\n") == "feature/m36", "parse_branch trimmed")
+    assert(git.parse_branch("HEAD\n") == "", "parse_branch detached HEAD")
+    assert(git.parse_branch("") == "", "parse_branch empty")
+
+    # 2. git.parse_status_porcelain
+    porcelain = " M src/main.np\n?? notes.md\nA  src/git.np\nD  old.np\nR  a.np -> src/b.np\n"
+    st_map = git.parse_status_porcelain(porcelain)
+    assert(st_map["src/main.np"] == "M", "modified badge")
+    assert(st_map["notes.md"] == "?", "untracked badge")
+    assert(st_map["src/git.np"] == "A", "added badge")
+    assert(st_map["old.np"] == "D", "deleted badge")
+    assert(st_map["src/b.np"] == "R", "renamed badge")
+
+    # 3. lsp.apply_line_edit
+    src = "counter = 10\nprint(countr + 1)\n"
+    fixed = lsp.apply_line_edit(src, 1, 6, 12, "counter")
+    assert("print(counter + 1)" in fixed, "apply_line_edit typo fix")
+
+    prefixed = lsp.apply_line_edit("def f() -> int\n    tmp = 1\n    return 0\nend", 1, 4, 7, "_tmp")
+    assert("    _tmp = 1" in prefixed, "apply_line_edit unused prefix")
+end
+
+main()

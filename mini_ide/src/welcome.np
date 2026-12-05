@@ -1,0 +1,106 @@
+import fs
+import path
+
+class WelcomePalette
+    bg_r: int
+    bg_g: int
+    bg_b: int
+    bg_hex: str
+    card_hex: str
+    fg_hex: str
+    muted_hex: str
+    acc_hex: str
+    bdr_hex: str
+end
+
+def html_esc(s: str) -> str
+    out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    return out
+end
+
+def truncate_dir(d: str, max_len: int = 36) -> str
+    if len(d) > max_len and max_len > 3
+        return "..." + d[len(d) - (max_len - 3):]
+    end
+    return d
+end
+
+def palette_for_theme(th: str) -> WelcomePalette
+    if th == "light"
+        return WelcomePalette(250, 250, 252, "#fafafc", "#ffffff", "#0f172a", "#475569", "#0284c7", "#cbd5e1")
+    elif th == "monokai"
+        return WelcomePalette(39, 40, 34, "#272822", "#2d2e27", "#f8f8f2", "#a6a28c", "#a6e22e", "#49483e")
+    elif th == "dracula"
+        return WelcomePalette(40, 42, 54, "#282a36", "#303341", "#f8f8f2", "#94a3b8", "#bd93f9", "#44475a")
+    elif th == "nord"
+        return WelcomePalette(46, 52, 64, "#2e3440", "#3b4252", "#eceff4", "#a5b1c2", "#88c0d0", "#4c566a")
+    end
+    return WelcomePalette(30, 30, 30, "#1e1e1e", "#252526", "#d4d4d4", "#94a3b8", "#38bdf8", "#3c3c3c")
+end
+
+def build_css(pal: WelcomePalette) -> str
+    css = f"body {{ background: {pal.bg_hex}; color: {pal.fg_hex}; font-family: Segoe UI; font-size: 14px; margin: 24px 32px; }}"
+    css = css + f" h1 {{ color: {pal.fg_hex}; font-size: 26px; margin-bottom: 4px; }}"
+    css = css + f" h2 {{ color: {pal.acc_hex}; font-size: 15px; margin-top: 20px; margin-bottom: 8px; border-bottom: 1px solid {pal.bdr_hex}; padding-bottom: 4px; }}"
+    css = css + f" p {{ color: {pal.muted_hex}; margin-top: 0px; margin-bottom: 12px; }}"
+    css = css + f" a {{ color: {pal.acc_hex}; text-decoration: none; }}"
+    css = css + f" table {{ border-color: {pal.bdr_hex}; margin-top: 6px; margin-bottom: 14px; }}"
+    css = css + f" th {{ text-align: left; color: {pal.muted_hex}; background: {pal.card_hex}; padding: 6px 10px; border-color: {pal.bdr_hex}; }}"
+    css = css + f" td {{ padding: 6px 10px; border-color: {pal.bdr_hex}; color: {pal.fg_hex}; }}"
+    css = css + f" code {{ background: {pal.card_hex}; color: {pal.acc_hex}; padding: 2px 6px; font-family: Consolas; }}"
+    return css
+end
+
+def build_html(app_version: str, workspace: str, recent_files: list[str], recent_folders: list[str],
+               out_paths: list[str], out_is_dir: list[bool], check_disk: bool = True) -> str
+    seen_norm: list[str] = []
+    rec_rows = ""
+    for rf in recent_files
+        nk = rf.replace("\\", "/").lower()
+        ok = (not check_disk) or fs.exists(rf)
+        if ok and not (nk in seen_norm)
+            seen_norm.append(nk)
+            ridx = len(out_paths)
+            out_paths.append(rf)
+            out_is_dir.append(False)
+            disp_dir = truncate_dir(path.dirname(rf), 36)
+            rec_rows = rec_rows + f"<tr><td><code>File</code> <a href=\"file:{ridx}\">{html_esc(path.basename(rf))}</a></td><td>{html_esc(disp_dir)}</td></tr>"
+        end
+    end
+    for rd in recent_folders
+        nk = rd.replace("\\", "/").lower()
+        ok = (not check_disk) or fs.is_dir(rd)
+        if ok and not (nk in seen_norm)
+            seen_norm.append(nk)
+            ridx = len(out_paths)
+            out_paths.append(rd)
+            out_is_dir.append(True)
+            disp_rd = truncate_dir(rd, 36)
+            rec_rows = rec_rows + f"<tr><td><code>Folder</code> <a href=\"dir:{ridx}\">{html_esc(path.basename(rd))}</a></td><td>{html_esc(disp_rd)}</td></tr>"
+        end
+    end
+    if rec_rows == ""
+        rec_rows = "<tr><td>No recent files or folders yet.</td><td>&mdash;</td></tr>"
+    end
+
+    html = f"<div style=\"padding: 18px 30px;\"><h1>NewPy Mini-IDE v{app_version}</h1>"
+    html = html + f"<p>Native LLVM Compiler &amp; Win32 IDE &mdash; Workspace: <code>{html_esc(workspace)}</code></p>"
+    html = html + "<h2>Start</h2>"
+    html = html + "<table><tr><th>Action</th><th>Shortcut</th><th>Action</th><th>Shortcut</th></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_file\">New File...</a></td><td>&mdash;</td><td><a href=\"cmd:open_file\">Open File...</a></td><td><code>Ctrl+O</code></td></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_tab\">New Scratch Tab</a></td><td><code>Ctrl+N</code></td><td><a href=\"cmd:open_folder\">Open Folder...</a></td><td>&mdash;</td></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_project\">New Project...</a></td><td>&mdash;</td><td><a href=\"cmd:quick_open\">Quick Open</a></td><td><code>Ctrl+P</code></td></tr>"
+    html = html + "<tr><td><a href=\"cmd:find_in_files\">Find in Files</a></td><td><code>Ctrl+Shift+H</code></td><td><a href=\"cmd:settings\">Settings...</a></td><td><code>Ctrl+,</code></td></tr>"
+    html = html + "</table>"
+    html = html + "<h2>Recent Files &amp; Folders</h2>"
+    html = html + "<table><tr><th>Name</th><th>Location</th></tr>" + rec_rows + "</table>"
+    html = html + "<h2>Navigation &amp; Debugging</h2>"
+    html = html + "<table><tr><th>Feature</th><th>Shortcut</th><th>Feature</th><th>Shortcut</th></tr>"
+    html = html + "<tr><td>Go to Definition (LSP)</td><td><code>F12</code></td><td>Start Debugging</td><td><code>Ctrl+F5</code></td></tr>"
+    html = html + "<tr><td>Call Hierarchy (LSP)</td><td><code>Shift+Alt+H</code></td><td>Toggle Breakpoint</td><td><code>F9</code></td></tr>"
+    html = html + "<tr><td>Autocomplete (LSP)</td><td><code>Ctrl+Space</code></td><td>Step Over / Into / Out</td><td><code>F10 / F11 / Shift+F11</code></td></tr>"
+    html = html + "</table></div>"
+    return html
+end

@@ -1,4 +1,8 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [string]$Filter = ""
+)
+
+$ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
 $Compiler = Join-Path $Root "build\newpyc.exe"
@@ -12,6 +16,14 @@ New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
 $Passed = 0
 $Failed = 0
+$Skipped = 0
+
+function Test-MatchesFilter($name) {
+    if ([string]::IsNullOrWhiteSpace($Filter)) { return $true }
+    if ($name -like "*$Filter*") { return $true }
+    $script:Skipped++
+    return $false
+}
 
 function Assert-Eq($actual, $expected, $name) {
     $a = ($actual -join "`n").Trim()
@@ -28,6 +40,7 @@ function Assert-Eq($actual, $expected, $name) {
 }
 
 function Run-NewPyFile($npFile, $name, $expectedLines, $expectedExit = 0) {
+    if (-not (Test-MatchesFilter $name)) { return }
     $base = [System.IO.Path]::GetFileNameWithoutExtension($npFile)
     $exe = Join-Path $TmpDir "$base.exe"
     $ll = Join-Path $TmpDir "$base.ll"
@@ -58,12 +71,14 @@ function Run-NewPyFile($npFile, $name, $expectedLines, $expectedExit = 0) {
 }
 
 function Run-Inline($name, $code, $expectedLines, $expectedExit = 0) {
+    if (-not (Test-MatchesFilter $name)) { return }
     $file = Join-Path $TmpDir "$name.np"
     Set-Content -Path $file -Value $code -Encoding UTF8
     Run-NewPyFile $file $name $expectedLines $expectedExit
 }
 
 function Expect-CompileError($name, $code, $expectedSubstring) {
+    if (-not (Test-MatchesFilter $name)) { return }
     $file = Join-Path $TmpDir "err_$name.np"
     $exe = Join-Path $TmpDir "err_$name.exe"
     Set-Content -Path $file -Value $code -Encoding UTF8
@@ -83,7 +98,11 @@ function Expect-CompileError($name, $code, $expectedSubstring) {
     }
 }
 
-Write-Host "=== Running NewPy End-to-End Test Suite ===" -ForegroundColor Cyan
+if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+    Write-Host "=== Running NewPy End-to-End Test Suite (filter: $Filter) ===" -ForegroundColor Cyan
+} else {
+    Write-Host "=== Running NewPy End-to-End Test Suite ===" -ForegroundColor Cyan
+}
 
 # 1. Example programs
 Run-NewPyFile (Join-Path $Root "examples\hello.np") "example: hello.np" @(
@@ -4551,51 +4570,133 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dapExe)) {
 Write-Host ""
 
 # Bitwise operator unit tests (examples/test_bitwise.np)
-Write-Host -NoNewline "Test: examples/test_bitwise.np ..."
-& $Compiler (Join-Path $Root "examples\test_bitwise.np") -O0 -o (Join-Path $TmpDir "test_bitwise.exe") --run | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host " PASS" -ForegroundColor Green
-    $Passed++
-} else {
-    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
-    $Failed++
+if (Test-MatchesFilter "examples/test_bitwise.np") {
+    Write-Host -NoNewline "Test: examples/test_bitwise.np ..."
+    & $Compiler (Join-Path $Root "examples\test_bitwise.np") -O0 -o (Join-Path $TmpDir "test_bitwise.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
 }
 
 # Image stdlib unit tests (examples/test_image.np)
-Write-Host -NoNewline "Test: examples/test_image.np ..."
-& $Compiler (Join-Path $Root "examples\test_image.np") -O0 -o (Join-Path $TmpDir "test_image.exe") --run | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host " PASS" -ForegroundColor Green
-    $Passed++
-} else {
-    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
-    $Failed++
+if (Test-MatchesFilter "examples/test_image.np") {
+    Write-Host -NoNewline "Test: examples/test_image.np ..."
+    & $Compiler (Join-Path $Root "examples\test_image.np") -O0 -o (Join-Path $TmpDir "test_image.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue "test_image_out.png","test_image_out.jpg","test_image_out.bmp"
 }
 
 # Match polish unit tests (examples/test_match_polish.np)
-Write-Host -NoNewline "Test: examples/test_match_polish.np ..."
-& $Compiler (Join-Path $Root "examples\test_match_polish.np") -O0 -o (Join-Path $TmpDir "test_match_polish.exe") --run | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host " PASS" -ForegroundColor Green
-    $Passed++
-} else {
-    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
-    $Failed++
-}
-Remove-Item -Force -ErrorAction SilentlyContinue "test_image_out.png","test_image_out.jpg","test_image_out.bmp"
-
-# Mini-IDE unit tests (mini_ide/tests/basic_test.np)
-Write-Host -NoNewline "Test: mini_ide/tests/basic_test.np ..."
-& $Compiler (Join-Path $Root "mini_ide\tests\basic_test.np") -I (Join-Path $Root "mini_ide\src") -O0 -o (Join-Path $TmpDir "mini_ide_basic_test.exe") --run | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host " PASS" -ForegroundColor Green
-    $Passed++
-} else {
-    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
-    $Failed++
+if (Test-MatchesFilter "examples/test_match_polish.np") {
+    Write-Host -NoNewline "Test: examples/test_match_polish.np ..."
+    & $Compiler (Join-Path $Root "examples\test_match_polish.np") -O0 -o (Join-Path $TmpDir "test_match_polish.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
 }
 
-Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
+# M35: Optional chaining (?.) & unreachable match arm warnings
+Run-Inline "m35_optional_chaining" @"
+class Profile
+    bio: str?
+    def tag(self) -> str
+        return self.bio ?? "none"
+    end
+end
+
+class User
+    name: str
+    profile: Profile?
+    def greet(self) -> str
+        return f"Hi {self.name}"
+    end
+end
+
+u1: User? = User("Ada", Profile("compiler dev"))
+u2: User? = User("Bob", None)
+u3: User? = None
+
+assert((u1?.name ?? "anon") == "Ada")
+assert((u3?.name ?? "anon") == "anon")
+assert((u1?.profile?.bio ?? "empty") == "compiler dev")
+assert((u2?.profile?.bio ?? "empty") == "empty")
+assert((u3?.profile?.bio ?? "empty") == "empty")
+assert((u1?.greet() ?? "none") == "Hi Ada")
+assert((u3?.greet() ?? "none") == "none")
+assert((u1?.profile?.tag() ?? "x") == "compiler dev")
+assert((u2?.profile?.tag() ?? "x") == "x")
+
+s1: str? = "hello"
+s2: str? = None
+assert((s1?.upper() ?? "NONE") == "HELLO")
+assert((s2?.upper() ?? "NONE") == "NONE")
+print("m35_opt_chain_ok")
+"@ @(
+    "m35_opt_chain_ok"
+)
+
+if (Test-MatchesFilter "m35_unreachable_match_warning") {
+    $umFile = Join-Path $TmpDir "m35_unreach.np"
+    Set-Content -Path $umFile -Value "def f(x: int) -> int`n    match x`n        case _`n            return 1`n        case 2`n            return 2`n    end`nend`nprint(f(1))`n" -Encoding UTF8
+    $umOut = & $Compiler --check --deny-warnings $umFile 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $umOut -match "unreachable match arm") {
+        Write-Host "[PASS] m35_unreachable_match_warning" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m35_unreachable_match_warning (got: $umOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M37: 0.10.0 Stress Suite (examples/test_stress_0_10.np)
+if (Test-MatchesFilter "examples/test_stress_0_10.np") {
+    Write-Host -NoNewline "Test: examples/test_stress_0_10.np ..."
+    & $Compiler (Join-Path $Root "examples\test_stress_0_10.np") -O0 -o (Join-Path $TmpDir "test_stress_0_10.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Mini-IDE unit tests (mini_ide/tests/*_test.np)
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np")) {
+    $tlabel = "mini_ide/tests/$mtest"
+    if (Test-MatchesFilter $tlabel) {
+        Write-Host -NoNewline "Test: $tlabel ..."
+        $mexe = Join-Path $TmpDir ("mini_ide_" + [System.IO.Path]::GetFileNameWithoutExtension($mtest) + ".exe")
+        & $Compiler (Join-Path $Root "mini_ide\tests\$mtest") -I (Join-Path $Root "mini_ide\src") -O0 -o $mexe --run | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host " PASS" -ForegroundColor Green
+            $Passed++
+        } else {
+            Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+            $Failed++
+        }
+    }
+}
+
+if ($Skipped -gt 0) {
+    Write-Host "=== Summary: $Passed passed, $Failed failed, $Skipped skipped ===" -ForegroundColor Cyan
+} else {
+    Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
+}
 if ($Failed -gt 0) {
     exit 1
 }

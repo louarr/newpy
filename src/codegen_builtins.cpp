@@ -1121,6 +1121,43 @@ std::string CodeGen::emit_constructor(const CallExpr& call) {
 }
 
 std::string CodeGen::emit_call(const CallExpr& call, const TypePtr& res_ty, const SourceLoc& loc) {
+    if (call.is_optional_chain && !opt_chain_recv_expr_) {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        bool is_void = (!res_ty || res_ty->kind == TypeKind::Void);
+        std::string slot;
+        if (!is_void) {
+            slot = next_reg("occall");
+            emit(slot + " = alloca ptr");
+            emit("store ptr null, ptr " + slot);
+        }
+        std::string opt_ptr = emit_expr(*mem.object);
+        std::string is_null = next_reg("occnull");
+        emit(is_null + " = icmp eq ptr " + opt_ptr + ", null");
+        std::string some_lbl = next_label("occall.some");
+        std::string end_lbl = next_label("occall.end");
+        emit("br i1 " + is_null + ", label %" + end_lbl + ", label %" + some_lbl);
+        emit_label(some_lbl);
+        TypePtr inner_obj_ty = mem.object->inferred_type->elem;
+        std::string unboxed = emit_unbox_optional(opt_ptr, inner_obj_ty);
+
+        opt_chain_recv_expr_ = mem.object.get();
+        opt_chain_recv_val_ = unboxed;
+        TypePtr raw_res_ty = (is_void || call.opt_chain_already_optional) ? res_ty : res_ty->elem;
+        std::string raw_val = emit_call(call, raw_res_ty, loc);
+        opt_chain_recv_expr_ = nullptr;
+        opt_chain_recv_val_.clear();
+
+        if (!is_void) {
+            std::string boxed = call.opt_chain_already_optional ? raw_val : emit_box_optional(raw_val, raw_res_ty);
+            emit("store ptr " + boxed + ", ptr " + slot);
+        }
+        emit("br label %" + end_lbl);
+        emit_label(end_lbl);
+        if (is_void) return "0";
+        std::string res = next_reg("occallv");
+        emit(res + " = load ptr, ptr " + slot);
+        return res;
+    }
     if (call.is_builtin) {
         return emit_builtin(call, res_ty, loc);
     }

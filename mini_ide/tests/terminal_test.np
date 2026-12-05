@@ -1,0 +1,65 @@
+import state
+import terminal
+
+def main() -> void
+    assert(terminal.is_clear_cmd("cls"), "cls")
+    assert(terminal.is_clear_cmd("  CLEAR  "), "CLEAR")
+    assert(not terminal.is_clear_cmd("dir"), "not clear")
+    assert(terminal.is_bare_cd("cd"), "bare cd")
+    assert(terminal.is_bare_cd("  CD "), "bare CD")
+    assert(not terminal.is_bare_cd("cd src"), "not bare cd")
+
+    assert(terminal.parse_cd_arg("echo hi") == None, "non-cd")
+    if let a1 = terminal.parse_cd_arg("cd src/foo")
+        assert(a1 == "src/foo", "cd relative")
+    else
+        assert(False, "expected cd arg")
+    end
+    if let a2 = terminal.parse_cd_arg("CD \"C:/My Folder\"")
+        assert(a2 == "C:/My Folder", "cd quoted")
+    else
+        assert(False, "expected quoted cd arg")
+    end
+
+    r1 = terminal.resolve_cd_target("C:/proj/src", "..")
+    assert(r1.endswith("proj"), "resolve parent")
+    r2 = terminal.resolve_cd_target("C:/proj", "C:/other")
+    assert(r2.replace("\\", "/") == "C:/other", "resolve abs")
+
+    st = state.IdeState()
+    st.term_history = []
+    st.term_hist_idx = 0
+    assert(terminal.history_push(st, "dir", 3), "push 1")
+    assert(not terminal.history_push(st, "dir", 3), "dedup consecutive")
+    assert(terminal.history_push(st, "echo 1", 3), "push 2")
+    assert(terminal.history_push(st, "echo 2", 3), "push 3")
+    assert(terminal.history_push(st, "echo 3", 3), "push 4 caps at 3")
+    assert(len(st.term_history) == 3 and st.term_history[0] == "echo 1", "cap trimmed oldest")
+
+    if let p1 = terminal.history_prev(st, "my_draft")
+        assert(p1 == "echo 3", "up 1")
+    else
+        assert(False, "expected up 1")
+    end
+    if let p2 = terminal.history_prev(st, "")
+        assert(p2 == "echo 2", "up 2")
+    else
+        assert(False, "expected up 2")
+    end
+    if let n1 = terminal.history_next(st)
+        assert(n1 == "echo 3", "down 1")
+    else
+        assert(False, "expected down 1")
+    end
+    if let n2 = terminal.history_next(st)
+        assert(n2 == "my_draft", "down 2 restores draft")
+    else
+        assert(False, "expected draft restore")
+    end
+    assert(terminal.history_next(st) == None, "past end returns None")
+
+    terminal.history_reset_nav(st)
+    assert(st.term_hist_idx == 3 and st.term_draft == "", "reset nav")
+end
+
+main()

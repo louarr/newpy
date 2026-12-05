@@ -33,11 +33,13 @@ class ProblemEntry
     file: str
     line: int
     col: int
+    message: str
 
-    def __init__(self, file: str, line: int, col: int)
+    def __init__(self, file: str, line: int, col: int, message: str = "")
         self.file = file
         self.line = line
         self.col = col
+        self.message = message
     end
 end
 
@@ -242,6 +244,11 @@ class IdeState
     gs_in: gui.Input?
     gs_tbl: gui.Table?
     gs_lines: list[int]
+    git_branch: str
+    git_status: dict[str, str]
+    rn_win: gui.Window?
+    rn_in: gui.Input?
+    rn_old: str
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -313,5 +320,10 @@ class IdeState
         self.gs_in = None
         self.gs_tbl = None
         self.gs_lines = []
+        self.git_branch = ""
+        self.git_status = {}
+        self.rn_win = None
+        self.rn_in = None
+        self.rn_old = ""
     end
 end
