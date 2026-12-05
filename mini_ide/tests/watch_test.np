@@ -1,0 +1,24 @@
+import watch
+
+def main() -> void
+    exprs: list[str] = []
+    vals: list[str] = []
+
+    assert(watch.add_watch(exprs, vals, "x + 1"), "add watch 1")
+    assert(not watch.add_watch(exprs, vals, "  x + 1  "), "dedup watch")
+    assert(not watch.add_watch(exprs, vals, "   "), "reject empty watch")
+    assert(watch.add_watch(exprs, vals, "total"), "add watch 2")
+    assert(len(exprs) == 2 and vals[0] == "<pending>", "watch list len")
+
+    assert(watch.update_watch_value(exprs, vals, "total", "42"), "update watch val")
+    assert(vals[1] == "42", "updated val")
+    assert(not watch.update_watch_value(exprs, vals, "missing", "0"), "missing watch update")
+
+    assert(watch.remove_watch(exprs, vals, "x + 1"), "remove watch")
+    assert(len(exprs) == 1 and exprs[0] == "total" and vals[0] == "42", "post-remove state")
+
+    watch.clear_watches(exprs, vals)
+    assert(len(exprs) == 0 and len(vals) == 0, "clear watches")
+end
+
+main()

@@ -265,11 +265,16 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 if (!var_ty && !scope.var_aliases.count(v->name)) {
                     auto eit = cur.enum_keys.find(v->name);
                     if (eit != cur.enum_keys.end()) return eit->second;
+                    std::string aekey = resolve_concrete_enum_alias(cur_mod_, v->name, obj.loc);
+                    if (!aekey.empty()) return aekey;
                     auto iit = cur.imported_symbols.find(v->name);
+                    if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(v->name);
                     if (iit != cur.imported_symbols.end()) {
                         const auto& target = mod_states_[iit->second.first];
                         auto teit = target.enum_keys.find(iit->second.second);
                         if (teit != target.enum_keys.end()) return teit->second;
+                        std::string iaekey = resolve_concrete_enum_alias(iit->second.first, iit->second.second, obj.loc);
+                        if (!iaekey.empty()) return iaekey;
                     }
                 }
             } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
@@ -277,16 +282,28 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
                     auto ait = cur.module_aliases.find(mod_var->name);
                     if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                        cur.used_module_aliases.insert(mod_var->name);
                         const auto& target = mod_states_[ait->second];
                         auto teit = target.enum_keys.find(inner_mem->member);
                         if (teit != target.enum_keys.end()) return teit->second;
+                        std::string maekey = resolve_concrete_enum_alias(ait->second, inner_mem->member, obj.loc);
+                        if (!maekey.empty()) return maekey;
                     }
                 }
             }
             return "";
         };
 
-        std::string ekey = resolve_enum_key_for_call(*mem->object);
+        std::string ekey;
+        if (!mem->type_args.empty()) {
+            ekey = resolve_generic_enum_key(*mem->object, mem->type_args, scope, loc);
+        } else if (auto* idx_e = std::get_if<IndexExpr>(&mem->object->node)) {
+            TypeAnnot ta;
+            if (expr_to_type_annot(*idx_e->index, ta)) {
+                ekey = resolve_generic_enum_key(*idx_e->object, {ta}, scope, loc);
+            }
+        }
+        if (ekey.empty()) ekey = resolve_enum_key_for_call(*mem->object);
         if (ekey.empty() == false) {
             const TypedEnum& ten = typed_enums_.at(ekey);
             auto vit = ten.variant_tags.find(mem->member);
@@ -318,6 +335,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     auto sit = cur.struct_keys.find(v->name);
                     if (sit != cur.struct_keys.end()) return sit->second;
                     auto iit = cur.imported_symbols.find(v->name);
+                    if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(v->name);
                     if (iit != cur.imported_symbols.end()) {
                         const auto& target = mod_states_[iit->second.first];
                         auto tsit = target.struct_keys.find(iit->second.second);
@@ -329,6 +347,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                     auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
                     auto ait = cur.module_aliases.find(mod_var->name);
                     if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                        cur.used_module_aliases.insert(mod_var->name);
                         const auto& target = mod_states_[ait->second];
                         auto tsit = target.struct_keys.find(inner_mem->member);
                         if (tsit != target.struct_keys.end()) return tsit->second;
@@ -359,6 +378,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             const auto& cur = mod_states_[cur_mod_];
             auto ait = cur.module_aliases.find(v->name);
             if (!var_ty && ait != cur.module_aliases.end()) {
+                cur.used_module_aliases.insert(v->name);
                 int target_id = ait->second;
                 const auto& target = mod_states_[target_id];
                 const std::string& sym_name = mem->member;
@@ -461,17 +481,20 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         }
 
         if (obj_ty->kind == TypeKind::Struct) {
-            call.is_builtin = true;
-            call.is_method_call = true;
-            call.struct_name = obj_ty->struct_name;
             if (mem->member == "copy") {
+                call.is_builtin = true;
+                call.is_method_call = true;
+                call.struct_name = obj_ty->struct_name;
                 if (!call.args.empty()) {
                     throw CompileError(loc, "'" + typed_structs_.at(obj_ty->struct_name).display_name + ".copy()' takes 0 arguments");
                 }
                 call.builtin_name = "struct_copy";
-                return obj_ty;
+                return wrap_opt_call(obj_ty);
             }
             if (mem->member == "write_to") {
+                call.is_builtin = true;
+                call.is_method_call = true;
+                call.struct_name = obj_ty->struct_name;
                 if (call.args.size() != 1) {
                     throw CompileError(loc, "'" + typed_structs_.at(obj_ty->struct_name).display_name + ".write_to()' expects 1 'ptr' argument");
                 }
@@ -480,7 +503,34 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 call.builtin_name = "struct_write_to";
                 return te_.t_void();
             }
+            auto smit = struct_methods_[obj_ty->struct_name].find(mem->member);
+            if (smit != struct_methods_[obj_ty->struct_name].end()) {
+                const FuncDecl* mdecl = smit->second;
+                int owner_m = struct_owner_mod_[obj_ty->struct_name];
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                call.is_method_call = true;
+                call.resolved_callee_symbol = sig.symbol;
+                return wrap_opt_call(sig.return_type);
+            }
             throw CompileError(loc, "struct '" + typed_structs_.at(obj_ty->struct_name).display_name + "' has no method '" + mem->member + "'");
+        }
+
+        if (obj_ty->kind == TypeKind::Enum) {
+            auto emit = enum_methods_[obj_ty->enum_name].find(mem->member);
+            if (emit != enum_methods_[obj_ty->enum_name].end()) {
+                const FuncDecl* mdecl = emit->second;
+                int owner_m = enum_owner_mod_[obj_ty->enum_name];
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                call.is_method_call = true;
+                call.resolved_callee_symbol = sig.symbol;
+                return wrap_opt_call(sig.return_type);
+            }
+            std::vector<std::string> ecands;
+            for (const auto& kv : enum_methods_[obj_ty->enum_name]) ecands.push_back(kv.first);
+            throw CompileError(loc, "enum '" + typed_enums_.at(obj_ty->enum_name).display_name + "' has no method '" + mem->member + "'" +
+                suggest_closest(mem->member, ecands));
         }
 
         if (obj_ty->kind == TypeKind::Class) {
@@ -594,6 +644,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         return check_class_constructor(call, key, name, loc, scope);
     }
     auto imp_gc_call = cur.imported_symbols.find(name);
+    if (imp_gc_call != cur.imported_symbols.end()) cur.used_imported_symbols.insert(name);
     if (imp_gc_call != cur.imported_symbols.end()) {
         int tid = imp_gc_call->second.first;
         const std::string& orig = imp_gc_call->second.second;
@@ -683,6 +734,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
 
     // 6. Symbol imported via `from mod import name`
     auto iit = cur.imported_symbols.find(name);
+    if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(name);
     if (iit != cur.imported_symbols.end()) {
         int target_id = iit->second.first;
         const std::string& orig = iit->second.second;
@@ -1125,6 +1177,7 @@ TypePtr TypeChecker::check_builtin_call(
                         sz = static_cast<int64_t>(typed_structs_.at(sit->second).byte_size);
                     } else {
                         auto iit = cur.imported_symbols.find(v->name);
+                        if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(v->name);
                         if (iit != cur.imported_symbols.end()) {
                             const auto& target = mod_states_[iit->second.first];
                             auto tsit = target.struct_keys.find(iit->second.second);
@@ -1141,6 +1194,7 @@ TypePtr TypeChecker::check_builtin_call(
                 const auto& cur = mod_states_[cur_mod_];
                 auto ait = cur.module_aliases.find(mv->name);
                 if (!var_ty && !lookup_var_recursive(mv->name, scope).type && ait != cur.module_aliases.end()) {
+                    cur.used_module_aliases.insert(mv->name);
                     const auto& target = mod_states_[ait->second];
                     auto tsit = target.struct_keys.find(mem->member);
                     if (tsit != target.struct_keys.end()) {
@@ -1211,6 +1265,7 @@ TypePtr TypeChecker::check_builtin_call(
                 owner_mod = cur_mod_;
             } else {
                 auto iit = cur.imported_symbols.find(v->name);
+                if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(v->name);
                 if (iit != cur.imported_symbols.end()) {
                     owner_mod = iit->second.first;
                     const auto& tmod = mod_states_[owner_mod];
@@ -1224,6 +1279,7 @@ TypePtr TypeChecker::check_builtin_call(
             if (auto* mv = std::get_if<VarExpr>(&mem->object->node)) {
                 auto ait = cur.module_aliases.find(mv->name);
                 if (!lookup_var_recursive(mv->name, scope).type && ait != cur.module_aliases.end()) {
+                    cur.used_module_aliases.insert(mv->name);
                     owner_mod = ait->second;
                     const auto& tmod = mod_states_[owner_mod];
                     auto tfit = tmod.func_decls.find(mem->member);

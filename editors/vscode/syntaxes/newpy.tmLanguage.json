@@ -103,7 +103,11 @@
       "patterns": [
         {
           "name": "keyword.control.newpy",
-          "match": "\\b(def|class|struct|enum|trait|end|if|elif|else|while|for|in|let|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
+          "match": "\\b(def|class|struct|enum|trait|end|if|elif|else|while|for|in|let|const|break|continue|return|pass|match|case|try|catch|raise|import|from|as|extern|export|and|or|not|is|fn|lambda|global|defer|with)\\b"
+        },
+        {
+          "name": "keyword.control.newpy",
+          "match": "^\\s*(type|impl)(?=\\s+[A-Za-z_])"
         }
       ]
     },
@@ -139,7 +143,7 @@
         },
         {
           "name": "entity.name.type.class.newpy",
-          "match": "(?<=\\b(?:class|struct|enum)\\s)[A-Za-z_][A-Za-z0-9_]*"
+          "match": "(?<=\\b(?:class|struct|enum|trait|impl|type)\\s)[A-Za-z_][A-Za-z0-9_]*"
         }
       ]
     },
@@ -155,7 +159,7 @@
         },
         {
           "name": "keyword.operator.optional.newpy",
-          "match": "(\\?\\.|\\?\\?)"
+          "match": "(\\?\\.|\\?\\?|\\?)"
         }
       ]
     }

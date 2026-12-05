@@ -254,6 +254,36 @@ std::vector<SymbolDef> extract_symbols(const std::string& text) {
             if (end > 6) {
                 syms.push_back({s.substr(6, end - 6), s, static_cast<int>(i), 5});
             }
+        } else if (s.rfind("struct ", 0) == 0) {
+            size_t end = 7;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 7) {
+                syms.push_back({s.substr(7, end - 7), s, static_cast<int>(i), 23});
+            }
+        } else if (s.rfind("enum ", 0) == 0) {
+            size_t end = 5;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 5) {
+                syms.push_back({s.substr(5, end - 5), s, static_cast<int>(i), 10});
+            }
+        } else if (s.rfind("trait ", 0) == 0) {
+            size_t end = 6;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 6) {
+                syms.push_back({s.substr(6, end - 6), s, static_cast<int>(i), 11});
+            }
+        } else if (s.rfind("type ", 0) == 0) {
+            size_t end = 5;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 5 && s.find('=', end) != std::string::npos) {
+                syms.push_back({s.substr(5, end - 5), s, static_cast<int>(i), 26});
+            }
+        } else if (s.rfind("const ", 0) == 0) {
+            size_t end = 6;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 6) {
+                syms.push_back({s.substr(6, end - 6), s, static_cast<int>(i), 14});
+            }
         }
     }
     return syms;
@@ -261,9 +291,16 @@ std::vector<SymbolDef> extract_symbols(const std::string& text) {
 
 std::vector<SymbolDef> extract_class_members(const std::string& text, const std::string& class_name) {
     std::vector<SymbolDef> out;
+    std::unordered_set<std::string> seen;
     auto lines = split_lines(text);
-    bool in_class = false;
-    int class_indent = 0;
+    bool in_block = false;
+    bool in_enum = false;
+    int block_indent = 0;
+    auto matches_header = [&](const std::string& s, const std::string& kw) {
+        std::string prefix = kw + " " + class_name;
+        return s == prefix || s.rfind(prefix + " ", 0) == 0 ||
+               s.rfind(prefix + "(", 0) == 0 || s.rfind(prefix + "[", 0) == 0;
+    };
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::string& raw = lines[i];
         size_t p = 0;
@@ -271,23 +308,38 @@ std::vector<SymbolDef> extract_class_members(const std::string& text, const std:
         std::string s = raw.substr(p);
         if (s.empty() || s[0] == '#') continue;
 
-        if (!in_class) {
-            std::string prefix = "class " + class_name;
-            if (s == prefix || s.rfind(prefix + " ", 0) == 0 || s.rfind(prefix + "(", 0) == 0) {
-                in_class = true;
-                class_indent = static_cast<int>(p);
+        if (!in_block) {
+            if (matches_header(s, "class") || matches_header(s, "struct") || matches_header(s, "impl")) {
+                in_block = true;
+                in_enum = false;
+                block_indent = static_cast<int>(p);
+            } else if (matches_header(s, "enum")) {
+                in_block = true;
+                in_enum = true;
+                block_indent = static_cast<int>(p);
             }
             continue;
         }
-        if (static_cast<int>(p) <= class_indent && s == "end") {
-            break;
+        if (static_cast<int>(p) <= block_indent && s == "end") {
+            in_block = false;
+            in_enum = false;
+            continue;
         }
-        if (s.rfind("def ", 0) == 0) {
+        if (in_enum) {
+            size_t end = 0;
+            while (end < s.size() && is_ident_char(s[end])) ++end;
+            if (end > 0) {
+                std::string vname = s.substr(0, end);
+                if (vname != "pass" && seen.insert(vname).second) {
+                    out.push_back({vname, s, static_cast<int>(i), 20});
+                }
+            }
+        } else if (s.rfind("def ", 0) == 0) {
             size_t end = 4;
             while (end < s.size() && is_ident_char(s[end])) ++end;
             if (end > 4) {
                 std::string mname = s.substr(4, end - 4);
-                if (mname != "__init__") {
+                if (mname != "__init__" && seen.insert(mname).second) {
                     out.push_back({mname, s, static_cast<int>(i), 2});
                 }
             }
@@ -299,7 +351,7 @@ std::vector<SymbolDef> extract_class_members(const std::string& text, const std:
                 for (char c : fname) {
                     if (!is_ident_char(c)) { ok = false; break; }
                 }
-                if (ok && !fname.empty()) {
+                if (ok && !fname.empty() && seen.insert(fname).second) {
                     out.push_back({fname, s, static_cast<int>(i), 5});
                 }
             }
@@ -937,8 +989,12 @@ static std::vector<std::pair<std::string, std::string>> lsp_collect_ws_docs(
     }
     fs::path seed_path = uri_to_path(seed_uri);
     std::error_code ec;
-    if (!seed_path.empty() && fs::exists(seed_path.parent_path(), ec)) {
-        fs::path root = seed_path.parent_path();
+    fs::path root;
+    if (!seed_path.empty()) {
+        if (fs::is_directory(seed_path, ec)) root = seed_path;
+        else if (fs::exists(seed_path.parent_path(), ec)) root = seed_path.parent_path();
+    }
+    if (!root.empty()) {
         if (root.filename() == "src" && fs::exists(root.parent_path() / "newpy.toml", ec)) {
             root = root.parent_path();
         }
@@ -975,6 +1031,7 @@ int run_lsp_server(const std::string& self_exe) {
 #endif
 
     std::unordered_map<std::string, std::string> docs;
+    std::string workspace_root_uri;
     bool shutdown_requested = false;
 
     std::string msg;
@@ -985,6 +1042,12 @@ int run_lsp_server(const std::string& self_exe) {
         bool has_id = extract_json_id(msg, raw_id);
 
         if (method == "initialize") {
+            std::string ruri;
+            if (extract_json_string(msg, "rootUri", ruri) && !ruri.empty()) {
+                workspace_root_uri = ruri;
+            } else if (extract_json_string(msg, "rootPath", ruri) && !ruri.empty()) {
+                workspace_root_uri = lsp_path_to_uri(fs::path(ruri));
+            }
             std::string resp =
                 "{\"jsonrpc\":\"2.0\",\"id\":" + (has_id ? raw_id : "null") +
                 ",\"result\":{\"capabilities\":{"
@@ -992,12 +1055,13 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"hoverProvider\":true,"
                 "\"definitionProvider\":true,"
                 "\"documentSymbolProvider\":true,"
+                "\"workspaceSymbolProvider\":true,"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                 "\"callHierarchyProvider\":true,"
                 "\"renameProvider\":true,"
                 "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.10.0\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.14.1\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -1171,6 +1235,37 @@ int run_lsp_server(const std::string& self_exe) {
                         << "\"selectionRange\":{\"start\":{\"line\":" << s.line0 << ",\"character\":0},"
                         << "\"end\":{\"line\":" << s.line0 << ",\"character\":0}}}";
                 }
+            }
+            oss << "]}";
+            send_lsp_message(oss.str());
+        } else if (method == "workspace/symbol" && has_id) {
+            std::string query;
+            extract_json_string(msg, "query", query);
+            std::string qlow = query;
+            for (char& c : qlow) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            std::string seed = workspace_root_uri;
+            if (seed.empty() && !docs.empty()) seed = docs.begin()->first;
+            auto ws_docs = lsp_collect_ws_docs(seed, docs);
+            std::ostringstream oss;
+            oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+            bool first = true;
+            int count = 0;
+            for (const auto& [u, content] : ws_docs) {
+                for (const auto& s : extract_symbols(content)) {
+                    if (!qlow.empty()) {
+                        std::string nlow = s.name;
+                        for (char& c : nlow) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        if (nlow.find(qlow) == std::string::npos) continue;
+                    }
+                    if (!first) oss << ",";
+                    first = false;
+                    oss << "{\"name\":\"" << json_escape(s.name) << "\",\"kind\":" << s.kind
+                        << ",\"location\":{\"uri\":\"" << json_escape(u)
+                        << "\",\"range\":{\"start\":{\"line\":" << s.line0 << ",\"character\":0},"
+                        << "\"end\":{\"line\":" << s.line0 << ",\"character\":0}}}}";
+                    if (++count >= 200) break;
+                }
+                if (count >= 200) break;
             }
             oss << "]}";
             send_lsp_message(oss.str());
@@ -1582,6 +1677,26 @@ int run_lsp_server(const std::string& self_exe) {
                                 emitted = true;
                                 break;
                             }
+                        }
+                    }
+                }
+                size_t uimp = diag_msg.find("unused import '");
+                if (!emitted && uimp != std::string::npos) {
+                    size_t s0 = uimp + 15;
+                    size_t s1 = diag_msg.find('\'', s0);
+                    if (s1 != std::string::npos && s1 > s0) {
+                        std::string iname = diag_msg.substr(s0, s1 - s0);
+                        auto lines = split_lines(it->second);
+                        if (line0 >= 0 && static_cast<size_t>(line0) < lines.size()) {
+                            int end_ln = (static_cast<size_t>(line0 + 1) < lines.size()) ? (line0 + 1) : line0;
+                            size_t end_ch = (end_ln > line0) ? 0 : lines[static_cast<size_t>(line0)].size();
+                            oss << "{\"title\":\"Remove unused import '" << json_escape(iname)
+                                << "'\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\""
+                                << json_escape(uri) << "\":[{\"range\":{\"start\":{\"line\":" << line0
+                                << ",\"character\":0},\"end\":{\"line\":" << end_ln
+                                << ",\"character\":" << end_ch
+                                << "}},\"newText\":\"\"}]}}}";
+                            emitted = true;
                         }
                     }
                 }

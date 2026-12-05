@@ -71,3 +71,108 @@ def get_status_map(workspace: str) -> dict[str, str]
     end
     return empty
 end
+
+def status_summary(workspace: str) -> str
+    if workspace == ""
+        return "No workspace open."
+    end
+    try
+        r = subprocess.run(["git", "status", "-sb"], cwd=workspace, timeout_ms=2000)
+        if r.ok()
+            return r.stdout
+        end
+        return r.stderr
+    catch err
+        return f"[Git Error] {err}"
+    end
+end
+
+def diff_file(workspace: str, fpath: str) -> str
+    if workspace == "" or fpath == ""
+        return ""
+    end
+    try
+        r = subprocess.run(["git", "diff", "--", fpath], cwd=workspace, timeout_ms=3000)
+        if r.ok()
+            if r.stdout.strip() == ""
+                r2 = subprocess.run(["git", "diff", "--cached", "--", fpath], cwd=workspace, timeout_ms=3000)
+                if r2.ok() and r2.stdout.strip() != ""
+                    return "[Staged diff]\n" + r2.stdout
+                end
+                return "(No unstaged or staged changes for this file)"
+            end
+            return r.stdout
+        end
+        return r.stderr
+    catch err
+        return f"[Git Error] {err}"
+    end
+end
+
+def diff_workspace(workspace: str) -> str
+    if workspace == ""
+        return ""
+    end
+    try
+        r = subprocess.run(["git", "diff"], cwd=workspace, timeout_ms=3000)
+        if r.ok()
+            if r.stdout.strip() == ""
+                return "(Working tree has no unstaged diffs)"
+            end
+            return r.stdout
+        end
+        return r.stderr
+    catch err
+        return f"[Git Error] {err}"
+    end
+end
+
+def stage_file(workspace: str, fpath: str) -> tuple[bool, str]
+    if workspace == "" or fpath == ""
+        return (False, "No file selected")
+    end
+    try
+        r = subprocess.run(["git", "add", "--", fpath], cwd=workspace, timeout_ms=2500)
+        if r.ok()
+            return (True, f"Staged: {fpath}")
+        end
+        return (False, r.stderr.strip())
+    catch err
+        return (False, f"{err}")
+    end
+end
+
+def unstage_file(workspace: str, fpath: str) -> tuple[bool, str]
+    if workspace == "" or fpath == ""
+        return (False, "No file selected")
+    end
+    try
+        r = subprocess.run(["git", "reset", "HEAD", "--", fpath], cwd=workspace, timeout_ms=2500)
+        if r.ok()
+            return (True, f"Unstaged: {fpath}")
+        end
+        return (False, r.stderr.strip())
+    catch err
+        return (False, f"{err}")
+    end
+end
+
+def commit(workspace: str, message: str) -> tuple[bool, str]
+    msg = message.strip()
+    if workspace == "" or msg == ""
+        return (False, "Commit message cannot be empty")
+    end
+    try
+        r = subprocess.run(["git", "commit", "-m", msg], cwd=workspace, timeout_ms=4000)
+        if r.ok()
+            return (True, r.stdout.strip())
+        end
+        err_s = r.stderr.strip()
+        if err_s == ""
+            err_s = r.stdout.strip()
+        end
+        return (False, err_s)
+    catch err
+        return (False, f"{err}")
+    end
+end

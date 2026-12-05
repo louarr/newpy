@@ -191,6 +191,7 @@ struct SliceExpr {
 struct MemberExpr {
     ExprPtr object;
     std::string member;
+    std::vector<TypeAnnot> type_args;     // optional explicit generic enum type args, e.g. Result[int, str].Ok
     bool is_optional_chain = false;       // true for obj?.member
     // Filled in by typechecker:
     int field_index = -1;
@@ -232,7 +233,8 @@ enum class PatternKind {
     BoolLit,
     StrLit,
     EnumVariant,
-    BindVar
+    BindVar,
+    Tuple
 };
 
 struct MatchPattern {
@@ -247,6 +249,7 @@ struct MatchPattern {
     std::string enum_name;
     std::string variant_name;
     std::vector<std::string> bindings; // "_" for ignored slots, otherwise var name
+    std::vector<MatchPattern> tuple_elems; // for PatternKind::Tuple
     // Filled by typechecker:
     int resolved_tag = -1;
     std::string resolved_enum_name;
@@ -265,6 +268,18 @@ struct MatchExprArm {
 struct MatchExpr {
     ExprPtr subject;
     std::vector<MatchExprArm> arms;
+};
+
+struct TryExpr {
+    ExprPtr operand;
+    // Filled by TypeChecker:
+    bool is_optional = false;
+    std::string src_enum_name;
+    int src_ok_tag = -1;
+    int src_err_tag = -1;
+    TypePtr err_payload_type;
+    std::string ret_enum_name;
+    int ret_err_tag = -1;
 };
 
 struct Expr {
@@ -291,7 +306,8 @@ struct Expr {
         SliceExpr,
         MemberExpr,
         LambdaExpr,
-        MatchExpr
+        MatchExpr,
+        TryExpr
     > node;
 
     // Inferred static type (filled by TypeChecker)
@@ -317,6 +333,7 @@ struct AssignStmt {
     std::optional<BinOp> aug_op;         // for +=, -=, *=, /=, %=
     ExprPtr value;
     // Filled by TypeChecker:
+    bool is_const = false;
     bool is_new_var = false;
     TypePtr var_type;
 };
@@ -392,6 +409,8 @@ struct FuncDecl {
     std::optional<TypeAnnot> return_annot;
     std::vector<StmtPtr> body;
     bool is_method = false;
+    bool is_struct_method = false;
+    bool is_enum_method = false;
     std::string owner_class;
     bool is_export = false;
     std::string export_name;
@@ -455,6 +474,20 @@ struct EnumDecl {
     std::string name;
     std::vector<std::string> type_params;
     std::vector<EnumVariantDecl> variants;
+};
+
+struct TypeAliasDecl {
+    SourceLoc loc;
+    std::string name;
+    std::vector<std::string> type_params;
+    TypeAnnot target;
+};
+
+struct ImplDecl {
+    SourceLoc loc;
+    std::string target_name;
+    std::vector<std::string> type_params;
+    std::vector<FuncDecl> methods;
 };
 
 struct MatchArm {
@@ -530,6 +563,8 @@ struct Stmt {
         ClassDecl,
         StructDecl,
         EnumDecl,
+        TypeAliasDecl,
+        ImplDecl,
         MatchStmt,
         RaiseStmt,
         TryStmt,

@@ -1,0 +1,62 @@
+# Watch expression list helpers for Mini-IDE Debugger
+
+def add_watch(exprs: list[str], vals: list[str], expr: str) -> bool
+    e = expr.strip()
+    if e == ""
+        return False
+    end
+    for existing in exprs
+        if existing == e
+            return False
+        end
+    end
+    exprs.append(e)
+    vals.append("<pending>")
+    return True
+end
+
+def remove_watch(exprs: list[str], vals: list[str], expr: str) -> bool
+    e = expr.strip()
+    new_e: list[str] = []
+    new_v: list[str] = []
+    removed = False
+    for i in range(len(exprs))
+        if exprs[i] == e
+            removed = True
+        else
+            new_e.append(exprs[i])
+            if i < len(vals)
+                new_v.append(vals[i])
+            else
+                new_v.append("<pending>")
+            end
+        end
+    end
+    if removed
+        exprs.clear()
+        vals.clear()
+        for i in range(len(new_e))
+            exprs.append(new_e[i])
+            vals.append(new_v[i])
+        end
+    end
+    return removed
+end
+
+def update_watch_value(exprs: list[str], vals: list[str], expr: str, val: str) -> bool
+    for i in range(len(exprs))
+        if exprs[i] == expr
+            while len(vals) <= i
+                vals.append("<pending>")
+            end
+            vals[i] = val
+            return True
+        end
+    end
+    return False
+end
+
+def clear_watches(exprs: list[str], vals: list[str]) -> void
+    exprs.clear()
+    vals.clear()
+end

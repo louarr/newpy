@@ -58,6 +58,7 @@ enum class TokenKind {
     KwDefer,
     KwWith,
     KwTrait,
+    KwConst,
 
     // Operators
     Plus,        // +
@@ -170,6 +171,7 @@ inline const char* token_kind_name(TokenKind k) {
         case TokenKind::KwDefer: return "'defer'";
         case TokenKind::KwWith: return "'with'";
         case TokenKind::KwTrait: return "'trait'";
+        case TokenKind::KwConst: return "'const'";
         case TokenKind::Plus: return "'+'";
         case TokenKind::Minus: return "'-'";
         case TokenKind::Star: return "'*'";

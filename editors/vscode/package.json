@@ -2,7 +2,7 @@
   "name": "newpy-lang",
   "displayName": "NewPy Language Support",
   "description": "Syntax highlighting, live diagnostics, hover info, completions, and go-to-definition for NewPy (.np).",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "publisher": "newpy",
   "engines": {
     "vscode": "^1.80.0"

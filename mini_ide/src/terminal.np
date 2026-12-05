@@ -78,3 +78,111 @@ def history_reset_nav(st: state.IdeState) -> void
     st.term_hist_idx = len(st.term_history)
     st.term_draft = ""
 end
+
+def _parse_pos_int(s: str) -> int
+    t = s.strip()
+    if t == "" or not t.isdigit()
+        return 0
+    end
+    return int(t)
+end
+
+def parse_error_links(text: str, base_dir: str) -> list[tuple[str, int, int]]
+    out: list[tuple[str, int, int]] = []
+    seen: list[str] = []
+    for raw in text.splitlines()
+        line = raw.strip()
+        if line == ""
+            continue
+        end
+        fpath = ""
+        lnum = 0
+        cnum = 1
+        # Pattern 1: "--> file.np:line:col"
+        if line.startswith("--> ")
+            rest = line[4:].strip()
+            parts = rest.split(":")
+            if len(parts) >= 2
+                # Handle Windows drive letter C:\...
+                if len(parts[0]) == 1 and len(parts) >= 3
+                    fpath = parts[0] + ":" + parts[1]
+                    lnum = _parse_pos_int(parts[2])
+                    if len(parts) >= 4
+                        c2 = _parse_pos_int(parts[3])
+                        if c2 > 0
+                            cnum = c2
+                        end
+                    end
+                else
+                    fpath = parts[0]
+                    lnum = _parse_pos_int(parts[1])
+                    if len(parts) >= 3
+                        c2 = _parse_pos_int(parts[2])
+                        if c2 > 0
+                            cnum = c2
+                        end
+                    end
+                end
+            end
+        # Pattern 2: File "path", line N
+        elif line.startswith("File \"")
+            after_q = line[6:]
+            q2_rel = after_q.find("\"")
+            if q2_rel > 0
+                fpath = after_q[0:q2_rel]
+                rest_q = after_q[q2_rel + 1:]
+                lpos = rest_q.find("line ")
+                if lpos >= 0
+                    tail = rest_q[lpos + 5:].strip()
+                    comma = tail.find(",")
+                    if comma >= 0
+                        tail = tail[0:comma].strip()
+                    end
+                    lnum = _parse_pos_int(tail)
+                end
+            end
+        # Pattern 3: path.np:line[:col]
+        elif ".np:" in line
+            np_i = line.find(".np:")
+            # Walk back to start of path token
+            s_i = np_i
+            while s_i > 0 and line[s_i - 1] != " " and line[s_i - 1] != "\t" and line[s_i - 1] != "\""
+                s_i = s_i - 1
+            end
+            fpath = line[s_i:np_i + 3]
+            after = line[np_i + 4:]
+            end_i = 0
+            while end_i < len(after) and after[end_i].isdigit()
+                end_i = end_i + 1
+            end
+            if end_i > 0
+                lnum = _parse_pos_int(after[0:end_i])
+                if end_i < len(after) and after[end_i] == ":"
+                    c_end = end_i + 1
+                    while c_end < len(after) and after[c_end].isdigit()
+                        c_end = c_end + 1
+                    end
+                    if c_end > end_i + 1
+                        c2 = _parse_pos_int(after[end_i + 1:c_end])
+                        if c2 > 0
+                            cnum = c2
+                        end
+                    end
+                end
+            end
+        end
+
+        if fpath != "" and lnum > 0
+            resolved = fpath
+            if not path.is_abs(fpath) and base_dir != ""
+                resolved = path.normalize(path.join(base_dir, fpath))
+            end
+            key = f"{resolved.lower()}:{lnum}:{cnum}"
+            if not (key in seen)
+                seen.append(key)
+                out.append((resolved, lnum, cnum))
+            end
+        end
+    end
+    return out
+end

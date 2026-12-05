@@ -15,8 +15,10 @@ import debug
 import welcome
 import terminal
 import palettes
+import git
+import watch
 
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.6.1"
 
 st = state.IdeState()
 
@@ -230,9 +232,44 @@ def on_eval_expr(_: int) -> void
     debug.send_eval(st, expr, st.dbg_active_frame_id, "panel")
 end
 
-p_vars.button("Eval", x=232, y=6, w=64, h=24, on_click=fn_ptr(on_eval_expr))
+def eval_all_watches() -> void
+    if st.dbg_proc == None or not st.dbg_paused
+        return
+    end
+    for wexpr in st.watch_exprs
+        debug.send_eval(st, wexpr, st.dbg_active_frame_id, "watch")
+    end
+end
+
+def on_add_watch(_: int) -> void
+    ei = st.eval_in
+    if ei == None
+        return
+    end
+    expr = ei.value().strip()
+    if expr == ""
+        return
+    end
+    if watch.add_watch(st.watch_exprs, st.watch_vals, expr)
+        vars_tbl.add_row(["Watch", expr, "<pending>"])
+        if st.dbg_proc != None and st.dbg_paused
+            debug.send_eval(st, expr, st.dbg_active_frame_id, "watch")
+        end
+        sb.set_text(f"Added watch: {expr}")
+    else
+        sb.set_text(f"Watch already exists: {expr}")
+    end
+end
+
+def on_clear_watches(_: int) -> void
+    watch.clear_watches(st.watch_exprs, st.watch_vals)
+    sb.set_text("Cleared all watch expressions")
+end
+
+p_vars.button("Eval", x=232, y=6, w=56, h=24, on_click=fn_ptr(on_eval_expr))
+p_vars.button("+Watch", x=292, y=6, w=66, h=24, on_click=fn_ptr(on_add_watch))
 eval_in.on_submit(fn_ptr(on_eval_expr))
-eval_out_lbl = p_vars.label("", x=304, y=10, w=480, h=20)
+eval_out_lbl = p_vars.label("", x=366, y=10, w=420, h=20)
 p_vars.anchor(eval_out_lbl.handle, left=True, top=True, right=True, bottom=False)
 
 def has_breakpoint_at(fpath: str, ln: int) -> bool
@@ -857,6 +894,7 @@ def on_poll_proc() -> void
                             if body != None
                                 vars_tbl.clear()
                                 st.dbg_var_reqs = []
+                                eval_all_watches()
                                 scopes_v = json.get(body, "scopes")
                                 if scopes_v != None
                                     sarr = json.as_array(scopes_v)
@@ -913,7 +951,10 @@ def on_poll_proc() -> void
                                         break
                                     end
                                 end
-                                if ev_mode == "hover"
+                                if ev_mode == "watch"
+                                    watch.update_watch_value(st.watch_exprs, st.watch_vals, ev_expr, eval_res)
+                                    vars_tbl.add_row(["Watch", ev_expr, eval_res])
+                                elif ev_mode == "hover"
                                     if eval_res != "" and eval_res != "<not available>"
                                         tidx = active_tab_index()
                                         if tidx >= 0 and tidx < len(st.tabs)
@@ -1436,6 +1477,9 @@ def apply_theme(name: str) -> void
     win.set_theme(name)
     for tab in st.tabs
         tab.editor.set_theme(name)
+    end
+    if let sed = st.split_ed
+        sed.set_theme(name)
     end
     save_ide_config()
     refresh_welcome_html()
@@ -1983,6 +2027,135 @@ def on_term_key(vk: int) -> void
     end
 end
 
+def on_term_jump_error(_: int) -> void
+    links = terminal.parse_error_links(st.term_output, st.term_cwd)
+    if len(links) == 0
+        links = terminal.parse_error_links(out_ta.value(), st.workspace)
+    end
+    if len(links) == 0
+        sb.set_text("No file:line error links found in Terminal or Output")
+        return
+    end
+    if st.term_err_idx >= len(links)
+        st.term_err_idx = 0
+    end
+    fp, ln, col = links[st.term_err_idx]
+    st.term_err_idx = (st.term_err_idx + 1) % len(links)
+    if fs.exists(fp)
+        open_file_path(fp)
+        idx = active_tab_index()
+        if idx >= 0 and idx < len(st.tabs)
+            st.tabs[idx].editor.goto_line(ln, col)
+            st.tabs[idx].editor.focus()
+            sb.set_text(f"Jumped to {path.basename(fp)}:{ln}:{col}")
+        end
+    else
+        sb.set_text(f"File not found: {fp}")
+    end
+end
+
+def on_git_status(_: int) -> void
+    dock.show_pane(PANE_OUTPUT)
+    dock.select_pane(PANE_OUTPUT)
+    set_output(git.status_summary(st.workspace))
+    refresh_explorer()
+end
+
+def on_git_diff_file(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs) or st.tabs[idx].path == ""
+        sb.set_text("No saved file active for Git Diff")
+        return
+    end
+    dock.show_pane(PANE_OUTPUT)
+    dock.select_pane(PANE_OUTPUT)
+    set_output(git.diff_file(st.workspace, st.tabs[idx].path))
+    sb.set_text(f"Git Diff: {path.basename(st.tabs[idx].path)}")
+end
+
+def on_git_diff_ws(_: int) -> void
+    dock.show_pane(PANE_OUTPUT)
+    dock.select_pane(PANE_OUTPUT)
+    set_output(git.diff_workspace(st.workspace))
+    sb.set_text("Git Diff: workspace")
+end
+
+def on_git_stage_file(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs) or st.tabs[idx].path == ""
+        sb.set_text("No saved file active to stage")
+        return
+    end
+    ok, msg = git.stage_file(st.workspace, st.tabs[idx].path)
+    sb.set_text(msg)
+    if ok
+        refresh_explorer()
+    end
+end
+
+def on_git_unstage_file(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs) or st.tabs[idx].path == ""
+        sb.set_text("No saved file active to unstage")
+        return
+    end
+    ok, msg = git.unstage_file(st.workspace, st.tabs[idx].path)
+    sb.set_text(msg)
+    if ok
+        refresh_explorer()
+    end
+end
+
+def on_git_commit_cancel(_: int) -> void
+    if let gw = st.git_commit_win
+        gw.close()
+    end
+    st.git_commit_win = None
+    st.git_commit_in = None
+end
+
+def on_git_commit_ok(_: int) -> void
+    gin = st.git_commit_in
+    if gin == None
+        return
+    end
+    msg = gin.value().strip()
+    on_git_commit_cancel(0)
+    if msg == ""
+        sb.set_text("Commit cancelled (empty message)")
+        return
+    end
+    ok, out = git.commit(st.workspace, msg)
+    dock.show_pane(PANE_OUTPUT)
+    dock.select_pane(PANE_OUTPUT)
+    set_output(out)
+    sb.set_text("Git commit succeeded" if ok else "Git commit failed")
+    refresh_explorer()
+end
+
+def on_git_commit_key(vk: int) -> void
+    if vk == 27
+        on_git_commit_cancel(0)
+    end
+end
+
+def on_git_commit(_: int) -> void
+    on_git_commit_cancel(0)
+    dlg = win.dialog("Git Commit", 420, 124, resizable=False)
+    dlg.set_theme(st.theme)
+    dlg.label("Message:", 14, 16, 70, 22)
+    gin = dlg.input("", 88, 14, 314, 24)
+    gin.set_placeholder("Enter commit message...")
+    gin.on_submit(fn_ptr(on_git_commit_ok))
+    gin.on_key(fn_ptr(on_git_commit_key))
+    dlg.button("Commit", 234, 54, 80, 28, fn_ptr(on_git_commit_ok))
+    dlg.button("Cancel", 322, 54, 80, 28, fn_ptr(on_git_commit_cancel))
+    st.git_commit_win = dlg
+    st.git_commit_in = gin
+    dlg.show()
+    gin.focus()
+end
+
 def on_show_terminal(_: int) -> void
     dock.show_pane(PANE_TERMINAL)
     dock.select_pane(PANE_TERMINAL)
@@ -2295,6 +2468,12 @@ def apply_all_settings() -> void
         tab.editor.set_tab_size(cfg.tab_size)
         tab.editor.set_show_line_numbers(cfg.show_line_numbers)
     end
+    if let sed = st.split_ed
+        sed.set_theme(cfg.theme)
+        sed.set_font(cfg.editor_font, cfg.editor_font_size)
+        sed.set_tab_size(cfg.tab_size)
+        sed.set_show_line_numbers(cfg.show_line_numbers)
+    end
     refresh_welcome_html()
     sb.set_text(f"Theme: {cfg.theme}", 3)
     save_ide_config()
@@ -2516,6 +2695,55 @@ end
 def on_show_debug(_: int) -> void
     dock.show_pane(PANE_DEBUG)
 end
+def on_split_editor_right(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        sb.set_text("No active editor tab to split")
+        return
+    end
+    tab = st.tabs[idx]
+    if st.split_pane < 0
+        p_split = dock.add_pane("Split Editor", side="right", size=440)
+        st.split_pane = dock.pane_count() - 1
+        sed = p_split.code_editor(0, 0, 440, 500)
+        sed.set_theme(st.theme)
+        sed.set_font(st.settings.editor_font, st.settings.editor_font_size)
+        sed.set_tab_size(st.settings.tab_size)
+        sed.set_show_line_numbers(st.settings.show_line_numbers)
+        p_split.fill(sed.hwnd())
+        st.split_ed = sed
+    end
+    if let sed = st.split_ed
+        st.split_path = tab.path
+        sed.set_language(explorer.detect_language(tab.path))
+        sed.set_text(tab.editor.text())
+        title = path.basename(tab.path) if tab.path != "" else "Untitled"
+        dock.set_pane_title(st.split_pane, f"Split: {title}")
+        dock.show_pane(st.split_pane)
+        dock.select_pane(st.split_pane)
+        sed.focus()
+        sb.set_text(f"Split Editor: {title}")
+    end
+end
+
+def on_save_split_editor(_: int) -> void
+    if st.split_path == ""
+        sb.set_text("Split Editor has no file path to save")
+        return
+    end
+    if let sed = st.split_ed
+        fs.write_text(st.split_path, sed.text())
+        sb.set_text(f"Saved split file: {path.basename(st.split_path)}")
+    end
+end
+
+def on_close_split_editor(_: int) -> void
+    if st.split_pane >= 0
+        dock.close_pane(st.split_pane)
+        sb.set_text("Closed Split Editor")
+    end
+end
+
 def on_show_vars(_: int) -> void
     dock.show_pane(PANE_VARS)
 end
@@ -2819,6 +3047,8 @@ win.add_shortcut(79, fn_ptr(on_goto_symbol), ctrl=True, shift=True)
 win.add_shortcut(188, fn_ptr(on_open_settings), ctrl=True)
 win.add_shortcut(113, fn_ptr(on_lsp_rename))
 win.add_shortcut(190, fn_ptr(on_lsp_quick_fix), ctrl=True)
+win.add_shortcut(119, fn_ptr(on_term_jump_error))
+win.add_shortcut(220, fn_ptr(on_split_editor_right), ctrl=True)
 p_search.button("Search", x=252, y=6, w=72, h=24, on_click=fn_ptr(on_run_search))
 search_in.on_submit(fn_ptr(on_run_search))
 search_tbl.on_select(fn_ptr(on_search_select))
@@ -2854,11 +3084,27 @@ m_view.item("Variables", fn_ptr(on_show_vars))
 m_view.item("Search", fn_ptr(on_show_search))
 m_view.item("Terminal\tCtrl+`", fn_ptr(on_show_terminal))
 m_view.item("Run Active File in Terminal", fn_ptr(on_run_in_terminal))
+m_view.item("Jump to Next Error Link\tF8", fn_ptr(on_term_jump_error))
+m_view.separator()
+m_view.item("Split Active File Right\tCtrl+\\", fn_ptr(on_split_editor_right))
+m_view.item("Save Split File", fn_ptr(on_save_split_editor))
+m_view.item("Close Split Editor", fn_ptr(on_close_split_editor))
+m_view.item("Clear Watch Expressions", fn_ptr(on_clear_watches))
 m_view.item("Outline", fn_ptr(on_show_outline))
 m_view.item("Stdlib Docs", fn_ptr(on_show_docs))
 m_view.item("Call Hierarchy", fn_ptr(on_show_callhier))
 m_view.separator()
 m_view.item_icon("Refresh", "refresh", fn_ptr(on_refresh))
+
+m_git = win.menu("Git")
+m_git.item("Status Summary", fn_ptr(on_git_status))
+m_git.item("Diff Active File", fn_ptr(on_git_diff_file))
+m_git.item("Diff Workspace", fn_ptr(on_git_diff_ws))
+m_git.separator()
+m_git.item("Stage Active File", fn_ptr(on_git_stage_file))
+m_git.item("Unstage Active File", fn_ptr(on_git_unstage_file))
+m_git.separator()
+m_git.item("Commit...", fn_ptr(on_git_commit))
 
 m_help = win.menu("Help")
 m_help.item_icon("List Stdlib Modules", "docs", fn_ptr(on_list_docs))

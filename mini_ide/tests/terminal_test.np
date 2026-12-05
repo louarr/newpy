@@ -60,6 +60,17 @@ def main() -> void
 
     terminal.history_reset_nav(st)
     assert(st.term_hist_idx == 3 and st.term_draft == "", "reset nav")
+
+    # 5. parse_error_links (Rust-style -->, Python-style File, inline file.np:line:col)
+    sample = "error: boom\n  --> src/main.np:42:7\n  File \"C:/proj/app.np\", line 15, in main\nfoo.np:9:3: bad\n"
+    links = terminal.parse_error_links(sample, "C:/ws")
+    assert(len(links) == 3, "parse_error_links count")
+    fp0, ln0, col0 = links[0]
+    assert(ln0 == 42 and col0 == 7 and fp0.replace("\\", "/").endswith("src/main.np"), "link 0")
+    fp1, ln1, col1 = links[1]
+    assert(ln1 == 15 and fp1 == "C:/proj/app.np", "link 1")
+    fp2, ln2, col2 = links[2]
+    assert(ln2 == 9 and col2 == 3 and fp2.replace("\\", "/").endswith("foo.np"), "link 2")
 end
 
 main()

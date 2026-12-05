@@ -67,6 +67,7 @@ TypePtr TypeChecker::check_lambda_expr(
     lam_scope.is_global = false;
     lam_scope.parent = &scope;
     lam_scope.is_lambda = true;
+    lam_scope.return_type = ret_type;
     lam_scope.captures_out = &cap_map;
     lam_scope.capture_order_out = &cap_order;
     for (size_t i = 0; i < lam.params.size(); ++i) {
@@ -190,6 +191,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 return te_.t_func(ext.param_types, ext.return_type);
             }
             auto iit = cur.imported_symbols.find(n.name);
+            if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(n.name);
             if (iit != cur.imported_symbols.end()) {
                 int target_id = iit->second.first;
                 const std::string& orig = iit->second.second;
@@ -645,11 +647,16 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                     if (!var_ty && !scope.var_aliases.count(v->name)) {
                         auto eit = cur.enum_keys.find(v->name);
                         if (eit != cur.enum_keys.end()) return eit->second;
+                        std::string aekey = resolve_concrete_enum_alias(cur_mod_, v->name, obj.loc);
+                        if (!aekey.empty()) return aekey;
                         auto iit = cur.imported_symbols.find(v->name);
+                        if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(v->name);
                         if (iit != cur.imported_symbols.end()) {
                             const auto& target = mod_states_[iit->second.first];
                             auto teit = target.enum_keys.find(iit->second.second);
                             if (teit != target.enum_keys.end()) return teit->second;
+                            std::string iaekey = resolve_concrete_enum_alias(iit->second.first, iit->second.second, obj.loc);
+                            if (!iaekey.empty()) return iaekey;
                         }
                     }
                 } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
@@ -657,16 +664,28 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
                         auto ait = cur.module_aliases.find(mod_var->name);
                         if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                            cur.used_module_aliases.insert(mod_var->name);
                             const auto& target = mod_states_[ait->second];
                             auto teit = target.enum_keys.find(inner_mem->member);
                             if (teit != target.enum_keys.end()) return teit->second;
+                            std::string maekey = resolve_concrete_enum_alias(ait->second, inner_mem->member, obj.loc);
+                            if (!maekey.empty()) return maekey;
                         }
                     }
                 }
                 return "";
             };
 
-            std::string ekey = resolve_enum_key(*n.object);
+            std::string ekey;
+            if (!n.type_args.empty()) {
+                ekey = resolve_generic_enum_key(*n.object, n.type_args, scope, expr.loc);
+            } else if (auto* idx_e = std::get_if<IndexExpr>(&n.object->node)) {
+                TypeAnnot ta;
+                if (expr_to_type_annot(*idx_e->index, ta)) {
+                    ekey = resolve_generic_enum_key(*idx_e->object, {ta}, scope, expr.loc);
+                }
+            }
+            if (ekey.empty()) ekey = resolve_enum_key(*n.object);
             if (!ekey.empty()) {
                 const TypedEnum& ten = typed_enums_.at(ekey);
                 auto vit = ten.variant_tags.find(n.member);
@@ -690,6 +709,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 const auto& cur = mod_states_[cur_mod_];
                 auto ait = cur.module_aliases.find(v->name);
                 if (!var_ty && !lookup_var_recursive(v->name, scope).type && ait != cur.module_aliases.end()) {
+                    cur.used_module_aliases.insert(v->name);
                     const auto& target = mod_states_[ait->second];
                     auto git = target.global_scope.vars.find(n.member);
                     if (git != target.global_scope.vars.end()) {
@@ -855,36 +875,52 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                             break;
                         }
                         case PatternKind::EnumVariant: {
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
                             const auto& cur = mod_states_[cur_mod_];
                             std::string pat_ekey;
                             if (!pat.module_qualifier.empty()) {
                                 auto mit = cur.module_aliases.find(pat.module_qualifier);
+                                if (mit != cur.module_aliases.end()) cur.used_module_aliases.insert(pat.module_qualifier);
                                 if (mit == cur.module_aliases.end()) {
                                     throw CompileError(pat.loc, "unknown module '" + pat.module_qualifier + "' in pattern");
                                 }
                                 const auto& target = mod_states_[mit->second];
                                 auto eit = target.enum_keys.find(pat.enum_name);
-                                if (eit == target.enum_keys.end()) {
+                                if (eit != target.enum_keys.end()) {
+                                    pat_ekey = eit->second;
+                                } else {
+                                    pat_ekey = resolve_concrete_enum_alias(mit->second, pat.enum_name, pat.loc);
+                                }
+                                if (pat_ekey.empty()) {
+                                    pat_ekey = resolve_generic_enum_match(pat, base);
+                                }
+                                if (pat_ekey.empty()) {
                                     throw CompileError(pat.loc, "module '" + target.name + "' has no enum '" + pat.enum_name + "'");
                                 }
-                                pat_ekey = eit->second;
                             } else {
                                 auto eit = cur.enum_keys.find(pat.enum_name);
                                 if (eit != cur.enum_keys.end()) {
                                     pat_ekey = eit->second;
                                 } else {
-                                    auto iit = cur.imported_symbols.find(pat.enum_name);
-                                    if (iit != cur.imported_symbols.end()) {
-                                        const auto& target = mod_states_[iit->second.first];
-                                        auto teit = target.enum_keys.find(iit->second.second);
-                                        if (teit != target.enum_keys.end()) pat_ekey = teit->second;
+                                    pat_ekey = resolve_concrete_enum_alias(cur_mod_, pat.enum_name, pat.loc);
+                                    if (pat_ekey.empty()) {
+                                        auto iit = cur.imported_symbols.find(pat.enum_name);
+                                        if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(pat.enum_name);
+                                        if (iit != cur.imported_symbols.end()) {
+                                            const auto& target = mod_states_[iit->second.first];
+                                            auto teit = target.enum_keys.find(iit->second.second);
+                                            if (teit != target.enum_keys.end()) pat_ekey = teit->second;
+                                            else pat_ekey = resolve_concrete_enum_alias(iit->second.first, iit->second.second, pat.loc);
+                                        }
                                     }
+                                }
+                                if (pat_ekey.empty()) {
+                                    pat_ekey = resolve_generic_enum_match(pat, base);
                                 }
                                 if (pat_ekey.empty()) {
                                     throw CompileError(pat.loc, "unknown enum '" + pat.enum_name + "' in pattern");
                                 }
                             }
-                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
                             if (base->kind != TypeKind::Enum || base->enum_name != pat_ekey) {
                                 throw CompileError(pat.loc, "pattern enum '" + typed_enums_.at(pat_ekey).display_name +
                                     "' does not match subject type '" + te_.to_string(subj_ty) + "'");
@@ -921,6 +957,47 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                             if (subj_ty->kind == TypeKind::Enum && !arm.guard) {
                                 covered_tags.insert(tag);
                             }
+                            break;
+                        }
+                        case PatternKind::Tuple: {
+                            if (subj_ty->kind != TypeKind::Tuple) {
+                                throw CompileError(pat.loc, "tuple pattern cannot match non-tuple type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            if (pat.tuple_elems.size() != subj_ty->tuple_elems.size()) {
+                                throw CompileError(pat.loc, "tuple pattern has " + std::to_string(pat.tuple_elems.size()) +
+                                    " element(s), but subject tuple has " + std::to_string(subj_ty->tuple_elems.size()));
+                            }
+                            bool all_irrefutable = true;
+                            for (size_t ti = 0; ti < pat.tuple_elems.size(); ++ti) {
+                                MatchPattern& ep = pat.tuple_elems[ti];
+                                TypePtr ety = te_.resolve(subj_ty->tuple_elems[ti]);
+                                if (ep.kind == PatternKind::Wildcard) {
+                                    continue;
+                                } else if (ep.kind == PatternKind::BindVar) {
+                                    if (multi_pat) {
+                                        throw CompileError(ep.loc, "variable binding is not allowed inside an OR-pattern ('|')");
+                                    }
+                                    ep.resolved_var_bind_name = make_slot(ep.bindings[0], ety);
+                                } else if (ep.kind == PatternKind::IntLit) {
+                                    all_irrefutable = false;
+                                    if (ety->kind != TypeKind::Int) throw CompileError(ep.loc, "integer pattern cannot match tuple element of type '" + te_.to_string(ety) + "'");
+                                } else if (ep.kind == PatternKind::IntRange) {
+                                    all_irrefutable = false;
+                                    if (ety->kind != TypeKind::Int) throw CompileError(ep.loc, "integer range pattern cannot match tuple element of type '" + te_.to_string(ety) + "'");
+                                } else if (ep.kind == PatternKind::BoolLit) {
+                                    all_irrefutable = false;
+                                    if (ety->kind != TypeKind::Bool) throw CompileError(ep.loc, "boolean pattern cannot match tuple element of type '" + te_.to_string(ety) + "'");
+                                } else if (ep.kind == PatternKind::StrLit) {
+                                    all_irrefutable = false;
+                                    if (ety->kind != TypeKind::Str) throw CompileError(ep.loc, "string pattern cannot match tuple element of type '" + te_.to_string(ety) + "'");
+                                } else if (ep.kind == PatternKind::NoneLit) {
+                                    all_irrefutable = false;
+                                    if (ety->kind != TypeKind::Optional) throw CompileError(ep.loc, "'None' pattern cannot match non-optional tuple element of type '" + te_.to_string(ety) + "'");
+                                } else {
+                                    throw CompileError(ep.loc, "nested pattern kind not supported inside tuple pattern");
+                                }
+                            }
+                            if (all_irrefutable && !arm.guard) has_catchall = true;
                             break;
                         }
                     }
@@ -972,6 +1049,77 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 throw CompileError(expr.loc, "match expression must be exhaustive (add a 'case _' fallback arm)");
             }
             return res_ty ? te_.resolve(res_ty) : te_.t_void();
+        } else if constexpr (std::is_same_v<T, TryExpr>) {
+            if (scope.is_global || !scope.return_type) {
+                throw CompileError(expr.loc, "'?' operator can only be used inside a function");
+            }
+            TypePtr op_ty = te_.resolve(check_expr(*n.operand, scope));
+            TypePtr ret_ty = te_.resolve(scope.return_type);
+            if (op_ty->kind == TypeKind::Optional) {
+                if (ret_ty->kind == TypeKind::TypeVar) {
+                    te_.unify(ret_ty, te_.t_optional(te_.fresh_var()), expr.loc, "'?' optional propagation");
+                    ret_ty = te_.resolve(scope.return_type);
+                }
+                if (ret_ty->kind != TypeKind::Optional) {
+                    throw CompileError(expr.loc,
+                        "'?' on optional type '" + te_.to_string(op_ty) +
+                        "' requires enclosing function to return an optional type (got '" +
+                        te_.to_string(ret_ty) + "')");
+                }
+                n.is_optional = true;
+                return te_.resolve(op_ty->elem);
+            }
+            if (op_ty->kind == TypeKind::Enum) {
+                const TypedEnum& src_en = typed_enums_.at(op_ty->enum_name);
+                auto ok_it = src_en.variant_tags.find("Ok");
+                auto err_it = src_en.variant_tags.find("Err");
+                if (ok_it == src_en.variant_tags.end() || err_it == src_en.variant_tags.end()) {
+                    throw CompileError(expr.loc,
+                        "'?' operator requires an optional type or a Result-like enum with Ok(T) and Err(E) variants (got '" +
+                        te_.to_string(op_ty) + "')");
+                }
+                const TypedEnumVariant& ok_var = src_en.variants[ok_it->second];
+                const TypedEnumVariant& err_var = src_en.variants[err_it->second];
+                if (ok_var.payload_types.size() != 1 || err_var.payload_types.size() != 1) {
+                    throw CompileError(expr.loc,
+                        "'?' operator requires Ok(T) and Err(E) variants to each have 1 payload field in '" +
+                        src_en.display_name + "'");
+                }
+                if (ret_ty->kind == TypeKind::TypeVar) {
+                    te_.unify(ret_ty, op_ty, expr.loc, "'?' Result propagation");
+                    ret_ty = te_.resolve(scope.return_type);
+                }
+                if (ret_ty->kind != TypeKind::Enum) {
+                    throw CompileError(expr.loc,
+                        "'?' on Result-like enum '" + src_en.display_name +
+                        "' requires enclosing function to return a Result-like enum (got '" +
+                        te_.to_string(ret_ty) + "')");
+                }
+                const TypedEnum& ret_en = typed_enums_.at(ret_ty->enum_name);
+                auto ret_ok_it = ret_en.variant_tags.find("Ok");
+                auto ret_err_it = ret_en.variant_tags.find("Err");
+                if (ret_ok_it == ret_en.variant_tags.end() || ret_err_it == ret_en.variant_tags.end() ||
+                    ret_en.variants[ret_err_it->second].payload_types.size() != 1) {
+                    throw CompileError(expr.loc,
+                        "'?' on Result-like enum '" + src_en.display_name +
+                        "' requires enclosing function to return a Result-like enum with Ok(T) and Err(E) variants (got '" +
+                        ret_en.display_name + "')");
+                }
+                TypePtr src_err_ty = te_.resolve(err_var.payload_types[0]);
+                TypePtr ret_err_ty = te_.resolve(ret_en.variants[ret_err_it->second].payload_types[0]);
+                te_.unify(ret_err_ty, src_err_ty, expr.loc, "'?' error type mismatch");
+                n.is_optional = false;
+                n.src_enum_name = op_ty->enum_name;
+                n.src_ok_tag = ok_it->second;
+                n.src_err_tag = err_it->second;
+                n.err_payload_type = src_err_ty;
+                n.ret_enum_name = ret_ty->enum_name;
+                n.ret_err_tag = ret_err_it->second;
+                return te_.resolve(ok_var.payload_types[0]);
+            }
+            throw CompileError(expr.loc,
+                "'?' operator can only be applied to optional types (T?) or Result-like enums (Ok(T)/Err(E)), got '" +
+                te_.to_string(op_ty) + "'");
         } else {
             static_assert(std::is_same_v<T, CallExpr>);
             return check_call(n, expr.loc, scope);

@@ -421,6 +421,7 @@ Token Lexer::lex_ident_or_keyword() {
         {"defer", TokenKind::KwDefer},
         {"with", TokenKind::KwWith},
         {"trait", TokenKind::KwTrait},
+        {"const", TokenKind::KwConst},
     };
 
     SourceLoc loc = current_loc();

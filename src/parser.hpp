@@ -34,6 +34,8 @@ private:
     StmtPtr parse_class_decl();
     StmtPtr parse_struct_decl();
     StmtPtr parse_enum_decl();
+    StmtPtr parse_type_alias_decl();
+    StmtPtr parse_impl_decl();
     MatchPattern parse_match_pattern();
     StmtPtr parse_match_stmt();
     ExprPtr parse_match_expr();

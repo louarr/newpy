@@ -276,6 +276,79 @@ function activate(context) {
         return sh;
       }
     }, '(', ','),
+    vscode.languages.registerWorkspaceSymbolProvider({
+      async provideWorkspaceSymbols(query) {
+        const res = await lspClient.sendRequest('workspace/symbol', { query: query || '' });
+        if (!Array.isArray(res)) return [];
+        return res.map((s) => {
+          const loc = s.location || {};
+          const r = loc.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          const uri = vscode.Uri.parse(loc.uri || '');
+          const range = new vscode.Range(
+            new vscode.Position(r.start.line, r.start.character),
+            new vscode.Position(r.end.line, r.end.character)
+          );
+          const kind = typeof s.kind === 'number' && s.kind > 0 ? s.kind - 1 : vscode.SymbolKind.Function;
+          return new vscode.SymbolInformation(s.name, kind, '', new vscode.Location(uri, range));
+        });
+      }
+    }),
+    vscode.languages.registerRenameProvider('newpy', {
+      async provideRenameEdits(doc, pos, newName) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/rename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          newName
+        });
+        if (!res || !res.changes) return null;
+        const we = new vscode.WorkspaceEdit();
+        for (const [u, edits] of Object.entries(res.changes)) {
+          const targetUri = vscode.Uri.parse(u);
+          for (const e of edits) {
+            const range = new vscode.Range(
+              new vscode.Position(e.range.start.line, e.range.start.character),
+              new vscode.Position(e.range.end.line, e.range.end.character)
+            );
+            we.replace(targetUri, range, e.newText);
+          }
+        }
+        return we;
+      }
+    }),
+    vscode.languages.registerCodeActionsProvider('newpy', {
+      async provideCodeActions(doc, range, context) {
+        if (!lspClient.syncDocument(doc)) return [];
+        const diags = (context.diagnostics || []).map((d) => ({ message: d.message }));
+        const res = await lspClient.sendRequest('textDocument/codeAction', {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character }
+          },
+          context: { diagnostics: diags }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((a) => {
+          const act = new vscode.CodeAction(a.title || 'Quick Fix', vscode.CodeActionKind.QuickFix);
+          if (a.edit && a.edit.changes) {
+            const we = new vscode.WorkspaceEdit();
+            for (const [u, edits] of Object.entries(a.edit.changes)) {
+              const targetUri = vscode.Uri.parse(u);
+              for (const e of edits) {
+                const r = new vscode.Range(
+                  new vscode.Position(e.range.start.line, e.range.start.character),
+                  new vscode.Position(e.range.end.line, e.range.end.character)
+                );
+                we.replace(targetUri, r, e.newText);
+              }
+            }
+            act.edit = we;
+          }
+          return act;
+        });
+      }
+    }),
     vscode.languages.registerDocumentFormattingEditProvider('newpy', {
       provideDocumentFormattingEdits(doc) {
         const compiler = resolveCompiler(doc);

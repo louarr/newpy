@@ -57,6 +57,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
     if (!annot.module_qualifier.empty()) {
         const auto& mod = mod_states_[cur_mod_];
         auto mit = mod.module_aliases.find(annot.module_qualifier);
+        if (mit != mod.module_aliases.end()) mod.used_module_aliases.insert(annot.module_qualifier);
         if (mit == mod.module_aliases.end()) {
             throw CompileError(annot.loc, "unknown module '" + annot.module_qualifier + "' in type annotation");
         }
@@ -75,6 +76,38 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             }
             return wrap_opt(te_.t_struct(sit->second));
         }
+        auto gcit = target.generic_classes.find(annot.name);
+        if (gcit != target.generic_classes.end()) {
+            const ClassDecl* gcls = gcit->second;
+            if (annot.type_args.size() != gcls->type_params.size()) {
+                throw CompileError(annot.loc, "generic class '" + annot.name + "' expects " +
+                    std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                    std::to_string(annot.type_args.size()));
+            }
+            std::vector<TypePtr> targs;
+            targs.reserve(annot.type_args.size());
+            for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            std::string key = instantiate_generic_class(mit->second, annot.name, targs, annot.loc);
+            return wrap_opt(te_.t_class(key));
+        }
+        auto geit = target.generic_enums.find(annot.name);
+        if (geit != target.generic_enums.end()) {
+            const EnumDecl* gen = geit->second;
+            if (annot.type_args.size() != gen->type_params.size()) {
+                throw CompileError(annot.loc, "generic enum '" + annot.name + "' expects " +
+                    std::to_string(gen->type_params.size()) + " type argument(s), got " +
+                    std::to_string(annot.type_args.size()));
+            }
+            std::vector<TypePtr> targs;
+            targs.reserve(annot.type_args.size());
+            for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            std::string key = instantiate_generic_enum(mit->second, annot.name, targs, annot.loc);
+            return wrap_opt(te_.t_enum(key));
+        }
+        auto tait = target.type_aliases.find(annot.name);
+        if (tait != target.type_aliases.end()) {
+            return wrap_opt(resolve_type_alias(mit->second, *tait->second, annot.type_args, annot.loc));
+        }
         auto eit = target.enum_keys.find(annot.name);
         if (eit != target.enum_keys.end()) {
             if (!annot.type_args.empty()) {
@@ -82,7 +115,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             }
             return wrap_opt(te_.t_enum(eit->second));
         }
-        throw CompileError(annot.loc, "module '" + target.name + "' has no class, struct, or enum '" + annot.name + "'");
+        throw CompileError(annot.loc, "module '" + target.name + "' has no class, struct, enum, or type alias '" + annot.name + "'");
     }
 
     if (annot.module_qualifier.empty()) {
@@ -164,6 +197,10 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
     }
 
     const auto& cur = mod_states_[cur_mod_];
+    auto tait = cur.type_aliases.find(annot.name);
+    if (tait != cur.type_aliases.end()) {
+        return wrap_opt(resolve_type_alias(cur_mod_, *tait->second, annot.type_args, annot.loc));
+    }
     auto gcit = cur.generic_classes.find(annot.name);
     if (gcit != cur.generic_classes.end()) {
         const ClassDecl* gcls = gcit->second;
@@ -179,6 +216,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         return wrap_opt(te_.t_class(key));
     }
     auto imp_gcit = cur.imported_symbols.find(annot.name);
+    if (imp_gcit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(annot.name);
     if (imp_gcit != cur.imported_symbols.end()) {
         int tid = imp_gcit->second.first;
         const std::string& orig = imp_gcit->second.second;
@@ -195,6 +233,24 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
             std::string key = instantiate_generic_class(tid, orig, targs, annot.loc);
             return wrap_opt(te_.t_class(key));
+        }
+        auto tgeit = mod_states_[tid].generic_enums.find(orig);
+        if (tgeit != mod_states_[tid].generic_enums.end()) {
+            const EnumDecl* gen = tgeit->second;
+            if (annot.type_args.size() != gen->type_params.size()) {
+                throw CompileError(annot.loc, "generic enum '" + annot.name + "' expects " +
+                    std::to_string(gen->type_params.size()) + " type argument(s), got " +
+                    std::to_string(annot.type_args.size()));
+            }
+            std::vector<TypePtr> targs;
+            targs.reserve(annot.type_args.size());
+            for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            std::string key = instantiate_generic_enum(tid, orig, targs, annot.loc);
+            return wrap_opt(te_.t_enum(key));
+        }
+        auto ttait = mod_states_[tid].type_aliases.find(orig);
+        if (ttait != mod_states_[tid].type_aliases.end()) {
+            return wrap_opt(resolve_type_alias(tid, *ttait->second, annot.type_args, annot.loc));
         }
     }
 
@@ -238,6 +294,7 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
     }
 
     auto iit = cur.imported_symbols.find(annot.name);
+    if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(annot.name);
     if (iit != cur.imported_symbols.end()) {
         const auto& target = mod_states_[iit->second.first];
         auto tcit = target.class_keys.find(iit->second.second);
@@ -392,6 +449,7 @@ std::pair<FfiTypeSpec, TypePtr> TypeChecker::resolve_ffi_annot(const TypeAnnot& 
     if (!annot.module_qualifier.empty()) {
         const auto& cur = mod_states_[cur_mod_];
         auto mit = cur.module_aliases.find(annot.module_qualifier);
+        if (mit != cur.module_aliases.end()) cur.used_module_aliases.insert(annot.module_qualifier);
         if (mit == cur.module_aliases.end()) {
             throw CompileError(annot.loc, "unknown module '" + annot.module_qualifier + "' in FFI type annotation");
         }
@@ -429,6 +487,7 @@ std::pair<FfiTypeSpec, TypePtr> TypeChecker::resolve_ffi_annot(const TypeAnnot& 
         return {FfiTypeSpec{FfiType::Struct, sit->second}, te_.t_struct(sit->second)};
     }
     auto iit = cur.imported_symbols.find(n);
+    if (iit != cur.imported_symbols.end()) cur.used_imported_symbols.insert(n);
     if (iit != cur.imported_symbols.end()) {
         const auto& target = mod_states_[iit->second.first];
         auto tsit = target.struct_keys.find(iit->second.second);
@@ -694,6 +753,7 @@ std::pair<TypePtr, std::string> TypeChecker::lookup_var_with_global(
 
     const auto& mod = mod_states_[cur_mod_];
     auto iit = mod.imported_symbols.find(name);
+    if (iit != mod.imported_symbols.end()) mod.used_imported_symbols.insert(name);
     if (iit != mod.imported_symbols.end()) {
         const auto& target = mod_states_[iit->second.first];
         const std::string& orig = iit->second.second;
@@ -767,6 +827,7 @@ TypeChecker::VarLookupResult TypeChecker::lookup_var_recursive(const std::string
 
     const auto& mod = mod_states_[cur_mod_];
     auto iit = mod.imported_symbols.find(name);
+    if (iit != mod.imported_symbols.end()) mod.used_imported_symbols.insert(name);
     if (iit != mod.imported_symbols.end()) {
         const auto& target = mod_states_[iit->second.first];
         const std::string& orig = iit->second.second;
@@ -870,7 +931,11 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     typed_exports_.clear();
     link_libraries_.clear();
     instantiated_sigs_.clear();
+    struct_methods_.clear();
+    enum_methods_.clear();
+    owned_impl_methods_.clear();
     typed_funcs_.clear();
+    resolving_aliases_.clear();
     lambda_counter_ = 0;
     func_wrapper_map_.clear();
     func_wrapper_order_.clear();
@@ -896,7 +961,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 ms.trait_decls[td->name] = td;
             } else if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
                 if (ms.class_decls.count(cls->name) || ms.generic_classes.count(cls->name) ||
-                    ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name) || ms.generic_enums.count(cls->name)) {
+                    ms.struct_decls.count(cls->name) || ms.enum_decls.count(cls->name) || ms.generic_enums.count(cls->name) ||
+                    ms.type_aliases.count(cls->name)) {
                     throw CompileError(cls->loc, "duplicate type definition '" + cls->name + "'");
                 }
                 if (!cls->type_params.empty()) {
@@ -915,7 +981,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     }
                 }
             } else if (auto* st = std::get_if<StructDecl>(&stmt->node)) {
-                if (ms.struct_decls.count(st->name) || ms.class_decls.count(st->name) || ms.enum_decls.count(st->name)) {
+                if (ms.struct_decls.count(st->name) || ms.class_decls.count(st->name) || ms.generic_classes.count(st->name) ||
+                    ms.enum_decls.count(st->name) || ms.generic_enums.count(st->name) || ms.type_aliases.count(st->name)) {
                     throw CompileError(st->loc, "duplicate type definition '" + st->name + "'");
                 }
                 std::string skey = ms.sym_prefix + st->name;
@@ -924,7 +991,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 struct_owner_mod_[skey] = m;
             } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
                 if (ms.enum_decls.count(en->name) || ms.generic_enums.count(en->name) ||
-                    ms.class_decls.count(en->name) || ms.generic_classes.count(en->name) || ms.struct_decls.count(en->name)) {
+                    ms.class_decls.count(en->name) || ms.generic_classes.count(en->name) || ms.struct_decls.count(en->name) ||
+                    ms.type_aliases.count(en->name)) {
                     throw CompileError(en->loc, "duplicate type definition '" + en->name + "'");
                 }
                 if (!en->type_params.empty()) {
@@ -936,6 +1004,12 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     enum_owner_mod_[ekey] = m;
                     enum_order_.push_back(ekey);
                 }
+            } else if (auto* ta = std::get_if<TypeAliasDecl>(&stmt->node)) {
+                if (ms.type_aliases.count(ta->name) || ms.class_decls.count(ta->name) || ms.generic_classes.count(ta->name) ||
+                    ms.struct_decls.count(ta->name) || ms.enum_decls.count(ta->name) || ms.generic_enums.count(ta->name)) {
+                    throw CompileError(ta->loc, "duplicate type definition '" + ta->name + "'");
+                }
+                ms.type_aliases[ta->name] = ta;
             } else if (auto* fn = std::get_if<FuncDecl>(&stmt->node)) {
                 if (ms.func_decls.count(fn->name)) {
                     throw CompileError(fn->loc, "duplicate function definition '" + fn->name + "'");
@@ -956,11 +1030,92 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                     ms.extern_funcs[d.name] = TypedExternFunc{};
                 }
             } else if (auto* imp = std::get_if<ImportStmt>(&stmt->node)) {
+                if (!ms.module_aliases.count(imp->alias)) {
+                    ms.module_alias_order.push_back(imp->alias);
+                }
                 ms.module_aliases[imp->alias] = imp->resolved_module_id;
+                ms.module_alias_locs[imp->alias] = stmt->loc;
             } else if (auto* fimp = std::get_if<FromImportStmt>(&stmt->node)) {
                 for (const auto& item : fimp->items) {
+                    if (!ms.imported_symbols.count(item.alias)) {
+                        ms.imported_symbol_order.push_back(item.alias);
+                    }
                     ms.imported_symbols[item.alias] = {fimp->resolved_module_id, item.name};
+                    ms.imported_symbol_locs[item.alias] = stmt->loc;
                 }
+            }
+        }
+    }
+
+    // Pass 1b: Attach contextual `impl` blocks to structs, enums, generic enums, and classes
+    auto clone_impl_method = [&](const FuncDecl& m, const std::string& owner, bool is_struct, bool is_enum) -> const FuncDecl* {
+        auto cm = std::make_unique<FuncDecl>();
+        cm->loc = m.loc;
+        cm->name = m.name;
+        cm->type_params = m.type_params;
+        cm->type_bounds = m.type_bounds;
+        cm->params = m.params;
+        cm->return_annot = m.return_annot;
+        cm->body = clone_stmts(m.body);
+        cm->is_method = true;
+        cm->is_struct_method = is_struct;
+        cm->is_enum_method = is_enum;
+        cm->owner_class = owner;
+        cm->is_export = m.is_export;
+        cm->export_name = m.export_name;
+        cm->cc = m.cc;
+        const FuncDecl* ptr = cm.get();
+        owned_impl_methods_.push_back(std::move(cm));
+        return ptr;
+    };
+    for (int m = 0; m < num_mods; ++m) {
+        auto& ms = mod_states_[m];
+        for (const auto& stmt : graph.modules[m].ast.statements) {
+            auto* imp = std::get_if<ImplDecl>(&stmt->node);
+            if (!imp) continue;
+            if (ms.struct_decls.count(imp->target_name)) {
+                if (!imp->type_params.empty()) {
+                    throw CompileError(imp->loc, "struct '" + imp->target_name + "' is not generic");
+                }
+                const std::string& skey = ms.struct_keys.at(imp->target_name);
+                for (const auto& meth : imp->methods) {
+                    if (struct_methods_[skey].count(meth.name)) {
+                        throw CompileError(meth.loc, "duplicate method '" + meth.name + "' in impl '" + imp->target_name + "'");
+                    }
+                    struct_methods_[skey][meth.name] = clone_impl_method(meth, imp->target_name, true, false);
+                }
+            } else if (ms.enum_decls.count(imp->target_name)) {
+                if (!imp->type_params.empty()) {
+                    throw CompileError(imp->loc, "enum '" + imp->target_name + "' is not generic");
+                }
+                const std::string& ekey = ms.enum_keys.at(imp->target_name);
+                for (const auto& meth : imp->methods) {
+                    if (enum_methods_[ekey].count(meth.name)) {
+                        throw CompileError(meth.loc, "duplicate method '" + meth.name + "' in impl '" + imp->target_name + "'");
+                    }
+                    enum_methods_[ekey][meth.name] = clone_impl_method(meth, imp->target_name, false, true);
+                }
+            } else if (ms.generic_enums.count(imp->target_name)) {
+                const EnumDecl* gen = ms.generic_enums.at(imp->target_name);
+                if (imp->type_params.size() != gen->type_params.size()) {
+                    throw CompileError(imp->loc, "impl '" + imp->target_name + "' expects " +
+                        std::to_string(gen->type_params.size()) + " type parameter(s), got " +
+                        std::to_string(imp->type_params.size()));
+                }
+                ms.generic_enum_impls[imp->target_name].push_back(imp);
+            } else if (ms.class_decls.count(imp->target_name)) {
+                if (!imp->type_params.empty()) {
+                    throw CompileError(imp->loc, "class '" + imp->target_name + "' is not generic");
+                }
+                const std::string& ckey = ms.class_keys.at(imp->target_name);
+                for (const auto& meth : imp->methods) {
+                    if (class_methods_[ckey].count(meth.name)) {
+                        throw CompileError(meth.loc, "duplicate method '" + meth.name + "' in impl '" + imp->target_name + "'");
+                    }
+                    class_methods_[ckey][meth.name] = clone_impl_method(meth, imp->target_name, false, false);
+                }
+            } else {
+                throw CompileError(imp->loc, "unknown struct, enum, or class '" + imp->target_name + "' in 'impl' block");
             }
         }
     }
@@ -1151,6 +1306,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                                   target.struct_decls.count(item.name) > 0 ||
                                   target.enum_decls.count(item.name) > 0 ||
                                   target.generic_enums.count(item.name) > 0 ||
+                                  target.type_aliases.count(item.name) > 0 ||
                                   target.extern_funcs.count(item.name) > 0 ||
                                   target.global_scope.vars.count(item.name) > 0;
                     if (!exists) {
@@ -1169,6 +1325,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 std::holds_alternative<ClassDecl>(stmt->node) ||
                 std::holds_alternative<StructDecl>(stmt->node) ||
                 std::holds_alternative<EnumDecl>(stmt->node) ||
+                std::holds_alternative<TypeAliasDecl>(stmt->node) ||
+                std::holds_alternative<ImplDecl>(stmt->node) ||
                 std::holds_alternative<ImportStmt>(stmt->node) ||
                 std::holds_alternative<FromImportStmt>(stmt->node)) {
                 continue;
@@ -1362,6 +1520,19 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     out.top_level_stmts = std::move(all_top_level);
     out.entry_main_symbol = entry_main_sym;
     out.entry_main_return_type = entry_main_ret;
+    if (entry_id >= 0 && static_cast<size_t>(entry_id) < mod_states_.size()) {
+        const auto& ms0 = mod_states_[static_cast<size_t>(entry_id)];
+        for (const auto& alias : ms0.module_alias_order) {
+            if (!alias.empty() && alias[0] != '_' && !ms0.used_module_aliases.count(alias)) {
+                warnings_.emplace_back(ms0.module_alias_locs.at(alias), "unused import '" + alias + "'");
+            }
+        }
+        for (const auto& alias : ms0.imported_symbol_order) {
+            if (!alias.empty() && alias[0] != '_' && !ms0.used_imported_symbols.count(alias)) {
+                warnings_.emplace_back(ms0.imported_symbol_locs.at(alias), "unused import '" + alias + "'");
+            }
+        }
+    }
     out.warnings = std::move(warnings_);
     if (!errors_.empty()) {
         throw CompileErrorList(errors_);
@@ -1393,16 +1564,21 @@ void TypeChecker::check_trait_bounds(
                 throw CompileError(loc, "unknown trait '" + tname + "' in bound for type parameter '" + tp_name + "'");
             }
             for (const auto& req : td->methods) {
-                if (concrete->kind != TypeKind::Class) {
+                const FuncDecl* impl = nullptr;
+                if (concrete->kind == TypeKind::Class) {
+                    auto cmit = class_methods_.find(concrete->class_name);
+                    if (cmit != class_methods_.end() && cmit->second.count(req.name)) impl = cmit->second.at(req.name);
+                } else if (concrete->kind == TypeKind::Struct) {
+                    auto smit = struct_methods_.find(concrete->struct_name);
+                    if (smit != struct_methods_.end() && smit->second.count(req.name)) impl = smit->second.at(req.name);
+                } else if (concrete->kind == TypeKind::Enum) {
+                    auto emit = enum_methods_.find(concrete->enum_name);
+                    if (emit != enum_methods_.end() && emit->second.count(req.name)) impl = emit->second.at(req.name);
+                }
+                if (!impl) {
                     throw CompileError(loc, "type '" + te_.to_string(concrete) +
                         "' does not satisfy trait '" + tname + "': missing method '" + req.name + "'");
                 }
-                auto cmit = class_methods_.find(concrete->class_name);
-                if (cmit == class_methods_.end() || !cmit->second.count(req.name)) {
-                    throw CompileError(loc, "type '" + te_.to_string(concrete) +
-                        "' does not satisfy trait '" + tname + "': missing method '" + req.name + "'");
-                }
-                const FuncDecl* impl = cmit->second.at(req.name);
                 if (impl->params.size() != req.params.size()) {
                     throw CompileError(loc, "type '" + te_.to_string(concrete) +
                         "' does not satisfy trait '" + tname + "': method '" + req.name +
@@ -1523,9 +1699,21 @@ std::string TypeChecker::instantiate_generic_enum(
     if (typed_enums_.count(mangled)) return mangled;
 
     TypeParamGuard tpguard(active_type_params_);
+    std::unordered_map<std::string, TypePtr> bindings;
     for (size_t i = 0; i < gen->type_params.size(); ++i) {
-        active_type_params_[gen->type_params[i]] = te_.resolve(type_args[i]);
+        TypePtr resolved = te_.resolve(type_args[i]);
+        active_type_params_[gen->type_params[i]] = resolved;
+        bindings[gen->type_params[i]] = resolved;
     }
+    auto iit = ms.generic_enum_impls.find(name);
+    if (iit != ms.generic_enum_impls.end()) {
+        for (const ImplDecl* imp : iit->second) {
+            for (size_t i = 0; i < imp->type_params.size(); ++i) {
+                bindings[imp->type_params[i]] = te_.resolve(type_args[i]);
+            }
+        }
+    }
+    class_type_bindings_[mangled] = bindings;
 
     TypedEnum ten;
     ten.name = mangled;
@@ -1538,6 +1726,7 @@ std::string TypeChecker::instantiate_generic_enum(
         for (const auto& pa : v.payload_annots) {
             tv.payload_types.push_back(te_.resolve(resolve_annot(pa)));
         }
+        ten.variant_tags[tv.name] = tv.tag;
         ten.variants.push_back(std::move(tv));
     }
 
@@ -1545,7 +1734,206 @@ std::string TypeChecker::instantiate_generic_enum(
     enum_owner_mod_[mangled] = owner_mod;
     enum_order_.push_back(mangled);
     typed_enums_[mangled] = std::move(ten);
+
+    if (iit != ms.generic_enum_impls.end()) {
+        for (const ImplDecl* imp : iit->second) {
+            for (const auto& m : imp->methods) {
+                if (enum_methods_[mangled].count(m.name)) {
+                    throw CompileError(m.loc, "duplicate method '" + m.name + "' in impl '" + name + "'");
+                }
+                auto cm = std::make_unique<FuncDecl>();
+                cm->loc = m.loc;
+                cm->name = m.name;
+                cm->type_params = m.type_params;
+                cm->type_bounds = m.type_bounds;
+                cm->params = m.params;
+                cm->return_annot = m.return_annot;
+                cm->body = clone_stmts(m.body);
+                cm->is_method = true;
+                cm->is_enum_method = true;
+                cm->owner_class = mangled;
+                cm->is_export = m.is_export;
+                cm->export_name = m.export_name;
+                cm->cc = m.cc;
+                enum_methods_[mangled][m.name] = cm.get();
+                owned_impl_methods_.push_back(std::move(cm));
+            }
+        }
+    }
     return mangled;
+}
+
+TypePtr TypeChecker::resolve_type_alias(
+    int owner_mod,
+    const TypeAliasDecl& alias,
+    const std::vector<TypeAnnot>& arg_annots,
+    const SourceLoc& loc
+) {
+    if (arg_annots.size() != alias.type_params.size()) {
+        if (alias.type_params.empty()) {
+            throw CompileError(loc, "type alias '" + alias.name + "' does not take type arguments");
+        }
+        throw CompileError(loc, "generic type alias '" + alias.name + "' expects " +
+            std::to_string(alias.type_params.size()) + " type argument(s), got " +
+            std::to_string(arg_annots.size()));
+    }
+    // Resolve type arguments in the caller's module and type parameter scope first
+    std::vector<TypePtr> resolved_args;
+    resolved_args.reserve(arg_annots.size());
+    for (const auto& ta : arg_annots) {
+        resolved_args.push_back(te_.resolve(resolve_annot(ta)));
+    }
+    std::string guard_key = std::to_string(owner_mod) + "::" + alias.name;
+    if (resolving_aliases_.count(guard_key)) {
+        throw CompileError(loc, "cyclic type alias '" + alias.name + "'");
+    }
+    struct AliasGuard {
+        std::unordered_set<std::string>& set;
+        std::string key;
+        AliasGuard(std::unordered_set<std::string>& s, std::string k) : set(s), key(std::move(k)) { set.insert(key); }
+        ~AliasGuard() { set.erase(key); }
+    } aguard(resolving_aliases_, guard_key);
+    ModGuard mguard(cur_mod_, owner_mod);
+    TypeParamGuard tpguard(active_type_params_);
+    active_type_params_.clear();
+    for (size_t i = 0; i < alias.type_params.size(); ++i) {
+        active_type_params_[alias.type_params[i]] = resolved_args[i];
+    }
+    return te_.resolve(resolve_annot(alias.target));
+}
+
+std::string TypeChecker::resolve_concrete_enum_alias(
+    int owner_mod,
+    const std::string& name,
+    const SourceLoc& loc
+) {
+    const auto& ms = mod_states_[owner_mod];
+    auto it = ms.type_aliases.find(name);
+    if (it == ms.type_aliases.end() || !it->second->type_params.empty()) return "";
+    TypePtr resolved = te_.resolve(resolve_type_alias(owner_mod, *it->second, {}, loc));
+    if (resolved && resolved->kind == TypeKind::Enum) {
+        return resolved->enum_name;
+    }
+    return "";
+}
+
+bool TypeChecker::expr_to_type_annot(const Expr& e, TypeAnnot& out) {
+    out = TypeAnnot{};
+    out.loc = e.loc;
+    if (auto* v = std::get_if<VarExpr>(&e.node)) {
+        out.name = v->name;
+        return true;
+    }
+    if (auto* m = std::get_if<MemberExpr>(&e.node)) {
+        if (auto* mv = std::get_if<VarExpr>(&m->object->node)) {
+            out.module_qualifier = mv->name;
+            out.name = m->member;
+            return true;
+        }
+        return false;
+    }
+    if (auto* t = std::get_if<TryExpr>(&e.node)) {
+        if (expr_to_type_annot(*t->operand, out)) {
+            out.is_optional = true;
+            return true;
+        }
+        return false;
+    }
+    if (auto* idx = std::get_if<IndexExpr>(&e.node)) {
+        TypeAnnot base_ta, arg_ta;
+        if (expr_to_type_annot(*idx->object, base_ta) && expr_to_type_annot(*idx->index, arg_ta)) {
+            base_ta.type_args.push_back(std::move(arg_ta));
+            out = std::move(base_ta);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+std::string TypeChecker::resolve_generic_enum_key(
+    const Expr& obj,
+    const std::vector<TypeAnnot>& targs,
+    const Scope& scope,
+    const SourceLoc& loc
+) {
+    if (targs.empty()) return "";
+    const auto& cur = mod_states_[cur_mod_];
+    int target_mod = -1;
+    std::string orig_name;
+    if (auto* v = std::get_if<VarExpr>(&obj.node)) {
+        auto [var_ty, _] = lookup_var_with_global(v->name, scope);
+        if (var_ty || scope.var_aliases.count(v->name)) return "";
+        if (cur.generic_enums.count(v->name)) {
+            target_mod = cur_mod_;
+            orig_name = v->name;
+        } else {
+            auto iit = cur.imported_symbols.find(v->name);
+            if (iit != cur.imported_symbols.end()) {
+                int tid = iit->second.first;
+                const std::string& orig = iit->second.second;
+                if (mod_states_[tid].generic_enums.count(orig)) {
+                    cur.used_imported_symbols.insert(v->name);
+                    target_mod = tid;
+                    orig_name = orig;
+                }
+            }
+        }
+    } else if (auto* inner_mem = std::get_if<MemberExpr>(&obj.node)) {
+        if (auto* mod_var = std::get_if<VarExpr>(&inner_mem->object->node)) {
+            auto [var_ty, _] = lookup_var_with_global(mod_var->name, scope);
+            auto ait = cur.module_aliases.find(mod_var->name);
+            if (!var_ty && !scope.var_aliases.count(mod_var->name) && ait != cur.module_aliases.end()) {
+                int tid = ait->second;
+                if (mod_states_[tid].generic_enums.count(inner_mem->member)) {
+                    cur.used_module_aliases.insert(mod_var->name);
+                    target_mod = tid;
+                    orig_name = inner_mem->member;
+                }
+            }
+        }
+    }
+    if (target_mod < 0) return "";
+    std::vector<TypePtr> resolved_args;
+    resolved_args.reserve(targs.size());
+    for (const auto& ta : targs) {
+        resolved_args.push_back(te_.resolve(resolve_annot(ta)));
+    }
+    return instantiate_generic_enum(target_mod, orig_name, resolved_args, loc);
+}
+
+std::string TypeChecker::resolve_generic_enum_match(
+    const MatchPattern& pat,
+    const TypePtr& base_subj
+) {
+    if (!base_subj || base_subj->kind != TypeKind::Enum) return "";
+    const auto& ten = typed_enums_.at(base_subj->enum_name);
+    int subj_owner = enum_owner_mod_.at(base_subj->enum_name);
+    const auto& cur = mod_states_[cur_mod_];
+    if (!pat.module_qualifier.empty()) {
+        auto mit = cur.module_aliases.find(pat.module_qualifier);
+        if (mit != cur.module_aliases.end()) {
+            int tid = mit->second;
+            if (tid == subj_owner && mod_states_[tid].generic_enums.count(pat.enum_name) && ten.display_name == pat.enum_name) {
+                cur.used_module_aliases.insert(pat.module_qualifier);
+                return base_subj->enum_name;
+            }
+        }
+        return "";
+    }
+    if (cur_mod_ == subj_owner && cur.generic_enums.count(pat.enum_name) && ten.display_name == pat.enum_name) {
+        return base_subj->enum_name;
+    }
+    auto iit = cur.imported_symbols.find(pat.enum_name);
+    if (iit != cur.imported_symbols.end()) {
+        int tid = iit->second.first;
+        const std::string& orig = iit->second.second;
+        if (tid == subj_owner && mod_states_[tid].generic_enums.count(orig) && ten.display_name == orig) {
+            cur.used_imported_symbols.insert(pat.enum_name);
+            return base_subj->enum_name;
+        }
+    }
+    return "";
 }
 
 TypeChecker::FuncSig TypeChecker::instantiate_function(
@@ -1604,7 +1992,11 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
             }
             concrete_params.push_back(resolved);
         } else if (decl.is_method && i == 0 && decl.params[i].name == "self") {
-            TypePtr expected = te_.t_class(ms.class_keys.at(decl.owner_class));
+            TypePtr expected = decl.is_struct_method
+                ? te_.t_struct(ms.struct_keys.at(decl.owner_class))
+                : (decl.is_enum_method
+                    ? te_.t_enum(ms.enum_keys.at(decl.owner_class))
+                    : te_.t_class(ms.class_keys.at(decl.owner_class)));
             te_.unify(expected, actual, call_loc, "method receiver 'self'");
             concrete_params.push_back(expected);
         } else {
@@ -1624,7 +2016,11 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
 
     // Build deterministic mangled symbol name
     std::ostringstream sym;
-    if (decl.is_method) {
+    if (decl.is_struct_method) {
+        sym << "np_sm_" << ms.struct_keys.at(decl.owner_class) << "_" << decl.name;
+    } else if (decl.is_enum_method) {
+        sym << "np_em_" << ms.enum_keys.at(decl.owner_class) << "_" << decl.name;
+    } else if (decl.is_method) {
         sym << "np_m_" << ms.class_keys.at(decl.owner_class) << "_" << decl.name;
     } else {
         sym << "np_fn_" << ms.sym_prefix << decl.name;
@@ -1650,6 +2046,7 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
 
     Scope fn_scope;
     fn_scope.is_global = false;
+    fn_scope.return_type = ret_type;
     std::vector<TypedVar> typed_params;
     for (size_t i = 0; i < decl.params.size(); ++i) {
         fn_scope.vars[decl.params[i].name] = concrete_params[i];
@@ -1837,6 +2234,11 @@ void TypeChecker::finalize_expr(Expr& expr) {
             for (auto& arm : n.arms) {
                 if (arm.guard) finalize_expr(*arm.guard);
                 finalize_expr(*arm.value);
+            }
+        } else if constexpr (std::is_same_v<T, TryExpr>) {
+            finalize_expr(*n.operand);
+            if (n.err_payload_type) {
+                n.err_payload_type = te_.resolve(n.err_payload_type);
             }
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             if (n.is_indirect_call) {

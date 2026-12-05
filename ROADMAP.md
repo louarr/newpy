@@ -170,11 +170,11 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **203 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
+Current test status: **208 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
 
 ---
 
-## Active & Upcoming Milestones (M32–M37)
+## Active & Upcoming Milestones (M32–M44)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -184,3 +184,10 @@ Current test status: **203 passed, 0 failed** (`tests/run_tests.ps1`, supports `
 | **M35** | `newpyc 0.9.0` | Language Ergonomics (Optional chaining `?.`, unreachable-arm warnings, LSP codeAction/rename) | `[x]` Completed |
 | **M36** | `mini_ide 0.5.0` | `mini_ide` Daily-Driver Upgrades (Git branch/badges, LSP Rename `F2` & Quick Fix `Ctrl+.`) | `[x]` Completed |
 | **M37** | `newpyc 0.10.0` | Stability, Stress Suite (`test_stress_0_10.np`) & Release Hardening | `[x]` Completed |
+| **M38** | `mini_ide 0.6.0` | Git Actions (Diff, Stage/Unstage, Commit) & Terminal/Output Error Link Jump (`F8`) | `[x]` Completed |
+| **M39** | `newpyc 0.11.0` | `match` Tuple Destructuring, `const` Bindings & VS Code Rename/CodeAction Parity | `[x]` Completed |
+| **M40** | `mini_ide 0.6.1` | Debugger Watch Panel & Split-Editor View | `[x]` Completed |
+| **M41** | `newpyc 0.12.0` | Compiler Diagnostics (Unused-import warnings + LSP quick fix), `--time` profiling & Incremental build polish | `[x]` Completed |
+| **M42** | `newpyc 0.13.0` | `Result[T, E]` in `std/err`, Postfix `?` Propagation (`T?` & Result-like enums with `defer`) & Contextual `type Name[T] = Target` Aliases | `[x]` Completed |
+| **M43** | `newpyc 0.14.0` | Contextual `impl` Blocks (`struct`/`enum`/generic `enum`), `Result[T, E]` Methods (`is_ok`/`is_err`/`unwrap`/`unwrap_or`), Direct `Result[T, E].Ok(...)` Construction & `if let`/`while let` Enum Patterns | `[x]` Completed |
+| **M44** | `newpyc 0.14.1` / `vscode 0.4.0` | LSP Parity (`struct`/`enum`/`trait`/`type`/`const`/`impl` symbols & member completions), `workspace/symbol` (`Ctrl+T`) & VS Code Grammar/Indent Updates | `[x]` Completed |

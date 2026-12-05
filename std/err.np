@@ -1,4 +1,41 @@
-# NewPy Standard Library: err (Structured Error parsing & formatting)
+# NewPy Standard Library: err (Structured Error parsing, formatting & Result[T, E])
+
+enum Result[T, E]
+    Ok(T)
+    Err(E)
+end
+
+impl Result[T, E]
+    def is_ok(self) -> bool
+        return match self
+            case Result.Ok(_) => True
+            case Result.Err(_) => False
+        end
+    end
+
+    def is_err(self) -> bool
+        return match self
+            case Result.Ok(_) => False
+            case Result.Err(_) => True
+        end
+    end
+
+    def unwrap(self) -> T
+        match self
+            case Result.Ok(v)
+                return v
+            case Result.Err(e)
+                raise f"called unwrap() on Err({e})"
+        end
+    end
+
+    def unwrap_or(self, default_val: T) -> T
+        return match self
+            case Result.Ok(v) => v
+            case Result.Err(_) => default_val
+        end
+    end
+end
 
 class Error
     kind: str

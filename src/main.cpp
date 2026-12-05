@@ -11,6 +11,7 @@
 #include "typechecker.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -63,6 +64,7 @@ static void print_usage() {
         << "  --json             Emit diagnostics as JSON (for editor / LSP integration)\n"
         << "  --warn             Emit compiler warnings (e.g. unused local variables)\n"
         << "  --deny-warnings    Treat compiler warnings as errors\n"
+        << "  --time             Print per-phase compilation timings (ms) to stderr\n"
         << "  -I <dir>           Add a module search directory (checked before NEWPY_PATH and stdlib)\n"
         << "  -L <dir>           Add a library search directory for linking\n"
         << "  -l <lib>           Link an additional import library or native library\n"
@@ -699,8 +701,25 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             std::error_code ec;
             auto exe_time = fs::last_write_time(out_exe, ec);
             bool up_to_date = !ec && fs::last_write_time(manifest_path, ec) <= exe_time;
+            if (up_to_date && !self_exe.empty() && fs::exists(self_exe, ec)) {
+                if (fs::last_write_time(self_exe, ec) > exe_time) up_to_date = false;
+            }
             if (up_to_date && fs::exists(pm.entry, ec)) {
                 if (fs::last_write_time(pm.entry, ec) > exe_time) up_to_date = false;
+            }
+            for (const auto& inc : pm.include_dirs) {
+                if (!up_to_date) break;
+                fs::path inc_dir = fs::path(inc);
+                if (fs::exists(inc_dir, ec) && fs::is_directory(inc_dir, ec)) {
+                    for (const auto& entry : fs::recursive_directory_iterator(inc_dir, ec)) {
+                        if (entry.is_regular_file() && entry.path().extension() == ".np") {
+                            if (fs::last_write_time(entry.path(), ec) > exe_time) {
+                                up_to_date = false;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             fs::path src_dir = fs::current_path() / "src";
             if (up_to_date && fs::exists(src_dir, ec) && fs::is_directory(src_dir, ec)) {
@@ -837,6 +856,7 @@ int main(int argc, char** argv) {
     bool json_diagnostics = false;
     bool show_warnings = false;
     bool deny_warnings = false;
+    bool show_timing = false;
     std::string eval_code;
     bool has_eval = false;
     fs::path output_arg;
@@ -859,7 +879,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.10.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.14.1 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
@@ -868,6 +888,8 @@ int main(int argc, char** argv) {
         } else if (arg == "--deny-warnings") {
             show_warnings = true;
             deny_warnings = true;
+        } else if (arg == "--time") {
+            show_timing = true;
         } else if (arg == "--shared" || arg == "--dll") {
             opts.shared_lib = true;
         } else if (arg == "--windows" || arg == "--gui" || arg == "--subsystem=windows") {
@@ -1064,12 +1086,19 @@ int main(int argc, char** argv) {
 
     ModuleGraph graph;
     try {
+        using Clock = std::chrono::steady_clock;
+        auto ms_since = [](Clock::time_point a, Clock::time_point b) -> double {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        auto t0 = Clock::now();
         // 1-3. Load entry module & imported dependency modules (lex + parse)
         graph = load_module_graph(opts.input_path, opts.include_dirs);
+        auto t_parse = Clock::now();
 
         // 4. Static type-check, type inference, and cross-module resolution
         TypeChecker checker;
         TypedProgram typed = checker.check(graph);
+        auto t_check = Clock::now();
 
         if (show_warnings && !typed.warnings.empty()) {
             for (const auto& w : typed.warnings) {
@@ -1103,6 +1132,11 @@ int main(int argc, char** argv) {
         }
 
         if (check_only) {
+            if (show_timing) {
+                std::cerr << "[time] parse=" << static_cast<long long>(ms_since(t0, t_parse))
+                          << "ms typecheck=" << static_cast<long long>(ms_since(t_parse, t_check))
+                          << "ms total=" << static_cast<long long>(ms_since(t0, t_check)) << "ms\n";
+            }
             if (json_diagnostics) {
                 std::cout << "[]\n";
             }
@@ -1116,8 +1150,10 @@ int main(int argc, char** argv) {
         cg_opts.target_triple = opts.target_triple;
         cg_opts.shared_lib = opts.shared_lib;
 
+        auto t_cg0 = Clock::now();
         CodeGen codegen;
         std::string ir = codegen.generate(typed, cg_opts);
+        auto t_cg1 = Clock::now();
 
         // 6. Write .ll file
         if (opts.output_ll_path.has_parent_path()) {
@@ -1133,6 +1169,12 @@ int main(int argc, char** argv) {
         }
 
         if (opts.emit_ll_only) {
+            if (show_timing) {
+                std::cerr << "[time] parse=" << static_cast<long long>(ms_since(t0, t_parse))
+                          << "ms typecheck=" << static_cast<long long>(ms_since(t_parse, t_check))
+                          << "ms codegen=" << static_cast<long long>(ms_since(t_cg0, t_cg1))
+                          << "ms total=" << static_cast<long long>(ms_since(t0, t_cg1)) << "ms\n";
+            }
             if (opts.verbose) {
                 std::cout << "Emitted LLVM IR: " << opts.output_ll_path.string() << "\n";
             }
@@ -1339,6 +1381,15 @@ int main(int argc, char** argv) {
             if (opts.verbose) {
                 std::cout << "Emitted native stub: " << stub_out.string() << "\n";
             }
+        }
+
+        auto t_end = Clock::now();
+        if (show_timing) {
+            std::cerr << "[time] parse=" << static_cast<long long>(ms_since(t0, t_parse))
+                      << "ms typecheck=" << static_cast<long long>(ms_since(t_parse, t_check))
+                      << "ms codegen=" << static_cast<long long>(ms_since(t_cg0, t_cg1))
+                      << "ms backend=" << static_cast<long long>(ms_since(t_cg1, t_end))
+                      << "ms total=" << static_cast<long long>(ms_since(t0, t_end)) << "ms\n";
         }
 
         // 8. Optionally run the compiled executable

@@ -139,7 +139,7 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 ## Running Tests
 
 ```powershell
-# Run full end-to-end test suite (203 tests)
+# Run full end-to-end test suite (208 tests)
 pwsh -File tests\run_tests.ps1
 
 # Run a filtered subset of tests

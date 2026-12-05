@@ -4675,8 +4675,427 @@ if (Test-MatchesFilter "examples/test_stress_0_10.np") {
     }
 }
 
+# M39: match tuple destructuring & const bindings
+Run-Inline "m39_match_tuple_and_const" @"
+const MAX_LIMIT = 100
+const LABEL: str = "NewPy"
+
+def describe_pair(p: tuple[int, str]) -> str
+    return match p
+        case (0, s) => f"zero:{s}"
+        case (1..=10, "ok") => "small_ok"
+        case (n, _) => f"other:{n}"
+    end
+end
+
+def check_stmt(t: tuple[int, int]) -> int
+    match t
+        case (0, 0)
+            return 0
+        case (x, 0)
+            return x
+        case (0, y)
+            return y
+        case (x, y)
+            return x + y
+    end
+end
+
+assert(MAX_LIMIT == 100 and LABEL == "NewPy")
+assert(describe_pair((0, "hi")) == "zero:hi")
+assert(describe_pair((5, "ok")) == "small_ok")
+assert(describe_pair((42, "no")) == "other:42")
+assert(check_stmt((0, 0)) == 0 and check_stmt((7, 0)) == 7 and check_stmt((3, 4)) == 7)
+print("m39_ok")
+"@ @(
+    "m39_ok"
+)
+
+Expect-CompileError "m39_const_reassign_rejected" @"
+const X = 10
+X = 20
+"@ "cannot reassign const variable"
+
+Expect-CompileError "m39_const_aug_rejected" @"
+const X = 10
+X += 1
+"@ "cannot mutate const variable"
+
+# M41: Unused-import warnings & --time phase profiling
+if (Test-MatchesFilter "m41_unused_import_warning") {
+    $uiFile = Join-Path $TmpDir "m41_unused_imp.np"
+    Set-Content -Path $uiFile -Value "import math`nimport json`nprint(math.floor(3.7))`n" -Encoding UTF8
+    $uiOut = & $Compiler --check --deny-warnings $uiFile 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $uiOut -match "unused import 'json'" -and -not ($uiOut -match "unused import 'math'")) {
+        Write-Host "[PASS] m41_unused_import_warning" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m41_unused_import_warning (got: $uiOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m41_compile_timing") {
+    $tmFile = Join-Path $TmpDir "m41_time.np"
+    Set-Content -Path $tmFile -Value "print(1 + 2)`n" -Encoding UTF8
+    $tmOut = & $Compiler --check --time $tmFile 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -and $tmOut -match "\[time\] parse=.*typecheck=.*total=") {
+        Write-Host "[PASS] m41_compile_timing" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m41_compile_timing (got: $tmOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M42: Result[T, E] in std/err, postfix ? propagation & contextual type aliases
+Run-Inline "m42_result_try_and_type_aliases" @"
+import err
+from err import Result
+
+type IntResult = Result[int, str]
+type StrResult = err.Result[str, str]
+type MyRes[T] = Result[T, str]
+type Pair[T] = tuple[T, T]
+
+# Contextual 'type' remains a valid identifier
+type = "contextual_ok"
+assert(type == "contextual_ok")
+
+enum CustomRes
+    Ok(int)
+    Err(str)
+end
+
+defer_log: list[str] = []
+
+def parse_pos(x: int) -> IntResult
+    if x < 0
+        return IntResult.Err("negative")
+    end
+    return IntResult.Ok(x * 2)
+end
+
+def format_pos(x: int) -> StrResult
+    v = parse_pos(x)?
+    return StrResult.Ok(f"val={v}")
+end
+
+def sum_two(a: int, b: int) -> MyRes[int]
+    x = parse_pos(a)?
+    y = parse_pos(b)?
+    return IntResult.Ok(x + y)
+end
+
+def with_defer_res(x: int) -> IntResult
+    defer defer_log.append("res_cleanup")
+    v = parse_pos(x)?
+    return IntResult.Ok(v + 1)
+end
+
+def maybe_half(x: int) -> int?
+    if x < 0
+        return None
+    end
+    return x // 2
+end
+
+def opt_to_str(x: int) -> str?
+    defer defer_log.append("opt_cleanup")
+    h = maybe_half(x)?
+    return f"half={h}"
+end
+
+def custom_step(x: int) -> CustomRes
+    if x == 0
+        return CustomRes.Err("zero")
+    end
+    return CustomRes.Ok(x + 10)
+end
+
+def custom_to_str(x: int) -> StrResult
+    v = custom_step(x)?
+    return StrResult.Ok(f"c={v}")
+end
+
+def describe_int(r: IntResult) -> str
+    return match r
+        case IntResult.Ok(v) => f"ok:{v}"
+        case IntResult.Err(e) => f"err:{e}"
+    end
+end
+
+def describe_str(r: StrResult) -> str
+    match r
+        case StrResult.Ok(s)
+            return f"ok:{s}"
+        case StrResult.Err(e)
+            return f"err:{e}"
+    end
+end
+
+def make_pair(a: int) -> Pair[int]
+    return (a, a + 1)
+end
+
+assert(describe_str(format_pos(5)) == "ok:val=10")
+assert(describe_str(format_pos(-2)) == "err:negative")
+assert(describe_int(sum_two(3, 4)) == "ok:14")
+assert(describe_int(sum_two(3, -1)) == "err:negative")
+
+assert(describe_int(with_defer_res(-5)) == "err:negative")
+assert(describe_int(with_defer_res(4)) == "ok:9")
+assert((opt_to_str(10) ?? "none") == "half=5")
+assert((opt_to_str(-1) ?? "none") == "none")
+assert(len(defer_log) == 4)
+assert(defer_log[0] == "res_cleanup" and defer_log[1] == "res_cleanup")
+assert(defer_log[2] == "opt_cleanup" and defer_log[3] == "opt_cleanup")
+
+assert(describe_str(custom_to_str(5)) == "ok:c=15")
+assert(describe_str(custom_to_str(0)) == "err:zero")
+
+p = make_pair(7)
+assert(p[0] == 7 and p[1] == 8)
+print("m42_ok")
+"@ @(
+    "m42_ok"
+)
+
+Expect-CompileError "m42_try_outside_fn_rejected" @"
+x: int? = None
+y = x?
+"@ "only be used inside a function"
+
+Expect-CompileError "m42_try_non_opt_non_result_rejected" @"
+def f(x: int) -> int?
+    return x?
+end
+"@ "can only be applied to optional types"
+
+Expect-CompileError "m42_try_opt_wrong_return_rejected" @"
+def f(x: int?) -> int
+    return x?
+end
+"@ "requires enclosing function to return an optional type"
+
+Expect-CompileError "m42_try_result_err_mismatch_rejected" @"
+from err import Result
+type R1 = Result[int, str]
+type R2 = Result[int, int]
+def f(r: R1) -> R2
+    v = r?
+    return R2.Ok(v)
+end
+"@ "error type mismatch"
+
+Expect-CompileError "m42_cyclic_type_alias_rejected" @"
+type A = B
+type B = A
+x: A = 1
+"@ "cyclic type alias"
+
+# M43: Contextual impl blocks (struct/enum/generic enum), Result[T, E] methods, direct generic enum construction & if/while let enum patterns
+Run-Inline "m43_impl_blocks_and_result_ergonomics" @"
+import err
+from err import Result
+
+# Contextual 'impl' remains a valid identifier
+impl = 123
+assert(impl == 123)
+
+struct Vec2
+    x: i64
+    y: i64
+end
+
+impl Vec2
+    def manhattan(self) -> int
+        return self.x + self.y
+    end
+
+    def scale(self, k: int) -> Vec2
+        return Vec2(self.x * k, self.y * k)
+    end
+end
+
+enum Shape
+    Circle(int)
+    Rect(int, int)
+end
+
+impl Shape
+    def area_approx(self) -> int
+        return match self
+            case Shape.Circle(r) => 3 * r * r
+            case Shape.Rect(w, h) => w * h
+        end
+    end
+end
+
+def parse_num(n: int) -> Result[int, str]
+    if n < 0
+        return err.Result[int, str].Err("neg")
+    end
+    return Result[int, str].Ok(n * 10)
+end
+
+class Item
+    val: int
+    def get(self) -> int
+        return self.val
+    end
+end
+
+enum Maybe[T]
+    Some(T)
+    Nothing
+end
+
+impl Maybe[T]
+    def is_some(self) -> bool
+        return match self
+            case Maybe.Some(_) => True
+            case Maybe.Nothing => False
+        end
+    end
+end
+
+items: list[Item] = [Item(5), Item(9)]
+idx = 1
+assert(items[idx].get() == 9)
+
+m1 = Maybe[Item].Some(Item(42))
+m2 = Maybe[int].Nothing
+assert(m1.is_some())
+assert(not m2.is_some())
+
+ok_r = parse_num(3)
+err_r = parse_num(-1)
+assert(ok_r.is_ok() and not ok_r.is_err())
+assert(err_r.is_err() and not err_r.is_ok())
+assert(ok_r.unwrap() == 30)
+assert(ok_r.unwrap_or(99) == 30)
+assert(err_r.unwrap_or(99) == 99)
+
+caught = ""
+try
+    _ = err_r.unwrap()
+catch e
+    caught = e
+end
+assert(caught == "called unwrap() on Err(neg)")
+
+got = 0
+if let Result.Ok(v) = parse_num(4)
+    got = v
+else
+    got = -1
+end
+assert(got == 40)
+
+err_msg = ""
+if let err.Result.Err(e) = parse_num(-2)
+    err_msg = e
+end
+assert(err_msg == "neg")
+
+step = 3
+def next_res(k: int) -> Result[int, str]
+    if k <= 0
+        return Result[int, str].Err("done")
+    end
+    return Result[int, str].Ok(k)
+end
+
+total = 0
+while let Result.Ok(v) = next_res(step)
+    total += v
+    step -= 1
+end
+assert(total == 6)
+
+v = Vec2(3, 4)
+assert(v.manhattan() == 7)
+v2 = v.scale(2)
+assert(v2.manhattan() == 14)
+
+sh = Shape.Rect(4, 5)
+assert(sh.area_approx() == 20)
+print("m43_ok")
+"@ @(
+    "m43_ok"
+)
+
+Expect-CompileError "m43_impl_unknown_type_rejected" @"
+impl Ghost
+    def f(self) -> int
+        return 1
+    end
+end
+"@ "unknown struct, enum, or class"
+
+Expect-CompileError "m43_impl_duplicate_method_rejected" @"
+struct P
+    x: i64
+end
+impl P
+    def f(self) -> int
+        return 1
+    end
+    def f(self) -> int
+        return 2
+    end
+end
+"@ "duplicate method"
+
+Expect-CompileError "m43_impl_bad_type_params_rejected" @"
+enum Box[T, U]
+    A(T)
+    B(U)
+end
+impl Box[T]
+    def f(self) -> int
+        return 1
+    end
+end
+"@ "expects 2 type parameter"
+
+# M44: LSP symbols (struct/enum/trait/type/const/impl) & workspace/symbol
+if (Test-MatchesFilter "m44_lsp_symbols_and_workspace") {
+    $wsDir = Join-Path $TmpDir "m44_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $wsDir | Out-Null
+    $f1 = Join-Path $wsDir "alpha.np"
+    $f2 = Join-Path $wsDir "beta.np"
+    Set-Content -Path $f1 -Value "const MAX_N = 100`ntype IntRes = Result[int, str]`nstruct Vec2`n    x: i64`nend`nimpl Vec2`n    def norm(self) -> int`n        return self.x`n    end`nend`nenum Color`n    Red`nend`ntrait Showable`n    def show(self) -> str`nend`n" -Encoding UTF8
+    Set-Content -Path $f2 -Value "def helper_calc(a: int) -> int`n    return a * 2`nend`n" -Encoding UTF8
+
+    $rootUri = "file:///" + ($wsDir -replace "\\", "/")
+    $uri1 = "file:///" + ($f1 -replace "\\", "/")
+    $src1 = [System.IO.File]::ReadAllText($f1)
+    function Make-LspFrame([string]$json) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+        return "Content-Length: $bytes`r`n`r`n$json"
+    }
+    $m1 = @{ jsonrpc="2.0"; id=1; method="initialize"; params=@{ rootUri=$rootUri } } | ConvertTo-Json -Compress -Depth 5
+    $m2 = @{ jsonrpc="2.0"; method="textDocument/didOpen"; params=@{ textDocument=@{ uri=$uri1; languageId="newpy"; version=1; text=$src1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m3 = @{ jsonrpc="2.0"; id=2; method="textDocument/documentSymbol"; params=@{ textDocument=@{ uri=$uri1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m4 = @{ jsonrpc="2.0"; id=3; method="workspace/symbol"; params=@{ query="helper" } } | ConvertTo-Json -Compress -Depth 5
+    $m5 = @{ jsonrpc="2.0"; id=4; method="shutdown"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $m6 = @{ jsonrpc="2.0"; method="exit"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $payload = (Make-LspFrame $m1) + (Make-LspFrame $m2) + (Make-LspFrame $m3) + (Make-LspFrame $m4) + (Make-LspFrame $m5) + (Make-LspFrame $m6)
+
+    $lspOut = $payload | & $Compiler lsp 2>$null | Out-String
+    if ($LASTEXITCODE -eq 0 -and $lspOut -match '"workspaceSymbolProvider":true' -and $lspOut -match '"name":"IntRes"' -and $lspOut -match '"name":"Vec2"' -and $lspOut -match '"name":"MAX_N"' -and $lspOut -match '"name":"helper_calc"') {
+        Write-Host "[PASS] m44_lsp_symbols_and_workspace" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m44_lsp_symbols_and_workspace (got: $lspOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
-foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np")) {
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."

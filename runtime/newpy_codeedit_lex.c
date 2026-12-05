@@ -54,7 +54,7 @@ static int ce_word_in_pipe(const char* word, int wlen, const char* pipe) {
 
 static const char* const KW_NEWPY[] = {
     "def","end","class","struct","enum","trait","match","case","extern","export","from","import",
-    "as","if","elif","else","for","in","while","let","break","continue","return","yield",
+    "as","if","elif","else","for","in","while","let","const","break","continue","return","yield",
     "pass","try","catch","except","finally","raise","with","defer","fn","lambda","and","or","not","is",
     "True","False","None","self","async","await","global","nonlocal","del","assert", NULL
 };

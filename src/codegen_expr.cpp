@@ -458,6 +458,36 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                     emit_label(arm_lbl);
                     std::string inner_v = emit_unbox_optional(subj_val, subj_ty->elem);
                     store_binding(pat.resolved_var_bind_name, inner_v, subj_ty->elem);
+                } else if (pat.kind == PatternKind::Tuple) {
+                    std::vector<std::string> elem_vals;
+                    elem_vals.reserve(pat.tuple_elems.size());
+                    for (size_t ti = 0; ti < pat.tuple_elems.size(); ++ti) {
+                        std::string ep = next_reg("mtep");
+                        std::string raw = next_reg("mter");
+                        emit(ep + " = getelementptr inbounds i64, ptr " + subj_val + ", i64 " + std::to_string(ti));
+                        emit(raw + " = load i64, ptr " + ep);
+                        std::string ev = unpack_from_i64(raw, subj_ty->tuple_elems[ti]);
+                        elem_vals.push_back(ev);
+                        const MatchPattern& tep = pat.tuple_elems[ti];
+                        if (tep.kind == PatternKind::Wildcard || tep.kind == PatternKind::BindVar) continue;
+                        std::string cmp = next_reg("mtcmp");
+                        if (tep.kind == PatternKind::NoneLit) {
+                            emit(cmp + " = icmp eq ptr " + ev + ", null");
+                        } else {
+                            emit_pat_cmp(tep, ev, cmp);
+                        }
+                        std::string ok_lbl = next_label("mtup.ok");
+                        emit("br i1 " + cmp + ", label %" + ok_lbl + ", label %" + next_lbl);
+                        emit_label(ok_lbl);
+                    }
+                    emit("br label %" + arm_lbl);
+                    emit_label(arm_lbl);
+                    for (size_t ti = 0; ti < pat.tuple_elems.size(); ++ti) {
+                        const MatchPattern& tep = pat.tuple_elems[ti];
+                        if (tep.kind == PatternKind::BindVar && !tep.resolved_var_bind_name.empty()) {
+                            store_binding(tep.resolved_var_bind_name, elem_vals[ti], subj_ty->tuple_elems[ti]);
+                        }
+                    }
                 } else {
                     std::string vtm = subj_val;
                     if (subj_ty->kind == TypeKind::Optional) {
@@ -642,6 +672,63 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
             std::string val = next_reg("fval");
             emit(val + " = load " + llvm_type(val_ty) + ", ptr " + fptr);
             return val;
+        } else if constexpr (std::is_same_v<T, TryExpr>) {
+            std::string op_val = emit_expr(*n.operand);
+            std::string err_lbl = next_label("try.err");
+            std::string ok_lbl = next_label("try.ok");
+            if (n.is_optional) {
+                std::string is_null = next_reg("trynull");
+                emit(is_null + " = icmp eq ptr " + op_val + ", null");
+                emit("br i1 " + is_null + ", label %" + err_lbl + ", label %" + ok_lbl);
+                emit_label(err_lbl);
+                emit_defers_down_to(0);
+                if (!block_terminated_) {
+                    for (int td = 0; td < try_depth_; ++td) {
+                        emit("call void @np_try_pop()");
+                    }
+                    emit("call void @np_trace_pop()");
+                    emit("ret ptr null");
+                }
+                emit_label(ok_lbl);
+                return emit_unbox_optional(op_val, val_ty);
+            } else {
+                std::string tag = next_reg("trytag");
+                emit(tag + " = load i64, ptr " + op_val);
+                std::string is_err = next_reg("tryerr");
+                emit(is_err + " = icmp eq i64 " + tag + ", " + std::to_string(n.src_err_tag));
+                emit("br i1 " + is_err + ", label %" + err_lbl + ", label %" + ok_lbl);
+                emit_label(err_lbl);
+                std::string ret_val;
+                if (n.src_enum_name == n.ret_enum_name && n.src_err_tag == n.ret_err_tag) {
+                    ret_val = op_val;
+                } else {
+                    std::string src_ep = next_reg("tryep");
+                    std::string raw_err = next_reg("tryeraw");
+                    emit(src_ep + " = getelementptr inbounds i64, ptr " + op_val + ", i64 1");
+                    emit(raw_err + " = load i64, ptr " + src_ep);
+                    std::string new_enum = next_reg("tryreenum");
+                    emit(new_enum + " = call ptr @np_alloc(i64 16)");
+                    emit("store i64 " + std::to_string(n.ret_err_tag) + ", ptr " + new_enum);
+                    std::string dst_ep = next_reg("trydstep");
+                    emit(dst_ep + " = getelementptr inbounds i64, ptr " + new_enum + ", i64 1");
+                    emit("store i64 " + raw_err + ", ptr " + dst_ep);
+                    ret_val = new_enum;
+                }
+                emit_defers_down_to(0);
+                if (!block_terminated_) {
+                    for (int td = 0; td < try_depth_; ++td) {
+                        emit("call void @np_try_pop()");
+                    }
+                    emit("call void @np_trace_pop()");
+                    emit("ret ptr " + ret_val);
+                }
+                emit_label(ok_lbl);
+                std::string ok_ep = next_reg("tryokp");
+                std::string raw_ok = next_reg("tryokraw");
+                emit(ok_ep + " = getelementptr inbounds i64, ptr " + op_val + ", i64 1");
+                emit(raw_ok + " = load i64, ptr " + ok_ep);
+                return unpack_from_i64(raw_ok, val_ty);
+            }
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             return emit_call(n, val_ty, expr.loc);
         }

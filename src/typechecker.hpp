@@ -158,6 +158,8 @@ private:
         std::unordered_map<std::string, std::pair<std::string, TypePtr>> var_aliases; // match bind name -> {unique local slot, T}
         std::unordered_set<std::string> declared_globals; // names declared with 'global x' in this function
         std::unordered_set<std::string> used_vars;        // locals/params read at least once
+        std::unordered_set<std::string> const_vars;       // immutable const bindings
+        TypePtr return_type;                              // enclosing function/lambda return type (null at top-level)
     };
 
     struct FuncSig {
@@ -180,6 +182,8 @@ private:
         std::unordered_map<std::string, const EnumDecl*> enum_decls;
         std::unordered_map<std::string, const EnumDecl*> generic_enums;
         std::unordered_map<std::string, std::string> enum_keys; // local enum name -> unique key
+        std::unordered_map<std::string, const TypeAliasDecl*> type_aliases;
+        std::unordered_map<std::string, std::vector<const ImplDecl*>> generic_enum_impls;
         std::unordered_map<std::string, const TraitDecl*> trait_decls;
         std::unordered_map<std::string, TypedExternFunc> extern_funcs;
         std::vector<std::string> extern_order;
@@ -187,12 +191,19 @@ private:
 
         // import mod [as alias] -> target module id
         std::unordered_map<std::string, int> module_aliases;
+        std::unordered_map<std::string, SourceLoc> module_alias_locs;
+        std::vector<std::string> module_alias_order;
+        mutable std::unordered_set<std::string> used_module_aliases;
         // from mod import sym [as alias] -> (target module id, original symbol name)
         std::unordered_map<std::string, std::pair<int, std::string>> imported_symbols;
+        std::unordered_map<std::string, SourceLoc> imported_symbol_locs;
+        std::vector<std::string> imported_symbol_order;
+        mutable std::unordered_set<std::string> used_imported_symbols;
     };
 
     // Resolve syntactic TypeAnnot to TypePtr in current module
     std::unordered_map<std::string, TypePtr> active_type_params_;
+    std::unordered_set<std::string> resolving_aliases_;
     std::unordered_map<std::string, std::unordered_map<std::string, TypePtr>> class_type_bindings_;
     std::vector<std::unique_ptr<ClassDecl>> instantiated_generic_classes_;
     std::string instantiate_generic_class(
@@ -213,6 +224,28 @@ private:
         const std::vector<TypePtr>& type_args,
         const SourceLoc& loc
     );
+    TypePtr resolve_type_alias(
+        int owner_mod,
+        const TypeAliasDecl& alias,
+        const std::vector<TypeAnnot>& arg_annots,
+        const SourceLoc& loc
+    );
+    std::string resolve_concrete_enum_alias(
+        int owner_mod,
+        const std::string& name,
+        const SourceLoc& loc
+    );
+    std::string resolve_generic_enum_key(
+        const Expr& obj,
+        const std::vector<TypeAnnot>& targs,
+        const Scope& scope,
+        const SourceLoc& loc
+    );
+    std::string resolve_generic_enum_match(
+        const MatchPattern& pat,
+        const TypePtr& base_subj
+    );
+    static bool expr_to_type_annot(const Expr& e, TypeAnnot& out);
 
     TypePtr resolve_annot(const TypeAnnot& annot);
     std::pair<FfiTypeSpec, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
@@ -305,6 +338,9 @@ private:
     std::unordered_map<std::string, TypedStruct> typed_structs_;
     std::vector<std::string> struct_order_;
 
+    std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> struct_methods_;
+    std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> enum_methods_;
+    std::vector<std::unique_ptr<FuncDecl>> owned_impl_methods_;
     std::unordered_map<std::string, int> enum_owner_mod_;
     std::unordered_map<std::string, TypedEnum> typed_enums_;
     std::vector<std::string> enum_order_;

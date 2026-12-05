@@ -250,6 +250,14 @@ class IdeState
     rn_win: gui.Window?
     rn_in: gui.Input?
     rn_old: str
+    git_commit_win: gui.Window?
+    git_commit_in: gui.Input?
+    term_err_idx: int
+    watch_exprs: list[str]
+    watch_vals: list[str]
+    split_path: str
+    split_pane: int
+    split_ed: gui.CodeEditor?
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -327,5 +335,13 @@ class IdeState
         self.rn_win = None
         self.rn_in = None
         self.rn_old = ""
+        self.git_commit_win = None
+        self.git_commit_in = None
+        self.term_err_idx = 0
+        self.watch_exprs = []
+        self.watch_vals = []
+        self.split_path = ""
+        self.split_pane = -1
+        self.split_ed = None
     end
 end

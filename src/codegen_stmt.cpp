@@ -616,6 +616,46 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                             std::string uv = unpack_from_i64(raw, tv.payload_types[j]);
                             store_binding(pat.resolved_binding_names[j], uv, tv.payload_types[j]);
                         }
+                    } else if (pat.kind == PatternKind::Tuple) {
+                        std::vector<std::string> elem_vals;
+                        elem_vals.reserve(pat.tuple_elems.size());
+                        for (size_t ti = 0; ti < pat.tuple_elems.size(); ++ti) {
+                            std::string ep = next_reg("mtep");
+                            std::string raw = next_reg("mter");
+                            emit(ep + " = getelementptr inbounds i64, ptr " + val_to_match + ", i64 " + std::to_string(ti));
+                            emit(raw + " = load i64, ptr " + ep);
+                            std::string ev = unpack_from_i64(raw, match_ty->tuple_elems[ti]);
+                            elem_vals.push_back(ev);
+                            const MatchPattern& tep = pat.tuple_elems[ti];
+                            if (tep.kind == PatternKind::Wildcard || tep.kind == PatternKind::BindVar) continue;
+                            std::string cmp = next_reg("mtcmp");
+                            if (tep.kind == PatternKind::IntLit) {
+                                emit(cmp + " = icmp eq i64 " + ev + ", " + std::to_string(tep.int_val));
+                            } else if (tep.kind == PatternKind::IntRange) {
+                                std::string rlo = next_reg("mtrlo");
+                                std::string rhi = next_reg("mtrhi");
+                                emit(rlo + " = icmp sge i64 " + ev + ", " + std::to_string(tep.int_val));
+                                emit(rhi + " = icmp " + std::string(tep.range_inclusive ? "sle" : "slt") + " i64 " + ev + ", " + std::to_string(tep.range_end));
+                                emit(cmp + " = and i1 " + rlo + ", " + rhi);
+                            } else if (tep.kind == PatternKind::BoolLit) {
+                                emit(cmp + " = icmp eq i1 " + ev + ", " + (tep.bool_val ? "true" : "false"));
+                            } else if (tep.kind == PatternKind::StrLit) {
+                                emit(cmp + " = call i1 @np_str_eq(ptr " + ev + ", ptr " + intern_string(tep.str_val) + ")");
+                            } else if (tep.kind == PatternKind::NoneLit) {
+                                emit(cmp + " = icmp eq ptr " + ev + ", null");
+                            }
+                            std::string ok_lbl = next_label("mtup.ok");
+                            emit("br i1 " + cmp + ", label %" + ok_lbl + ", label %" + next_lbl);
+                            emit_label(ok_lbl);
+                        }
+                        emit("br label %" + arm_lbl);
+                        emit_label(arm_lbl);
+                        for (size_t ti = 0; ti < pat.tuple_elems.size(); ++ti) {
+                            const MatchPattern& tep = pat.tuple_elems[ti];
+                            if (tep.kind == PatternKind::BindVar && !tep.resolved_var_bind_name.empty()) {
+                                store_binding(tep.resolved_var_bind_name, elem_vals[ti], match_ty->tuple_elems[ti]);
+                            }
+                        }
                     }
                 }
 
