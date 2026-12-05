@@ -13,7 +13,7 @@ import lsp
 import recents
 import debug
 
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 
 st = state.IdeState()
 
@@ -81,6 +81,18 @@ p_search.anchor(search_in.handle, left=True, top=True, right=False, bottom=False
 p_search.anchor(search_lbl.handle, left=True, top=True, right=True, bottom=False)
 p_search.fill_below(search_tbl.handle, 34)
 
+p_term = dock.add_pane("Terminal", side="bottom", size=st.settings.bottom_h)
+PANE_TERMINAL = dock.pane_count() - 1
+term_in = p_term.input("", x=6, y=6, w=420, h=24)
+term_in.set_placeholder("Run command (e.g. dir, git status, newpyc --version, cd .., cls) — press Enter")
+term_cwd_lbl = p_term.label(st.term_cwd, x=616, y=10, w=260, h=18)
+st.term_output = f"NewPy Terminal — {st.term_cwd}\r\n"
+term_ta = p_term.textarea(st.term_output, x=0, y=34, w=800, h=126)
+term_ta.set_mono_font(st.settings.output_font_size)
+p_term.anchor(term_in.handle, left=True, top=True, right=False, bottom=False)
+p_term.anchor(term_cwd_lbl.handle, left=True, top=True, right=True, bottom=False)
+p_term.fill_below(term_ta.handle, 34)
+
 # Pane 3 & 4 — Right: Outline + Stdlib Docs
 p_outl = dock.add_pane("Outline", side="right", size=st.settings.right_w)
 PANE_OUTLINE = dock.pane_count() - 1
@@ -95,6 +107,12 @@ doc_ta = p_docs.textarea("Enter a stdlib module (e.g. io, fs, gui) and click Loo
 doc_ta.set_mono_font(9)
 p_docs.anchor(doc_in.handle, left=True, top=True, right=True, bottom=False)
 p_docs.anchor(doc_ta.handle, left=True, top=True, right=True, bottom=True)
+
+p_ch = dock.add_pane("Call Hierarchy", side="right", size=st.settings.right_w)
+PANE_CALLHIER = dock.pane_count() - 1
+tv_ch = p_ch.treeview(x=0, y=0, w=256, h=600)
+tv_ch.set_image_list(il)
+p_ch.fill(tv_ch.handle)
 
 def set_output(text: str) -> void
     out_ta.set_value(text)
@@ -205,6 +223,7 @@ def on_eval_expr(_: int) -> void
 end
 
 p_vars.button("Eval", x=232, y=6, w=64, h=24, on_click=fn_ptr(on_eval_expr))
+eval_in.on_submit(fn_ptr(on_eval_expr))
 eval_out_lbl = p_vars.label("", x=304, y=10, w=480, h=20)
 p_vars.anchor(eval_out_lbl.handle, left=True, top=True, right=True, bottom=False)
 
@@ -468,6 +487,9 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
     ed = p_ed.code_editor(x=0, y=0, w=800, h=500)
     ed.set_language(explorer.detect_language(fpath))
     ed.set_theme(st.theme)
+    ed.set_font(st.settings.editor_font, st.settings.editor_font_size)
+    ed.set_tab_size(st.settings.tab_size)
+    ed.set_show_line_numbers(st.settings.show_line_numbers)
     ed.set_text(content)
     ed.on_save(fn_ptr(on_editor_save))
     ed.on_change(fn_ptr(on_editor_change))
@@ -475,6 +497,7 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
     ed.on_hover(fn_ptr(on_editor_hover))
     ed.on_gutter_click(fn_ptr(on_gutter_click))
     ed.add_context_item("Go to Definition\tF12", fn_ptr(on_ctx_goto_def))
+    ed.add_context_item("Show Call Hierarchy\tShift+Alt+H", fn_ptr(on_ctx_call_hierarchy))
     ed.add_context_item("Hover / Docs at Cursor\tCtrl+K", fn_ptr(on_ctx_hover_info))
     ed.add_context_item("Autocomplete\tCtrl+Space", fn_ptr(on_ctx_complete))
     ed.add_context_item("Signature Help", fn_ptr(on_ctx_sig_help))
@@ -651,15 +674,6 @@ refresh_explorer()
 init_main = path.join(st.workspace, "src\\main.np")
 if find_project_dir() != "" and fs.exists(init_main)
     open_file_path(init_main)
-else
-    add_editor_tab("Untitled-1", "", """import io
-
-def main() -> void
-    io.println("Hello from NewPy Mini-IDE!")
-end
-
-main()
-""")
 end
 
 def run_compiler(args: list[str], cwd: str, label: str) -> void
@@ -679,7 +693,46 @@ def start_async_compiler(args: list[str], cwd: str, label: str) -> void
     end
 end
 
+def term_append(text: str) -> void
+    if text == ""
+        return
+    end
+    norm = text.replace("\r\n", "\n").replace("\n", "\r\n")
+    st.term_output = st.term_output + norm
+    if len(st.term_output) > 120000
+        st.term_output = st.term_output[len(st.term_output) - 100000:]
+    end
+    term_ta.set_value(st.term_output)
+    term_ta.scroll_to_end()
+end
+
+def sync_terminal_cwd(dir_path: str) -> void
+    if dir_path != "" and fs.is_dir(dir_path)
+        st.term_cwd = dir_path
+        term_cwd_lbl.set_text(st.term_cwd)
+    end
+end
+
 def on_poll_proc() -> void
+    tp = st.term_proc
+    if tp != None
+        tchunk = tp.read_available()
+        if tchunk != ""
+            term_append(tchunk)
+        end
+        tcode = tp.poll()
+        if tcode != None
+            ttail = tp.read_available()
+            if ttail != ""
+                term_append(ttail)
+            end
+            st.term_proc = None
+            if tcode != 0
+                term_append(f"[Exited with code {tcode}]\r\n")
+            end
+            sb.set_text(f"Terminal command finished (exit {tcode})")
+        end
+    end
     p = st.running_proc
     if p != None
         chunk = p.read_available()
@@ -1025,6 +1078,63 @@ def on_poll_proc() -> void
         elif rkind == "complete" or rkind == "complete_silent"
             st.comp_all_items = lsp.parse_completion_resp(rbody)
             _show_filtered_completions(ed, rmeta, rkind == "complete_silent")
+        elif rkind == "ch_prepare"
+            (ch_name, ch_uri, ch_fpath, ch_ln) = lsp.parse_ch_prepare_resp(rbody)
+            tv_ch.clear()
+            st.ch_entries = []
+            st.ch_in_node = None
+            st.ch_out_node = None
+            if ch_name == "" or ch_ln < 0
+                tv_ch.add_root("No symbol under cursor")
+                sb.set_text("LSP: No Call Hierarchy symbol at cursor", 0)
+            else
+                bn = path.basename(ch_fpath) if ch_fpath != "" else "Untitled"
+                root_lbl = f"{ch_name} ({bn}:{ch_ln})"
+                rn = tv_ch.add_root(root_lbl, ICO_FILE)
+                st.ch_entries.append(state.CallHierEntry(root_lbl, ch_fpath, ch_ln))
+                in_n = tv_ch.add_child(rn, "Incoming Calls (Callers)", ICO_FOLDER)
+                out_n = tv_ch.add_child(rn, "Outgoing Calls (Callees)", ICO_FOLDER)
+                st.ch_in_node = in_n
+                st.ch_out_node = out_n
+                tv_ch.expand(rn)
+                dock.show_pane(PANE_CALLHIER)
+                dock.select_pane(PANE_CALLHIER)
+                lsp.request_incoming_calls(ch_name, ch_uri)
+                lsp.request_outgoing_calls(ch_name, ch_uri)
+                sb.set_text(f"Call Hierarchy | {ch_name}", 0)
+            end
+        elif rkind == "ch_incoming"
+            inc_node = st.ch_in_node
+            if inc_node != None
+                calls = lsp.parse_ch_calls_resp(rbody, "from")
+                if len(calls) == 0
+                    tv_ch.add_child(inc_node, "(no callers found)")
+                else
+                    for (cn, cpath, _, cln) in calls
+                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
+                        clbl = f"<- {cn} ({cbn}:{cln})"
+                        tv_ch.add_child(inc_node, clbl, ICO_FILE)
+                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, cln))
+                    end
+                end
+                tv_ch.expand(inc_node)
+            end
+        elif rkind == "ch_outgoing"
+            out_node = st.ch_out_node
+            if out_node != None
+                calls = lsp.parse_ch_calls_resp(rbody, "to")
+                if len(calls) == 0
+                    tv_ch.add_child(out_node, "(no callees found)")
+                else
+                    for (cn, cpath, dln, _) in calls
+                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
+                        clbl = f"-> {cn} ({cbn}:{dln})"
+                        tv_ch.add_child(out_node, clbl, ICO_FILE)
+                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, dln))
+                    end
+                end
+                tv_ch.expand(out_node)
+            end
         elif rkind == "def"
             (def_path, ln) = lsp.parse_definition_resp(rbody)
             if ln > 0
@@ -1065,7 +1175,7 @@ def on_new_file(_: int) -> void
     if p == ""
         return
     end
-    fs.write_text(p, "import io\n\ndef main() -> void\n    io.println(\"Hello!\")\nend\n\nmain()\n")
+    fs.write_text(p, "def main() -> void\n    print(\"Hello from NewPy!\")\nend\n\nmain()\n")
     refresh_explorer()
     open_file_path(p)
 end
@@ -1081,6 +1191,7 @@ def on_open_folder(_: int) -> void
     d = gui.open_folder_dialog("Open Workspace Folder") ?? ""
     if d != ""
         st.workspace = d
+        sync_terminal_cwd(d)
         st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
         save_ide_config()
         rebuild_recent_menus()
@@ -1103,6 +1214,7 @@ def open_recent_folder_slot(slot: int) -> void
         d = st.settings.recent_folders[slot]
         if fs.is_dir(d)
             st.workspace = d
+            sync_terminal_cwd(d)
             st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
             save_ide_config()
             rebuild_recent_menus()
@@ -1207,6 +1319,7 @@ def on_new_project(_: int) -> void
     end
     run_compiler(["init", d], d, f"newpyc init {d}")
     st.workspace = d
+    sync_terminal_cwd(d)
     save_ide_config()
     refresh_explorer()
     main_np = path.join(d, "src\\main.np")
@@ -1329,6 +1442,7 @@ def apply_theme(name: str) -> void
         tab.editor.set_theme(name)
     end
     save_ide_config()
+    refresh_welcome_html()
     sb.set_text(f"Theme: {name}", 3)
     sb.set_text(f"Theme applied: {name}", 0)
 end
@@ -1359,6 +1473,44 @@ def do_find_next(_: int) -> void
     if q != "" and idx >= 0 and idx < len(st.tabs)
         st.tabs[idx].editor.find(q)
     end
+end
+
+def on_call_hierarchy(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    if not is_lsp_file(tab.path)
+        sb.set_text("Call Hierarchy is available for .np files", 0)
+        return
+    end
+    ed = tab.editor
+    lsp.request_call_hierarchy(st.compiler, tab.path, ed.text(), ed.cursor_line(), ed.cursor_col())
+    sb.set_text("LSP: Loading Call Hierarchy...", 0)
+end
+
+def on_ctx_call_hierarchy(_: int) -> void
+    on_call_hierarchy(0)
+end
+
+def on_ch_select(label: str) -> void
+    for ent in st.ch_entries
+        if ent.label == label and ent.file != ""
+            open_file_path(ent.file)
+            idx = active_tab_index()
+            if idx >= 0 and idx < len(st.tabs)
+                st.tabs[idx].editor.goto_line(ent.line)
+                st.tabs[idx].editor.focus()
+            end
+            return
+        end
+    end
+end
+
+def on_show_callhier(_: int) -> void
+    dock.show_pane(PANE_CALLHIER)
+    dock.select_pane(PANE_CALLHIER)
 end
 
 def on_goto_def(_: int) -> void
@@ -1504,7 +1656,7 @@ def on_editor_change() -> void
     col = ed.cursor_col()
     src = ed.text()
     ch = lsp.char_before_caret(src, ln, col)
-    if ch == "."
+    if ch == "." and st.settings.auto_complete_dot
         key = f"{idx}:{ln}:{col}"
         if key != st.last_dot_key
             st.last_dot_key = key
@@ -1587,26 +1739,29 @@ def on_run_search(_: int) -> void
         search_lbl.set_text("Enter a search query")
         return
     end
-    ql = q.lower()
+    cs = st.settings.search_case_sensitive
+    max_res = st.settings.search_max_results
+    ql = q if cs else q.lower()
     paths: list[str] = []
     rels: list[str] = []
     _collect_ws_files(st.workspace, "", 0, paths, rels)
     i = 0
-    while i < len(paths) and len(st.search_hits) < 300
+    while i < len(paths) and len(st.search_hits) < max_res
         fp = paths[i]
         rel = rels[i]
         if explorer.is_supported_file(fp)
             txt = fs.read_text(fp)
             ln = 1
             for line in txt.split("\n")
-                if ql in line.lower()
+                hay = line if cs else line.lower()
+                if ql in hay
                     prev = line.strip()
                     if len(prev) > 120
                         prev = prev[0:120] + "..."
                     end
                     st.search_hits.append(state.SearchHit(fp, ln, prev))
                     search_tbl.add_row([rel, f"{ln}", prev])
-                    if len(st.search_hits) >= 300
+                    if len(st.search_hits) >= max_res
                         break
                     end
                 end
@@ -1642,6 +1797,118 @@ end
 def on_show_search(_: int) -> void
     dock.show_pane(PANE_SEARCH)
     dock.select_pane(PANE_SEARCH)
+end
+
+def on_term_clear(_: int) -> void
+    st.term_output = ""
+    term_ta.set_value("")
+end
+
+def on_term_stop(_: int) -> void
+    tp = st.term_proc
+    if tp != None
+        tp.kill()
+        st.term_proc = None
+        term_append("\r\n[Terminated]\r\n")
+        sb.set_text("Terminal command terminated")
+    end
+end
+
+def on_term_run(_: int) -> void
+    cmd = term_in.value().strip()
+    if cmd == ""
+        return
+    end
+    term_in.set_value("")
+    if len(st.term_history) == 0 or st.term_history[len(st.term_history) - 1] != cmd
+        st.term_history.append(cmd)
+        if len(st.term_history) > 50
+            st.term_history = st.term_history[len(st.term_history) - 50:]
+        end
+        st.settings.term_history = []
+        for hc in st.term_history
+            st.settings.term_history.append(hc)
+        end
+        config.save_settings(st.settings)
+    end
+    st.term_hist_idx = len(st.term_history)
+    st.term_draft = ""
+    low = cmd.lower()
+    if low == "cls" or low == "clear"
+        on_term_clear(0)
+        return
+    end
+    if low == "cd"
+        term_append(f"{st.term_cwd}\r\n")
+        return
+    end
+    if low.startswith("cd ")
+        arg = cmd[3:].strip()
+        if len(arg) >= 2 and arg.startswith(""") and arg.endswith(""")
+            arg = arg[1:len(arg) - 1]
+        end
+        target = ""
+        if path.is_abs(arg)
+            target = path.normalize(arg)
+        else
+            target = path.normalize(path.join(st.term_cwd, arg))
+        end
+        if fs.is_dir(target)
+            st.term_cwd = target
+            term_cwd_lbl.set_text(st.term_cwd)
+            term_append(f"{st.term_cwd}>\r\n")
+            sb.set_text(f"Terminal cwd: {st.term_cwd}")
+        else
+            term_append(f"Directory not found: {target}\r\n")
+        end
+        return
+    end
+    if st.term_proc != None
+        term_append("[A command is still running — click Stop first]\r\n")
+        return
+    end
+    term_append(f"{st.term_cwd}> {cmd}\r\n")
+    try
+        st.term_proc = subprocess.popen_shell(cmd, cwd=st.term_cwd)
+        sb.set_text(f"Terminal running: {cmd}")
+    catch err
+        term_append(f"[Error] {err}\r\n")
+    end
+end
+
+def on_term_key(vk: int) -> void
+    n = len(st.term_history)
+    if vk == 38
+        if n == 0
+            return
+        end
+        if st.term_hist_idx == n
+            st.term_draft = term_in.value()
+        end
+        if st.term_hist_idx > 0
+            st.term_hist_idx = st.term_hist_idx - 1
+            term_in.set_value(st.term_history[st.term_hist_idx])
+        end
+    elif vk == 40
+        if st.term_hist_idx < n
+            st.term_hist_idx = st.term_hist_idx + 1
+            if st.term_hist_idx == n
+                term_in.set_value(st.term_draft)
+            else
+                term_in.set_value(st.term_history[st.term_hist_idx])
+            end
+        end
+    elif vk == 27
+        term_in.set_value("")
+        st.term_hist_idx = n
+        st.term_draft = ""
+    end
+end
+
+def on_show_terminal(_: int) -> void
+    dock.show_pane(PANE_TERMINAL)
+    dock.select_pane(PANE_TERMINAL)
+    term_in.focus()
 end
 
 def _qo_apply_filter() -> void
@@ -1728,6 +1995,428 @@ def on_quick_open(_: int) -> void
     st.qo_tbl = None
 end
 
+def on_gl_cancel(_: int) -> void
+    gw = st.gl_win
+    if gw != None
+        gw.end_modal()
+    end
+end
+
+def on_gl_ok(_: int) -> void
+    gi = st.gl_in
+    gw = st.gl_win
+    if gi == None or gw == None
+        return
+    end
+    raw = gi.value().strip()
+    ln = 0
+    try
+        ln = int(raw)
+    catch _
+        ln = 0
+    end
+    if ln < 1
+        sb.set_text("Enter a valid line number (>= 1)")
+        return
+    end
+    gw.end_modal()
+    idx = active_tab_index()
+    if idx >= 0 and idx < len(st.tabs)
+        st.tabs[idx].editor.goto_line(ln, 1)
+        st.tabs[idx].editor.focus()
+        sb.set_text(f"Jumped to line {ln}")
+    end
+end
+
+def on_gl_key(vk: int) -> void
+    if vk == 27
+        on_gl_cancel(0)
+    end
+end
+
+def on_goto_line(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        sb.set_text("No active editor tab")
+        return
+    end
+    cur_ln = st.tabs[idx].editor.cursor_line()
+    gw = win.dialog("Go to Line (Ctrl+G)", 340, 124)
+    gx = win.x() + (win.width() - 340) // 2
+    gy = win.y() + (win.height() - 124) // 2
+    if gx < 0
+        gx = 60
+    end
+    if gy < 0
+        gy = 60
+    end
+    gw.set_bounds(gx, gy, 340, 124)
+    gw.label("Line number:", x=14, y=16, w=90, h=20)
+    gi = gw.input(f"{cur_ln}", x=108, y=12, w=206, h=26)
+    gi.set_placeholder("e.g. 42")
+    gi.on_submit(fn_ptr(on_gl_ok))
+    gi.on_key(fn_ptr(on_gl_key))
+    gw.button("Go", x=148, y=50, w=80, h=28, on_click=fn_ptr(on_gl_ok))
+    gw.button("Cancel", x=234, y=50, w=80, h=28, on_click=fn_ptr(on_gl_cancel))
+    st.gl_win = gw
+    st.gl_in = gi
+    gw.set_theme(st.theme)
+    gi.focus()
+    gi.move_caret_end()
+    gw.show_modal()
+    st.gl_win = None
+    st.gl_in = None
+end
+
+def _gs_apply_filter() -> void
+    gi = st.gs_in
+    gt = st.gs_tbl
+    if gi == None or gt == None
+        return
+    end
+    q = gi.value().strip().lower()
+    gt.clear()
+    st.gs_lines = []
+    for item in st.outline
+        lbl = item.label
+        if q == "" or (q in lbl.lower())
+            st.gs_lines.append(item.line)
+            gt.add_row([lbl, f"{item.line}"])
+        end
+    end
+end
+
+def on_gs_change(_: int, __: int) -> void
+    _gs_apply_filter()
+end
+
+def on_gs_cancel(_: int) -> void
+    gw = st.gs_win
+    if gw != None
+        gw.end_modal()
+    end
+end
+
+def _gs_jump_to(ln: int) -> void
+    gw = st.gs_win
+    if gw != None
+        gw.end_modal()
+    end
+    idx = active_tab_index()
+    if idx >= 0 and idx < len(st.tabs)
+        st.tabs[idx].editor.goto_line(ln, 1)
+        st.tabs[idx].editor.focus()
+        sb.set_text(f"Jumped to symbol at line {ln}")
+    end
+end
+
+def on_gs_select(row: int) -> void
+    if row >= 0 and row < len(st.gs_lines)
+        _gs_jump_to(st.gs_lines[row])
+    end
+end
+
+def on_gs_open_first(_: int) -> void
+    if len(st.gs_lines) > 0
+        _gs_jump_to(st.gs_lines[0])
+    end
+end
+
+def on_gs_key(vk: int) -> void
+    if vk == 27
+        on_gs_cancel(0)
+    end
+end
+
+def on_goto_symbol(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        sb.set_text("No active editor tab")
+        return
+    end
+    refresh_outline()
+    gw = win.dialog("Go to Symbol in File (Ctrl+Shift+O)", 520, 380)
+    gx = win.x() + (win.width() - 520) // 2
+    gy = win.y() + (win.height() - 380) // 2
+    if gx < 0
+        gx = 40
+    end
+    if gy < 0
+        gy = 40
+    end
+    gw.set_bounds(gx, gy, 520, 380)
+    gi = gw.input("", x=12, y=10, w=396, h=26)
+    gi.set_placeholder("Filter functions, classes, enums...")
+    gi.on_submit(fn_ptr(on_gs_open_first))
+    gi.on_key(fn_ptr(on_gs_key))
+    gw.button("Jump", x=416, y=10, w=76, h=26, on_click=fn_ptr(on_gs_open_first))
+    gt = gw.table(["Symbol", "Line"], x=12, y=44, w=480, h=284)
+    gt.set_col_width(0, 390)
+    gt.set_col_width(1, 70)
+    gt.on_select(fn_ptr(on_gs_select))
+    gw.on_command(gi.hwnd(), 768, fn_ptr(on_gs_change))
+    st.gs_win = gw
+    st.gs_in = gi
+    st.gs_tbl = gt
+    _gs_apply_filter()
+    gw.set_theme(st.theme)
+    gi.focus()
+    gi.move_caret_end()
+    gw.show_modal()
+    st.gs_win = None
+    st.gs_in = None
+    st.gs_tbl = None
+end
+
+def on_run_in_terminal(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        sb.set_text("No active file to run")
+        return
+    end
+    tab = st.tabs[idx]
+    if tab.path == ""
+        sb.set_text("Save the file first before running in Terminal")
+        return
+    end
+    save_tab(idx)
+    dock.show_pane(PANE_TERMINAL)
+    dock.select_pane(PANE_TERMINAL)
+    if st.term_proc != None
+        term_append("[A command is still running — click Stop first]\r\n")
+        return
+    end
+    cmd = "\"" + st.compiler + "\" \"" + tab.path + "\" --run"
+    term_append(f"{st.term_cwd}> {cmd}\r\n")
+    try
+        st.term_proc = subprocess.popen_shell(cmd, cwd=st.term_cwd)
+        sb.set_text(f"Running {path.basename(tab.path)} in Terminal...")
+    catch err
+        term_append(f"[Error] {err}\r\n")
+    end
+end
+
+def _parse_int_or(s: str, fallback: int) -> int
+    try
+        return int(s.strip())
+    catch _
+        return fallback
+    end
+end
+
+def apply_all_settings() -> void
+    cfg = st.settings
+    st.theme = cfg.theme
+    win.set_theme(cfg.theme)
+    out_ta.set_mono_font(cfg.output_font_size)
+    term_ta.set_mono_font(cfg.output_font_size)
+    if cfg.compiler_path != ""
+        st.compiler = cfg.compiler_path
+    else
+        st.compiler = config.resolve_newpyc()
+    end
+    for tab in st.tabs
+        tab.editor.set_theme(cfg.theme)
+        tab.editor.set_font(cfg.editor_font, cfg.editor_font_size)
+        tab.editor.set_tab_size(cfg.tab_size)
+        tab.editor.set_show_line_numbers(cfg.show_line_numbers)
+    end
+    refresh_welcome_html()
+    sb.set_text(f"Theme: {cfg.theme}", 3)
+    save_ide_config()
+end
+
+def _settings_show_cat(cat: str) -> void
+    dlg = st.settings_dlg
+    if dlg == None
+        return
+    end
+    dlg.p_app.set_visible(cat == "Appearance")
+    dlg.p_ed.set_visible(cat == "Editor")
+    dlg.p_search.set_visible(cat == "Search")
+    dlg.p_tool.set_visible(cat == "Toolchain & LSP")
+end
+
+def on_settings_tree_select(label: str) -> void
+    _settings_show_cat(label)
+end
+
+def _settings_populate_controls() -> void
+    dlg = st.settings_dlg
+    if dlg == None
+        return
+    end
+    cfg = st.settings
+    dlg.sel_theme.set_value(cfg.theme)
+    dlg.sel_out_sz.set_value(f"{cfg.output_font_size}")
+    dlg.sel_ed_font.set_value(cfg.editor_font)
+    dlg.sel_ed_sz.set_value(f"{cfg.editor_font_size}")
+    dlg.sel_tab_sz.set_value(f"{cfg.tab_size}")
+    dlg.chk_line_nums.set_checked(cfg.show_line_numbers)
+    dlg.chk_fmt_save.set_checked(cfg.format_on_save)
+    dlg.chk_search_case.set_checked(cfg.search_case_sensitive)
+    dlg.sel_search_max.set_value(f"{cfg.search_max_results}")
+    dlg.in_search_excl.set_value(cfg.search_excludes)
+    dlg.in_compiler.set_value(cfg.compiler_path)
+    dlg.sel_opt.set_value(cfg.default_opt)
+    dlg.chk_ac_dot.set_checked(cfg.auto_complete_dot)
+end
+
+def _settings_commit_from_controls() -> void
+    dlg = st.settings_dlg
+    if dlg == None
+        return
+    end
+    cfg = st.settings
+    th = dlg.sel_theme.value().strip()
+    if th != ""
+        cfg.theme = th
+    end
+    cfg.output_font_size = _parse_int_or(dlg.sel_out_sz.value(), 10)
+    ef = dlg.sel_ed_font.value().strip()
+    if ef != ""
+        cfg.editor_font = ef
+    end
+    cfg.editor_font_size = _parse_int_or(dlg.sel_ed_sz.value(), 11)
+    cfg.tab_size = _parse_int_or(dlg.sel_tab_sz.value(), 4)
+    cfg.show_line_numbers = dlg.chk_line_nums.is_checked()
+    cfg.format_on_save = dlg.chk_fmt_save.is_checked()
+    cfg.search_case_sensitive = dlg.chk_search_case.is_checked()
+    cfg.search_max_results = _parse_int_or(dlg.sel_search_max.value(), 300)
+    cfg.search_excludes = dlg.in_search_excl.value().strip()
+    cfg.compiler_path = dlg.in_compiler.value().strip()
+    opt = dlg.sel_opt.value().strip()
+    if opt != ""
+        cfg.default_opt = opt
+    end
+    cfg.auto_complete_dot = dlg.chk_ac_dot.is_checked()
+    apply_all_settings()
+    dlg.win.set_theme(cfg.theme)
+    sb.set_text("Settings applied", 0)
+end
+
+def on_settings_apply(_: int) -> void
+    _settings_commit_from_controls()
+end
+
+def on_settings_ok(_: int) -> void
+    _settings_commit_from_controls()
+    dlg = st.settings_dlg
+    if dlg != None
+        dlg.win.close()
+    end
+end
+
+def on_settings_cancel(_: int) -> void
+    dlg = st.settings_dlg
+    if dlg != None
+        dlg.win.close()
+    end
+end
+
+def on_settings_reset(_: int) -> void
+    def_cfg = config.IdeSettings(st.workspace)
+    st.settings.theme = def_cfg.theme
+    st.settings.editor_font = def_cfg.editor_font
+    st.settings.editor_font_size = def_cfg.editor_font_size
+    st.settings.output_font_size = def_cfg.output_font_size
+    st.settings.tab_size = def_cfg.tab_size
+    st.settings.show_line_numbers = def_cfg.show_line_numbers
+    st.settings.format_on_save = def_cfg.format_on_save
+    st.settings.search_case_sensitive = def_cfg.search_case_sensitive
+    st.settings.search_max_results = def_cfg.search_max_results
+    st.settings.search_excludes = def_cfg.search_excludes
+    st.settings.compiler_path = def_cfg.compiler_path
+    st.settings.default_opt = def_cfg.default_opt
+    st.settings.auto_complete_dot = def_cfg.auto_complete_dot
+    _settings_populate_controls()
+    apply_all_settings()
+    dlg = st.settings_dlg
+    if dlg != None
+        dlg.win.set_theme(st.settings.theme)
+    end
+    sb.set_text("Settings reset to defaults", 0)
+end
+
+def on_open_settings(_: int) -> void
+    sw = gui.Window("Settings (Ctrl+,)", 640, 440)
+    sx = win.x() + (win.width() - 640) // 2
+    sy = win.y() + (win.height() - 440) // 2
+    if sx < 0
+        sx = 40
+    end
+    if sy < 0
+        sy = 40
+    end
+    sw.set_bounds(sx, sy, 640, 440)
+
+    # Left Category TreeView
+    stv = sw.treeview(x=12, y=12, w=176, h=338)
+    stv.set_image_list(il)
+    stv.add_root("Appearance", ICO_FOLDER)
+    stv.add_root("Editor", ICO_FOLDER)
+    stv.add_root("Search", ICO_FOLDER)
+    stv.add_root("Toolchain & LSP", ICO_FOLDER)
+    stv.on_select(fn_ptr(on_settings_tree_select))
+
+    # Right Stacked Category Panels (x=198, y=12, w=414, h=338)
+    # 1. Appearance Panel
+    p_app = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_app.label("Appearance", x=10, y=8, w=200, h=22)
+    p_app.label("IDE & Editor Theme:", x=10, y=44, w=150, h=22)
+    sel_theme = p_app.select(["dark", "light", "monokai", "dracula", "nord"], x=168, y=40, w=220, h=26)
+    p_app.label("Output Console Font Size:", x=10, y=82, w=150, h=22)
+    sel_out_sz = p_app.select(["9", "10", "11", "12", "13", "14"], x=168, y=78, w=100, h=26)
+
+    # 2. Editor Panel
+    p_ed = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_ed.label("Editor", x=10, y=8, w=200, h=22)
+    p_ed.label("Font Family:", x=10, y=44, w=140, h=22)
+    sel_ed_font = p_ed.select(["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"], x=158, y=40, w=230, h=26)
+    p_ed.label("Font Size:", x=10, y=82, w=140, h=22)
+    sel_ed_sz = p_ed.select(["9", "10", "11", "12", "13", "14", "16", "18", "20"], x=158, y=78, w=100, h=26)
+    p_ed.label("Tab Size (spaces):", x=10, y=120, w=140, h=22)
+    sel_tab_sz = p_ed.select(["2", "4", "8"], x=158, y=116, w=100, h=26)
+    chk_line_nums = p_ed.checkbox("Show Line Numbers", x=10, y=160, w=220, h=24, checked=True)
+    chk_fmt_save = p_ed.checkbox("Format .np File on Save", x=10, y=192, w=220, h=24, checked=False)
+
+    # 3. Search Panel
+    p_search_s = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_search_s.label("Search", x=10, y=8, w=200, h=22)
+    chk_search_case = p_search_s.checkbox("Case-Sensitive Search by Default", x=10, y=44, w=280, h=24, checked=False)
+    p_search_s.label("Max Search Results:", x=10, y=84, w=150, h=22)
+    sel_search_max = p_search_s.select(["100", "300", "500", "1000"], x=168, y=80, w=100, h=26)
+    p_search_s.label("Exclude Folders:", x=10, y=122, w=150, h=22)
+    in_search_excl = p_search_s.input("", x=10, y=148, w=384, h=26)
+
+    # 4. Toolchain & LSP Panel
+    p_tool = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_tool.label("Toolchain & LSP", x=10, y=8, w=200, h=22)
+    p_tool.label("Compiler Path (blank = auto-detect):", x=10, y=44, w=260, h=22)
+    in_compiler = p_tool.input("", x=10, y=68, w=384, h=26)
+    p_tool.label("Default Optimization:", x=10, y=108, w=150, h=22)
+    sel_opt = p_tool.select(["-O0", "-O1", "-O2", "-O3"], x=168, y=104, w=100, h=26)
+    chk_ac_dot = p_tool.checkbox("Auto-Trigger LSP Completion on '.'", x=10, y=148, w=280, h=24, checked=True)
+
+    # Bottom Action Bar
+    sw.button("Reset Defaults", x=12, y=362, w=116, h=28, on_click=fn_ptr(on_settings_reset))
+    sw.button("Apply", x=364, y=362, w=76, h=28, on_click=fn_ptr(on_settings_apply))
+    sw.button("OK", x=446, y=362, w=76, h=28, on_click=fn_ptr(on_settings_ok))
+    sw.button("Cancel", x=528, y=362, w=82, h=28, on_click=fn_ptr(on_settings_cancel))
+
+    st.settings_dlg = state.SettingsDlg(
+        sw, p_app, p_ed, p_search_s, p_tool,
+        sel_theme, sel_out_sz, sel_ed_font, sel_ed_sz, sel_tab_sz,
+        chk_line_nums, chk_fmt_save, chk_search_case, sel_search_max,
+        in_search_excl, in_compiler, sel_opt, chk_ac_dot
+    )
+    _settings_populate_controls()
+    _settings_show_cat("Appearance")
+    sw.set_theme(st.settings.theme)
+    sw.show_modal()
+    st.settings_dlg = None
+end
+
 def on_find(_: int) -> void
     dlg = win.dialog("Find / Replace", width=400, height=145)
     dlg.label("Search:", x=12, y=16, w=60, h=22)
@@ -1805,7 +2494,10 @@ m_file.item("Exit", fn_ptr(on_exit))
 m_edit = win.menu("Edit")
 m_edit.item_icon("Find...\tCtrl+F", "find", fn_ptr(on_find))
 m_edit.item_icon("Find in Files...\tCtrl+Shift+H", "find", fn_ptr(on_find_in_files))
+m_edit.item("Go to Line...\tCtrl+G", fn_ptr(on_goto_line))
+m_edit.item("Go to Symbol...\tCtrl+Shift+O", fn_ptr(on_goto_symbol))
 m_edit.item("Go to Definition (LSP)\tF12", fn_ptr(on_goto_def))
+m_edit.item("Call Hierarchy (LSP)\tShift+Alt+H", fn_ptr(on_call_hierarchy))
 m_edit.item("Hover / Docs at Cursor (LSP)\tCtrl+K", fn_ptr(on_hover_info))
 m_edit.item("Autocomplete (LSP)\tCtrl+Space", fn_ptr(on_complete))
 m_edit.item_icon("Format File (newpyc fmt)\tCtrl+Shift+F", "format", fn_ptr(on_format))
@@ -1815,6 +2507,8 @@ m_edit.item("Theme: Light", fn_ptr(on_theme_light))
 m_edit.item("Theme: Monokai", fn_ptr(on_theme_monokai))
 m_edit.item("Theme: Dracula", fn_ptr(on_theme_dracula))
 m_edit.item("Theme: Nord", fn_ptr(on_theme_nord))
+m_edit.separator()
+m_edit.item("Settings...\tCtrl+,", fn_ptr(on_open_settings))
 
 def on_toggle_breakpoint(_: int) -> void
     idx = active_tab_index()
@@ -2044,9 +2738,21 @@ win.add_shortcut(87, fn_ptr(on_close_tab), ctrl=True)
 win.add_shortcut(70, fn_ptr(on_find), ctrl=True)
 win.add_shortcut(72, fn_ptr(on_find_in_files), ctrl=True, shift=True)
 win.add_shortcut(80, fn_ptr(on_quick_open), ctrl=True)
+win.add_shortcut(71, fn_ptr(on_goto_line), ctrl=True)
+win.add_shortcut(79, fn_ptr(on_goto_symbol), ctrl=True, shift=True)
+win.add_shortcut(188, fn_ptr(on_open_settings), ctrl=True)
 p_search.button("Search", x=252, y=6, w=72, h=24, on_click=fn_ptr(on_run_search))
+search_in.on_submit(fn_ptr(on_run_search))
 search_tbl.on_select(fn_ptr(on_search_select))
+p_term.button("Run", x=432, y=6, w=56, h=24, on_click=fn_ptr(on_term_run))
+p_term.button("Stop", x=492, y=6, w=56, h=24, on_click=fn_ptr(on_term_stop))
+p_term.button("Clear", x=552, y=6, w=56, h=24, on_click=fn_ptr(on_term_clear))
+term_in.on_submit(fn_ptr(on_term_run))
+term_in.on_key(fn_ptr(on_term_key))
+win.add_shortcut(192, fn_ptr(on_show_terminal), ctrl=True)
 win.add_shortcut(123, fn_ptr(on_goto_def))
+win.add_shortcut(72, fn_ptr(on_call_hierarchy), alt=True, shift=True)
+tv_ch.on_select(fn_ptr(on_ch_select))
 win.add_shortcut(75, fn_ptr(on_hover_info), ctrl=True)
 win.add_shortcut(32, fn_ptr(on_complete), ctrl=True)
 win.add_shortcut(70, fn_ptr(on_format), ctrl=True, shift=True)
@@ -2068,14 +2774,18 @@ m_view.item("Problems", fn_ptr(on_show_problems))
 m_view.item("Debug", fn_ptr(on_show_debug))
 m_view.item("Variables", fn_ptr(on_show_vars))
 m_view.item("Search", fn_ptr(on_show_search))
+m_view.item("Terminal\tCtrl+`", fn_ptr(on_show_terminal))
+m_view.item("Run Active File in Terminal", fn_ptr(on_run_in_terminal))
 m_view.item("Outline", fn_ptr(on_show_outline))
 m_view.item("Stdlib Docs", fn_ptr(on_show_docs))
+m_view.item("Call Hierarchy", fn_ptr(on_show_callhier))
 m_view.separator()
 m_view.item_icon("Refresh", "refresh", fn_ptr(on_refresh))
 
 m_help = win.menu("Help")
 m_help.item_icon("List Stdlib Modules", "docs", fn_ptr(on_list_docs))
 m_help.separator()
+m_help.item_icon("Welcome Page", "docs", fn_ptr(show_welcome_page))
 m_help.item_icon("About", "info", fn_ptr(on_about))
 
 # Real Toolbar
@@ -2129,6 +2839,11 @@ def on_window_close() -> int
     if st.running_proc != None
         runner.stop_async(st)
     end
+    tp_close = st.term_proc
+    if tp_close != None
+        tp_close.kill()
+        st.term_proc = None
+    end
     lsp.shutdown()
     debug.stop_session(st)
     save_ide_config()
@@ -2150,6 +2865,7 @@ def on_drop_files(paths_nl: str) -> void
         end
         if fs.is_dir(p)
             st.workspace = p
+            sync_terminal_cwd(p)
             st.settings.recent_folders = config.add_recent(st.settings.recent_folders, p)
             save_ide_config()
             rebuild_recent_menus()
@@ -2259,8 +2975,375 @@ def on_tree_ctx_open(label: str) -> void
     end
 end
 
-def on_tree_ctx_new_file(_: str) -> void
-    on_new_file(0)
+def _html_esc(s: str) -> str
+    out = s.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    return out
+end
+
+def refresh_welcome_html() -> void
+    hl = st.welcome_hl
+    if hl == None
+        return
+    end
+    th = st.theme
+    bg_r = 30
+    bg_g = 30
+    bg_b = 30
+    bg_hex = "#1e1e1e"
+    card_hex = "#252526"
+    fg_hex = "#d4d4d4"
+    muted_hex = "#94a3b8"
+    acc_hex = "#38bdf8"
+    bdr_hex = "#3c3c3c"
+    if th == "light"
+        bg_r = 250
+        bg_g = 250
+        bg_b = 252
+        bg_hex = "#fafafc"
+        card_hex = "#ffffff"
+        fg_hex = "#0f172a"
+        muted_hex = "#475569"
+        acc_hex = "#0284c7"
+        bdr_hex = "#cbd5e1"
+    elif th == "monokai"
+        bg_r = 39
+        bg_g = 40
+        bg_b = 34
+        bg_hex = "#272822"
+        card_hex = "#2d2e27"
+        fg_hex = "#f8f8f2"
+        muted_hex = "#a6a28c"
+        acc_hex = "#a6e22e"
+        bdr_hex = "#49483e"
+    elif th == "dracula"
+        bg_r = 40
+        bg_g = 42
+        bg_b = 54
+        bg_hex = "#282a36"
+        card_hex = "#303341"
+        fg_hex = "#f8f8f2"
+        muted_hex = "#94a3b8"
+        acc_hex = "#bd93f9"
+        bdr_hex = "#44475a"
+    elif th == "nord"
+        bg_r = 46
+        bg_g = 52
+        bg_b = 64
+        bg_hex = "#2e3440"
+        card_hex = "#3b4252"
+        fg_hex = "#eceff4"
+        muted_hex = "#a5b1c2"
+        acc_hex = "#88c0d0"
+        bdr_hex = "#4c566a"
+    end
+
+    css = f"body {{ background: {bg_hex}; color: {fg_hex}; font-family: Segoe UI; font-size: 14px; margin: 24px 32px; }}"
+    css = css + f" h1 {{ color: {fg_hex}; font-size: 26px; margin-bottom: 4px; }}"
+    css = css + f" h2 {{ color: {acc_hex}; font-size: 15px; margin-top: 20px; margin-bottom: 8px; border-bottom: 1px solid {bdr_hex}; padding-bottom: 4px; }}"
+    css = css + f" p {{ color: {muted_hex}; margin-top: 0px; margin-bottom: 12px; }}"
+    css = css + f" a {{ color: {acc_hex}; text-decoration: none; }}"
+    css = css + f" table {{ border-color: {bdr_hex}; margin-top: 6px; margin-bottom: 14px; }}"
+    css = css + f" th {{ text-align: left; color: {muted_hex}; background: {card_hex}; padding: 6px 10px; border-color: {bdr_hex}; }}"
+    css = css + f" td {{ padding: 6px 10px; border-color: {bdr_hex}; color: {fg_hex}; }}"
+    css = css + f" code {{ background: {card_hex}; color: {acc_hex}; padding: 2px 6px; font-family: Consolas; }}"
+
+    st.welcome_paths = []
+    st.welcome_is_dir = []
+    seen_norm: list[str] = []
+    rec_rows = ""
+    for rf in st.settings.recent_files
+        nk = rf.replace("\\", "/").lower()
+        if fs.exists(rf) and not (nk in seen_norm)
+            seen_norm.append(nk)
+            ridx = len(st.welcome_paths)
+            st.welcome_paths.append(rf)
+            st.welcome_is_dir.append(False)
+            disp_dir = path.dirname(rf)
+            if len(disp_dir) > 36
+                disp_dir = "..." + disp_dir[len(disp_dir) - 33:]
+            end
+            rec_rows = rec_rows + f"<tr><td><code>File</code> <a href=\"file:{ridx}\">{_html_esc(path.basename(rf))}</a></td><td>{_html_esc(disp_dir)}</td></tr>"
+        end
+    end
+    for rd in st.settings.recent_folders
+        nk = rd.replace("\\", "/").lower()
+        if fs.is_dir(rd) and not (nk in seen_norm)
+            seen_norm.append(nk)
+            ridx = len(st.welcome_paths)
+            st.welcome_paths.append(rd)
+            st.welcome_is_dir.append(True)
+            disp_rd = rd
+            if len(disp_rd) > 36
+                disp_rd = "..." + disp_rd[len(disp_rd) - 33:]
+            end
+            rec_rows = rec_rows + f"<tr><td><code>Folder</code> <a href=\"dir:{ridx}\">{_html_esc(path.basename(rd))}</a></td><td>{_html_esc(disp_rd)}</td></tr>"
+        end
+    end
+    if rec_rows == ""
+        rec_rows = "<tr><td>No recent files or folders yet.</td><td>&mdash;</td></tr>"
+    end
+
+    html = f"<div style=\"padding: 18px 30px;\"><h1>NewPy Mini-IDE v{APP_VERSION}</h1>"
+    html = html + f"<p>Native LLVM Compiler &amp; Win32 IDE &mdash; Workspace: <code>{_html_esc(st.workspace)}</code></p>"
+    html = html + "<h2>Start</h2>"
+    html = html + "<table><tr><th>Action</th><th>Shortcut</th><th>Action</th><th>Shortcut</th></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_file\">New File...</a></td><td>&mdash;</td><td><a href=\"cmd:open_file\">Open File...</a></td><td><code>Ctrl+O</code></td></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_tab\">New Scratch Tab</a></td><td><code>Ctrl+N</code></td><td><a href=\"cmd:open_folder\">Open Folder...</a></td><td>&mdash;</td></tr>"
+    html = html + "<tr><td><a href=\"cmd:new_project\">New Project...</a></td><td>&mdash;</td><td><a href=\"cmd:quick_open\">Quick Open</a></td><td><code>Ctrl+P</code></td></tr>"
+    html = html + "<tr><td><a href=\"cmd:find_in_files\">Find in Files</a></td><td><code>Ctrl+Shift+H</code></td><td><a href=\"cmd:settings\">Settings...</a></td><td><code>Ctrl+,</code></td></tr>"
+    html = html + "</table>"
+    html = html + "<h2>Recent Files &amp; Folders</h2>"
+    html = html + "<table><tr><th>Name</th><th>Location</th></tr>" + rec_rows + "</table>"
+    html = html + "<h2>Navigation &amp; Debugging</h2>"
+    html = html + "<table><tr><th>Feature</th><th>Shortcut</th><th>Feature</th><th>Shortcut</th></tr>"
+    html = html + "<tr><td>Go to Definition (LSP)</td><td><code>F12</code></td><td>Start Debugging</td><td><code>Ctrl+F5</code></td></tr>"
+    html = html + "<tr><td>Call Hierarchy (LSP)</td><td><code>Shift+Alt+H</code></td><td>Toggle Breakpoint</td><td><code>F9</code></td></tr>"
+    html = html + "<tr><td>Autocomplete (LSP)</td><td><code>Ctrl+Space</code></td><td>Step Over / Into / Out</td><td><code>F10 / F11 / Shift+F11</code></td></tr>"
+    html = html + "</table></div>"
+
+    hl.set_bg(bg_r, bg_g, bg_b)
+    hl.set_css(css)
+    hl.set_html(html)
+end
+
+def on_welcome_link(href: str) -> void
+    if href == "cmd:new_file"
+        on_new_file(0)
+    elif href == "cmd:new_tab"
+        on_new(0)
+    elif href == "cmd:new_project"
+        on_new_project(0)
+    elif href == "cmd:open_file"
+        on_open(0)
+    elif href == "cmd:open_folder"
+        on_open_folder(0)
+    elif href == "cmd:quick_open"
+        on_quick_open(0)
+    elif href == "cmd:find_in_files"
+        on_find_in_files(0)
+    elif href == "cmd:settings"
+        on_open_settings(0)
+    elif href.startswith("file:")
+        idx = _parse_int_or(href[5:], -1)
+        if idx >= 0 and idx < len(st.welcome_paths)
+            open_file_path(st.welcome_paths[idx])
+        end
+    elif href.startswith("dir:")
+        idx = _parse_int_or(href[4:], -1)
+        if idx >= 0 and idx < len(st.welcome_paths)
+            target = st.welcome_paths[idx]
+            if fs.is_dir(target)
+                st.workspace = target
+                sync_terminal_cwd(target)
+                st.settings.recent_folders = config.add_recent(st.settings.recent_folders, target)
+                save_ide_config()
+                rebuild_recent_menus()
+                refresh_explorer()
+                refresh_welcome_html()
+                sb.set_text(f"Workspace | {target}", 0)
+            end
+        end
+    end
+end
+
+def show_welcome_page(_: int) -> void
+    if st.welcome_pane >= 0
+        refresh_welcome_html()
+        dock.show_pane(st.welcome_pane)
+        dock.select_pane(st.welcome_pane)
+        return
+    end
+    pw = dock.add_pane("Welcome", side="center")
+    pidx = dock.pane_count() - 1
+    st.welcome_pane = pidx
+    hl = pw.html_lite(0, 0, 800, 600)
+    hl.on_link(fn_ptr(on_welcome_link))
+    pw.fill(hl.hwnd())
+    st.welcome_hl = hl
+    refresh_welcome_html()
+    dock.select_pane(pidx)
+end
+
+def _resolve_target_dir(label: str) -> str
+    p = explorer.resolve_label(st, label)
+    if p == ""
+        return st.workspace
+    end
+    if fs.is_dir(p)
+        return p
+    end
+    d = path.dirname(p)
+    return d if d != "" else st.workspace
+end
+
+def on_fa_cancel(_: int) -> void
+    fw = st.fa_win
+    if fw != None
+        fw.close()
+    end
+end
+
+def on_fa_ok(_: int) -> void
+    fi = st.fa_in
+    fw = st.fa_win
+    if fi == None or fw == None
+        return
+    end
+    name = fi.value().strip()
+    if name == ""
+        return
+    end
+    mode = st.fa_mode
+    target = st.fa_target
+    fw.close()
+    if mode == "new_file"
+        full = path.join(target, name)
+        if fs.exists(full)
+            gui.alert("New File", f"File already exists: {name}")
+            return
+        end
+        tpl = "Module (empty)"
+        ft = st.fa_tpl
+        if ft != None
+            tpl = ft.value().strip()
+        end
+        body = ""
+        if tpl == "Runnable Script (main)"
+            body = "def main() -> void\n    print(\"Hello from NewPy!\")\nend\n\nmain()\n"
+        elif tpl == "Unit Test (*_test.np)"
+            body = "def test_basic() -> void\n    assert(1 + 1 == 2, \"math check\")\n    print(\"PASS\")\nend\n\ntest_basic()\n"
+        elif full.lower().endswith(".np")
+            body = f"# {name}\n\n"
+        end
+        fs.write_text(full, body)
+        refresh_explorer()
+        open_file_path(full)
+        sb.set_text(f"Created | {full}", 0)
+    elif mode == "new_folder"
+        full = path.join(target, name)
+        fs.mkdir_all(full)
+        refresh_explorer()
+        sb.set_text(f"Created folder | {full}", 0)
+    elif mode == "rename"
+        parent_d = path.dirname(target)
+        new_p = path.join(parent_d, name) if parent_d != "" else name
+        if new_p == target
+            return
+        end
+        if fs.exists(new_p)
+            gui.alert("Rename", f"Target already exists: {name}")
+            return
+        end
+        if fs.rename(target, new_p)
+            i = 0
+            while i < len(st.tabs)
+                if st.tabs[i].path == target
+                    st.tabs[i].path = new_p
+                    update_tab_title(i)
+                end
+                i = i + 1
+            end
+            refresh_explorer()
+            sb.set_text(f"Renamed -> {name}", 0)
+        else
+            gui.alert("Rename", f"Failed to rename {path.basename(target)}")
+        end
+    end
+end
+
+def _open_file_action_dialog(title: str, prompt: str, default_val: str, mode: str, target: str, show_tpl: bool, default_tpl: str) -> void
+    h = 195 if show_tpl else 155
+    fw = gui.Window(title, 440, h)
+    fx = win.x() + (win.width() - 440) // 2
+    fy = win.y() + (win.height() - h) // 2
+    if fx < 0
+        fx = 40
+    end
+    if fy < 0
+        fy = 40
+    end
+    fw.set_bounds(fx, fy, 440, h)
+    fw.label(prompt, x=14, y=12, w=396, h=20)
+    fi = fw.input(default_val, x=14, y=36, w=396, h=26)
+    ft: gui.Input? = None
+    btn_y = 78
+    if show_tpl
+        fw.label("Template:", x=14, y=74, w=76, h=22)
+        sel = fw.select(["Module (empty)", "Runnable Script (main)", "Unit Test (*_test.np)"], x=96, y=70, w=314, h=26)
+        sel.set_value(default_tpl)
+        ft = sel
+        btn_y = 116
+    end
+    fw.button("OK", x=244, y=btn_y, w=80, h=28, on_click=fn_ptr(on_fa_ok))
+    fw.button("Cancel", x=330, y=btn_y, w=80, h=28, on_click=fn_ptr(on_fa_cancel))
+    st.fa_win = fw
+    st.fa_in = fi
+    st.fa_tpl = ft
+    st.fa_mode = mode
+    st.fa_target = target
+    fw.set_theme(st.settings.theme)
+    fi.focus()
+    fw.show_modal()
+    st.fa_win = None
+    st.fa_in = None
+    st.fa_tpl = None
+end
+
+def on_tree_ctx_new_file(label: str) -> void
+    tdir = _resolve_target_dir(label)
+    bn = path.basename(tdir).lower()
+    dtpl = "Module (empty)"
+    dname = "new_module.np"
+    if bn == "tests"
+        dtpl = "Unit Test (*_test.np)"
+        dname = "new_test.np"
+    elif bn != "src"
+        dtpl = "Runnable Script (main)"
+        dname = "script.np"
+    end
+    _open_file_action_dialog("New File", f"Create file in: {tdir}", dname, "new_file", tdir, True, dtpl)
+end
+
+def on_tree_ctx_new_folder(label: str) -> void
+    tdir = _resolve_target_dir(label)
+    _open_file_action_dialog("New Folder", f"Create folder in: {tdir}", "new_folder", "new_folder", tdir, False, "")
+end
+
+def on_tree_ctx_rename(label: str) -> void
+    p = explorer.resolve_label(st, label)
+    if p == "" or p == st.workspace
+        return
+    end
+    _open_file_action_dialog("Rename", f"New name for '{path.basename(p)}':", path.basename(p), "rename", p, False, "")
+end
+
+def on_tree_ctx_delete(label: str) -> void
+    p = explorer.resolve_label(st, label)
+    if p == "" or p == st.workspace
+        return
+    end
+    bn = path.basename(p)
+    if not gui.confirm("Delete", f"Permanently delete '{bn}'?")
+        return
+    end
+    ok = fs.remove_all(p) if fs.is_dir(p) else fs.remove(p)
+    if ok
+        i = 0
+        while i < len(st.tabs)
+            if st.tabs[i].path == p
+                st.tabs[i].is_open = False
+                st.tabs[i].dirty = False
+                dock.close_pane(st.tabs[i].pane)
+            end
+            i = i + 1
+        end
+        refresh_explorer()
+        sb.set_text(f"Deleted | {bn}", 0)
+    else
+        gui.alert("Delete", f"Failed to delete '{bn}'")
+    end
 end
 
 def on_tree_ctx_run(label: str) -> void
@@ -2294,6 +3377,9 @@ end
 
 tv.add_context_item("Open", fn_ptr(on_tree_ctx_open))
 tv.add_context_item("New File...", fn_ptr(on_tree_ctx_new_file))
+tv.add_context_item("New Folder...", fn_ptr(on_tree_ctx_new_folder))
+tv.add_context_item("Rename...", fn_ptr(on_tree_ctx_rename))
+tv.add_context_item("Delete", fn_ptr(on_tree_ctx_delete))
 tv.add_context_separator()
 tv.add_context_item("Run File", fn_ptr(on_tree_ctx_run))
 tv.add_context_item("Debug File", fn_ptr(on_tree_ctx_debug))
@@ -2358,6 +3444,9 @@ end
 vars_tbl.add_context_item("Refresh Variables", fn_ptr(on_vars_ctx_refresh))
 vars_tbl.add_context_item("Clear Eval", fn_ptr(on_vars_ctx_clear_eval))
 
-win.set_theme(st.theme)
+if len(st.tabs) == 0
+    show_welcome_page(0)
+end
+apply_all_settings()
 update_status_meta()
 win.run()

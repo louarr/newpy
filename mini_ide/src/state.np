@@ -117,6 +117,64 @@ class SearchHit
     end
 end
 
+class CallHierEntry
+    label: str
+    file: str
+    line: int
+
+    def __init__(self, label: str, file: str, line: int)
+        self.label = label
+        self.file = file
+        self.line = line
+    end
+end
+
+class SettingsDlg
+    win: gui.Window
+    p_app: gui.Panel
+    p_ed: gui.Panel
+    p_search: gui.Panel
+    p_tool: gui.Panel
+    sel_theme: gui.Input
+    sel_out_sz: gui.Input
+    sel_ed_font: gui.Input
+    sel_ed_sz: gui.Input
+    sel_tab_sz: gui.Input
+    chk_line_nums: gui.Checkbox
+    chk_fmt_save: gui.Checkbox
+    chk_search_case: gui.Checkbox
+    sel_search_max: gui.Input
+    in_search_excl: gui.Input
+    in_compiler: gui.Input
+    sel_opt: gui.Input
+    chk_ac_dot: gui.Checkbox
+
+    def __init__(self, win: gui.Window, p_app: gui.Panel, p_ed: gui.Panel, p_search: gui.Panel, p_tool: gui.Panel,
+                 sel_theme: gui.Input, sel_out_sz: gui.Input, sel_ed_font: gui.Input, sel_ed_sz: gui.Input,
+                 sel_tab_sz: gui.Input, chk_line_nums: gui.Checkbox, chk_fmt_save: gui.Checkbox,
+                 chk_search_case: gui.Checkbox, sel_search_max: gui.Input, in_search_excl: gui.Input,
+                 in_compiler: gui.Input, sel_opt: gui.Input, chk_ac_dot: gui.Checkbox)
+        self.win = win
+        self.p_app = p_app
+        self.p_ed = p_ed
+        self.p_search = p_search
+        self.p_tool = p_tool
+        self.sel_theme = sel_theme
+        self.sel_out_sz = sel_out_sz
+        self.sel_ed_font = sel_ed_font
+        self.sel_ed_sz = sel_ed_sz
+        self.sel_tab_sz = sel_tab_sz
+        self.chk_line_nums = chk_line_nums
+        self.chk_fmt_save = chk_fmt_save
+        self.chk_search_case = chk_search_case
+        self.sel_search_max = sel_search_max
+        self.in_search_excl = in_search_excl
+        self.in_compiler = in_compiler
+        self.sel_opt = sel_opt
+        self.chk_ac_dot = chk_ac_dot
+    end
+end
+
 class IdeState
     settings: config.IdeSettings
     workspace: str
@@ -159,6 +217,31 @@ class IdeState
     qo_all_paths: list[str]
     qo_all_rels: list[str]
     qo_shown_paths: list[str]
+    ch_entries: list[CallHierEntry]
+    ch_in_node: ptr?
+    ch_out_node: ptr?
+    settings_dlg: SettingsDlg?
+    welcome_pane: int
+    welcome_hl: gui.HtmlLite?
+    welcome_paths: list[str]
+    welcome_is_dir: list[bool]
+    fa_win: gui.Window?
+    fa_in: gui.Input?
+    fa_tpl: gui.Input?
+    fa_mode: str
+    fa_target: str
+    term_proc: subprocess.Popen?
+    term_cwd: str
+    term_output: str
+    term_history: list[str]
+    term_hist_idx: int
+    term_draft: str
+    gl_win: gui.Window?
+    gl_in: gui.Input?
+    gs_win: gui.Window?
+    gs_in: gui.Input?
+    gs_tbl: gui.Table?
+    gs_lines: list[int]
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -202,5 +285,33 @@ class IdeState
         self.qo_all_paths = []
         self.qo_all_rels = []
         self.qo_shown_paths = []
+        self.ch_entries = []
+        self.ch_in_node = None
+        self.ch_out_node = None
+        self.settings_dlg = None
+        self.welcome_pane = -1
+        self.welcome_hl = None
+        self.welcome_paths = []
+        self.welcome_is_dir = []
+        self.fa_win = None
+        self.fa_in = None
+        self.fa_tpl = None
+        self.fa_mode = ""
+        self.fa_target = ""
+        self.term_proc = None
+        self.term_cwd = self.workspace
+        self.term_output = ""
+        self.term_history = []
+        for hcmd in self.settings.term_history
+            self.term_history.append(hcmd)
+        end
+        self.term_hist_idx = len(self.term_history)
+        self.term_draft = ""
+        self.gl_win = None
+        self.gl_in = None
+        self.gs_win = None
+        self.gs_in = None
+        self.gs_tbl = None
+        self.gs_lines = []
     end
 end

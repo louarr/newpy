@@ -1830,7 +1830,7 @@ void* np_gui_htmllite_new(void* wh, int64_t x, int64_t y, int64_t width, int64_t
     NpHtmlLite* hl = (NpHtmlLite*)calloc(1, sizeof(NpHtmlLite));
     hl->page_bg = RGB(255, 255, 255);
     hl->zoom = 1.0;
-    hl->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, cls, L"",
+    hl->hwnd = CreateWindowExW(0, cls, L"",
                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN | WS_TABSTOP,
                                (int)x, (int)y, (int)width, (int)height,
                                parent_hwnd, NULL, GetModuleHandleW(NULL), NULL);

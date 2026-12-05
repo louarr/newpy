@@ -548,3 +548,118 @@ def word_at(src: str, line_1: int, col_1: int) -> str
     end
     return line[start:stop]
 end
+
+
+def _send_ch_req(method: str, name: str, uri: str, kind: str) -> int
+    p = _client.proc
+    if p == None
+        return -1
+    end
+    req_id = _client.next_id
+    _client.next_id = _client.next_id + 1
+    esc_name = _json_escape(name)
+    esc_uri = _json_escape(uri)
+    msg = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{req_id}" + ",\"method\":\"" + method + "\",\"params\":{\"item\":{\"name\":\"" + esc_name + "\",\"uri\":\"" + esc_uri + "\"}}}"
+    if p.write(_frame(msg)) < 0
+        shutdown()
+        return -1
+    end
+    _client.pending_ids.append(req_id)
+    _client.pending_kinds.append(kind)
+    _client.pending_meta.append(name)
+    return req_id
+end
+
+def request_call_hierarchy(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> int
+    return send_async(compiler, fpath, src, "textDocument/prepareCallHierarchy", line_1, col_1, "ch_prepare", "")
+end
+
+def request_incoming_calls(name: str, uri: str) -> int
+    return _send_ch_req("callHierarchy/incomingCalls", name, uri, "ch_incoming")
+end
+
+def request_outgoing_calls(name: str, uri: str) -> int
+    return _send_ch_req("callHierarchy/outgoingCalls", name, uri, "ch_outgoing")
+end
+
+def parse_ch_prepare_resp(resp: str) -> tuple[str, str, str, int]
+    if resp == ""
+        return ("", "", "", -1)
+    end
+    try
+        root = json.parse(resp)
+        res = json.get(root, "result")
+        if res == None
+            return ("", "", "", -1)
+        end
+        arr = json.as_array(res)
+        if arr == None
+            return ("", "", "", -1)
+        end
+        if len(arr) == 0
+            return ("", "", "", -1)
+        end
+        item = arr[0]
+        name = json.get_str(item, "name", "")
+        uri = json.get_str(item, "uri", "")
+        ln = 1
+        rng = json.get(item, "range")
+        if rng != None
+            st_obj = json.get(rng, "start")
+            if st_obj != None
+                ln = json.get_int(st_obj, "line", 0) + 1
+            end
+        end
+        return (name, uri, _uri_to_path(uri), ln)
+    catch _
+        return ("", "", "", -1)
+    end
+end
+
+def parse_ch_calls_resp(resp: str, item_key: str) -> list[tuple[str, str, int, int]]
+    out: list[tuple[str, str, int, int]] = []
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        res = json.get(root, "result")
+        if res == None
+            return out
+        end
+        arr = json.as_array(res)
+        if arr == None
+            return out
+        end
+        for entry in arr
+            it_v = json.get(entry, item_key)
+            if it_v == None
+                continue
+            end
+            name = json.get_str(it_v, "name", "")
+            uri = json.get_str(it_v, "uri", "")
+            def_ln = 1
+            rng = json.get(it_v, "range")
+            if rng != None
+                st_obj = json.get(rng, "start")
+                if st_obj != None
+                    def_ln = json.get_int(st_obj, "line", 0) + 1
+                end
+            end
+            call_ln = def_ln
+            fr = json.get(entry, "fromRanges")
+            if fr != None
+                farr = json.as_array(fr)
+                if farr != None and len(farr) > 0
+                    fs_obj = json.get(farr[0], "start")
+                    if fs_obj != None
+                        call_ln = json.get_int(fs_obj, "line", 0) + 1
+                    end
+                end
+            end
+            out.append((name, _uri_to_path(uri), def_ln, call_ln))
+        end
+    catch _
+    end
+    return out
+end

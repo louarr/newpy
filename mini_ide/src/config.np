@@ -78,6 +78,19 @@ class IdeSettings
     bottom_h: int
     recent_files: list[str]
     recent_folders: list[str]
+    term_history: list[str]
+    editor_font: str
+    editor_font_size: int
+    output_font_size: int
+    tab_size: int
+    show_line_numbers: bool
+    format_on_save: bool
+    search_case_sensitive: bool
+    search_max_results: int
+    search_excludes: str
+    compiler_path: str
+    default_opt: str
+    auto_complete_dot: bool
 
     def __init__(self, default_ws: str)
         self.workspace = default_ws
@@ -91,6 +104,19 @@ class IdeSettings
         self.bottom_h = 180
         self.recent_files = []
         self.recent_folders = []
+        self.term_history = []
+        self.editor_font = "Cascadia Mono"
+        self.editor_font_size = 11
+        self.output_font_size = 10
+        self.tab_size = 4
+        self.show_line_numbers = True
+        self.format_on_save = False
+        self.search_case_sensitive = False
+        self.search_max_results = 300
+        self.search_excludes = ".git, build, target, node_modules, __pycache__, .vs"
+        self.compiler_path = ""
+        self.default_opt = "-O0"
+        self.auto_complete_dot = True
     end
 end
 
@@ -119,7 +145,24 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + f"  \"right_w\": {cfg.right_w},\n"
     body = body + f"  \"bottom_h\": {cfg.bottom_h},\n"
     body = body + "  \"recent_files\": " + _json_str_array(cfg.recent_files) + ",\n"
-    body = body + "  \"recent_folders\": " + _json_str_array(cfg.recent_folders) + "\n"
+    body = body + "  \"recent_folders\": " + _json_str_array(cfg.recent_folders) + ",\n"
+    body = body + "  \"term_history\": " + _json_str_array(cfg.term_history) + ",\n"
+    body = body + "  \"editor_font\": \"" + _esc(cfg.editor_font) + "\",\n"
+    body = body + f"  \"editor_font_size\": {cfg.editor_font_size},\n"
+    body = body + f"  \"output_font_size\": {cfg.output_font_size},\n"
+    body = body + f"  \"tab_size\": {cfg.tab_size},\n"
+    sln_s = "true" if cfg.show_line_numbers else "false"
+    fos_s = "true" if cfg.format_on_save else "false"
+    scs_s = "true" if cfg.search_case_sensitive else "false"
+    acd_s = "true" if cfg.auto_complete_dot else "false"
+    body = body + f"  \"show_line_numbers\": {sln_s},\n"
+    body = body + f"  \"format_on_save\": {fos_s},\n"
+    body = body + f"  \"search_case_sensitive\": {scs_s},\n"
+    body = body + f"  \"search_max_results\": {cfg.search_max_results},\n"
+    body = body + "  \"search_excludes\": \"" + _esc(cfg.search_excludes) + "\",\n"
+    body = body + "  \"compiler_path\": \"" + _esc(cfg.compiler_path) + "\",\n"
+    body = body + "  \"default_opt\": \"" + _esc(cfg.default_opt) + "\",\n"
+    body = body + f"  \"auto_complete_dot\": {acd_s}\n"
     body = body + "}\n"
     try
         fs.write_text(config_path(), body)
@@ -189,6 +232,51 @@ def load_settings(default_ws: str) -> IdeSettings
                 end
             end
         end
+        th_v = json.get(parsed, "term_history")
+        if th_v != None
+            arr = json.as_array(th_v)
+            if arr != None
+                for item in arr
+                    s = json.as_str(item) ?? ""
+                    if s != ""
+                        cfg.term_history.append(s)
+                    end
+                end
+            end
+        end
+        ef = json.get_str(parsed, "editor_font", "")
+        if ef != ""
+            cfg.editor_font = ef
+        end
+        efs = json.get_int(parsed, "editor_font_size", 11)
+        if efs >= 8 and efs <= 28
+            cfg.editor_font_size = efs
+        end
+        ofs = json.get_int(parsed, "output_font_size", 10)
+        if ofs >= 8 and ofs <= 24
+            cfg.output_font_size = ofs
+        end
+        tsz = json.get_int(parsed, "tab_size", 4)
+        if tsz == 2 or tsz == 4 or tsz == 8
+            cfg.tab_size = tsz
+        end
+        cfg.show_line_numbers = json.get_bool(parsed, "show_line_numbers", True)
+        cfg.format_on_save = json.get_bool(parsed, "format_on_save", False)
+        cfg.search_case_sensitive = json.get_bool(parsed, "search_case_sensitive", False)
+        smr = json.get_int(parsed, "search_max_results", 300)
+        if smr >= 50 and smr <= 2000
+            cfg.search_max_results = smr
+        end
+        sex = json.get_str(parsed, "search_excludes", "")
+        if sex != ""
+            cfg.search_excludes = sex
+        end
+        cfg.compiler_path = json.get_str(parsed, "compiler_path", "")
+        dopt = json.get_str(parsed, "default_opt", "")
+        if dopt == "-O0" or dopt == "-O1" or dopt == "-O2" or dopt == "-O3"
+            cfg.default_opt = dopt
+        end
+        cfg.auto_complete_dot = json.get_bool(parsed, "auto_complete_dot", True)
     catch err
     end
     return cfg

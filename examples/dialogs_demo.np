@@ -1,0 +1,152 @@
+# NewPy Example: Modal & Modeless Custom Dialogs (std/gui)
+# Build & run: build\newpyc examples\dialogs_demo.np --windows --run
+
+import gui
+
+class AppState
+    counter: int
+    theme: str
+    modal_dlg: gui.Window?
+    modal_name_in: gui.Input?
+    modal_role_in: gui.Input?
+    tool_dlg: gui.Window?
+    tool_msg_in: gui.Input?
+
+    def __init__(self)
+        self.counter = 0
+        self.theme = "dark"
+        self.modal_dlg = None
+        self.modal_name_in = None
+        self.modal_role_in = None
+        self.tool_dlg = None
+        self.tool_msg_in = None
+    end
+end
+
+st = AppState()
+
+win = gui.Window("NewPy Modal & Modeless Dialogs Demo", 560, 380)
+win.label("Demonstrates owned modal (show_modal / end_modal) and modeless (show) dialogs.", x=16, y=14, w=520, h=22)
+counter_lbl = win.label("Main Window Counter: 0", x=16, y=44, w=260, h=22)
+log_ta = win.textarea("Ready. Try opening either dialog below.\r\n", x=16, y=118, w=512, h=200)
+log_ta.set_mono_font(10)
+win.anchor(log_ta.handle, left=True, top=True, right=True, bottom=True)
+
+def append_log(msg: str) -> void
+    log_ta.set_value(log_ta.value() + msg + "\r\n")
+    log_ta.scroll_to_end()
+end
+
+def on_inc_counter(_: int) -> void
+    st.counter = st.counter + 1
+    counter_lbl.set_text(f"Main Window Counter: {st.counter}")
+    append_log(f"[Main] Counter -> {st.counter}")
+end
+
+# ---- Modal Dialog Callbacks ----
+def on_modal_ok(_: int) -> void
+    d = st.modal_dlg
+    if d != None
+        d.end_modal(1)
+    end
+end
+
+def on_modal_cancel(_: int) -> void
+    d = st.modal_dlg
+    if d != None
+        d.end_modal(0)
+    end
+end
+
+def on_open_modal(_: int) -> void
+    dlg = win.dialog("Edit Profile (Modal)", 380, 210, resizable=False)
+    dx = win.x() + (win.width() - 380) // 2
+    dy = win.y() + (win.height() - 210) // 2
+    dlg.set_bounds(dx, dy, 380, 210)
+
+    dlg.label("Name:", x=16, y=18, w=80, h=22)
+    in_name = dlg.input("Ada Lovelace", x=100, y=14, w=246, h=26)
+    dlg.label("Role:", x=16, y=56, w=80, h=22)
+    in_role = dlg.input("Compiler Engineer", x=100, y=52, w=246, h=26)
+
+    dlg.button("OK", x=180, y=126, w=80, h=28, on_click=fn_ptr(on_modal_ok))
+    dlg.button("Cancel", x=266, y=126, w=80, h=28, on_click=fn_ptr(on_modal_cancel))
+
+    st.modal_dlg = dlg
+    st.modal_name_in = in_name
+    st.modal_role_in = in_role
+
+    dlg.set_theme(st.theme)
+    in_name.focus()
+
+    # Blocks parent window until end_modal(rc) is called
+    rc = dlg.show_modal()
+    if rc == 1
+        append_log(f"[Modal OK] name='{in_name.value()}', role='{in_role.value()}'")
+    else
+        append_log("[Modal Cancelled]")
+    end
+    st.modal_dlg = None
+    st.modal_name_in = None
+    st.modal_role_in = None
+end
+
+# ---- Modeless Dialog Callbacks ----
+def on_tool_send(_: int) -> void
+    mi = st.tool_msg_in
+    if mi != None
+        txt = mi.value().strip()
+        if txt != ""
+            append_log(f"[Modeless -> Main] {txt}")
+            mi.set_value("")
+        end
+    end
+end
+
+def on_tool_close(_: int) -> void
+    td = st.tool_dlg
+    if td != None
+        td.close()
+        st.tool_dlg = None
+        st.tool_msg_in = None
+        append_log("[Modeless] Closed")
+    end
+end
+
+def on_open_modeless(_: int) -> void
+    existing = st.tool_dlg
+    if existing != None
+        existing.show()
+        return
+    end
+    td = win.dialog("Live Tool (Modeless)", 340, 195, resizable=True)
+    td.set_bounds(win.x() + win.width() + 12, win.y(), 340, 195)
+    td.label("Parent window stays interactive while this is open:", x=14, y=12, w=300, h=20)
+    mi = td.input("Ping from modeless tool!", x=14, y=38, w=296, h=26)
+    td.button("Send to Main", x=14, y=76, w=116, h=28, on_click=fn_ptr(on_tool_send))
+    td.button("+1 Counter", x=138, y=76, w=96, h=28, on_click=fn_ptr(on_inc_counter))
+    td.button("Close", x=242, y=76, w=68, h=28, on_click=fn_ptr(on_tool_close))
+    st.tool_dlg = td
+    st.tool_msg_in = mi
+    td.set_theme(st.theme)
+    td.show()
+    append_log("[Modeless] Opened (try clicking Main Window too!)")
+end
+
+def on_toggle_theme(_: int) -> void
+    st.theme = "light" if st.theme == "dark" else "dark"
+    win.set_theme(st.theme)
+    td = st.tool_dlg
+    if td != None
+        td.set_theme(st.theme)
+    end
+    append_log(f"[Theme] Switched to {st.theme}")
+end
+
+win.button("Open Modal Dialog", x=16, y=76, w=140, h=28, on_click=fn_ptr(on_open_modal))
+win.button("Open Modeless Tool", x=164, y=76, w=146, h=28, on_click=fn_ptr(on_open_modeless))
+win.button("+1 Counter", x=318, y=76, w=96, h=28, on_click=fn_ptr(on_inc_counter))
+win.button("Toggle Theme", x=422, y=76, w=106, h=28, on_click=fn_ptr(on_toggle_theme))
+
+win.set_theme(st.theme)
+win.run()

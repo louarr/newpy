@@ -221,6 +221,49 @@ struct LambdaExpr {
     std::vector<CaptureInfo> captures;
 };
 
+enum class PatternKind {
+    Wildcard,
+    NoneLit,
+    IntLit,
+    IntRange,
+    BoolLit,
+    StrLit,
+    EnumVariant,
+    BindVar
+};
+
+struct MatchPattern {
+    SourceLoc loc;
+    PatternKind kind = PatternKind::Wildcard;
+    int64_t int_val = 0;
+    int64_t range_end = 0;
+    bool range_inclusive = false;
+    bool bool_val = false;
+    std::string str_val;
+    std::string module_qualifier;
+    std::string enum_name;
+    std::string variant_name;
+    std::vector<std::string> bindings; // "_" for ignored slots, otherwise var name
+    // Filled by typechecker:
+    int resolved_tag = -1;
+    std::string resolved_enum_name;
+    std::vector<std::string> resolved_binding_names; // same length as bindings
+    std::string resolved_var_bind_name;              // for BindVar
+};
+
+struct MatchExprArm {
+    SourceLoc loc;
+    MatchPattern pattern;
+    std::vector<MatchPattern> alt_patterns;
+    ExprPtr guard;
+    ExprPtr value;
+};
+
+struct MatchExpr {
+    ExprPtr subject;
+    std::vector<MatchExprArm> arms;
+};
+
 struct Expr {
     SourceLoc loc;
     std::variant<
@@ -244,7 +287,8 @@ struct Expr {
         IndexExpr,
         SliceExpr,
         MemberExpr,
-        LambdaExpr
+        LambdaExpr,
+        MatchExpr
     > node;
 
     // Inferred static type (filled by TypeChecker)
@@ -410,36 +454,10 @@ struct EnumDecl {
     std::vector<EnumVariantDecl> variants;
 };
 
-enum class PatternKind {
-    Wildcard,
-    NoneLit,
-    IntLit,
-    BoolLit,
-    StrLit,
-    EnumVariant,
-    BindVar
-};
-
-struct MatchPattern {
-    SourceLoc loc;
-    PatternKind kind = PatternKind::Wildcard;
-    int64_t int_val = 0;
-    bool bool_val = false;
-    std::string str_val;
-    std::string module_qualifier;
-    std::string enum_name;
-    std::string variant_name;
-    std::vector<std::string> bindings; // "_" for ignored slots, otherwise var name
-    // Filled by typechecker:
-    int resolved_tag = -1;
-    std::string resolved_enum_name;
-    std::vector<std::string> resolved_binding_names; // same length as bindings
-    std::string resolved_var_bind_name;              // for BindVar
-};
-
 struct MatchArm {
     SourceLoc loc;
     MatchPattern pattern;
+    std::vector<MatchPattern> alt_patterns; // OR-patterns: `case p1 | p2 | p3`
     ExprPtr guard; // optional `if <cond>` guard
     std::vector<StmtPtr> body;
 };

@@ -303,6 +303,10 @@ class Input
   def value(self) -> str
   def set_value(self, text: str) -> void
   def set_placeholder(self, text: str) -> void
+  def on_submit(self, cb: ptr) -> void
+  def on_key(self, cb: ptr) -> void
+  def move_caret_end(self) -> void
+  def select_all(self) -> void
   def set_enabled(self, enabled: bool) -> void
   def set_visible(self, visible: bool) -> void
   def set_bounds(self, x: int, y: int, w: int, h: int) -> void
@@ -521,6 +525,7 @@ class CodeEditor
 
 class Panel
   def hwnd(self) -> ptr
+  def set_visible(self, visible: bool) -> void
   def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
   def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
   def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
@@ -1163,7 +1168,7 @@ def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_m
 def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
 
 class Popen
-  def __init__(self, args: list[str], cwd: str = "")
+  def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "")
   def pid(self) -> int
   def poll(self) -> int?
   def wait(self, timeout_ms: int = 0) -> int
@@ -1171,6 +1176,7 @@ class Popen
   def write(self, text: str) -> int
   def read_available(self) -> str
   def __exit__(self) -> void
+def popen_shell(command: str, cwd: str = "") -> Popen
 ```
 
 ## `std/sys`

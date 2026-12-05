@@ -4571,6 +4571,17 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
     $Failed++
 }
+
+# Match polish unit tests (examples/test_match_polish.np)
+Write-Host -NoNewline "Test: examples/test_match_polish.np ..."
+& $Compiler (Join-Path $Root "examples\test_match_polish.np") -O0 -o (Join-Path $TmpDir "test_match_polish.exe") --run | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Write-Host " PASS" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+    $Failed++
+}
 Remove-Item -Force -ErrorAction SilentlyContinue "test_image_out.png","test_image_out.jpg","test_image_out.bmp"
 
 # Mini-IDE unit tests (mini_ide/tests/basic_test.np)

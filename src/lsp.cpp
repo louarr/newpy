@@ -857,6 +857,90 @@ void publish_diagnostics(const std::string& uri, const std::string& text, const 
 
 } // namespace
 
+
+static bool lsp_is_ident_ch(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+static std::vector<size_t> lsp_find_call_cols(const std::string& line, const std::string& name) {
+    std::vector<size_t> cols;
+    if (name.empty()) return cols;
+    bool in_str = false;
+    char quote = '\0';
+    size_t n = line.size(), m = name.size();
+    for (size_t i = 0; i < n; ++i) {
+        char c = line[i];
+        if (in_str) {
+            if (c == '\\' && i + 1 < n) { ++i; continue; }
+            if (c == quote) in_str = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') { in_str = true; quote = c; continue; }
+        if (c == '#') break;
+        if (i + m < n && line.compare(i, m, name) == 0 && line[i + m] == '(') {
+            if (i == 0 || !lsp_is_ident_ch(line[i - 1])) {
+                cols.push_back(i);
+            }
+        }
+    }
+    return cols;
+}
+
+static std::string lsp_path_to_uri(const fs::path& p) {
+    std::string s = p.generic_string();
+    if (!s.empty() && s[0] == '/') return "file://" + s;
+    return "file:///" + s;
+}
+
+static std::vector<std::pair<std::string, std::string>> lsp_collect_ws_docs(
+    const std::string& seed_uri,
+    const std::unordered_map<std::string, std::string>& open_docs) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::unordered_map<std::string, size_t> seen;
+    auto norm_key = [](std::string u) {
+        for (char& c : u) {
+            if (c == '\\') c = '/';
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return u;
+    };
+    for (const auto& kv : open_docs) {
+        seen[norm_key(kv.first)] = out.size();
+        out.emplace_back(kv.first, kv.second);
+    }
+    fs::path seed_path = uri_to_path(seed_uri);
+    std::error_code ec;
+    if (!seed_path.empty() && fs::exists(seed_path.parent_path(), ec)) {
+        fs::path root = seed_path.parent_path();
+        if (root.filename() == "src" && fs::exists(root.parent_path() / "newpy.toml", ec)) {
+            root = root.parent_path();
+        }
+        int added = 0;
+        for (auto it = fs::recursive_directory_iterator(root, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (it->is_directory(ec)) {
+                std::string dn = it->path().filename().string();
+                if (dn == ".git" || dn == "build" || dn == "target" || dn == "node_modules" || dn == ".vs") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            if (!it->is_regular_file(ec) || it->path().extension() != ".np") continue;
+            std::string u = lsp_path_to_uri(it->path());
+            std::string k = norm_key(u);
+            if (seen.count(k)) continue;
+            std::ifstream ifs(it->path(), std::ios::binary);
+            if (!ifs) continue;
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            seen[k] = out.size();
+            out.emplace_back(u, ss.str());
+            if (++added >= 120) break;
+        }
+    }
+    return out;
+}
+
 int run_lsp_server(const std::string& self_exe) {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
@@ -1142,25 +1226,44 @@ int run_lsp_server(const std::string& self_exe) {
             extract_json_int(msg, "line", line0);
             extract_json_int(msg, "character", col0);
             int found_line = -1;
-            std::string found_name;
+            std::string found_name, found_uri;
             auto it = docs.find(uri);
             if (it != docs.end()) {
                 std::string sym = word_at(it->second, line0, col0);
-                for (const auto& s : extract_symbols(it->second)) {
-                    if (s.name == sym) {
-                        found_name = s.name;
-                        found_line = s.line0;
-                        break;
+                if (!sym.empty()) {
+                    for (const auto& s : extract_symbols(it->second)) {
+                        if (s.name == sym) {
+                            found_name = s.name;
+                            found_line = s.line0;
+                            found_uri = uri;
+                            break;
+                        }
+                    }
+                    if (found_line < 0) {
+                        auto ws = lsp_collect_ws_docs(uri, docs);
+                        for (const auto& doc : ws) {
+                            for (const auto& s : extract_symbols(doc.second)) {
+                                if (s.name == sym) {
+                                    found_name = s.name;
+                                    found_line = s.line0;
+                                    found_uri = doc.first;
+                                    break;
+                                }
+                            }
+                            if (found_line >= 0) break;
+                        }
                     }
                 }
             }
             if (found_line < 0) {
                 send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
             } else {
+                std::string det = fs::path(uri_to_path(found_uri)).filename().string() + ":" + std::to_string(found_line + 1);
                 std::ostringstream oss;
                 oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
                     << ",\"result\":[{\"name\":\"" << json_escape(found_name)
-                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                    << "\",\"detail\":\"" << json_escape(det)
+                    << "\",\"kind\":12,\"uri\":\"" << json_escape(found_uri)
                     << "\",\"range\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
                     << "\"end\":{\"line\":" << found_line << ",\"character\":0}},"
                     << "\"selectionRange\":{\"start\":{\"line\":" << found_line << ",\"character\":0},"
@@ -1173,30 +1276,40 @@ int run_lsp_server(const std::string& self_exe) {
             extract_json_string(msg, "uri", uri);
             std::ostringstream oss;
             oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
-            auto it = docs.find(uri);
-            if (it != docs.end() && !target_name.empty()) {
-                auto lines = split_lines(it->second);
-                auto syms = extract_symbols(it->second);
-                std::string call_pat = target_name + "(";
+            if (!target_name.empty()) {
+                auto ws = lsp_collect_ws_docs(uri, docs);
                 bool first = true;
-                for (size_t si = 0; si < syms.size(); ++si) {
-                    if (syms[si].name == target_name) continue;
-                    int start_ln = syms[si].line0 + 1;
-                    int end_ln = (si + 1 < syms.size()) ? syms[si + 1].line0 : static_cast<int>(lines.size());
-                    for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
-                        size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
-                        if (pos != std::string::npos) {
+                for (const auto& doc : ws) {
+                    const std::string& doc_uri = doc.first;
+                    auto lines = split_lines(doc.second);
+                    auto syms = extract_symbols(doc.second);
+                    std::string fname = fs::path(uri_to_path(doc_uri)).filename().string();
+                    for (size_t si = 0; si < syms.size(); ++si) {
+                        if (syms[si].name == target_name && doc_uri == uri) continue;
+                        int start_ln = syms[si].line0 + 1;
+                        int end_ln = (si + 1 < syms.size()) ? syms[si + 1].line0 : static_cast<int>(lines.size());
+                        std::vector<std::pair<int, size_t>> hits;
+                        for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                            auto cols = lsp_find_call_cols(lines[static_cast<size_t>(ln)], target_name);
+                            for (size_t col : cols) hits.emplace_back(ln, col);
+                        }
+                        if (!hits.empty()) {
                             if (!first) oss << ",";
                             first = false;
+                            std::string det = fname + ":" + std::to_string(syms[si].line0 + 1);
                             oss << "{\"from\":{\"name\":\"" << json_escape(syms[si].name)
-                                << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                << "\",\"detail\":\"" << json_escape(det)
+                                << "\",\"kind\":12,\"uri\":\"" << json_escape(doc_uri)
                                 << "\",\"range\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
                                 << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}},"
                                 << "\"selectionRange\":{\"start\":{\"line\":" << syms[si].line0 << ",\"character\":0},"
-                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}}},"
-                                << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
-                                << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + target_name.size()) << "}}]}";
-                            break;
+                                << "\"end\":{\"line\":" << syms[si].line0 << ",\"character\":0}}},\"fromRanges\":[";
+                            for (size_t hi = 0; hi < hits.size(); ++hi) {
+                                if (hi > 0) oss << ",";
+                                oss << "{\"start\":{\"line\":" << hits[hi].first << ",\"character\":" << hits[hi].second
+                                    << "},\"end\":{\"line\":" << hits[hi].first << ",\"character\":" << (hits[hi].second + target_name.size()) << "}}";
+                            }
+                            oss << "]}";
                         }
                     }
                 }
@@ -1209,37 +1322,65 @@ int run_lsp_server(const std::string& self_exe) {
             extract_json_string(msg, "uri", uri);
             std::ostringstream oss;
             oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
-            auto it = docs.find(uri);
-            if (it != docs.end() && !src_name.empty()) {
-                auto lines = split_lines(it->second);
-                auto syms = extract_symbols(it->second);
-                int start_ln = -1, end_ln = static_cast<int>(lines.size());
-                for (size_t si = 0; si < syms.size(); ++si) {
-                    if (syms[si].name == src_name) {
-                        start_ln = syms[si].line0 + 1;
-                        if (si + 1 < syms.size()) end_ln = syms[si + 1].line0;
-                        break;
+            if (!src_name.empty()) {
+                auto ws = lsp_collect_ws_docs(uri, docs);
+                const std::string* src_text = nullptr;
+                auto it = docs.find(uri);
+                if (it != docs.end()) src_text = &it->second;
+                else {
+                    for (const auto& d : ws) {
+                        if (d.first == uri) { src_text = &d.second; break; }
                     }
                 }
-                if (start_ln >= 0) {
-                    bool first = true;
-                    for (const auto& callee : syms) {
-                        if (callee.name == src_name) continue;
-                        std::string call_pat = callee.name + "(";
-                        for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
-                            size_t pos = lines[static_cast<size_t>(ln)].find(call_pat);
-                            if (pos != std::string::npos) {
+                if (src_text) {
+                    auto lines = split_lines(*src_text);
+                    auto local_syms = extract_symbols(*src_text);
+                    int start_ln = -1, end_ln = static_cast<int>(lines.size());
+                    for (size_t si = 0; si < local_syms.size(); ++si) {
+                        if (local_syms[si].name == src_name) {
+                            start_ln = local_syms[si].line0 + 1;
+                            if (si + 1 < local_syms.size()) end_ln = local_syms[si + 1].line0;
+                            break;
+                        }
+                    }
+                    if (start_ln >= 0) {
+                        /* Build workspace symbol map (same-file symbols take precedence) */
+                        struct TargetSym { std::string name; std::string uri; int line0; };
+                        std::unordered_map<std::string, TargetSym> sym_map;
+                        for (const auto& d : ws) {
+                            for (const auto& s : extract_symbols(d.second)) {
+                                if (!sym_map.count(s.name)) sym_map[s.name] = {s.name, d.first, s.line0};
+                            }
+                        }
+                        for (const auto& s : local_syms) {
+                            sym_map[s.name] = {s.name, uri, s.line0};
+                        }
+                        bool first = true;
+                        for (const auto& kv : sym_map) {
+                            const auto& callee = kv.second;
+                            if (callee.name == src_name && callee.uri == uri) continue;
+                            std::vector<std::pair<int, size_t>> hits;
+                            for (int ln = start_ln; ln < end_ln && ln < static_cast<int>(lines.size()); ++ln) {
+                                auto cols = lsp_find_call_cols(lines[static_cast<size_t>(ln)], callee.name);
+                                for (size_t col : cols) hits.emplace_back(ln, col);
+                            }
+                            if (!hits.empty()) {
                                 if (!first) oss << ",";
                                 first = false;
+                                std::string det = fs::path(uri_to_path(callee.uri)).filename().string() + ":" + std::to_string(callee.line0 + 1);
                                 oss << "{\"to\":{\"name\":\"" << json_escape(callee.name)
-                                    << "\",\"kind\":12,\"uri\":\"" << json_escape(uri)
+                                    << "\",\"detail\":\"" << json_escape(det)
+                                    << "\",\"kind\":12,\"uri\":\"" << json_escape(callee.uri)
                                     << "\",\"range\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
                                     << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}},"
                                     << "\"selectionRange\":{\"start\":{\"line\":" << callee.line0 << ",\"character\":0},"
-                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}}},"
-                                    << "\"fromRanges\":[{\"start\":{\"line\":" << ln << ",\"character\":" << pos
-                                    << "},\"end\":{\"line\":" << ln << ",\"character\":" << (pos + callee.name.size()) << "}}]}";
-                                break;
+                                    << "\"end\":{\"line\":" << callee.line0 << ",\"character\":0}}},\"fromRanges\":[";
+                                for (size_t hi = 0; hi < hits.size(); ++hi) {
+                                    if (hi > 0) oss << ",";
+                                    oss << "{\"start\":{\"line\":" << hits[hi].first << ",\"character\":" << hits[hi].second
+                                        << "},\"end\":{\"line\":" << hits[hi].first << ",\"character\":" << (hits[hi].second + callee.name.size()) << "}}";
+                                }
+                                oss << "]}";
                             }
                         }
                     }

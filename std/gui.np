@@ -23,6 +23,10 @@ extern
     def np_gui_ctrl_set_bounds(ctrl: ptr, x: int, y: int, w: int, h: int) -> void
     def np_gui_ctrl_focus(ctrl: ptr) -> void
     def np_gui_input_set_placeholder(ctrl: ptr, text: str) -> void
+    def np_gui_input_on_submit(ctrl: ptr, cb: ptr) -> void
+    def np_gui_input_on_key(ctrl: ptr, cb: ptr) -> void
+    def np_gui_input_move_caret_end(ctrl: ptr) -> void
+    def np_gui_input_select_all(ctrl: ptr) -> void
     def np_gui_set_tooltip(win: ptr, ctrl: ptr, text: str) -> void
     def np_gui_window_on_drop_files(win: ptr, cb: ptr) -> void
     def np_gui_window_add_shortcut(win: ptr, ctrl: int, shift: int, alt: int, vk: int, cb: ptr) -> void
@@ -486,6 +490,22 @@ class Input
 
     def set_placeholder(self, text: str) -> void
         np_gui_input_set_placeholder(self.handle, text)
+    end
+
+    def on_submit(self, cb: ptr) -> void
+        np_gui_input_on_submit(self.handle, cb)
+    end
+
+    def on_key(self, cb: ptr) -> void
+        np_gui_input_on_key(self.handle, cb)
+    end
+
+    def move_caret_end(self) -> void
+        np_gui_input_move_caret_end(self.handle)
+    end
+
+    def select_all(self) -> void
+        np_gui_input_select_all(self.handle)
     end
 
     def set_enabled(self, enabled: bool) -> void
@@ -1436,6 +1456,10 @@ class Panel
 
     def hwnd(self) -> ptr
         return np_gui_panel_hwnd(self.handle)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(np_gui_panel_hwnd(self.handle), 1 if visible else 0)
     end
 
     def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label

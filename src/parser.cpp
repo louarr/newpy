@@ -159,6 +159,46 @@ StmtPtr Parser::parse_stmt() {
 
 StmtPtr Parser::parse_if_stmt() {
     SourceLoc loc = expect(TokenKind::KwIf, "expected 'if'").loc;
+    if (check(TokenKind::Ident) && peek().text == "let" &&
+        peek(1).kind == TokenKind::Ident && peek(2).kind == TokenKind::Equal) {
+        advance(); // 'let'
+        Token vtok = advance(); // binding name
+        advance(); // '='
+        ExprPtr subj = parse_expr();
+        if (check(TokenKind::Colon)) {
+            throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+        }
+        skip_separators();
+        std::vector<StmtPtr> then_body = parse_block({TokenKind::KwElse, TokenKind::KwEnd});
+        std::vector<StmtPtr> else_body;
+        if (match(TokenKind::KwElse)) {
+            if (check(TokenKind::Colon)) {
+                throw CompileError(peek().loc, "NewPy blocks do not use ':'");
+            }
+            skip_separators();
+            else_body = parse_block({TokenKind::KwEnd});
+        }
+        expect(TokenKind::KwEnd, "expected 'end' to close 'if let' block");
+        expect_stmt_end();
+
+        MatchStmt ms;
+        ms.subject = std::move(subj);
+        MatchArm some_arm;
+        some_arm.loc = vtok.loc;
+        some_arm.pattern.loc = vtok.loc;
+        some_arm.pattern.kind = PatternKind::BindVar;
+        some_arm.pattern.bindings.push_back(vtok.text == "_" ? "__iflet_ignored" : vtok.text);
+        some_arm.body = std::move(then_body);
+        ms.arms.push_back(std::move(some_arm));
+
+        MatchArm none_arm;
+        none_arm.loc = loc;
+        none_arm.pattern.loc = loc;
+        none_arm.pattern.kind = PatternKind::NoneLit;
+        none_arm.body = std::move(else_body);
+        ms.arms.push_back(std::move(none_arm));
+        return std::make_unique<Stmt>(loc, std::move(ms));
+    }
     ExprPtr cond = parse_expr();
     if (check(TokenKind::Colon)) {
         throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
@@ -198,6 +238,42 @@ StmtPtr Parser::parse_if_stmt() {
 
 StmtPtr Parser::parse_while_stmt() {
     SourceLoc loc = expect(TokenKind::KwWhile, "expected 'while'").loc;
+    if (check(TokenKind::Ident) && peek().text == "let" &&
+        peek(1).kind == TokenKind::Ident && peek(2).kind == TokenKind::Equal) {
+        advance(); // 'let'
+        Token vtok = advance(); // binding name
+        advance(); // '='
+        ExprPtr subj = parse_expr();
+        if (check(TokenKind::Colon)) {
+            throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+        }
+        skip_separators();
+        std::vector<StmtPtr> body = parse_block({TokenKind::KwEnd});
+        expect(TokenKind::KwEnd, "expected 'end' to close 'while let' block");
+        expect_stmt_end();
+
+        MatchStmt ms;
+        ms.subject = std::move(subj);
+        MatchArm some_arm;
+        some_arm.loc = vtok.loc;
+        some_arm.pattern.loc = vtok.loc;
+        some_arm.pattern.kind = PatternKind::BindVar;
+        some_arm.pattern.bindings.push_back((vtok.text == "_") ? "__whilelet_ignored" : vtok.text);
+        some_arm.body = std::move(body);
+        ms.arms.push_back(std::move(some_arm));
+
+        MatchArm none_arm;
+        none_arm.loc = loc;
+        none_arm.pattern.loc = loc;
+        none_arm.pattern.kind = PatternKind::NoneLit;
+        none_arm.body.push_back(std::make_unique<Stmt>(loc, BreakStmt{}));
+        ms.arms.push_back(std::move(none_arm));
+
+        WhileStmt ws;
+        ws.cond = std::make_unique<Expr>(loc, BoolLitExpr{true});
+        ws.body.push_back(std::make_unique<Stmt>(loc, std::move(ms)));
+        return std::make_unique<Stmt>(loc, std::move(ws));
+    }
     ExprPtr cond = parse_expr();
     if (check(TokenKind::Colon)) {
         throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
@@ -621,6 +697,116 @@ StmtPtr Parser::parse_enum_decl() {
     return std::make_unique<Stmt>(loc, std::move(ed));
 }
 
+MatchPattern Parser::parse_match_pattern() {
+    MatchPattern pat;
+    pat.loc = peek().loc;
+    if (match(TokenKind::KwNone)) {
+        pat.kind = PatternKind::NoneLit;
+    } else if (match(TokenKind::KwTrue)) {
+        pat.kind = PatternKind::BoolLit;
+        pat.bool_val = true;
+    } else if (match(TokenKind::KwFalse)) {
+        pat.kind = PatternKind::BoolLit;
+        pat.bool_val = false;
+    } else if (check(TokenKind::IntLit) || check(TokenKind::Minus)) {
+        int64_t lo = 0;
+        if (match(TokenKind::Minus)) {
+            lo = -expect(TokenKind::IntLit, "expected integer literal after '-' in pattern").int_val;
+        } else {
+            lo = advance().int_val;
+        }
+        if (check(TokenKind::DotDotEq) || check(TokenKind::DotDot)) {
+            bool incl = (advance().kind == TokenKind::DotDotEq);
+            int64_t hi = 0;
+            if (match(TokenKind::Minus)) {
+                hi = -expect(TokenKind::IntLit, "expected integer literal after '-' in range pattern").int_val;
+            } else {
+                hi = expect(TokenKind::IntLit, "expected integer literal for range pattern end").int_val;
+            }
+            pat.kind = PatternKind::IntRange;
+            pat.int_val = lo;
+            pat.range_end = hi;
+            pat.range_inclusive = incl;
+        } else {
+            pat.kind = PatternKind::IntLit;
+            pat.int_val = lo;
+        }
+    } else if (check(TokenKind::StringLit)) {
+        pat.kind = PatternKind::StrLit;
+        pat.str_val = advance().text;
+    } else if (check(TokenKind::Ident)) {
+        Token first = advance();
+        if (first.text == "_" && !check(TokenKind::Dot) && !check(TokenKind::LParen)) {
+            pat.kind = PatternKind::Wildcard;
+        } else if (match(TokenKind::Dot)) {
+            Token second = expect(TokenKind::Ident, "expected variant or enum name after '.'");
+            if (match(TokenKind::Dot)) {
+                Token third = expect(TokenKind::Ident, "expected variant name after '.'");
+                pat.module_qualifier = first.text;
+                pat.enum_name = second.text;
+                pat.variant_name = third.text;
+            } else {
+                pat.enum_name = first.text;
+                pat.variant_name = second.text;
+            }
+            pat.kind = PatternKind::EnumVariant;
+            if (match(TokenKind::LParen)) {
+                if (!check(TokenKind::RParen)) {
+                    do {
+                        Token bt = expect(TokenKind::Ident, "expected binding name or '_' in pattern");
+                        pat.bindings.push_back(bt.text);
+                    } while (match(TokenKind::Comma));
+                }
+                expect(TokenKind::RParen, "expected ')' after pattern bindings");
+            }
+        } else {
+            pat.kind = PatternKind::BindVar;
+            pat.bindings.push_back(first.text);
+        }
+    } else {
+        throw CompileError(peek().loc, "expected pattern after 'case'");
+    }
+    return pat;
+}
+
+ExprPtr Parser::parse_match_expr() {
+    SourceLoc loc = expect(TokenKind::KwMatch, "expected 'match'").loc;
+    MatchExpr me;
+    me.subject = parse_expr();
+    if (check(TokenKind::Colon)) {
+        throw CompileError(peek().loc, "NewPy blocks do not use ':' (omit ':' and close blocks with 'end')");
+    }
+    skip_separators();
+
+    while (check(TokenKind::KwCase)) {
+        SourceLoc aloc = advance().loc;
+        MatchExprArm arm;
+        arm.loc = aloc;
+        arm.pattern = parse_match_pattern();
+        while (match(TokenKind::Pipe)) {
+            arm.alt_patterns.push_back(parse_match_pattern());
+        }
+        if (match(TokenKind::KwIf)) {
+            arm.guard = parse_expr();
+        }
+        if (match(TokenKind::FatArrow)) {
+            skip_separators();
+        } else if (check(TokenKind::Colon)) {
+            throw CompileError(peek().loc, "use '=>' or a newline before match expression arm value");
+        } else {
+            skip_separators();
+        }
+        arm.value = parse_expr();
+        skip_separators();
+        me.arms.push_back(std::move(arm));
+    }
+    if (me.arms.empty()) {
+        throw CompileError(loc, "match expression must have at least one 'case' arm");
+    }
+    expect(TokenKind::KwEnd, "expected 'end' to close 'match' expression");
+    return std::make_unique<Expr>(loc, std::move(me));
+}
+
 StmtPtr Parser::parse_match_stmt() {
     SourceLoc loc = expect(TokenKind::KwMatch, "expected 'match'").loc;
     MatchStmt ms;
@@ -630,13 +816,9 @@ StmtPtr Parser::parse_match_stmt() {
     }
     skip_separators();
 
-    while (check(TokenKind::KwCase)) {
-        SourceLoc cloc = advance().loc;
-        MatchArm arm;
-        arm.loc = cloc;
-        MatchPattern& pat = arm.pattern;
+    auto parse_one_pat = [&]() -> MatchPattern {
+        MatchPattern pat;
         pat.loc = peek().loc;
-
         if (match(TokenKind::KwNone)) {
             pat.kind = PatternKind::NoneLit;
         } else if (match(TokenKind::KwTrue)) {
@@ -645,13 +827,29 @@ StmtPtr Parser::parse_match_stmt() {
         } else if (match(TokenKind::KwFalse)) {
             pat.kind = PatternKind::BoolLit;
             pat.bool_val = false;
-        } else if (check(TokenKind::IntLit)) {
-            pat.kind = PatternKind::IntLit;
-            pat.int_val = advance().int_val;
-        } else if (match(TokenKind::Minus)) {
-            Token itok = expect(TokenKind::IntLit, "expected integer literal after '-' in pattern");
-            pat.kind = PatternKind::IntLit;
-            pat.int_val = -itok.int_val;
+        } else if (check(TokenKind::IntLit) || check(TokenKind::Minus)) {
+            int64_t lo = 0;
+            if (match(TokenKind::Minus)) {
+                lo = -expect(TokenKind::IntLit, "expected integer literal after '-' in pattern").int_val;
+            } else {
+                lo = advance().int_val;
+            }
+            if (check(TokenKind::DotDotEq) || check(TokenKind::DotDot)) {
+                bool incl = (advance().kind == TokenKind::DotDotEq);
+                int64_t hi = 0;
+                if (match(TokenKind::Minus)) {
+                    hi = -expect(TokenKind::IntLit, "expected integer literal after '-' in range pattern").int_val;
+                } else {
+                    hi = expect(TokenKind::IntLit, "expected integer literal for range pattern end").int_val;
+                }
+                pat.kind = PatternKind::IntRange;
+                pat.int_val = lo;
+                pat.range_end = hi;
+                pat.range_inclusive = incl;
+            } else {
+                pat.kind = PatternKind::IntLit;
+                pat.int_val = lo;
+            }
         } else if (check(TokenKind::StringLit)) {
             pat.kind = PatternKind::StrLit;
             pat.str_val = advance().text;
@@ -690,6 +888,17 @@ StmtPtr Parser::parse_match_stmt() {
             }
         } else {
             throw CompileError(peek().loc, "expected pattern after 'case'");
+        }
+        return pat;
+    };
+
+    while (check(TokenKind::KwCase)) {
+        SourceLoc cloc = advance().loc;
+        MatchArm arm;
+        arm.loc = cloc;
+        arm.pattern = parse_one_pat();
+        while (match(TokenKind::Pipe)) {
+            arm.alt_patterns.push_back(parse_one_pat());
         }
 
         if (match(TokenKind::KwIf)) {
@@ -1285,6 +1494,9 @@ ExprPtr Parser::parse_primary() {
     if (match(TokenKind::KwNone)) {
         return std::make_unique<Expr>(tok.loc, NoneLitExpr{});
     }
+    if (check(TokenKind::KwMatch)) {
+        return parse_match_expr();
+    }
     if (check(TokenKind::KwFn)) {
         return parse_fn_expr();
     }
@@ -1702,6 +1914,19 @@ ExprPtr clone_expr(const Expr& e) {
             out.object = clone_expr(*n.object);
             out.member = n.member;
             return std::make_unique<Expr>(e.loc, std::move(out));
+        } else if constexpr (std::is_same_v<T, MatchExpr>) {
+            MatchExpr me;
+            me.subject = clone_expr(*n.subject);
+            for (const auto& arm : n.arms) {
+                MatchExprArm carm;
+                carm.loc = arm.loc;
+                carm.pattern = arm.pattern;
+                carm.alt_patterns = arm.alt_patterns;
+                carm.guard = arm.guard ? clone_expr(*arm.guard) : nullptr;
+                carm.value = clone_expr(*arm.value);
+                me.arms.push_back(std::move(carm));
+            }
+            return std::make_unique<Expr>(e.loc, std::move(me));
         } else if constexpr (std::is_same_v<T, LambdaExpr>) {
             LambdaExpr out;
             out.params = n.params;
@@ -1829,6 +2054,7 @@ StmtPtr clone_stmt(const Stmt& s) {
                 MatchArm carm;
                 carm.loc = arm.loc;
                 carm.pattern = arm.pattern;
+                carm.alt_patterns = arm.alt_patterns;
                 if (arm.guard) carm.guard = clone_expr(*arm.guard);
                 carm.body = clone_stmts(arm.body);
                 out.arms.push_back(std::move(carm));

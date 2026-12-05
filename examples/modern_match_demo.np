@@ -1,0 +1,149 @@
+# NewPy Modern Pattern Matching & Control Flow Demo
+# Showcases:
+#   1. `match` as an expression (`case pat => expr`)
+#   2. Integer range patterns (`..=` inclusive, `..` exclusive, negative bounds)
+#   3. OR-patterns (`|`) on strings, ints, ranges, and enums
+#   4. `if let` and `while let` optional unwrapping sugar
+
+enum Severity
+    Info
+    Warn
+    Error
+    Fatal
+end
+
+enum Command
+    Ping
+    Retry(int)
+    Shutdown
+end
+
+class LogEntry
+    method: str
+    status: int
+    ms: int
+    sev: Severity
+
+    def __init__(self, method: str, status: int, ms: int, sev: Severity)
+        self.method = method
+        self.status = status
+        self.ms = ms
+        self.sev = sev
+    end
+end
+
+class LogStream
+    items: list[LogEntry]
+    pos: int
+
+    def __init__(self, items: list[LogEntry])
+        self.items = items
+        self.pos = 0
+    end
+
+    def next(self) -> LogEntry?
+        if self.pos >= len(self.items)
+            return None
+        end
+        item = self.items[self.pos]
+        self.pos = self.pos + 1
+        return item
+    end
+end
+
+# 1. `match` expression with inclusive/exclusive integer ranges & negative bounds
+def classify_status(code: int) -> str
+    return match code
+        case -10..=-1 => "transport error"
+        case 100..200 => "informational"
+        case 200..=299 => "ok"
+        case 300..400 => "redirect"
+        case 400..=499 => "client error"
+        case 500..=599 => "server error"
+        case _ => "unknown"
+    end
+end
+
+# 2. `match` expression with string OR-patterns
+def is_read_only(method: str) -> bool
+    return match method
+        case "GET" | "HEAD" | "OPTIONS" => True
+        case "POST" | "PUT" | "PATCH" | "DELETE" => False
+        case _ => False
+    end
+end
+
+# 3. `match` expression with ranges + guards
+def latency_bucket(ms: int) -> str
+    return match ms
+        case 0..50 => "fast"
+        case 50..=250 => "normal"
+        case n if n > 1000 => "critical-slow"
+        case _ => "slow"
+    end
+end
+
+# 4. `match` expression returning `Command?` (optional lifting with None)
+def parse_command(raw: str) -> Command?
+    return match raw.strip().lower()
+        case "ping" | "health" => Command.Ping
+        case "retry" | "r" => Command.Retry(3)
+        case "quit" | "exit" | "stop" => Command.Shutdown
+        case _ => None
+    end
+end
+
+def describe_command(cmd: Command) -> str
+    return match cmd
+        case Command.Ping => "pong!"
+        case Command.Retry(n) => f"retrying up to {n} times"
+        case Command.Shutdown => "shutting down cleanly"
+    end
+end
+
+# --- Run demo ---
+entries = [
+    LogEntry("GET", 200, 18, Severity.Info),
+    LogEntry("POST", 201, 140, Severity.Info),
+    LogEntry("GET", 304, 42, Severity.Info),
+    LogEntry("PUT", 429, 310, Severity.Warn),
+    LogEntry("DELETE", 503, 1450, Severity.Error),
+    LogEntry("HEAD", -1, 0, Severity.Fatal)
+]
+
+stream = LogStream(entries)
+alerts = 0
+reads = 0
+
+print("=== Request Log Analysis ===")
+# 5. `while let` drains the optional stream cleanly
+while let entry = stream.next()
+    kind = classify_status(entry.status)
+    bucket = latency_bucket(entry.ms)
+    if is_read_only(entry.method)
+        reads = reads + 1
+    end
+
+    # Enum OR-pattern inside match expression
+    needs_alert = match entry.sev
+        case Severity.Warn | Severity.Error | Severity.Fatal => True
+        case Severity.Info => False
+    end
+    if needs_alert
+        alerts = alerts + 1
+    end
+
+    tag = "ALERT" if needs_alert else "OK"
+    print(f"[{tag}] {entry.method} {entry.status} ({kind}) — {entry.ms}ms ({bucket})")
+end
+
+print(f"Summary: {reads} read-only requests, {alerts} alert(s)")
+
+print("\n=== Command Dispatch (if let + match expression) ===")
+for raw in ["ping", "r", "unknown", "quit"]
+    if let cmd = parse_command(raw)
+        print(f"  '{raw}' -> {describe_command(cmd)}")
+    else
+        print(f"  '{raw}' -> unrecognized command")
+    end
+end

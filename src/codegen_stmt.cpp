@@ -461,6 +461,71 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 bool is_last = (i + 1 == n.arms.size());
                 std::string next_lbl = is_last ? end_lbl : next_label("match.next");
 
+                if (!arm.alt_patterns.empty()) {
+                    std::vector<const MatchPattern*> all_pats;
+                    all_pats.push_back(&arm.pattern);
+                    for (const auto& ap : arm.alt_patterns) all_pats.push_back(&ap);
+                    for (size_t pi = 0; pi < all_pats.size(); ++pi) {
+                        const MatchPattern& ap = *all_pats[pi];
+                        bool last_p = (pi + 1 == all_pats.size());
+                        std::string fail_lbl = last_p ? next_lbl : next_label("match.or");
+                        if (ap.kind == PatternKind::Wildcard) {
+                            emit("br label %" + arm_lbl);
+                            if (!last_p) emit_label(fail_lbl);
+                            continue;
+                        }
+                        if (ap.kind == PatternKind::NoneLit) {
+                            std::string cmp = next_reg("mnone");
+                            emit(cmp + " = icmp eq ptr " + subj_val + ", null");
+                            emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + fail_lbl);
+                            if (!last_p) emit_label(fail_lbl);
+                            continue;
+                        }
+                        std::string vtm = subj_val;
+                        if (subj_ty->kind == TypeKind::Optional) {
+                            std::string nn_lbl = next_label("mopt.nn");
+                            std::string nn = next_reg("moptnn");
+                            emit(nn + " = icmp ne ptr " + subj_val + ", null");
+                            emit("br i1 " + nn + ", label %" + nn_lbl + ", label %" + fail_lbl);
+                            emit_label(nn_lbl);
+                            vtm = emit_unbox_optional(subj_val, subj_ty->elem);
+                        }
+                        std::string cmp = next_reg("mor");
+                        if (ap.kind == PatternKind::IntLit) {
+                            emit(cmp + " = icmp eq i64 " + vtm + ", " + std::to_string(ap.int_val));
+                        } else if (ap.kind == PatternKind::IntRange) {
+                            std::string rlo = next_reg("mrlo");
+                            std::string rhi = next_reg("mrhi");
+                            emit(rlo + " = icmp sge i64 " + vtm + ", " + std::to_string(ap.int_val));
+                            emit(rhi + " = icmp " + std::string(ap.range_inclusive ? "sle" : "slt") + " i64 " + vtm + ", " + std::to_string(ap.range_end));
+                            emit(cmp + " = and i1 " + rlo + ", " + rhi);
+                        } else if (ap.kind == PatternKind::BoolLit) {
+                            emit(cmp + " = icmp eq i1 " + vtm + ", " + (ap.bool_val ? "true" : "false"));
+                        } else if (ap.kind == PatternKind::StrLit) {
+                            emit(cmp + " = call i1 @np_str_eq(ptr " + vtm + ", ptr " + intern_string(ap.str_val) + ")");
+                        } else if (ap.kind == PatternKind::EnumVariant) {
+                            std::string tag = next_reg("mtag");
+                            emit(tag + " = load i64, ptr " + vtm);
+                            emit(cmp + " = icmp eq i64 " + tag + ", " + std::to_string(ap.resolved_tag));
+                        } else {
+                            emit(cmp + " = icmp eq i1 true, false");
+                        }
+                        emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + fail_lbl);
+                        if (!last_p) emit_label(fail_lbl);
+                    }
+                    emit_label(arm_lbl);
+                    if (arm.guard) {
+                        std::string gv = emit_expr(*arm.guard);
+                        std::string gok = next_label("match.gok");
+                        emit("br i1 " + gv + ", label %" + gok + ", label %" + next_lbl);
+                        emit_label(gok);
+                    }
+                    emit_stmts(arm.body);
+                    if (!block_terminated_) emit("br label %" + end_lbl);
+                    if (!is_last) emit_label(next_lbl);
+                    continue;
+                }
+
                 if (pat.kind == PatternKind::Wildcard ||
                     (pat.kind == PatternKind::BindVar && subj_ty->kind != TypeKind::Optional)) {
                     emit("br label %" + arm_lbl);
@@ -511,6 +576,15 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                     if (pat.kind == PatternKind::IntLit) {
                         std::string cmp = next_reg("mint");
                         emit(cmp + " = icmp eq i64 " + val_to_match + ", " + std::to_string(pat.int_val));
+                        emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + next_lbl);
+                        emit_label(arm_lbl);
+                    } else if (pat.kind == PatternKind::IntRange) {
+                        std::string rlo = next_reg("mrlo");
+                        std::string rhi = next_reg("mrhi");
+                        std::string cmp = next_reg("mrng");
+                        emit(rlo + " = icmp sge i64 " + val_to_match + ", " + std::to_string(pat.int_val));
+                        emit(rhi + " = icmp " + std::string(pat.range_inclusive ? "sle" : "slt") + " i64 " + val_to_match + ", " + std::to_string(pat.range_end));
+                        emit(cmp + " = and i1 " + rlo + ", " + rhi);
                         emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + next_lbl);
                         emit_label(arm_lbl);
                     } else if (pat.kind == PatternKind::BoolLit) {

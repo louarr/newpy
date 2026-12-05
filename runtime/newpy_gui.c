@@ -301,6 +301,10 @@ static BOOL CALLBACK np_gui_apply_theme_child(HWND ch, LPARAM lp) {
         SendMessageW(ch, SB_SETBKCOLOR, 0, (LPARAM)g_np_theme.header_bg);
     } else if (_wcsicmp(cls, L"Button") == 0) {
         if (swt) swt(ch, ux, NULL);
+    } else if (_wcsicmp(cls, L"ComboBox") == 0) {
+        if (swt) swt(ch, g_np_theme.is_dark ? L"DarkMode_CFD" : L"CFD", NULL);
+    } else if (_wcsicmp(cls, L"NewPyGuiHtmlLite") == 0) {
+        if (swt) swt(ch, ux, NULL);
     }
     InvalidateRect(ch, NULL, TRUE);
     return TRUE;
@@ -674,6 +678,73 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     wchar_t ncls[32];
                     ncls[0] = L'\0';
                     GetClassNameW(hdr->hwndFrom, ncls, 31);
+                    if (_wcsicmp(ncls, L"Button") == 0) {
+                        LONG_PTR bst = GetWindowLongPtrW(hdr->hwndFrom, GWL_STYLE) & BS_TYPEMASK;
+                        if (bst == BS_AUTOCHECKBOX || bst == BS_CHECKBOX) {
+                            NMCUSTOMDRAW* cd = (NMCUSTOMDRAW*)lp;
+                            if (cd->dwDrawStage == CDDS_PREPAINT) {
+                                HDC hdc = cd->hdc;
+                                RECT rc = cd->rc;
+                                HBRUSH bg = CreateSolidBrush(g_np_theme.bg);
+                                FillRect(hdc, &rc, bg);
+                                DeleteObject(bg);
+                                int checked = (SendMessageW(hdr->hwndFrom, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                                int by = rc.top + (rc.bottom - rc.top - 14) / 2;
+                                RECT box = { rc.left + 1, by, rc.left + 15, by + 14 };
+                                HBRUSH bfill = CreateSolidBrush(checked ? g_np_theme.accent : g_np_theme.surface);
+                                FillRect(hdc, &box, bfill);
+                                DeleteObject(bfill);
+                                HPEN bpen = CreatePen(PS_SOLID, 1, checked ? g_np_theme.accent : g_np_theme.border);
+                                HPEN op = (HPEN)SelectObject(hdc, bpen);
+                                HBRUSH ob = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                                Rectangle(hdc, box.left, box.top, box.right, box.bottom);
+                                SelectObject(hdc, ob);
+                                SelectObject(hdc, op);
+                                DeleteObject(bpen);
+                                if (checked) {
+                                    HPEN cpen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+                                    HPEN ocp = (HPEN)SelectObject(hdc, cpen);
+                                    MoveToEx(hdc, box.left + 3, box.top + 7, NULL);
+                                    LineTo(hdc, box.left + 6, box.top + 10);
+                                    LineTo(hdc, box.left + 11, box.top + 4);
+                                    SelectObject(hdc, ocp);
+                                    DeleteObject(cpen);
+                                }
+                                wchar_t txt[256];
+                                txt[0] = L'\0';
+                                GetWindowTextW(hdr->hwndFrom, txt, 255);
+                                HFONT hf = (HFONT)SendMessageW(hdr->hwndFrom, WM_GETFONT, 0, 0);
+                                if (!hf) hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+                                HFONT of = (HFONT)SelectObject(hdc, hf);
+                                SetBkMode(hdc, TRANSPARENT);
+                                SetTextColor(hdc, g_np_theme.fg);
+                                RECT tr = { rc.left + 21, rc.top, rc.right, rc.bottom };
+                                DrawTextW(hdc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                                SelectObject(hdc, of);
+                                return CDRF_SKIPDEFAULT;
+                            }
+                            return CDRF_DODEFAULT;
+                        }
+                    }
+                    if (_wcsicmp(ncls, L"SysTreeView32") == 0) {
+                        NMTVCUSTOMDRAW* tvcd = (NMTVCUSTOMDRAW*)lp;
+                        if (tvcd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+                            return CDRF_NOTIFYITEMDRAW;
+                        }
+                        if (tvcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+                            HTREEITEM sel = TreeView_GetSelection(hdr->hwndFrom);
+                            if ((tvcd->nmcd.uItemState & CDIS_SELECTED) ||
+                                (sel && sel == (HTREEITEM)tvcd->nmcd.dwItemSpec)) {
+                                tvcd->clrTextBk = np_gui_blend(g_np_theme.surface, g_np_theme.accent, g_np_theme.is_dark ? 42 : 28, 100);
+                                tvcd->clrText = g_np_theme.is_dark ? RGB(255, 255, 255) : g_np_theme.fg;
+                            } else {
+                                tvcd->clrTextBk = g_np_theme.surface;
+                                tvcd->clrText = g_np_theme.fg;
+                            }
+                            return CDRF_NEWFONT;
+                        }
+                        return CDRF_DODEFAULT;
+                    }
                     if (_wcsicmp(ncls, L"SysListView32") == 0) {
                         NMLVCUSTOMDRAW* lvcd = (NMLVCUSTOMDRAW*)lp;
                         if (lvcd->nmcd.dwDrawStage == CDDS_PREPAINT) {
@@ -1332,6 +1403,7 @@ int64_t np_gui_dialog_show_modal(void* dh) {
     if (w->owner_hwnd) {
         EnableWindow(w->owner_hwnd, FALSE);
     }
+    w->is_dialog = 1;
     w->modal_active = 1;
     w->modal_result = 0;
     ShowWindow(w->hwnd, SW_SHOW);
@@ -1442,8 +1514,16 @@ char* np_gui_get_text(void* ch) {
 
 void np_gui_set_text(void* ch, const char* text) {
     if (!ch) return;
+    HWND h = (HWND)ch;
     wchar_t* wt = np_gui_u8_to_w(text ? text : "");
-    SetWindowTextW((HWND)ch, wt);
+    wchar_t cls[32];
+    cls[0] = L'\0';
+    GetClassNameW(h, cls, 31);
+    if (_wcsicmp(cls, L"ComboBox") == 0) {
+        SendMessageW(h, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)wt);
+    } else {
+        SetWindowTextW(h, wt);
+    }
     free(wt);
 }
 
@@ -1598,7 +1678,7 @@ void np_gui_table_clear(void* th) {
 void* np_gui_treeview(void* wh, int64_t x, int64_t y, int64_t width, int64_t height) {
     NpGuiWindow* w = (NpGuiWindow*)wh;
     HWND h = CreateWindowExW(0, WC_TREEVIEWW, L"",
-                             WS_CHILD | WS_VISIBLE | TVS_HASLINES | TVS_HASBUTTONS | TVS_LINESATROOT,
+                             WS_CHILD | WS_VISIBLE | TVS_HASLINES | TVS_HASBUTTONS | TVS_LINESATROOT | TVS_SHOWSELALWAYS,
                              (int)x, (int)y, (int)width, (int)height,
                              w->hwnd, NULL, GetModuleHandleW(NULL), NULL);
     np_gui_apply_font(w, h);
@@ -4556,6 +4636,88 @@ void np_gui_input_set_placeholder(void* ctrl, const char* text) {
     free(w);
 }
 
+typedef struct NpInputSubmitEntry {
+    HWND hwnd;
+    WNDPROC orig_proc;
+    NpGuiClickFn fn;
+    NpGuiClickFn key_fn;
+    struct NpInputSubmitEntry* next;
+} NpInputSubmitEntry;
+
+static NpInputSubmitEntry* g_input_submit_list = NULL;
+
+static LRESULT CALLBACK np_gui_input_submit_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    NpInputSubmitEntry* e = g_input_submit_list;
+    while (e && e->hwnd != hwnd) e = e->next;
+    WNDPROC orig = e ? e->orig_proc : DefWindowProcW;
+    if (msg == WM_KEYDOWN && wp == VK_RETURN) {
+        if (e && e->fn) e->fn(0);
+        return 0;
+    }
+    if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN || wp == VK_ESCAPE)) {
+        if (e && e->key_fn) {
+            e->key_fn((int64_t)wp);
+            if (wp == VK_UP || wp == VK_DOWN) {
+                SendMessageW(hwnd, EM_SETSEL, (WPARAM)0x7FFFFFFF, (LPARAM)0x7FFFFFFF);
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_CHAR && (wp == L'\r' || wp == L'\n')) {
+        return 0;
+    }
+    if (msg == WM_NCDESTROY && e) {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)orig);
+        NpInputSubmitEntry** pp = &g_input_submit_list;
+        while (*pp) {
+            if (*pp == e) {
+                *pp = e->next;
+                free(e);
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+    }
+    return CallWindowProcW(orig, hwnd, msg, wp, lp);
+}
+
+static NpInputSubmitEntry* np_gui_ensure_input_subclass(HWND h) {
+    NpInputSubmitEntry* e = g_input_submit_list;
+    while (e) {
+        if (e->hwnd == h) return e;
+        e = e->next;
+    }
+    e = (NpInputSubmitEntry*)calloc(1, sizeof(NpInputSubmitEntry));
+    if (!e) return NULL;
+    e->hwnd = h;
+    e->orig_proc = (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)np_gui_input_submit_proc);
+    e->next = g_input_submit_list;
+    g_input_submit_list = e;
+    return e;
+}
+
+void np_gui_input_on_submit(void* ctrl, void* fn) {
+    if (!ctrl) return;
+    NpInputSubmitEntry* e = np_gui_ensure_input_subclass((HWND)ctrl);
+    if (e) e->fn = (NpGuiClickFn)fn;
+}
+
+void np_gui_input_on_key(void* ctrl, void* fn) {
+    if (!ctrl) return;
+    NpInputSubmitEntry* e = np_gui_ensure_input_subclass((HWND)ctrl);
+    if (e) e->key_fn = (NpGuiClickFn)fn;
+}
+
+void np_gui_input_move_caret_end(void* ctrl) {
+    if (!ctrl) return;
+    SendMessageW((HWND)ctrl, EM_SETSEL, (WPARAM)0x7FFFFFFF, (LPARAM)0x7FFFFFFF);
+}
+
+void np_gui_input_select_all(void* ctrl) {
+    if (!ctrl) return;
+    SendMessageW((HWND)ctrl, EM_SETSEL, 0, (LPARAM)-1);
+}
+
 void np_gui_set_tooltip(void* wh, void* ctrl, const char* text) {
     if (!wh || !ctrl || !text) return;
     NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
@@ -4884,6 +5046,10 @@ void np_gui_ctrl_set_visible(void* c, int64_t v) { (void)c;(void)v; }
 void np_gui_ctrl_set_bounds(void* c, int64_t x, int64_t y, int64_t w, int64_t h) { (void)c;(void)x;(void)y;(void)w;(void)h; }
 void np_gui_ctrl_focus(void* c) { (void)c; }
 void np_gui_input_set_placeholder(void* c, const char* t) { (void)c;(void)t; }
+void np_gui_input_on_submit(void* c, void* f) { (void)c;(void)f; }
+void np_gui_input_on_key(void* c, void* f) { (void)c;(void)f; }
+void np_gui_input_move_caret_end(void* c) { (void)c; }
+void np_gui_input_select_all(void* c) { (void)c; }
 void np_gui_set_tooltip(void* w, void* c, const char* t) { (void)w;(void)c;(void)t; }
 #endif
 /* Phase 3 & 4 POSIX stubs */

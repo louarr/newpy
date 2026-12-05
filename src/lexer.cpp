@@ -612,7 +612,11 @@ std::vector<Token> Lexer::tokenize() {
                 break;
             case ',': emit(TokenKind::Comma, ",", 1); break;
             case ':': emit(TokenKind::Colon, ":", 1); break;
-            case '.': emit(TokenKind::Dot, ".", 1); break;
+            case '.':
+                if (peek(1) == '.' && peek(2) == '=') emit(TokenKind::DotDotEq, "..=", 3);
+                else if (peek(1) == '.') emit(TokenKind::DotDot, "..", 2);
+                else emit(TokenKind::Dot, ".", 1);
+                break;
             case ';': emit(TokenKind::Semicolon, ";", 1); break;
             case '?':
                 if (peek(1) == '?') emit(TokenKind::QuestionQuestion, "??", 2);

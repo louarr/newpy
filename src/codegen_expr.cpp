@@ -358,6 +358,148 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
             std::string res = next_reg("ternv");
             emit(res + " = load " + lty + ", ptr " + slot);
             return res;
+        } else if constexpr (std::is_same_v<T, MatchExpr>) {
+            std::string lty = llvm_type(val_ty);
+            std::string slot = next_reg("mexpr");
+            emit(slot + " = alloca " + lty);
+            TypePtr subj_ty = n.subject->inferred_type;
+            std::string subj_val = emit_expr(*n.subject);
+            std::string end_lbl = next_label("mexpr.end");
+
+            auto store_binding = [&](const std::string& bname, const std::string& val, const TypePtr& bty) {
+                if (bname.empty()) return;
+                std::string ptr = (bname[0] == '@') ? bname : var_ptr(bname);
+                emit("store " + llvm_type(bty) + " " + val + ", ptr " + ptr);
+            };
+
+            auto emit_pat_cmp = [&](const MatchPattern& p, const std::string& vtm, const std::string& cmp) {
+                if (p.kind == PatternKind::IntLit) {
+                    emit(cmp + " = icmp eq i64 " + vtm + ", " + std::to_string(p.int_val));
+                } else if (p.kind == PatternKind::IntRange) {
+                    std::string rlo = next_reg("mrlo");
+                    std::string rhi = next_reg("mrhi");
+                    emit(rlo + " = icmp sge i64 " + vtm + ", " + std::to_string(p.int_val));
+                    emit(rhi + " = icmp " + std::string(p.range_inclusive ? "sle" : "slt") + " i64 " + vtm + ", " + std::to_string(p.range_end));
+                    emit(cmp + " = and i1 " + rlo + ", " + rhi);
+                } else if (p.kind == PatternKind::BoolLit) {
+                    emit(cmp + " = icmp eq i1 " + vtm + ", " + (p.bool_val ? "true" : "false"));
+                } else if (p.kind == PatternKind::StrLit) {
+                    emit(cmp + " = call i1 @np_str_eq(ptr " + vtm + ", ptr " + intern_string(p.str_val) + ")");
+                } else if (p.kind == PatternKind::EnumVariant) {
+                    std::string tag = next_reg("mtag");
+                    emit(tag + " = load i64, ptr " + vtm);
+                    emit(cmp + " = icmp eq i64 " + tag + ", " + std::to_string(p.resolved_tag));
+                } else {
+                    emit(cmp + " = icmp eq i1 true, false");
+                }
+            };
+
+            for (size_t i = 0; i < n.arms.size(); ++i) {
+                const auto& arm = n.arms[i];
+                const auto& pat = arm.pattern;
+                bool is_last = (i + 1 == n.arms.size());
+                std::string arm_lbl = next_label("mexpr.arm");
+                std::string next_lbl = is_last ? end_lbl : next_label("mexpr.next");
+
+                if (!arm.alt_patterns.empty()) {
+                    std::vector<const MatchPattern*> pats;
+                    pats.push_back(&pat);
+                    for (const auto& ap : arm.alt_patterns) pats.push_back(&ap);
+                    for (size_t pi = 0; pi < pats.size(); ++pi) {
+                        const MatchPattern& ap = *pats[pi];
+                        bool last_p = (pi + 1 == pats.size());
+                        std::string fail_lbl = last_p ? next_lbl : next_label("mexpr.or");
+                        if (ap.kind == PatternKind::Wildcard) {
+                            emit("br label %" + arm_lbl);
+                            if (!last_p) emit_label(fail_lbl);
+                            continue;
+                        }
+                        if (ap.kind == PatternKind::NoneLit) {
+                            std::string cmp = next_reg("mnone");
+                            emit(cmp + " = icmp eq ptr " + subj_val + ", null");
+                            emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + fail_lbl);
+                            if (!last_p) emit_label(fail_lbl);
+                            continue;
+                        }
+                        std::string vtm = subj_val;
+                        if (subj_ty->kind == TypeKind::Optional) {
+                            std::string nn_lbl = next_label("mopt.nn");
+                            std::string nn = next_reg("moptnn");
+                            emit(nn + " = icmp ne ptr " + subj_val + ", null");
+                            emit("br i1 " + nn + ", label %" + nn_lbl + ", label %" + fail_lbl);
+                            emit_label(nn_lbl);
+                            vtm = emit_unbox_optional(subj_val, subj_ty->elem);
+                        }
+                        std::string cmp = next_reg("mor");
+                        emit_pat_cmp(ap, vtm, cmp);
+                        emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + fail_lbl);
+                        if (!last_p) emit_label(fail_lbl);
+                    }
+                    emit_label(arm_lbl);
+                } else if (pat.kind == PatternKind::Wildcard ||
+                           (pat.kind == PatternKind::BindVar && subj_ty->kind != TypeKind::Optional)) {
+                    emit("br label %" + arm_lbl);
+                    emit_label(arm_lbl);
+                    if (pat.kind == PatternKind::BindVar) {
+                        store_binding(pat.resolved_var_bind_name, subj_val, subj_ty);
+                    }
+                } else if (pat.kind == PatternKind::NoneLit) {
+                    std::string cmp = next_reg("mnone");
+                    emit(cmp + " = icmp eq ptr " + subj_val + ", null");
+                    emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + next_lbl);
+                    emit_label(arm_lbl);
+                } else if (pat.kind == PatternKind::BindVar && subj_ty->kind == TypeKind::Optional) {
+                    std::string cmp = next_reg("msome");
+                    emit(cmp + " = icmp ne ptr " + subj_val + ", null");
+                    emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + next_lbl);
+                    emit_label(arm_lbl);
+                    std::string inner_v = emit_unbox_optional(subj_val, subj_ty->elem);
+                    store_binding(pat.resolved_var_bind_name, inner_v, subj_ty->elem);
+                } else {
+                    std::string vtm = subj_val;
+                    if (subj_ty->kind == TypeKind::Optional) {
+                        std::string nn_lbl = next_label("mopt.nn");
+                        std::string nn = next_reg("moptnn");
+                        emit(nn + " = icmp ne ptr " + subj_val + ", null");
+                        emit("br i1 " + nn + ", label %" + nn_lbl + ", label %" + next_lbl);
+                        emit_label(nn_lbl);
+                        vtm = emit_unbox_optional(subj_val, subj_ty->elem);
+                    }
+                    std::string cmp = next_reg("mpat");
+                    emit_pat_cmp(pat, vtm, cmp);
+                    emit("br i1 " + cmp + ", label %" + arm_lbl + ", label %" + next_lbl);
+                    emit_label(arm_lbl);
+                    if (pat.kind == PatternKind::EnumVariant && !pat.resolved_binding_names.empty()) {
+                        const TypedEnum* ten = enum_map_.at(pat.resolved_enum_name);
+                        const TypedEnumVariant& tv = ten->variants[pat.resolved_tag];
+                        for (size_t bi = 0; bi < pat.resolved_binding_names.size(); ++bi) {
+                            if (pat.resolved_binding_names[bi].empty()) continue;
+                            std::string ep = next_reg("mep");
+                            std::string raw = next_reg("mer");
+                            emit(ep + " = getelementptr inbounds i64, ptr " + vtm + ", i64 " + std::to_string(bi + 1));
+                            emit(raw + " = load i64, ptr " + ep);
+                            std::string uv = unpack_from_i64(raw, tv.payload_types[bi]);
+                            store_binding(pat.resolved_binding_names[bi], uv, tv.payload_types[bi]);
+                        }
+                    }
+                }
+
+                if (arm.guard) {
+                    std::string gv = emit_expr(*arm.guard);
+                    std::string gok = next_label("mexpr.gok");
+                    emit("br i1 " + gv + ", label %" + gok + ", label %" + next_lbl);
+                    emit_label(gok);
+                }
+                std::string av = emit_expr(*arm.value);
+                emit("store " + lty + " " + av + ", ptr " + slot);
+                emit("br label %" + end_lbl);
+                if (!is_last) emit_label(next_lbl);
+            }
+
+            emit_label(end_lbl);
+            std::string res = next_reg("mexprv");
+            emit(res + " = load " + lty + ", ptr " + slot);
+            return res;
         } else if constexpr (std::is_same_v<T, IndexExpr>) {
             std::string obj = emit_expr(*n.object);
             if (n.object->inferred_type->kind == TypeKind::Tuple) {

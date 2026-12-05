@@ -2295,8 +2295,6 @@ void TypeChecker::check_stmt(
             for (auto& arm : n.arms) {
                 auto saved_aliases = scope.var_aliases;
                 auto saved_narrow = scope.narrowed_vars;
-                MatchPattern& pat = arm.pattern;
-
                 auto make_slot = [&](const std::string& bname, TypePtr bty) -> std::string {
                     std::string slot = "__m" + std::to_string(match_bind_counter_++) + "_" + bname;
                     scope.vars[slot] = bty;
@@ -2307,6 +2305,24 @@ void TypeChecker::check_stmt(
                     }
                     return slot;
                 };
+
+                bool has_or = !arm.alt_patterns.empty();
+                std::vector<MatchPattern*> all_pats;
+                all_pats.push_back(&arm.pattern);
+                for (auto& ap : arm.alt_patterns) all_pats.push_back(&ap);
+
+                for (MatchPattern* pat_ptr : all_pats) {
+                MatchPattern& pat = *pat_ptr;
+                if (has_or && pat.kind == PatternKind::BindVar) {
+                    throw CompileError(pat.loc, "variable binding '" + (pat.bindings.empty() ? "" : pat.bindings[0]) + "' is not allowed inside an OR-pattern ('|')");
+                }
+                if (has_or && pat.kind == PatternKind::EnumVariant) {
+                    for (const auto& b : pat.bindings) {
+                        if (b != "_") {
+                            throw CompileError(pat.loc, "named payload binding '" + b + "' is not allowed inside an OR-pattern ('|'); use '_'");
+                        }
+                    }
+                }
 
                 switch (pat.kind) {
                     case PatternKind::Wildcard:
@@ -2323,6 +2339,17 @@ void TypeChecker::check_stmt(
                         TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
                         if (base->kind != TypeKind::Int) {
                             throw CompileError(pat.loc, "integer pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        break;
+                    }
+                    case PatternKind::IntRange: {
+                        TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                        if (base->kind != TypeKind::Int) {
+                            throw CompileError(pat.loc, "integer range pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                        }
+                        if ((pat.range_inclusive && pat.int_val > pat.range_end) ||
+                            (!pat.range_inclusive && pat.int_val >= pat.range_end)) {
+                            throw CompileError(pat.loc, "empty integer range pattern: start must be <= end (or < end for '..')");
                         }
                         break;
                     }
@@ -2426,6 +2453,7 @@ void TypeChecker::check_stmt(
                     }
                 }
 
+                }
                 if (arm.guard) {
                     TypePtr gty = te_.resolve(check_expr(*arm.guard, scope));
                     te_.unify(te_.t_bool(), gty, arm.guard->loc, "match guard must be 'bool'");
@@ -3309,6 +3337,211 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             }
             te_.unify(tt, et, expr.loc, "conditional expression branches must have matching types");
             return te_.resolve(tt);
+        } else if constexpr (std::is_same_v<T, MatchExpr>) {
+            TypePtr subj_ty = te_.resolve(check_expr(*n.subject, scope));
+            bool has_catchall = false;
+            bool covered_none = false;
+            bool covered_some = false;
+            bool covered_true = false;
+            bool covered_false = false;
+            std::unordered_set<int> covered_tags;
+
+            TypePtr res_ty = nullptr;
+
+            for (auto& arm : n.arms) {
+                auto saved_aliases = scope.var_aliases;
+                auto make_slot = [&](const std::string& bname, const TypePtr& bty) -> std::string {
+                    std::string slot = "__m" + std::to_string(match_bind_counter_++) + "_" + bname;
+                    scope.vars[slot] = bty;
+                    scope.var_order.push_back(slot);
+                    scope.var_aliases[bname] = {slot, bty};
+                    if (scope.is_global) {
+                        return "@np_glob_" + mod_states_[cur_mod_].sym_prefix + slot;
+                    }
+                    return slot;
+                };
+
+                bool multi_pat = !arm.alt_patterns.empty();
+                auto check_one_pat = [&](MatchPattern& pat) {
+                    switch (pat.kind) {
+                        case PatternKind::Wildcard:
+                            if (!arm.guard) has_catchall = true;
+                            break;
+                        case PatternKind::NoneLit:
+                            if (subj_ty->kind != TypeKind::Optional) {
+                                throw CompileError(pat.loc, "'case None' can only match an optional type, got '" +
+                                    te_.to_string(subj_ty) + "'");
+                            }
+                            if (!arm.guard) covered_none = true;
+                            break;
+                        case PatternKind::IntLit: {
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                            if (base->kind != TypeKind::Int) {
+                                throw CompileError(pat.loc, "integer pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            break;
+                        }
+                        case PatternKind::IntRange: {
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                            if (base->kind != TypeKind::Int) {
+                                throw CompileError(pat.loc, "integer range pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            if ((pat.range_inclusive && pat.int_val > pat.range_end) ||
+                                (!pat.range_inclusive && pat.int_val >= pat.range_end)) {
+                                throw CompileError(pat.loc, "empty integer range pattern: start must be <= end (or < end for '..')");
+                            }
+                            break;
+                        }
+                        case PatternKind::BoolLit: {
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                            if (base->kind != TypeKind::Bool) {
+                                throw CompileError(pat.loc, "boolean pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            if (subj_ty->kind == TypeKind::Bool && !arm.guard) {
+                                if (pat.bool_val) covered_true = true;
+                                else covered_false = true;
+                            }
+                            break;
+                        }
+                        case PatternKind::StrLit: {
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                            if (base->kind != TypeKind::Str) {
+                                throw CompileError(pat.loc, "string pattern cannot match type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            break;
+                        }
+                        case PatternKind::BindVar: {
+                            const std::string& bname = pat.bindings[0];
+                            if (multi_pat) {
+                                throw CompileError(pat.loc, "variable binding '" + bname + "' is not allowed inside an OR-pattern ('|')");
+                            }
+                            if (subj_ty->kind == TypeKind::Optional) {
+                                if (!arm.guard) covered_some = true;
+                                pat.resolved_var_bind_name = make_slot(bname, te_.resolve(subj_ty->elem));
+                            } else {
+                                if (!arm.guard) has_catchall = true;
+                                pat.resolved_var_bind_name = make_slot(bname, subj_ty);
+                            }
+                            break;
+                        }
+                        case PatternKind::EnumVariant: {
+                            const auto& cur = mod_states_[cur_mod_];
+                            std::string pat_ekey;
+                            if (!pat.module_qualifier.empty()) {
+                                auto mit = cur.module_aliases.find(pat.module_qualifier);
+                                if (mit == cur.module_aliases.end()) {
+                                    throw CompileError(pat.loc, "unknown module '" + pat.module_qualifier + "' in pattern");
+                                }
+                                const auto& target = mod_states_[mit->second];
+                                auto eit = target.enum_keys.find(pat.enum_name);
+                                if (eit == target.enum_keys.end()) {
+                                    throw CompileError(pat.loc, "module '" + target.name + "' has no enum '" + pat.enum_name + "'");
+                                }
+                                pat_ekey = eit->second;
+                            } else {
+                                auto eit = cur.enum_keys.find(pat.enum_name);
+                                if (eit != cur.enum_keys.end()) {
+                                    pat_ekey = eit->second;
+                                } else {
+                                    auto iit = cur.imported_symbols.find(pat.enum_name);
+                                    if (iit != cur.imported_symbols.end()) {
+                                        const auto& target = mod_states_[iit->second.first];
+                                        auto teit = target.enum_keys.find(iit->second.second);
+                                        if (teit != target.enum_keys.end()) pat_ekey = teit->second;
+                                    }
+                                }
+                                if (pat_ekey.empty()) {
+                                    throw CompileError(pat.loc, "unknown enum '" + pat.enum_name + "' in pattern");
+                                }
+                            }
+                            TypePtr base = (subj_ty->kind == TypeKind::Optional) ? te_.resolve(subj_ty->elem) : subj_ty;
+                            if (base->kind != TypeKind::Enum || base->enum_name != pat_ekey) {
+                                throw CompileError(pat.loc, "pattern enum '" + typed_enums_.at(pat_ekey).display_name +
+                                    "' does not match subject type '" + te_.to_string(subj_ty) + "'");
+                            }
+                            const TypedEnum& ten = typed_enums_.at(pat_ekey);
+                            auto vit = ten.variant_tags.find(pat.variant_name);
+                            if (vit == ten.variant_tags.end()) {
+                                throw CompileError(pat.loc, "enum '" + ten.display_name + "' has no variant '" + pat.variant_name + "'");
+                            }
+                            int tag = vit->second;
+                            const TypedEnumVariant& tv = ten.variants[tag];
+                            if (multi_pat) {
+                                for (const auto& b : pat.bindings) {
+                                    if (b != "_") {
+                                        throw CompileError(pat.loc, "named payload binding '" + b + "' is not allowed inside an OR-pattern ('|'); use '_'");
+                                    }
+                                }
+                            }
+                            if (pat.bindings.size() != tv.payload_types.size()) {
+                                throw CompileError(pat.loc, "variant '" + tv.name + "' expects " +
+                                    std::to_string(tv.payload_types.size()) + " binding(s), got " +
+                                    std::to_string(pat.bindings.size()));
+                            }
+                            pat.resolved_tag = tag;
+                            pat.resolved_enum_name = pat_ekey;
+                            pat.resolved_binding_names.clear();
+                            for (size_t bi = 0; bi < pat.bindings.size(); ++bi) {
+                                if (pat.bindings[bi] == "_") {
+                                    pat.resolved_binding_names.push_back("");
+                                } else {
+                                    pat.resolved_binding_names.push_back(make_slot(pat.bindings[bi], tv.payload_types[bi]));
+                                }
+                            }
+                            if (subj_ty->kind == TypeKind::Enum && !arm.guard) {
+                                covered_tags.insert(tag);
+                            }
+                            break;
+                        }
+                    }
+                };
+
+                check_one_pat(arm.pattern);
+                for (auto& ap : arm.alt_patterns) {
+                    check_one_pat(ap);
+                }
+                if (arm.guard) {
+                    TypePtr gty = te_.resolve(check_expr(*arm.guard, scope));
+                    te_.unify(te_.t_bool(), gty, arm.guard->loc, "match guard must be 'bool'");
+                }
+                TypePtr vty = te_.resolve(check_expr_with_expected(*arm.value, scope, expected));
+                scope.var_aliases = std::move(saved_aliases);
+
+                if (!res_ty) {
+                    res_ty = vty;
+                } else if (res_ty->kind == TypeKind::Optional && vty->kind != TypeKind::Optional) {
+                    unify_or_lift(res_ty, *arm.value, "match expression arm");
+                    res_ty = te_.resolve(res_ty);
+                } else if (vty->kind == TypeKind::Optional && res_ty->kind != TypeKind::Optional) {
+                    res_ty = vty;
+                } else {
+                    te_.unify(res_ty, vty, arm.value->loc, "all match expression arms must return compatible types");
+                    res_ty = te_.resolve(res_ty);
+                }
+            }
+
+            if (res_ty && res_ty->kind == TypeKind::Optional) {
+                for (auto& arm : n.arms) {
+                    TypePtr at = te_.resolve(arm.value->inferred_type);
+                    if (at && at->kind != TypeKind::Optional) {
+                        unify_or_lift(res_ty, *arm.value, "match expression arm");
+                    }
+                }
+            }
+
+            bool exhaustive = has_catchall;
+            if (!exhaustive && subj_ty->kind == TypeKind::Enum) {
+                const TypedEnum& ten = typed_enums_.at(subj_ty->enum_name);
+                exhaustive = (covered_tags.size() == ten.variants.size());
+            } else if (!exhaustive && subj_ty->kind == TypeKind::Bool) {
+                exhaustive = (covered_true && covered_false);
+            } else if (!exhaustive && subj_ty->kind == TypeKind::Optional) {
+                exhaustive = (covered_none && covered_some);
+            }
+            if (!exhaustive) {
+                throw CompileError(expr.loc, "match expression must be exhaustive (add a 'case _' fallback arm)");
+            }
+            return res_ty ? te_.resolve(res_ty) : te_.t_void();
         } else {
             static_assert(std::is_same_v<T, CallExpr>);
             return check_call(n, expr.loc, scope);
@@ -5136,6 +5369,12 @@ void TypeChecker::finalize_expr(Expr& expr) {
             finalize_expr(*n.cond);
             finalize_expr(*n.then_expr);
             finalize_expr(*n.else_expr);
+        } else if constexpr (std::is_same_v<T, MatchExpr>) {
+            finalize_expr(*n.subject);
+            for (auto& arm : n.arms) {
+                if (arm.guard) finalize_expr(*arm.guard);
+                finalize_expr(*arm.value);
+            }
         } else if constexpr (std::is_same_v<T, CallExpr>) {
             if (n.is_indirect_call) {
                 finalize_expr(*n.callee);

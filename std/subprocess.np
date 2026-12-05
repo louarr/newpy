@@ -85,8 +85,9 @@ end
 class Popen
     handle: ptr
 
-    def __init__(self, args: list[str], cwd: str = "")
-        self.handle = np_subproc_spawn(_join_cmdline(args), cwd)
+    def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "")
+        cmd = raw_cmd if raw_cmd != "" else _join_cmdline(args)
+        self.handle = np_subproc_spawn(cmd, cwd)
     end
 
     def pid(self) -> int
@@ -122,4 +123,9 @@ class Popen
             self.kill()
         end
     end
+end
+
+def popen_shell(command: str, cwd: str = "") -> Popen
+    prefix = "cmd.exe /c " if _sys.platform() == "windows" else "/bin/sh -c "
+    return Popen([], cwd=cwd, raw_cmd=prefix + command)
 end
