@@ -16,7 +16,7 @@ import welcome
 import terminal
 import palettes
 
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.5.1"
 
 st = state.IdeState()
 
@@ -26,6 +26,11 @@ win.set_icon(gui.stock_icon("app"))
 il = gui.ImageList(16)
 ICO_FOLDER = il.add_icon(gui.stock_icon("folder"))
 ICO_FILE = il.add_icon(gui.stock_icon("file"))
+st.git_icons["M"] = il.add_bitmap(gui.action_bitmap("git_m"))
+st.git_icons["?"] = il.add_bitmap(gui.action_bitmap("git_u"))
+st.git_icons["A"] = il.add_bitmap(gui.action_bitmap("git_a"))
+st.git_icons["D"] = il.add_bitmap(gui.action_bitmap("git_d"))
+st.git_icons["R"] = il.add_bitmap(gui.action_bitmap("git_r"))
 
 sb = win.statusbar()
 sb.set_parts(830, 950, 1060)

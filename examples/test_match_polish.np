@@ -1,0 +1,173 @@
+enum Color
+    Red
+    Green
+    Blue
+    Yellow
+end
+
+def classify_num(n: int) -> str
+    match n
+        case -2 | -1
+            return "neg"
+        case 0
+            return "zero"
+        case 1 | 2 | 3
+            return "small"
+        case _
+            return "other"
+    end
+end
+
+def classify_cmd(s: str) -> str
+    match s
+        case "q" | "quit" | "exit"
+            return "bye"
+        case "h" | "help"
+            return "docs"
+        case _
+            return "unknown"
+    end
+end
+
+def is_warm(c: Color) -> bool
+    match c
+        case Color.Red | Color.Yellow
+            return True
+        case Color.Green | Color.Blue
+            return False
+    end
+end
+
+def main() -> void
+    assert(classify_num(-1) == "neg", "-1 failed")
+    assert(classify_num(-2) == "neg", "-2 failed")
+    assert(classify_num(0) == "zero", "0 failed")
+    assert(classify_num(2) == "small", "2 failed")
+    assert(classify_num(99) == "other", "99 failed")
+    assert(classify_cmd("quit") == "bye", "quit failed")
+    assert(classify_cmd("exit") == "bye", "exit failed")
+    assert(classify_cmd("h") == "docs", "h failed")
+    assert(is_warm(Color.Red), "Red warm failed")
+    assert(is_warm(Color.Yellow), "Yellow warm failed")
+    assert(not is_warm(Color.Blue), "Blue cool failed")
+    print("test_match_polish PASSED!")
+end
+
+main()
+
+def grade(score: int) -> str
+    match score
+        case 90..=100
+            return "A"
+        case 80..90
+            return "B"
+        case 70..80
+            return "C"
+        case -10..=-1
+            return "neg"
+        case 0..10 | 50..=55 | 69
+            return "special"
+        case _
+            return "other"
+    end
+end
+
+def classify_opt_range(v: int?) -> str
+    match v
+        case None
+            return "none"
+        case 1..=5
+            return "small"
+        case _
+            return "other"
+    end
+end
+
+assert(grade(100) == "A")
+assert(grade(90) == "A")
+assert(grade(89) == "B")
+assert(grade(80) == "B")
+assert(grade(79) == "C")
+assert(grade(70) == "C")
+assert(grade(69) == "special")
+assert(grade(0) == "special")
+assert(grade(9) == "special")
+assert(grade(10) == "other")
+assert(grade(50) == "special")
+assert(grade(55) == "special")
+assert(grade(56) == "other")
+assert(grade(-1) == "neg")
+assert(grade(-10) == "neg")
+assert(grade(-11) == "other")
+assert(classify_opt_range(None) == "none")
+assert(classify_opt_range(3) == "small")
+assert(classify_opt_range(6) == "other")
+
+# Match as an expression (=> and block style, ranges, OR-patterns, guards, optionals)
+def grade_expr(score: int) -> str
+    label = match score
+        case 90..=100 => "A"
+        case 80..90 => "B"
+        case 70..80 | 65..=69 => "C"
+        case n if n < 0 => "invalid"
+        case _ => "F"
+    end
+    return label
+end
+
+assert(grade_expr(95) == "A")
+assert(grade_expr(85) == "B")
+assert(grade_expr(67) == "C")
+assert(grade_expr(-3) == "invalid")
+assert(grade_expr(40) == "F")
+
+# Match expression returning optional (mixed T and None arms)
+def lookup_code(k: str) -> int?
+    return match k
+        case "ok" | "success" => 200
+        case "missing" => 404
+        case _ => None
+    end
+end
+
+# if let sugar
+hit_val = 0
+if let c = lookup_code("ok")
+    hit_val = c
+else
+    hit_val = -1
+end
+assert(hit_val == 200)
+
+miss_val = 0
+if let c2 = lookup_code("nope")
+    miss_val = c2
+else
+    miss_val = -1
+end
+assert(miss_val == -1)
+
+# while let sugar
+class Counter
+    cur: int
+    limit: int
+    def __init__(self, limit: int)
+        self.cur = 0
+        self.limit = limit
+    end
+    def next(self) -> int?
+        if self.cur >= self.limit
+            return None
+        end
+        v = self.cur
+        self.cur = self.cur + 1
+        return v
+    end
+end
+
+ctr = Counter(5)
+total = 0
+while let n = ctr.next()
+    total = total + n
+end
+assert(total == 10)

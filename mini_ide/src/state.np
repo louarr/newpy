@@ -246,6 +246,7 @@ class IdeState
     gs_lines: list[int]
     git_branch: str
     git_status: dict[str, str]
+    git_icons: dict[str, int]
     rn_win: gui.Window?
     rn_in: gui.Input?
     rn_old: str
@@ -322,6 +323,7 @@ class IdeState
         self.gs_lines = []
         self.git_branch = ""
         self.git_status = {}
+        self.git_icons = {}
         self.rn_win = None
         self.rn_in = None
         self.rn_old = ""

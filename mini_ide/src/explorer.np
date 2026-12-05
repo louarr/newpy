@@ -44,10 +44,14 @@ def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_pa
             st.tree_entries.append(state.TreeEntry(disp, full))
             _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file)
         else
+            file_ico = ico_file
             if rel_lbl in st.git_status
-                disp = f"{disp} [{st.git_status[rel_lbl]}]"
+                badge = st.git_status[rel_lbl]
+                if badge in st.git_icons
+                    file_ico = st.git_icons[badge]
+                end
             end
-            node = tv.add_child(parent_node, disp, ico_file)
+            node = tv.add_child(parent_node, disp, file_ico)
             st.tree_entries.append(state.TreeEntry(disp, full))
         end
     end

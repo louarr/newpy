@@ -2082,6 +2082,24 @@ void* np_gui_action_bitmap(const char* name) {
         np_ic_line(px, 5, 5, 10, 5, c_white);
         np_ic_line(px, 5, 8, 10, 8, c_white);
         np_ic_line(px, 5, 11, 8, 11, c_white);
+    } else if (_stricmp(name, "git_m") == 0 || _stricmp(name, "git_u") == 0 ||
+               _stricmp(name, "git_a") == 0 || _stricmp(name, "git_d") == 0 ||
+               _stricmp(name, "git_r") == 0) {
+        /* Document outline with folded corner */
+        np_ic_box(px, 2, 1, 11, 13, c_slate);
+        np_ic_rect(px, 9, 1, 11, 3, 0);
+        np_ic_line(px, 8, 1, 11, 4, c_slate);
+        np_ic_line(px, 8, 4, 11, 4, c_slate);
+        np_ic_line(px, 8, 1, 8, 4, c_slate);
+        np_ic_line(px, 4, 6, 9, 6, c_white);
+        np_ic_line(px, 4, 9, 7, 9, c_white);
+        /* Colored Git status badge dot in bottom-right corner */
+        uint32_t dot_c = c_amber;
+        if (_stricmp(name, "git_u") == 0) dot_c = c_teal;
+        else if (_stricmp(name, "git_a") == 0) dot_c = c_green;
+        else if (_stricmp(name, "git_d") == 0) dot_c = c_red;
+        else if (_stricmp(name, "git_r") == 0) dot_c = c_sky;
+        np_ic_disk(px, 11, 11, 3, dot_c);
     } else {
         /* default info/bullet dot */
         np_ic_disk(px, 8, 8, 4, c_sky);
