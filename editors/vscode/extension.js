@@ -73,7 +73,14 @@ class NewPyLspClient {
       this.proc = null;
     });
 
-    this.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} })
+    const ws = doc ? vscode.workspace.getWorkspaceFolder(doc.uri) : (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0]);
+    const ihEnabled = vscode.workspace.getConfiguration('newpy').get('inlayHints.enabled', true);
+    this.sendRequest('initialize', {
+      processId: process.pid,
+      rootUri: ws ? ws.uri.toString() : null,
+      initializationOptions: { inlayHints: ihEnabled },
+      capabilities: {}
+    })
       .then(() => { this.initialized = true; })
       .catch(() => {});
     return true;
@@ -349,8 +356,84 @@ function activate(context) {
         });
       }
     }),
+    vscode.languages.registerReferenceProvider('newpy', {
+      async provideReferences(doc, pos, context) {
+        if (!lspClient.syncDocument(doc)) return [];
+        const res = await lspClient.sendRequest('textDocument/references', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          context: { includeDeclaration: !!(context && context.includeDeclaration) }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((loc) => {
+          const r = loc.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          return new vscode.Location(
+            vscode.Uri.parse(loc.uri || doc.uri.toString()),
+            new vscode.Range(
+              new vscode.Position(r.start.line, r.start.character),
+              new vscode.Position(r.end.line, r.end.character)
+            )
+          );
+        });
+      }
+    }),
+    (() => {
+      const inlayEmitter = new vscode.EventEmitter();
+      context.subscriptions.push(inlayEmitter);
+      context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('newpy.inlayHints.enabled')) {
+          const enabled = vscode.workspace.getConfiguration('newpy').get('inlayHints.enabled', true);
+          if (lspClient && lspClient.proc && !lspClient.proc.killed) {
+            lspClient.sendNotification('workspace/didChangeConfiguration', {
+              settings: { newpy: { inlayHints: { enabled } } }
+            });
+          }
+          inlayEmitter.fire();
+        }
+      }));
+      return vscode.languages.registerInlayHintsProvider('newpy', {
+        onDidChangeInlayHints: inlayEmitter.event,
+        async provideInlayHints(doc, range) {
+          if (!vscode.workspace.getConfiguration('newpy').get('inlayHints.enabled', true)) {
+            return [];
+          }
+          if (!lspClient.syncDocument(doc)) return [];
+          const res = await lspClient.sendRequest('textDocument/inlayHint', {
+            textDocument: { uri: doc.uri.toString() },
+            range: {
+              start: { line: range.start.line, character: range.start.character },
+              end: { line: range.end.line, character: range.end.character }
+            }
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map((h) => {
+            const p = h.position || { line: 0, character: 0 };
+            const kind = h.kind === 2 ? vscode.InlayHintKind.Parameter : vscode.InlayHintKind.Type;
+            return new vscode.InlayHint(new vscode.Position(p.line, p.character), h.label || '', kind);
+          });
+        }
+      });
+    })(),
     vscode.languages.registerDocumentFormattingEditProvider('newpy', {
-      provideDocumentFormattingEdits(doc) {
+      async provideDocumentFormattingEdits(doc, options) {
+        if (lspClient.syncDocument(doc)) {
+          const res = await lspClient.sendRequest('textDocument/formatting', {
+            textDocument: { uri: doc.uri.toString() },
+            options: {
+              tabSize: (options && options.tabSize) || 4,
+              insertSpaces: options ? !!options.insertSpaces : true
+            }
+          }, 3000);
+          if (Array.isArray(res)) {
+            return res.map((e) => {
+              const r = new vscode.Range(
+                new vscode.Position(e.range.start.line, e.range.start.character),
+                new vscode.Position(e.range.end.line, e.range.end.character)
+              );
+              return vscode.TextEdit.replace(r, e.newText || '');
+            });
+          }
+        }
         const compiler = resolveCompiler(doc);
         const original = doc.getText();
         const tmpFile = path.join(os.tmpdir(), `newpy_fmt_${process.pid}_${Date.now()}.np`);

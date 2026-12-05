@@ -6,6 +6,7 @@ import time
 class _LspClient
     proc: subprocess.Popen?
     compiler: str
+    workspace: str
     next_id: int
     buf: str
     opened_uris: list[str]
@@ -17,6 +18,7 @@ class _LspClient
     def __init__(self)
         self.proc = None
         self.compiler = ""
+        self.workspace = ""
         self.next_id = 2
         self.buf = ""
         self.opened_uris = []
@@ -182,7 +184,11 @@ def _ensure_client(compiler: str) -> bool
     _client.pending_meta = []
     proc = subprocess.Popen([compiler, "lsp"])
     _client.proc = proc
-    init_msg = _frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    root_part = ""
+    if _client.workspace != ""
+        root_part = "\"rootUri\":\"" + _json_escape(_path_to_uri(_client.workspace)) + "\""
+    end
+    init_msg = _frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{" + root_part + "}}")
     if proc.write(init_msg) < 0
         shutdown()
         return False
@@ -808,4 +814,240 @@ def lsp_code_action(compiler: str, fpath: str, src: str, line_1: int, col_1: int
         return ("", -1, 0, 0, "")
     end
     return ("", -1, 0, 0, "")
+end
+
+def set_workspace(ws: str) -> void
+    if _client.workspace != ws
+        _client.workspace = ws
+        shutdown()
+    end
+end
+
+def lsp_parse_workspace_symbols(resp: str) -> list[tuple[str, str, int]]
+    out: list[tuple[str, str, int]] = []
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        if let res = json.get(root, "result")
+            if let arr = json.as_array(res)
+                for item in arr
+                    sname = json.get_str(item, "name", "")
+                    if sname == ""
+                        continue
+                    end
+                    fpath = ""
+                    ln1 = 1
+                    if let loc = json.get(item, "location")
+                        u = json.get_str(loc, "uri", "")
+                        fpath = _uri_to_path(u)
+                        if let rng = json.get(loc, "range")
+                            if let st_j = json.get(rng, "start")
+                                ln1 = json.get_int(st_j, "line", 0) + 1
+                            end
+                        end
+                    end
+                    out.append((sname, fpath, ln1))
+                end
+            end
+        end
+    catch _
+        return out
+    end
+    return out
+end
+
+def lsp_workspace_symbols(compiler: str, workspace: str, query: str) -> list[tuple[str, str, int]]
+    set_workspace(workspace)
+    if not _ensure_client(compiler)
+        return []
+    end
+    p = _client.proc
+    if p == None
+        return []
+    end
+    _client.next_id = _client.next_id + 1
+    rid = _client.next_id
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"workspace/symbol\",\"params\":{\"query\":\"" + _json_escape(query) + "\"}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 60)
+    return lsp_parse_workspace_symbols(resp)
+end
+
+
+def parse_references_resp(resp: str) -> list[tuple[str, int, int]]
+    out: list[tuple[str, int, int]] = []
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return out
+        end
+        arr = json.as_array(res_v)
+        if arr == None
+            return out
+        end
+        for loc in arr
+            uri = json.get_str(loc, "uri", "")
+            fp = _uri_to_path(uri)
+            rv = json.get(loc, "range")
+            ln = 1
+            col = 1
+            if rv != None
+                sv = json.get(rv, "start")
+                if sv != None
+                    ln = json.get_int(sv, "line", 0) + 1
+                    col = json.get_int(sv, "character", 0) + 1
+                end
+            end
+            if fp != ""
+                out.append((fp, ln, col))
+            end
+        end
+    catch err
+    end
+    return out
+end
+
+def lsp_references(compiler: str, fpath: str, src: str, line_1: int, col_1: int, include_decl: bool = True) -> list[tuple[str, int, int]]
+    if not _ensure_client(compiler)
+        return []
+    end
+    p = _client.proc
+    if p == None
+        return []
+    end
+    notify_open(compiler, fpath, src)
+    rid = _client.next_id
+    _client.next_id = _client.next_id + 1
+    uri = _path_to_uri(fpath)
+    l0 = line_1 - 1
+    if l0 < 0
+        l0 = 0
+    end
+    c0 = col_1 - 1
+    if c0 < 0
+        c0 = 0
+    end
+    inc_s = "true" if include_decl else "false"
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"position\":{\"line\":" + f"{l0}" + ",\"character\":" + f"{c0}" + "},\"context\":{\"includeDeclaration\":" + inc_s + "}}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 60)
+    return parse_references_resp(resp)
+end
+
+def parse_format_resp(resp: str, fallback_src: str) -> str
+    if resp == ""
+        return fallback_src
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return fallback_src
+        end
+        arr = json.as_array(res_v)
+        if arr == None
+            return fallback_src
+        end
+        if len(arr) == 0
+            return fallback_src
+        end
+        nt = json.get_str(arr[0], "newText", "")
+        if nt != ""
+            return nt
+        end
+    catch err
+    end
+    return fallback_src
+end
+
+def lsp_format(compiler: str, fpath: str, src: str, tab_size: int = 4) -> str
+    if not _ensure_client(compiler)
+        return src
+    end
+    p = _client.proc
+    if p == None
+        return src
+    end
+    notify_open(compiler, fpath, src)
+    rid = _client.next_id
+    _client.next_id = _client.next_id + 1
+    uri = _path_to_uri(fpath)
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"options\":{\"tabSize\":" + f"{tab_size}" + ",\"insertSpaces\":true}}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 50)
+    return parse_format_resp(resp, src)
+end
+
+def parse_inlay_hints_resp(resp: str) -> list[tuple[int, int, str]]
+    out: list[tuple[int, int, str]] = []
+    if resp == ""
+        return out
+    end
+    try
+        root = json.parse(resp)
+        res_v = json.get(root, "result")
+        if res_v == None
+            return out
+        end
+        arr = json.as_array(res_v)
+        if arr == None
+            return out
+        end
+        for h in arr
+            pv = json.get(h, "position")
+            ln = 1
+            col = 1
+            if pv != None
+                ln = json.get_int(pv, "line", 0) + 1
+                col = json.get_int(pv, "character", 0) + 1
+            end
+            lbl = json.get_str(h, "label", "")
+            if lbl != ""
+                out.append((ln, col, lbl))
+            end
+        end
+    catch err
+    end
+    return out
+end
+
+def notify_inlay_hints_config(compiler: str, enabled: bool) -> void
+    if not _ensure_client(compiler)
+        return
+    end
+    p = _client.proc
+    if p == None
+        return
+    end
+    en_s = "true" if enabled else "false"
+    body = "{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeConfiguration\",\"params\":{\"settings\":{\"newpy\":{\"inlayHints\":{\"enabled\":" + en_s + "}}}}}"
+    p.write(_frame(body))
+end
+
+def lsp_inlay_hints(compiler: str, fpath: str, src: str, enabled: bool = True) -> list[tuple[int, int, str]]
+    if not enabled
+        return []
+    end
+    if not _ensure_client(compiler)
+        return []
+    end
+    p = _client.proc
+    if p == None
+        return []
+    end
+    notify_open(compiler, fpath, src)
+    rid = _client.next_id
+    _client.next_id = _client.next_id + 1
+    uri = _path_to_uri(fpath)
+    n_lines = len(src.splitlines()) + 1
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/inlayHint\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":" + f"{n_lines}" + ",\"character\":0}}}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 60)
+    return parse_inlay_hints_resp(resp)
 end

@@ -174,7 +174,7 @@ Current test status: **208 passed, 0 failed** (`tests/run_tests.ps1`, supports `
 
 ---
 
-## Active & Upcoming Milestones (M32–M44)
+## Active & Upcoming Milestones (M32–M53)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -191,3 +191,25 @@ Current test status: **208 passed, 0 failed** (`tests/run_tests.ps1`, supports `
 | **M42** | `newpyc 0.13.0` | `Result[T, E]` in `std/err`, Postfix `?` Propagation (`T?` & Result-like enums with `defer`) & Contextual `type Name[T] = Target` Aliases | `[x]` Completed |
 | **M43** | `newpyc 0.14.0` | Contextual `impl` Blocks (`struct`/`enum`/generic `enum`), `Result[T, E]` Methods (`is_ok`/`is_err`/`unwrap`/`unwrap_or`), Direct `Result[T, E].Ok(...)` Construction & `if let`/`while let` Enum Patterns | `[x]` Completed |
 | **M44** | `newpyc 0.14.1` / `vscode 0.4.0` | LSP Parity (`struct`/`enum`/`trait`/`type`/`const`/`impl` symbols & member completions), `workspace/symbol` (`Ctrl+T`) & VS Code Grammar/Indent Updates | `[x]` Completed |
+| **M45** | `newpyc 0.15.0` / `mini_ide 0.7.0` | `Result` `.expect()`/`.unwrap_err()`/`.map()`, `fs.try_*` & `json.try_parse`, `impl` `__str__`/`__eq__` Parity & Mini-IDE Workspace Symbols (`Ctrl+Shift+T`) + Check Workspace Problems (`Ctrl+Shift+M`) | `[x]` Completed |
+| **M46** | `newpyc 0.15.1` | Dynamic `std/gui` Layout Managers (`VBox`, `HBox`, `GridLayout`, `LayoutRect`, Spacers, Nesting & Cell Spans) + Demo (`examples/layout_managers_demo.np`) | `[x]` Completed |
+| **M47** | `newpyc 0.15.2` | Live `Window.on_resize` + `set_vbox`/`set_hbox`/`set_grid` Auto-Reflow, Zero-Warning GCC Build & Expanded Linux CI (`examples/*.np` + `mini_ide/tests/*`) | `[x]` Completed |
+| **M48** | `newpyc 0.16.0` | AST-Backed LSP (`Lexer`+`Parser` in `src/lsp.cpp` with Graceful Fallback, Exact Method Kinds, Canonical Signatures & Type-Alias Member Completion) | `[x]` Completed |
+| **M49** | `mini_ide 0.7.1` | Mini-IDE Dialogs Refactor (`mini_ide/src/dialogs.np` + Migrated 6 Modal Dialogs to `std/gui` `VBox`/`HBox` Layouts & Headless Dialog Layout Unit Tests) | `[x]` Completed |
+| **M50** | `newpyc 0.16.1` | `std/gui` Layout Polish (`justify`: `start`/`center`/`end`/`space-between`/`space-around`/`space-evenly`, Min/Max Flex Clamping & Redistribution, Margins, `align_items`, Grid Cell Alignment & Collapsible `set_visible`) | `[x]` Completed |
+| **M51** | `newpyc 0.16.2` | Usability Quick Wins (Fix `docs/QUICKSTART.md` snippets, upgrade `newpyc doc` for `impl`/enum variants/`const`/`type` & regenerate `docs/STDLIB.md`, fix `newpyc fmt` for `impl`/`trait`/`=>`, auto-print bare expressions in `newpyc repl`) | `[x]` Completed |
+| **M52** | `newpyc 0.17.0` / `mini_ide 0.8.0` / `vscode 0.4.1` | LSP Daily-Driver Polish (`textDocument/references`, `textDocument/formatting`, toggleable `textDocument/inlayHint` in `src/lsp.cpp` + Mini-IDE & VS Code wiring) | `[x]` Completed |
+| **M53** | `newpyc 0.18.0` | Language & Stdlib Ergonomics (64-slot closure-backed `std/gui` callbacks, `Result` `map_err`/`and_then`/`or_else`/`ok`/`err`/`unwrap_or_else`, `try_*` stdlib coverage, and `str`/`list`/`dict` helpers) | `[x]` Completed |
+
+### Usability Audit Notes (M51–M53)
+- **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:
+  - Fixed broken `docs/QUICKSTART.md` snippets (`cli.CliParser()`, `p.option()` argument order, `conn.execute(...)`, `win.center_on_screen()`, `win.set_tooltip(btn.hwnd(), ...)`).
+  - Updated `print_module_doc()` in `src/main.cpp` to emit `impl` methods, `enum` variants, `const`, and `type` aliases, and regenerated `docs/STDLIB.md` (1,571 lines across all 32 modules).
+  - Fixed `format_newpy_source()` in `src/main.cpp` with a block-kind stack for `impl` blocks, single-line `case pat => value` arms, nested blocks inside `case`, and bodyless `trait` method declarations.
+  - Upgraded `newpyc repl` to auto-print bare non-void expressions (verified in-process before running) and persist `impl`/`const`/`type` declarations across REPL turns.
+- **M52 (LSP Daily-Driver Polish)** — *Completed in `newpyc 0.17.0` / `mini_ide 0.8.0` / `vscode 0.4.1`*:
+  - Implement `textDocument/references` (Find All References), `textDocument/formatting` (wrapping `format_newpy_source`), and `textDocument/inlayHint` (inferred local & return types) in `src/lsp.cpp`, and expose them in `mini_ide` and `editors/vscode/`.
+- **M53 (Ergonomics & Stdlib Cohesion)** — *Completed in `newpyc 0.18.0`*:
+  - Add closure-backed callback support in `std/gui` / `runtime/newpy_gui.c` so GUI handlers don't require raw `fn_ptr(...)` + `global` state.
+  - Unify error-handling ergonomics: expand `Result[T, E]` (`map[U]`, `map_err`, `and_then`, `ok() -> T?`) and add consistent `try_*` helpers across core modules (`toml`, `db`, `http`, `fs`).
+  - Fill everyday collection method gaps (`list.index`, `list.insert`, `dict.update`, `dict.setdefault`, `str.removeprefix`, `str.removesuffix`, `str.isalnum`, `str.isspace`).

@@ -61,6 +61,11 @@ def parse_iso(s: str) -> DateTime
 # NewPy Standard Library: db (Dynamic SQLite3 Database)
 
 enum Value
+  Null
+  Int(int)
+  Float(float)
+  Str(str)
+  Bytes(bytes)
 def Null() -> Value
 def Int(v: int) -> Value
 def Float(v: float) -> Value
@@ -93,6 +98,7 @@ class Connection
   def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
   def transaction(self, body: () -> void) -> void
 def open(path: str = ":memory:", lib_path: str = "") -> Connection
+def try_open(path: str = ":memory:", lib_path: str = "") -> Result[Connection, str]
 ```
 
 ## `std/encoding`
@@ -114,7 +120,26 @@ def uuid4() -> str
 ## `std/err`
 
 ```ruby
-# NewPy Standard Library: err (Structured Error parsing & formatting)
+# NewPy Standard Library: err (Structured Error parsing, formatting & Result[T, E])
+
+enum Result[T, E]
+  Ok(T)
+  Err(E)
+
+impl Result[T, E]
+  def is_ok(self) -> bool
+  def is_err(self) -> bool
+  def unwrap(self) -> T
+  def unwrap_or(self, default_val: T) -> T
+  def expect(self, msg: str) -> T
+  def unwrap_err(self) -> E
+  def map(self, f: (T) -> T) -> Result[T, E]
+  def map_err(self, f: (E) -> E) -> Result[T, E]
+  def and_then(self, f: (T) -> Result[T, E]) -> Result[T, E]
+  def or_else(self, f: (E) -> Result[T, E]) -> Result[T, E]
+  def ok(self) -> T?
+  def err(self) -> E?
+  def unwrap_or_else(self, f: (E) -> T) -> T
 
 class Error
   def __str__(self) -> str
@@ -206,7 +231,6 @@ def out_f64() -> Buffer
 ## `std/fs`
 
 ```ruby
-# NewPy Standard Library: fs (files and directories)
 def read_text(path: str) -> str
 def read_file(path: str) -> str
 def read_lines(path: str) -> list[str]
@@ -246,6 +270,10 @@ class File
   def close(self) -> void
   def __exit__(self) -> void
 def open(path: str, mode: str = "r") -> File
+def try_read_text(p: str) -> Result[str, str]
+def try_write_text(p: str, content: str) -> Result[bool, str]
+def try_read_bytes(p: str) -> Result[bytes, str]
+def try_write_bytes(p: str, data: bytes) -> Result[bool, str]
 ```
 
 ## `std/gui`
@@ -304,6 +332,7 @@ class Input
   def set_value(self, text: str) -> void
   def set_placeholder(self, text: str) -> void
   def on_submit(self, cb: ptr) -> void
+  def on_submit_fn(self, cb: () -> void) -> void
   def on_key(self, cb: ptr) -> void
   def move_caret_end(self) -> void
   def select_all(self) -> void
@@ -360,6 +389,63 @@ class HStack
   def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
   def next_x(self, width: int) -> int
 
+class LayoutRect
+  def __init__(self, x: int = 0, y: int = 0, w: int = 0, h: int = 0)
+  def __str__(self) -> str
+  def __eq__(self, other: LayoutRect) -> bool
+
+class _LayoutItem
+  def __init__(self, kind: int, ctrl: ptr, tag: str, fixed: int, weight: int, min_size: int, max_size: int, cross_size: int, align: str, margin: int = 0)
+
+class VBox
+  def __init__(self, padding: int = 12, gap: int = 8, justify: str = "start", align_items: str = "stretch")
+  def set_padding(self, left: int, top: int, right: int, bottom: int) -> VBox
+  def set_gap(self, gap: int) -> VBox
+  def set_justify(self, mode: str) -> VBox
+  def set_align_items(self, align: str) -> VBox
+  def add(self, ctrl: ptr, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, width: int = 0, align: str = "", margin: int = 0, tag: str = "") -> VBox
+  def add_spacer(self, weight: int = 1, height: int = 0) -> VBox
+  def add_vbox(self, child: VBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+  def add_hbox(self, child: HBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+  def add_grid(self, child: GridLayout, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+  def set_visible(self, tag: str, visible: bool) -> VBox
+  def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+  def rect_of(self, tag: str) -> LayoutRect?
+
+class HBox
+  def __init__(self, padding: int = 0, gap: int = 8, justify: str = "start", align_items: str = "stretch")
+  def set_padding(self, left: int, top: int, right: int, bottom: int) -> HBox
+  def set_gap(self, gap: int) -> HBox
+  def set_justify(self, mode: str) -> HBox
+  def set_align_items(self, align: str) -> HBox
+  def add(self, ctrl: ptr, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, height: int = 0, align: str = "", margin: int = 0, tag: str = "") -> HBox
+  def add_spacer(self, weight: int = 1, width: int = 0) -> HBox
+  def add_vbox(self, child: VBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+  def add_hbox(self, child: HBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+  def add_grid(self, child: GridLayout, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+  def set_visible(self, tag: str, visible: bool) -> HBox
+  def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+  def rect_of(self, tag: str) -> LayoutRect?
+
+class GridLayout
+  def __init__(self, rows: int, cols: int, padding: int = 12, hgap: int = 8, vgap: int = 8)
+  def set_padding(self, left: int, top: int, right: int, bottom: int) -> GridLayout
+  def set_gaps(self, hgap: int, vgap: int) -> GridLayout
+  def set_col_weight(self, col: int, weight: int) -> GridLayout
+  def set_col_fixed(self, col: int, width: int) -> GridLayout
+  def set_col_min(self, col: int, min_w: int) -> GridLayout
+  def set_col_max(self, col: int, max_w: int) -> GridLayout
+  def set_row_weight(self, row: int, weight: int) -> GridLayout
+  def set_row_fixed(self, row: int, height: int) -> GridLayout
+  def set_row_min(self, row: int, min_h: int) -> GridLayout
+  def set_row_max(self, row: int, max_h: int) -> GridLayout
+  def add(self, ctrl: ptr, row: int, col: int, row_span: int = 1, col_span: int = 1, width: int = 0, height: int = 0, halign: str = "stretch", valign: str = "stretch", margin: int = 0, tag: str = "") -> GridLayout
+  def add_vbox(self, child: VBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
+  def add_hbox(self, child: HBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
+  def set_visible(self, tag: str, visible: bool) -> GridLayout
+  def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+  def rect_of(self, tag: str) -> LayoutRect?
+
 class PropertyGrid
   def add_category(self, name: str) -> void
   def add_text(self, key: str, value: str = "") -> void
@@ -368,6 +454,7 @@ class PropertyGrid
   def get(self, key: str) -> str
   def set(self, key: str, value: str) -> void
   def on_change(self, cb: ptr) -> void
+  def on_change_fn(self, cb: () -> void) -> void
   def hwnd(self) -> ptr
 
 class HtmlLite
@@ -511,6 +598,7 @@ class CodeEditor
   def find_next(self) -> int
   def clear_search(self) -> void
   def on_change(self, cb: ptr) -> void
+  def on_change_fn(self, cb: () -> void) -> void
   def on_cursor(self, cb: ptr) -> void
   def on_gutter_click(self, cb: ptr) -> void
   def on_save(self, cb: ptr) -> void
@@ -535,6 +623,7 @@ class Panel
   def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
   def progress(self, x: int, y: int, w: int = 220, h: int = 20, pct: int = 0) -> Progress
   def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+  def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
   def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
   def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
   def groupbox(self, title: str, x: int, y: int, w: int, h: int) -> ptr
@@ -590,6 +679,12 @@ class Window
   def width(self) -> int
   def height(self) -> int
   def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+  def on_resize(self, cb: ptr) -> void
+  def on_resize_fn(self, cb: (int, int) -> void) -> void
+  def clear_resize(self) -> void
+  def set_vbox(self, layout: VBox) -> void
+  def set_hbox(self, layout: HBox) -> void
+  def set_grid(self, layout: GridLayout) -> void
   def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
   def button(self, text: str, x: int, y: int, w: int = 100, h: int = 28, on_click: ptr = fn_ptr(_noop_click)) -> Button
   def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
@@ -599,6 +694,7 @@ class Window
   def textarea(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 72) -> Input
   def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
   def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
+  def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
   def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
   def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
   def set_icon(self, icon: ptr) -> void
@@ -630,6 +726,7 @@ class Window
   def restore(self) -> void
   def set_dark_titlebar(self, enabled: bool = True) -> void
   def on_close(self, cb: ptr) -> void
+  def on_close_fn(self, cb: () -> void) -> void
   def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
   def on_drop_files(self, cb: ptr) -> void
   def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
@@ -638,6 +735,7 @@ class Window
   def completion_hide(self) -> void
   def dialog(self, title: str, width: int = 400, height: int = 260, resizable: bool = False) -> Window
   def show(self) -> void
+  def is_alive(self) -> bool
   def show_modal(self) -> int
   def end_modal(self, result: int = 0) -> void
   def close(self) -> void
@@ -736,6 +834,7 @@ def bytes_response(data: bytes, content_type: str = "application/octet-stream", 
 def redirect_response(location: str, status: int = 302) -> ServerResponse
 def read_request(conn: net.TcpStream) -> ServerRequest
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
+def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
 ```
 
 ## `std/image`
@@ -802,9 +901,15 @@ def eflush() -> void
 ## `std/json`
 
 ```ruby
-# NewPy Standard Library: json (RFC 8259 JSON parser, serializer & query helpers)
 
 enum Json
+  Null
+  Bool(bool)
+  Int(int)
+  Float(float)
+  Str(str)
+  Array(list[Json])
+  Object(dict[str, Json])
 
 class _JsonParser
   def __init__(self, src: str)
@@ -833,6 +938,8 @@ def get_str(v: Json, key: str, default: str = "") -> str
 def get_int(v: Json, key: str, default: int = 0) -> int
 def get_float(v: Json, key: str, default: float = 0.0) -> float
 def get_bool(v: Json, key: str, default: bool = False) -> bool
+def try_parse(text: str) -> Result[Json, str]
+def try_load(path: str) -> Result[Json, str]
 ```
 
 ## `std/math`
@@ -1262,6 +1369,12 @@ class Stopwatch
 # NewPy Standard Library: toml (TOML parser, serializer & dotted-key helpers)
 
 enum Toml
+  Bool(bool)
+  Int(int)
+  Float(float)
+  Str(str)
+  Array(list[Toml])
+  Table(dict[str, Toml])
 
 class _TomlParser
   def __init__(self, src: str)
@@ -1292,6 +1405,8 @@ def get_str(v: Toml, key: str, default: str = "") -> str
 def get_int(v: Toml, key: str, default: int = 0) -> int
 def get_float(v: Toml, key: str, default: float = 0.0) -> float
 def get_bool(v: Toml, key: str, default: bool = False) -> bool
+def try_parse(text: str) -> Result[Toml, str]
+def try_load(path: str) -> Result[Toml, str]
 ```
 
 ## `std/tui`

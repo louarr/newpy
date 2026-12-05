@@ -91,6 +91,7 @@ class IdeSettings
     compiler_path: str
     default_opt: str
     auto_complete_dot: bool
+    show_inlay_hints: bool
 
     def __init__(self, default_ws: str)
         self.workspace = default_ws
@@ -117,6 +118,7 @@ class IdeSettings
         self.compiler_path = ""
         self.default_opt = "-O0"
         self.auto_complete_dot = True
+        self.show_inlay_hints = True
     end
 end
 
@@ -155,6 +157,7 @@ def save_settings(cfg: IdeSettings) -> void
     fos_s = "true" if cfg.format_on_save else "false"
     scs_s = "true" if cfg.search_case_sensitive else "false"
     acd_s = "true" if cfg.auto_complete_dot else "false"
+    sih_s = "true" if cfg.show_inlay_hints else "false"
     body = body + f"  \"show_line_numbers\": {sln_s},\n"
     body = body + f"  \"format_on_save\": {fos_s},\n"
     body = body + f"  \"search_case_sensitive\": {scs_s},\n"
@@ -162,7 +165,8 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + "  \"search_excludes\": \"" + _esc(cfg.search_excludes) + "\",\n"
     body = body + "  \"compiler_path\": \"" + _esc(cfg.compiler_path) + "\",\n"
     body = body + "  \"default_opt\": \"" + _esc(cfg.default_opt) + "\",\n"
-    body = body + f"  \"auto_complete_dot\": {acd_s}\n"
+    body = body + f"  \"auto_complete_dot\": {acd_s},\n"
+    body = body + f"  \"show_inlay_hints\": {sih_s}\n"
     body = body + "}\n"
     try
         fs.write_text(config_path(), body)
@@ -277,6 +281,7 @@ def load_settings(default_ws: str) -> IdeSettings
             cfg.default_opt = dopt
         end
         cfg.auto_complete_dot = json.get_bool(parsed, "auto_complete_dot", True)
+        cfg.show_inlay_hints = json.get_bool(parsed, "show_inlay_hints", True)
     catch err
     end
     return cfg

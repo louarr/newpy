@@ -150,12 +150,13 @@ class SettingsDlg
     in_compiler: gui.Input
     sel_opt: gui.Input
     chk_ac_dot: gui.Checkbox
+    chk_inlay_hints: gui.Checkbox
 
     def __init__(self, win: gui.Window, p_app: gui.Panel, p_ed: gui.Panel, p_search: gui.Panel, p_tool: gui.Panel,
                  sel_theme: gui.Input, sel_out_sz: gui.Input, sel_ed_font: gui.Input, sel_ed_sz: gui.Input,
                  sel_tab_sz: gui.Input, chk_line_nums: gui.Checkbox, chk_fmt_save: gui.Checkbox,
                  chk_search_case: gui.Checkbox, sel_search_max: gui.Input, in_search_excl: gui.Input,
-                 in_compiler: gui.Input, sel_opt: gui.Input, chk_ac_dot: gui.Checkbox)
+                 in_compiler: gui.Input, sel_opt: gui.Input, chk_ac_dot: gui.Checkbox, chk_inlay_hints: gui.Checkbox)
         self.win = win
         self.p_app = p_app
         self.p_ed = p_ed
@@ -174,6 +175,7 @@ class SettingsDlg
         self.in_compiler = in_compiler
         self.sel_opt = sel_opt
         self.chk_ac_dot = chk_ac_dot
+        self.chk_inlay_hints = chk_inlay_hints
     end
 end
 
@@ -258,6 +260,11 @@ class IdeState
     split_path: str
     split_pane: int
     split_ed: gui.CodeEditor?
+    ws_win: gui.Window?
+    ws_in: gui.Input?
+    ws_tbl: gui.Table?
+    ws_paths: list[str]
+    ws_lines: list[int]
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -343,5 +350,10 @@ class IdeState
         self.split_path = ""
         self.split_pane = -1
         self.split_ed = None
+        self.ws_win = None
+        self.ws_in = None
+        self.ws_tbl = None
+        self.ws_paths = []
+        self.ws_lines = []
     end
 end

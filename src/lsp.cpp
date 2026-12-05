@@ -1,6 +1,8 @@
 #include "lsp.hpp"
 
 #include "common.hpp"
+#include "lexer.hpp"
+#include "parser.hpp"
 #include "module_loader.hpp"
 #include "typechecker.hpp"
 
@@ -105,6 +107,19 @@ bool extract_json_int(const std::string& json, const std::string& key, int& out,
     if (end == pos) return false;
     out = std::stoi(json.substr(pos, end - pos));
     return true;
+}
+
+bool extract_json_bool(const std::string& json, const std::string& key, bool& out, size_t start_pos = 0) {
+    std::string needle = "\"" + key + "\"";
+    size_t pos = json.find(needle, start_pos);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + needle.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
+    if (json.compare(pos, 4, "true") == 0) { out = true; return true; }
+    if (json.compare(pos, 5, "false") == 0) { out = false; return true; }
+    return false;
 }
 
 bool extract_json_id(const std::string& json, std::string& raw_id) {
@@ -225,7 +240,73 @@ struct SymbolDef {
     int kind = 12; // 12=Function, 5=Class
 };
 
-std::vector<SymbolDef> extract_symbols(const std::string& text) {
+std::string format_type_annot_lsp(const TypeAnnot& ta) {
+    std::string out;
+    if (ta.is_func) {
+        out += "(";
+        for (size_t i = 0; i < ta.param_annots.size(); ++i) {
+            if (i > 0) out += ", ";
+            out += format_type_annot_lsp(ta.param_annots[i]);
+        }
+        out += ") -> ";
+        out += ta.return_annot ? format_type_annot_lsp(*ta.return_annot) : "void";
+    } else {
+        if (!ta.module_qualifier.empty()) out += ta.module_qualifier + ".";
+        out += ta.name;
+        if (!ta.type_args.empty()) {
+            out += "[";
+            for (size_t i = 0; i < ta.type_args.size(); ++i) {
+                if (i > 0) out += ", ";
+                out += format_type_annot_lsp(ta.type_args[i]);
+            }
+            out += "]";
+        }
+        if (ta.array_size >= 0) {
+            out += "[" + std::to_string(ta.array_size) + "]";
+        }
+    }
+    if (ta.is_optional) out += "?";
+    return out;
+}
+
+std::string format_func_sig_lsp(const FuncDecl& fn) {
+    std::string out = "def " + fn.name;
+    if (!fn.type_params.empty()) {
+        out += "[";
+        for (size_t i = 0; i < fn.type_params.size(); ++i) {
+            if (i > 0) out += ", ";
+            out += fn.type_params[i];
+        }
+        out += "]";
+    }
+    out += "(";
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+        if (i > 0) out += ", ";
+        out += fn.params[i].name;
+        if (fn.params[i].type_annot) {
+            out += ": " + format_type_annot_lsp(*fn.params[i].type_annot);
+        }
+    }
+    out += ")";
+    if (fn.return_annot) {
+        out += " -> " + format_type_annot_lsp(*fn.return_annot);
+    }
+    return out;
+}
+
+bool parse_ast_for_lsp(const std::string& text, Program& out_prog) {
+    try {
+        Lexer lex(text, "<lsp>");
+        auto toks = lex.tokenize();
+        Parser parser(std::move(toks));
+        out_prog = parser.parse_program();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::vector<SymbolDef> extract_symbols_fallback(const std::string& text) {
     std::vector<SymbolDef> syms;
     auto lines = split_lines(text);
     bool in_extern = false;
@@ -289,7 +370,81 @@ std::vector<SymbolDef> extract_symbols(const std::string& text) {
     return syms;
 }
 
-std::vector<SymbolDef> extract_class_members(const std::string& text, const std::string& class_name) {
+std::vector<SymbolDef> extract_symbols(const std::string& text) {
+    Program prog;
+    if (!parse_ast_for_lsp(text, prog)) {
+        return extract_symbols_fallback(text);
+    }
+    std::vector<SymbolDef> syms;
+    for (const auto& stmt : prog.statements) {
+        if (auto* fn = std::get_if<FuncDecl>(&stmt->node)) {
+            int ln = std::max(0, fn->loc.line - 1);
+            syms.push_back({fn->name, format_func_sig_lsp(*fn), ln, 12});
+        } else if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
+            int ln = std::max(0, cls->loc.line - 1);
+            std::string sig = "class " + cls->name;
+            if (!cls->type_params.empty()) {
+                sig += "[";
+                for (size_t i = 0; i < cls->type_params.size(); ++i) {
+                    if (i > 0) sig += ", ";
+                    sig += cls->type_params[i];
+                }
+                sig += "]";
+            }
+            syms.push_back({cls->name, sig, ln, 5});
+            for (const auto& m : cls->methods) {
+                syms.push_back({m.name, format_func_sig_lsp(m), std::max(0, m.loc.line - 1), 6});
+            }
+        } else if (auto* st = std::get_if<StructDecl>(&stmt->node)) {
+            syms.push_back({st->name, "struct " + st->name, std::max(0, st->loc.line - 1), 23});
+        } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
+            std::string sig = "enum " + en->name;
+            if (!en->type_params.empty()) {
+                sig += "[";
+                for (size_t i = 0; i < en->type_params.size(); ++i) {
+                    if (i > 0) sig += ", ";
+                    sig += en->type_params[i];
+                }
+                sig += "]";
+            }
+            syms.push_back({en->name, sig, std::max(0, en->loc.line - 1), 10});
+        } else if (auto* tr = std::get_if<TraitDecl>(&stmt->node)) {
+            syms.push_back({tr->name, "trait " + tr->name, std::max(0, stmt->loc.line - 1), 11});
+            for (const auto& m : tr->methods) {
+                std::string msig = "def " + m.name + "(...)";
+                if (m.return_annot) msig += " -> " + format_type_annot_lsp(*m.return_annot);
+                syms.push_back({m.name, msig, std::max(0, m.loc.line - 1), 6});
+            }
+        } else if (auto* imp = std::get_if<ImplDecl>(&stmt->node)) {
+            for (const auto& m : imp->methods) {
+                syms.push_back({m.name, format_func_sig_lsp(m), std::max(0, m.loc.line - 1), 6});
+            }
+        } else if (auto* ta = std::get_if<TypeAliasDecl>(&stmt->node)) {
+            std::string sig = "type " + ta->name;
+            if (!ta->type_params.empty()) {
+                sig += "[";
+                for (size_t i = 0; i < ta->type_params.size(); ++i) {
+                    if (i > 0) sig += ", ";
+                    sig += ta->type_params[i];
+                }
+                sig += "]";
+            }
+            sig += " = " + format_type_annot_lsp(ta->target);
+            syms.push_back({ta->name, sig, std::max(0, ta->loc.line - 1), 26});
+        } else if (auto* asgn = std::get_if<AssignStmt>(&stmt->node)) {
+            if (asgn->is_const) {
+                if (auto* v = std::get_if<VarExpr>(&asgn->target->node)) {
+                    std::string sig = "const " + v->name;
+                    if (asgn->type_annot) sig += ": " + format_type_annot_lsp(*asgn->type_annot);
+                    syms.push_back({v->name, sig, std::max(0, stmt->loc.line - 1), 14});
+                }
+            }
+        }
+    }
+    return syms;
+}
+
+std::vector<SymbolDef> extract_class_members_fallback(const std::string& text, const std::string& class_name) {
     std::vector<SymbolDef> out;
     std::unordered_set<std::string> seen;
     auto lines = split_lines(text);
@@ -353,6 +508,78 @@ std::vector<SymbolDef> extract_class_members(const std::string& text, const std:
                 }
                 if (ok && !fname.empty() && seen.insert(fname).second) {
                     out.push_back({fname, s, static_cast<int>(i), 5});
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<SymbolDef> extract_class_members(const std::string& text, const std::string& class_name) {
+    Program prog;
+    if (!parse_ast_for_lsp(text, prog)) {
+        return extract_class_members_fallback(text, class_name);
+    }
+    // Follow local type alias chains (e.g. `type IntRes = Result[int, str]`)
+    std::string target_name = class_name;
+    for (int hop = 0; hop < 4; ++hop) {
+        bool changed = false;
+        for (const auto& stmt : prog.statements) {
+            if (auto* ta = std::get_if<TypeAliasDecl>(&stmt->node)) {
+                if (ta->name == target_name && !ta->target.name.empty()) {
+                    target_name = ta->target.name;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) break;
+    }
+
+    std::vector<SymbolDef> out;
+    std::unordered_set<std::string> seen;
+    for (const auto& stmt : prog.statements) {
+        if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
+            if (cls->name != target_name) continue;
+            for (const auto& f : cls->fields) {
+                if (seen.insert(f.name).second) {
+                    std::string sig = f.name + (f.type_annot ? (": " + format_type_annot_lsp(*f.type_annot)) : "");
+                    out.push_back({f.name, sig, std::max(0, f.loc.line - 1), 5});
+                }
+            }
+            for (const auto& m : cls->methods) {
+                if (m.name != "__init__" && seen.insert(m.name).second) {
+                    out.push_back({m.name, format_func_sig_lsp(m), std::max(0, m.loc.line - 1), 2});
+                }
+            }
+        } else if (auto* st = std::get_if<StructDecl>(&stmt->node)) {
+            if (st->name != target_name) continue;
+            for (const auto& f : st->fields) {
+                if (seen.insert(f.name).second) {
+                    out.push_back({f.name, f.name + ": " + format_type_annot_lsp(f.type_annot), std::max(0, f.loc.line - 1), 5});
+                }
+            }
+        } else if (auto* en = std::get_if<EnumDecl>(&stmt->node)) {
+            if (en->name != target_name) continue;
+            for (const auto& v : en->variants) {
+                if (seen.insert(v.name).second) {
+                    std::string sig = v.name;
+                    if (!v.payload_annots.empty()) {
+                        sig += "(";
+                        for (size_t i = 0; i < v.payload_annots.size(); ++i) {
+                            if (i > 0) sig += ", ";
+                            sig += format_type_annot_lsp(v.payload_annots[i]);
+                        }
+                        sig += ")";
+                    }
+                    out.push_back({v.name, sig, std::max(0, v.loc.line - 1), 20});
+                }
+            }
+        } else if (auto* imp = std::get_if<ImplDecl>(&stmt->node)) {
+            if (imp->target_name != target_name) continue;
+            for (const auto& m : imp->methods) {
+                if (m.name != "__init__" && seen.insert(m.name).second) {
+                    out.push_back({m.name, format_func_sig_lsp(m), std::max(0, m.loc.line - 1), 2});
                 }
             }
         }
@@ -1024,6 +1251,157 @@ static std::vector<std::pair<std::string, std::string>> lsp_collect_ws_docs(
     return out;
 }
 
+struct LspInlayHint {
+    int line0;
+    int col0;
+    std::string label;
+    int kind; // 1=Type, 2=Parameter
+};
+
+static void collect_stmt_inlay_hints(
+    const std::vector<StmtPtr>& stmts,
+    const std::string& target_file,
+    const std::vector<std::string>& src_lines,
+    int range_start_line,
+    int range_end_line,
+    std::vector<LspInlayHint>& out,
+    std::unordered_map<uint64_t, bool>& seen) {
+    TypeEngine te;
+    for (const auto& s : stmts) {
+        if (!s) continue;
+        if (const auto* asg = std::get_if<AssignStmt>(&s->node)) {
+            if (asg->is_new_var && !asg->type_annot.has_value() && !asg->aug_op.has_value() &&
+                asg->var_type && asg->target) {
+                if (const auto* ve = std::get_if<VarExpr>(&asg->target->node)) {
+                    if (asg->target->loc.file == target_file && ve->name != "_" && !ve->name.empty()) {
+                        int ln0 = asg->target->loc.line - 1;
+                        int col0 = asg->target->loc.col - 1;
+                        if (ln0 >= range_start_line && ln0 <= range_end_line &&
+                            ln0 >= 0 && static_cast<size_t>(ln0) < src_lines.size()) {
+                            std::string tstr = te.to_string(asg->var_type);
+                            if (!tstr.empty() && tstr != "void" && tstr.find("?") != 0 && tstr.find("<") == std::string::npos) {
+                                int end_col = col0 + static_cast<int>(ve->name.size());
+                                uint64_t key = (static_cast<uint64_t>(ln0) << 32) | static_cast<uint32_t>(end_col);
+                                if (!seen.count(key)) {
+                                    seen[key] = true;
+                                    out.push_back({ln0, end_col, ": " + tstr, 1});
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (const auto* ifs = std::get_if<IfStmt>(&s->node)) {
+            collect_stmt_inlay_hints(ifs->then_body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+            for (const auto& eb : ifs->elif_branches) {
+                collect_stmt_inlay_hints(eb.body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+            }
+            collect_stmt_inlay_hints(ifs->else_body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+        } else if (const auto* ws = std::get_if<WhileStmt>(&s->node)) {
+            collect_stmt_inlay_hints(ws->body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+        } else if (const auto* fs_stmt = std::get_if<ForStmt>(&s->node)) {
+            collect_stmt_inlay_hints(fs_stmt->body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+        } else if (const auto* ms = std::get_if<MatchStmt>(&s->node)) {
+            for (const auto& arm : ms->arms) {
+                collect_stmt_inlay_hints(arm.body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+            }
+        } else if (const auto* ts = std::get_if<TryStmt>(&s->node)) {
+            collect_stmt_inlay_hints(ts->try_body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+            collect_stmt_inlay_hints(ts->catch_body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+        } else if (const auto* withs = std::get_if<WithStmt>(&s->node)) {
+            collect_stmt_inlay_hints(withs->body, target_file, src_lines, range_start_line, range_end_line, out, seen);
+        }
+    }
+}
+
+static std::vector<LspInlayHint> compute_inlay_hints(
+    const std::string& self_exe,
+    const std::string& uri,
+    const std::string& text,
+    int range_start_line,
+    int range_end_line) {
+    std::vector<LspInlayHint> hints;
+    std::error_code ec;
+    fs::path tmp_dir = fs::temp_directory_path(ec) / "newpy_lsp";
+    fs::create_directories(tmp_dir, ec);
+    fs::path tmp_file = tmp_dir / "inlay_check.np";
+    {
+        std::ofstream out(tmp_file, std::ios::binary);
+        out << text;
+    }
+
+    std::vector<fs::path> include_dirs;
+    std::string doc_path = uri_to_path(uri);
+    if (!doc_path.empty()) {
+        fs::path dp(doc_path);
+        if (dp.has_parent_path()) include_dirs.push_back(dp.parent_path());
+    }
+    fs::path exe_dir = fs::path(self_exe).parent_path();
+    if (fs::exists(exe_dir / "std", ec)) {
+        include_dirs.push_back(exe_dir / "std");
+    }
+
+    auto src_lines = split_lines(text);
+    std::string target_file = tmp_file.string();
+
+    try {
+        ModuleGraph graph = load_module_graph(tmp_file, include_dirs);
+        if (!graph.modules.empty()) {
+            target_file = graph.modules.back().filepath;
+        }
+        TypeChecker checker;
+        TypedProgram typed = checker.check(graph);
+        std::unordered_map<uint64_t, bool> seen;
+        collect_stmt_inlay_hints(typed.top_level_stmts, target_file, src_lines, range_start_line, range_end_line, hints, seen);
+
+        TypeEngine te;
+        // Track unannotated function return types by declaration line (skip polymorphic conflicting instantiations)
+        std::unordered_map<int, std::string> fn_ret_by_line;
+        for (const auto& fn : typed.functions) {
+            collect_stmt_inlay_hints(fn.body, target_file, src_lines, range_start_line, range_end_line, hints, seen);
+            if (fn.loc.file == target_file && !fn.is_closure && fn.return_type) {
+                int ln0 = fn.loc.line - 1;
+                if (ln0 >= range_start_line && ln0 <= range_end_line &&
+                    ln0 >= 0 && static_cast<size_t>(ln0) < src_lines.size()) {
+                    const std::string& ltxt = src_lines[static_cast<size_t>(ln0)];
+                    if (ltxt.find("->") == std::string::npos) {
+                        std::string rstr = te.to_string(fn.return_type);
+                        if (!rstr.empty() && rstr != "void" && rstr.find("<") == std::string::npos) {
+                            auto it_fn = fn_ret_by_line.find(ln0);
+                            if (it_fn == fn_ret_by_line.end()) {
+                                fn_ret_by_line[ln0] = rstr;
+                            } else if (it_fn->second != rstr) {
+                                it_fn->second = ""; // polymorphic conflict -> suppress
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (const auto& kv : fn_ret_by_line) {
+            if (kv.second.empty()) continue;
+            const std::string& ltxt = src_lines[static_cast<size_t>(kv.first)];
+            size_t rp = ltxt.rfind(')');
+            if (rp != std::string::npos) {
+                int col = static_cast<int>(rp + 1);
+                uint64_t key = (static_cast<uint64_t>(kv.first) << 32) | static_cast<uint32_t>(col);
+                if (!seen.count(key)) {
+                    seen[key] = true;
+                    hints.push_back({kv.first, col, " -> " + kv.second, 1});
+                }
+            }
+        }
+    } catch (...) {
+        // Incomplete/broken code while typing: return empty hints gracefully
+    }
+
+    std::sort(hints.begin(), hints.end(), [](const LspInlayHint& a, const LspInlayHint& b) {
+        if (a.line0 != b.line0) return a.line0 < b.line0;
+        return a.col0 < b.col0;
+    });
+    return hints;
+}
+
 int run_lsp_server(const std::string& self_exe) {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
@@ -1033,6 +1411,7 @@ int run_lsp_server(const std::string& self_exe) {
     std::unordered_map<std::string, std::string> docs;
     std::string workspace_root_uri;
     bool shutdown_requested = false;
+    bool inlay_hints_enabled = true;
 
     std::string msg;
     while (read_lsp_message(msg)) {
@@ -1042,6 +1421,10 @@ int run_lsp_server(const std::string& self_exe) {
         bool has_id = extract_json_id(msg, raw_id);
 
         if (method == "initialize") {
+            bool ih_opt = true;
+            if (extract_json_bool(msg, "inlayHints", ih_opt)) {
+                inlay_hints_enabled = ih_opt;
+            }
             std::string ruri;
             if (extract_json_string(msg, "rootUri", ruri) && !ruri.empty()) {
                 workspace_root_uri = ruri;
@@ -1054,6 +1437,9 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"textDocumentSync\":1,"
                 "\"hoverProvider\":true,"
                 "\"definitionProvider\":true,"
+                "\"referencesProvider\":true,"
+                "\"documentFormattingProvider\":true,"
+                "\"inlayHintProvider\":true,"
                 "\"documentSymbolProvider\":true,"
                 "\"workspaceSymbolProvider\":true,"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
@@ -1061,7 +1447,7 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"renameProvider\":true,"
                 "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.14.1\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.16.1\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -1703,6 +2089,121 @@ int run_lsp_server(const std::string& self_exe) {
             }
             oss << "]}";
             send_lsp_message(oss.str());
+        } else if (method == "workspace/didChangeConfiguration") {
+            bool ih_val = true;
+            if (extract_json_bool(msg, "inlayHints", ih_val)) {
+                inlay_hints_enabled = ih_val;
+            } else {
+                size_t ih_pos = msg.find("\"inlayHints\"");
+                if (ih_pos != std::string::npos && extract_json_bool(msg, "enabled", ih_val, ih_pos)) {
+                    inlay_hints_enabled = ih_val;
+                }
+            }
+        } else if (method == "textDocument/references" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            bool include_decl = true;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            extract_json_bool(msg, "includeDeclaration", include_decl);
+            std::string name;
+            auto it = docs.find(uri);
+            if (it != docs.end()) {
+                name = word_at(it->second, line0, col0);
+            }
+            if (name.empty()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                auto ws = lsp_collect_ws_docs(uri, docs);
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+                bool first = true;
+                for (const auto& doc : ws) {
+                    auto lines = split_lines(doc.second);
+                    for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
+                        const std::string& ltxt_line = lines[static_cast<size_t>(ln)];
+                        for (size_t col : lsp_find_ident_cols(ltxt_line, name)) {
+                            if (!include_decl && doc.first == uri && ln == line0) {
+                                size_t s = 0;
+                                while (s < ltxt_line.size() && (ltxt_line[s] == ' ' || ltxt_line[s] == '\t')) ++s;
+                                std::string t = ltxt_line.substr(s);
+                                if (t.rfind("def ", 0) == 0 || t.rfind("class ", 0) == 0 ||
+                                    t.rfind("struct ", 0) == 0 || t.rfind("enum ", 0) == 0 ||
+                                    t.rfind("trait ", 0) == 0 || t.rfind("type ", 0) == 0 ||
+                                    t.rfind("const ", 0) == 0) {
+                                    continue;
+                                }
+                            }
+                            if (!first) oss << ",";
+                            first = false;
+                            oss << "{\"uri\":\"" << json_escape(doc.first)
+                                << "\",\"range\":{\"start\":{\"line\":" << ln
+                                << ",\"character\":" << col
+                                << "},\"end\":{\"line\":" << ln
+                                << ",\"character\":" << (col + name.size()) << "}}}";
+                        }
+                    }
+                }
+                oss << "]}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "textDocument/formatting" && has_id) {
+            std::string uri;
+            extract_json_string(msg, "uri", uri);
+            auto it = docs.find(uri);
+            if (it == docs.end()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                const std::string& orig = it->second;
+                std::string formatted = newpy::format_newpy_source(orig);
+                std::string orig_lf;
+                orig_lf.reserve(orig.size());
+                for (char c : orig) if (c != '\r') orig_lf.push_back(c);
+                if (orig_lf == formatted) {
+                    send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+                } else {
+                    auto lines = split_lines(orig);
+                    int last_line = lines.empty() ? 0 : static_cast<int>(lines.size() - 1);
+                    size_t last_char = lines.empty() ? 0 : lines.back().size();
+                    std::ostringstream oss;
+                    oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                        << ",\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":"
+                        << last_line << ",\"character\":" << last_char
+                        << "}},\"newText\":\"" << json_escape(formatted) << "\"}]}";
+                    send_lsp_message(oss.str());
+                }
+            }
+        } else if (method == "textDocument/inlayHint" && has_id) {
+            std::string uri;
+            extract_json_string(msg, "uri", uri);
+            auto it = docs.find(uri);
+            if (!inlay_hints_enabled || it == docs.end()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                int start_line = 0;
+                int end_line = 1000000;
+                size_t rpos = msg.find("\"range\"");
+                if (rpos != std::string::npos) {
+                    size_t spos = msg.find("\"start\"", rpos);
+                    size_t epos = msg.find("\"end\"", rpos);
+                    if (spos != std::string::npos) extract_json_int(msg, "line", start_line, spos);
+                    if (epos != std::string::npos) extract_json_int(msg, "line", end_line, epos);
+                }
+                auto hints = compute_inlay_hints(self_exe, uri, it->second, start_line, end_line);
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+                for (size_t i = 0; i < hints.size(); ++i) {
+                    if (i > 0) oss << ",";
+                    oss << "{\"position\":{\"line\":" << hints[i].line0
+                        << ",\"character\":" << hints[i].col0
+                        << "},\"label\":\"" << json_escape(hints[i].label)
+                        << "\",\"kind\":" << hints[i].kind
+                        << ",\"paddingLeft\":false,\"paddingRight\":false}";
+                }
+                oss << "]}";
+                send_lsp_message(oss.str());
+            }
         } else if (has_id) {
             send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":null}");
         }

@@ -641,13 +641,23 @@ std::string CodeGen::emit_to_string(const std::string& val, const TypePtr& ty) {
             return res;
         }
         case TypeKind::Enum: {
+            const TypedEnum* ten = enum_map_.at(ty->enum_name);
             std::string r = next_reg("estr");
-            emit(r + " = call ptr @__np_enum_str_" + ty->enum_name + "(ptr " + val + ")");
+            if (!ten->str_symbol.empty()) {
+                emit(r + " = call ptr @" + ten->str_symbol + "(ptr " + val + ")");
+            } else {
+                emit(r + " = call ptr @__np_enum_str_" + ty->enum_name + "(ptr " + val + ")");
+            }
             return r;
         }
         case TypeKind::Struct: {
+            const TypedStruct* ts = struct_map_.at(ty->struct_name);
             std::string r = next_reg("sstr");
-            emit(r + " = call ptr @__np_struct_str_" + ty->struct_name + "(ptr " + val + ")");
+            if (!ts->str_symbol.empty()) {
+                emit(r + " = call ptr @" + ts->str_symbol + "(ptr " + val + ")");
+            } else {
+                emit(r + " = call ptr @__np_struct_str_" + ty->struct_name + "(ptr " + val + ")");
+            }
             return r;
         }
         case TypeKind::FixedArray: {
@@ -735,8 +745,13 @@ std::string CodeGen::emit_value_eq(const std::string& lhs, const std::string& rh
         return res;
     }
     if (ty->kind == TypeKind::Enum) {
+        const TypedEnum* ten = enum_map_.at(ty->enum_name);
         std::string r = next_reg("eeq");
-        emit(r + " = call i1 @__np_enum_eq_" + ty->enum_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        if (!ten->eq_symbol.empty()) {
+            emit(r + " = call i1 @" + ten->eq_symbol + "(ptr " + lhs + ", ptr " + rhs + ")");
+        } else {
+            emit(r + " = call i1 @__np_enum_eq_" + ty->enum_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        }
         return r;
     }
     if (ty->kind == TypeKind::Bytes) {
@@ -953,8 +968,13 @@ std::string CodeGen::emit_value_eq(const std::string& lhs, const std::string& rh
         }
     }
     if (ty->kind == TypeKind::Struct) {
+        const TypedStruct* ts = struct_map_.at(ty->struct_name);
         std::string r = next_reg("seq");
-        emit(r + " = call i1 @__np_struct_eq_" + ty->struct_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        if (!ts->eq_symbol.empty()) {
+            emit(r + " = call i1 @" + ts->eq_symbol + "(ptr " + lhs + ", ptr " + rhs + ")");
+        } else {
+            emit(r + " = call i1 @__np_struct_eq_" + ty->struct_name + "(ptr " + lhs + ", ptr " + rhs + ")");
+        }
         return r;
     }
     if (ty->kind == TypeKind::FixedArray) {
@@ -1260,6 +1280,8 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare void @np_dict_set(ptr, i64, i64)\n";
     mod << "declare i64 @np_dict_get(ptr, i64)\n";
     mod << "declare i64 @np_dict_get_default(ptr, i64, i64)\n";
+    mod << "declare void @np_dict_update(ptr, ptr)\n";
+    mod << "declare i64 @np_dict_setdefault(ptr, i64, i64)\n";
     mod << "declare i1 @np_dict_contains(ptr, i64)\n";
     mod << "declare i64 @np_dict_pop(ptr, i64)\n";
     mod << "declare ptr @np_dict_keys(ptr)\n";
@@ -1271,6 +1293,10 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare ptr @np_str_rstrip(ptr)\n";
     mod << "declare i64 @np_str_count(ptr, ptr)\n";
     mod << "declare i1 @np_str_isdigit(ptr)\n";
+    mod << "declare i1 @np_str_isalnum(ptr)\n";
+    mod << "declare i1 @np_str_isspace(ptr)\n";
+    mod << "declare ptr @np_str_removeprefix(ptr, ptr)\n";
+    mod << "declare ptr @np_str_removesuffix(ptr, ptr)\n";
     mod << "declare i1 @np_str_isalpha(ptr)\n";
     mod << "declare ptr @np_str_splitlines(ptr)\n";
     mod << "declare ptr @np_str_upper(ptr)\n";
@@ -1287,6 +1313,8 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare void @np_list_clear(ptr)\n";
     mod << "declare ptr @np_list_copy(ptr)\n";
     mod << "declare void @np_list_extend(ptr, ptr)\n";
+    mod << "declare void @np_list_insert(ptr, i64, i64)\n";
+    mod << "declare i64 @np_list_index_not_found()\n";
     mod << "declare ptr @np_list_concat(ptr, ptr)\n";
     mod << "declare ptr @np_list_enumerate(ptr)\n";
     mod << "declare ptr @np_list_zip(ptr, ptr)\n";

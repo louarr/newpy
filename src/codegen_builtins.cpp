@@ -224,6 +224,77 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         return "";
     }
 
+    if (b == "list_insert") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string idx = emit_expr(*call.args[0]);
+        std::string val = emit_expr(*call.args[1]);
+        std::string pval = pack_to_i64(val, call.args[1]->inferred_type);
+        emit("call void @np_list_insert(ptr " + lptr + ", i64 " + idx + ", i64 " + pval + ")");
+        return "";
+    }
+
+    if (b == "list_index") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string lptr = emit_expr(*mem.object);
+        std::string target = emit_expr(*call.args[0]);
+        TypePtr list_ty = mem.object->inferred_type;
+        TypePtr elem_ty = list_ty->elem;
+
+        std::string res_slot = next_reg("lidx_res");
+        emit(res_slot + " = alloca i64");
+        emit("store i64 -1, ptr " + res_slot);
+
+        std::string len = next_reg("lidx_len");
+        emit(len + " = call i64 @np_list_len(ptr " + lptr + ")");
+        std::string islot = next_reg("lidx_i");
+        emit(islot + " = alloca i64");
+        emit("store i64 0, ptr " + islot);
+
+        std::string cond_lbl = next_label("lidx.cond");
+        std::string body_lbl = next_label("lidx.body");
+        std::string hit_lbl = next_label("lidx.hit");
+        std::string step_lbl = next_label("lidx.step");
+        std::string miss_lbl = next_label("lidx.miss");
+        std::string end_lbl = next_label("lidx.end");
+
+        emit("br label %" + cond_lbl);
+        emit_label(cond_lbl);
+        std::string ci = next_reg("lidx_ci");
+        std::string cmp_len = next_reg("lidx_clen");
+        emit(ci + " = load i64, ptr " + islot);
+        emit(cmp_len + " = icmp slt i64 " + ci + ", " + len);
+        emit("br i1 " + cmp_len + ", label %" + body_lbl + ", label %" + miss_lbl);
+
+        emit_label(body_lbl);
+        std::string raw = next_reg("lidx_raw");
+        emit(raw + " = call i64 @np_list_get(ptr " + lptr + ", i64 " + ci + ")");
+        std::string elem = unpack_from_i64(raw, elem_ty);
+        std::string eq = emit_value_eq(target, elem, elem_ty);
+        emit("br i1 " + eq + ", label %" + hit_lbl + ", label %" + step_lbl);
+
+        emit_label(hit_lbl);
+        emit("store i64 " + ci + ", ptr " + res_slot);
+        emit("br label %" + end_lbl);
+
+        emit_label(step_lbl);
+        std::string ni = next_reg("lidx_ni");
+        emit(ni + " = add i64 " + ci + ", 1");
+        emit("store i64 " + ni + ", ptr " + islot);
+        emit("br label %" + cond_lbl);
+
+        emit_label(miss_lbl);
+        std::string nf = next_reg("lidx_nf");
+        emit(nf + " = call i64 @np_list_index_not_found()");
+        emit("store i64 " + nf + ", ptr " + res_slot);
+        emit("br label %" + end_lbl);
+
+        emit_label(end_lbl);
+        std::string out = next_reg("lidx_out");
+        emit(out + " = load i64, ptr " + res_slot);
+        return out;
+    }
+
     if (b == "list_extend") {
         const auto& mem = std::get<MemberExpr>(call.callee->node);
         std::string dst = emit_expr(*mem.object);
@@ -368,6 +439,26 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string pk = pack_to_i64(kv, call.args[0]->inferred_type);
         std::string raw = next_reg("dpop");
         emit(raw + " = call i64 @np_dict_pop(ptr " + dptr + ", i64 " + pk + ")");
+        return unpack_from_i64(raw, res_ty);
+    }
+
+    if (b == "dict_update") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dst = emit_expr(*mem.object);
+        std::string src = emit_expr(*call.args[0]);
+        emit("call void @np_dict_update(ptr " + dst + ", ptr " + src + ")");
+        return "";
+    }
+
+    if (b == "dict_setdefault") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string dptr = emit_expr(*mem.object);
+        std::string kv = emit_expr(*call.args[0]);
+        std::string dv = emit_expr(*call.args[1]);
+        std::string pk = pack_to_i64(kv, call.args[0]->inferred_type);
+        std::string pd = pack_to_i64(dv, call.args[1]->inferred_type);
+        std::string raw = next_reg("dsetdef");
+        emit(raw + " = call i64 @np_dict_setdefault(ptr " + dptr + ", i64 " + pk + ", i64 " + pd + ")");
         return unpack_from_i64(raw, res_ty);
     }
 
@@ -807,6 +898,40 @@ std::string CodeGen::emit_builtin(const CallExpr& call, const TypePtr& res_ty, c
         std::string s = emit_expr(*mem.object);
         std::string r = next_reg("sdig");
         emit(r + " = call i1 @np_str_isdigit(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_isalnum") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("salnum");
+        emit(r + " = call i1 @np_str_isalnum(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_isspace") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string r = next_reg("sspace");
+        emit(r + " = call i1 @np_str_isspace(ptr " + s + ")");
+        return r;
+    }
+
+    if (b == "str_removeprefix") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string pre = emit_expr(*call.args[0]);
+        std::string r = next_reg("srempre");
+        emit(r + " = call ptr @np_str_removeprefix(ptr " + s + ", ptr " + pre + ")");
+        return r;
+    }
+
+    if (b == "str_removesuffix") {
+        const auto& mem = std::get<MemberExpr>(call.callee->node);
+        std::string s = emit_expr(*mem.object);
+        std::string suf = emit_expr(*call.args[0]);
+        std::string r = next_reg("sremsuf");
+        emit(r + " = call ptr @np_str_removesuffix(ptr " + s + ", ptr " + suf + ")");
         return r;
     }
 

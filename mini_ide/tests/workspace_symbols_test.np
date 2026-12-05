@@ -1,0 +1,17 @@
+import lsp
+import diagnostics
+
+raw_ws = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[{\"name\":\"Vec2\",\"kind\":23,\"location\":{\"uri\":\"file:///C:/proj/math.np\",\"range\":{\"start\":{\"line\":4,\"character\":0},\"end\":{\"line\":4,\"character\":0}}}},{\"name\":\"IntRes\",\"kind\":26,\"location\":{\"uri\":\"file:///C:/proj/types.np\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}}]}"
+syms = lsp.lsp_parse_workspace_symbols(raw_ws)
+assert(len(syms) == 2)
+n0, p0, l0 = syms[0]
+assert(n0 == "Vec2" and p0 == "C:/proj/math.np" and l0 == 5)
+n1, p1, l1 = syms[1]
+assert(n1 == "IntRes" and p1 == "C:/proj/types.np" and l1 == 1)
+
+assert(len(lsp.lsp_parse_workspace_symbols("")) == 0)
+
+diags = diagnostics.parse_diagnostics("[{\"severity\":\"warning\",\"line\":3,\"col\":1,\"message\":\"unused import 'json'\"}]")
+assert(len(diags) == 1)
+assert(diags[0].severity == "warning" and diags[0].sev_num == 2 and diags[0].line == 3)
+print("workspace_symbols_test ok")

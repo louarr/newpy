@@ -163,7 +163,8 @@ StmtPtr Parser::parse_stmt() {
             ExprPtr val = parse_expr();
             expect_stmt_end();
             AssignStmt asgn;
-            asgn.target = std::make_unique<Expr>(name_tok.loc, VarExpr{name_tok.text});
+            VarExpr ve; ve.name = name_tok.text;
+            asgn.target = std::make_unique<Expr>(name_tok.loc, std::move(ve));
             asgn.type_annot = std::move(annot);
             asgn.value = std::move(val);
             asgn.is_const = true;
@@ -1099,7 +1100,8 @@ StmtPtr Parser::parse_simple_stmt() {
         expect_stmt_end();
 
         AssignStmt asgn;
-        asgn.target = std::make_unique<Expr>(name_tok.loc, VarExpr{name_tok.text});
+        VarExpr ve; ve.name = name_tok.text;
+        asgn.target = std::make_unique<Expr>(name_tok.loc, std::move(ve));
         asgn.type_annot = std::move(annot);
         asgn.value = std::move(val);
         return std::make_unique<Stmt>(loc, std::move(asgn));
@@ -1277,7 +1279,7 @@ ExprPtr Parser::parse_or() {
     while (match(TokenKind::KwOr)) {
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_and();
-        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::Or, std::move(lhs), std::move(rhs)});
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::Or, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1287,7 +1289,7 @@ ExprPtr Parser::parse_and() {
     while (match(TokenKind::KwAnd)) {
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_not();
-        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::And, std::move(lhs), std::move(rhs)});
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::And, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1329,7 +1331,7 @@ ExprPtr Parser::parse_comparison() {
 
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_bitor();
-        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs)});
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1385,7 +1387,7 @@ ExprPtr Parser::parse_additive() {
 
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_multiplicative();
-        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs)});
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1402,7 +1404,7 @@ ExprPtr Parser::parse_multiplicative() {
 
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_unary();
-        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs)});
+        lhs = std::make_unique<Expr>(loc, BinaryExpr{op, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1431,7 +1433,7 @@ ExprPtr Parser::parse_power() {
     if (match(TokenKind::StarStar)) {
         SourceLoc loc = lhs->loc;
         ExprPtr rhs = parse_unary(); // right-associative, binds tighter than unary on rhs: 2 ** -3
-        return std::make_unique<Expr>(loc, BinaryExpr{BinOp::Pow, std::move(lhs), std::move(rhs)});
+        return std::make_unique<Expr>(loc, BinaryExpr{BinOp::Pow, std::move(lhs), std::move(rhs), ""});
     }
     return lhs;
 }
@@ -1635,7 +1637,8 @@ ExprPtr Parser::parse_primary() {
         return parse_lambda_expr();
     }
     if (match(TokenKind::Ident)) {
-        return std::make_unique<Expr>(tok.loc, VarExpr{tok.text});
+        VarExpr ve; ve.name = tok.text;
+        return std::make_unique<Expr>(tok.loc, std::move(ve));
     }
     if (match(TokenKind::LParen)) {
         SourceLoc loc = tok.loc;
@@ -1743,7 +1746,7 @@ ExprPtr Parser::parse_fn_expr() {
             if (match(TokenKind::Colon)) {
                 pannot = parse_type_annot();
             }
-            params.push_back(Param{ptok.loc, ptok.text, std::move(pannot)});
+            params.push_back(Param{ptok.loc, ptok.text, std::move(pannot), nullptr});
             if (!match(TokenKind::Comma)) break;
             if (check(TokenKind::RParen)) break;
         }
@@ -1786,7 +1789,7 @@ ExprPtr Parser::parse_lambda_expr() {
             }
             pannot = parse_type_annot();
         }
-        params.push_back(Param{ptok.loc, ptok.text, std::move(pannot)});
+        params.push_back(Param{ptok.loc, ptok.text, std::move(pannot), nullptr});
     };
 
     if (match(TokenKind::LParen)) {
@@ -1950,7 +1953,8 @@ ExprPtr Parser::parse_fstring(const Token& tok) {
             }
             if (!fmt_spec.empty()) {
                 CallExpr fcall;
-                fcall.callee = std::make_unique<Expr>(tok.loc, VarExpr{"__fmt"});
+                VarExpr fve; fve.name = "__fmt";
+                fcall.callee = std::make_unique<Expr>(tok.loc, std::move(fve));
                 fcall.args.push_back(std::move(sub_expr));
                 fcall.args.push_back(std::make_unique<Expr>(tok.loc, StringLitExpr{fmt_spec}));
                 sub_expr = std::make_unique<Expr>(tok.loc, std::move(fcall));
@@ -2021,7 +2025,7 @@ ExprPtr clone_expr(const Expr& e) {
         } else if constexpr (std::is_same_v<T, UnaryExpr>) {
             return std::make_unique<Expr>(e.loc, UnaryExpr{n.op, clone_expr(*n.operand)});
         } else if constexpr (std::is_same_v<T, BinaryExpr>) {
-            return std::make_unique<Expr>(e.loc, BinaryExpr{n.op, clone_expr(*n.lhs), clone_expr(*n.rhs)});
+            return std::make_unique<Expr>(e.loc, BinaryExpr{n.op, clone_expr(*n.lhs), clone_expr(*n.rhs), n.dunder_symbol});
         } else if constexpr (std::is_same_v<T, TernaryExpr>) {
             return std::make_unique<Expr>(e.loc, TernaryExpr{clone_expr(*n.then_expr), clone_expr(*n.cond), clone_expr(*n.else_expr)});
         } else if constexpr (std::is_same_v<T, CallExpr>) {

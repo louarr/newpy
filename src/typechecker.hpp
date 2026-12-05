@@ -43,6 +43,8 @@ struct TypedStruct {
     std::vector<TypedStructField> fields;
     size_t byte_size = 1;
     size_t align = 1;
+    std::string str_symbol;
+    std::string eq_symbol;
 };
 
 struct TypedCallbackTrampoline {
@@ -66,6 +68,8 @@ struct TypedEnum {
     std::string display_name; // user-facing enum name (e.g. "Color")
     std::vector<TypedEnumVariant> variants;
     std::unordered_map<std::string, int> variant_tags;
+    std::string str_symbol;
+    std::string eq_symbol;
 };
 
 struct TypedExternFunc {

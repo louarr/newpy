@@ -497,6 +497,11 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         MoveWindow(a->hwnd, nx, ny, nw, nh, TRUE);
                     }
                 }
+                if (w->on_resize_fn && wp != SIZE_MINIMIZED) {
+                    int cw = LOWORD(lp);
+                    int ch = HIWORD(lp);
+                    if (cw > 0 && ch > 0) w->on_resize_fn((int64_t)cw, (int64_t)ch);
+                }
             }
             return 0;
         case WM_HSCROLL:
@@ -3125,6 +3130,26 @@ void np_gui_window_on_close(void* wh, void* fn_ptr) {
     ((NpGuiWindow*)wh)->on_close_fn = (NpGuiCloseFn)fn_ptr;
 }
 
+int64_t np_gui_window_is_alive(void* wh) {
+    if (!wh) return 0;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    return (w->hwnd && IsWindow(w->hwnd)) ? 1 : 0;
+}
+
+void np_gui_window_on_resize(void* wh, void* fn_ptr) {
+    if (!wh) return;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    w->on_resize_fn = (NpGuiResizeFn)fn_ptr;
+    if (w->on_resize_fn && w->hwnd) {
+        RECT rc;
+        if (GetClientRect(w->hwnd, &rc)) {
+            int cw = rc.right - rc.left;
+            int ch = rc.bottom - rc.top;
+            if (cw > 0 && ch > 0) w->on_resize_fn((int64_t)cw, (int64_t)ch);
+        }
+    }
+}
+
 /* ---- Phase 2: Control Ergonomics (Enabled, Visible, Bounds, Focus, Placeholder, Tooltip) ---- */
 void np_gui_ctrl_set_enabled(void* ctrl, int64_t enabled) {
     if (!ctrl) return;
@@ -3531,6 +3556,8 @@ void np_gui_window_minimize(void* w) { (void)w; }
 void np_gui_window_restore(void* w) { (void)w; }
 void np_gui_window_set_dark_titlebar(void* w, int64_t e) { (void)w;(void)e; }
 void np_gui_window_on_close(void* w, void* f) { (void)w;(void)f; }
+int64_t np_gui_window_is_alive(void* w) { (void)w; return 0; }
+void np_gui_window_on_resize(void* w, void* f) { (void)w;(void)f; }
 #endif
 /* Phase 2 POSIX stubs */
 #ifndef _WIN32

@@ -1,4 +1,5 @@
 # NewPy Standard Library: toml (TOML parser, serializer & dotted-key helpers)
+from err import Result
 import fs
 
 enum Toml
@@ -721,4 +722,20 @@ def get_bool(v: Toml, key: str, default: bool = False) -> bool
         end
     end
     return default
+end
+
+def try_parse(text: str) -> Result[Toml, str]
+    try
+        return Result[Toml, str].Ok(parse(text))
+    catch e
+        return Result[Toml, str].Err(e)
+    end
+end
+
+def try_load(path: str) -> Result[Toml, str]
+    try
+        return Result[Toml, str].Ok(load(path))
+    catch e
+        return Result[Toml, str].Err(e)
+    end
 end

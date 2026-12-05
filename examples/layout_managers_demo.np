@@ -1,0 +1,36 @@
+# NewPy Layout Managers Demo (VBox, HBox, GridLayout)
+import gui
+
+win = gui.Window("NewPy Layout Managers (M46)", width=560, height=380)
+win.set_theme("dark")
+
+title_lbl = win.label("Settings Form (VBox + GridLayout + HBox)", 0, 0, 100, 24)
+lbl_host = win.label("Host:", 0, 0, 80, 24)
+in_host = win.input("127.0.0.1", 0, 0, 200, 26)
+lbl_port = win.label("Port:", 0, 0, 80, 24)
+in_port = win.input("8080", 0, 0, 200, 26)
+chk_tls = win.checkbox("Enable TLS", 0, 0, 160, 24, checked=True)
+btn_ok = win.button("Save", 0, 0, 90, 28)
+btn_cancel = win.button("Cancel", 0, 0, 90, 28)
+
+form = gui.GridLayout(3, 2, padding=0, hgap=10, vgap=8)
+form.set_col_fixed(0, 80).set_col_weight(1, 1)
+form.set_row_fixed(0, 28).set_row_fixed(1, 28).set_row_fixed(2, 26)
+form.add(lbl_host.handle, 0, 0)
+form.add(in_host.handle, 0, 1)
+form.add(lbl_port.handle, 1, 0)
+form.add(in_port.handle, 1, 1)
+form.add(chk_tls.handle, 2, 1)
+
+buttons = gui.HBox(padding=0, gap=8)
+buttons.add_spacer(weight=1)
+buttons.add(btn_ok.handle, width=96, height=30)
+buttons.add(btn_cancel.handle, width=96, height=30)
+
+root = gui.VBox(padding=16, gap=12)
+root.add(title_lbl.handle, height=28)
+root.add_grid(form, weight=1)
+root.add_hbox(buttons, height=32)
+
+win.set_vbox(root)
+win.run()

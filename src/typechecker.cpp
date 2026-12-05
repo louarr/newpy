@@ -1426,6 +1426,53 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         }
     }
 
+    // Pass 5b: Wire __str__ and __eq__ from struct/enum impl blocks (including instantiated generic enums)
+    for (const auto& skey : struct_order_) {
+        auto smit = struct_methods_.find(skey);
+        if (smit == struct_methods_.end()) continue;
+        int owner_m = struct_owner_mod_[skey];
+        ModGuard guard(cur_mod_, owner_m);
+        auto str_it = smit->second.find("__str__");
+        if (str_it != smit->second.end()) {
+            const FuncDecl* meth = str_it->second;
+            if (meth->params.size() != 1) throw CompileError(meth->loc, "'__str__' must take exactly 1 parameter (self)");
+            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_struct(skey)}, meth->loc);
+            te_.unify(te_.t_str(), sig.return_type, meth->loc, "'__str__' must return 'str'");
+            typed_structs_[skey].str_symbol = sig.symbol;
+        }
+        auto eq_it = smit->second.find("__eq__");
+        if (eq_it != smit->second.end()) {
+            const FuncDecl* meth = eq_it->second;
+            if (meth->params.size() != 2) throw CompileError(meth->loc, "'__eq__' must take exactly 2 parameters (self, other)");
+            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_struct(skey), te_.t_struct(skey)}, meth->loc);
+            te_.unify(te_.t_bool(), sig.return_type, meth->loc, "'__eq__' must return 'bool'");
+            typed_structs_[skey].eq_symbol = sig.symbol;
+        }
+    }
+    for (size_t ei = 0; ei < enum_order_.size(); ++ei) {
+        std::string ekey = enum_order_[ei];
+        auto emit = enum_methods_.find(ekey);
+        if (emit == enum_methods_.end()) continue;
+        int owner_m = enum_owner_mod_[ekey];
+        ModGuard guard(cur_mod_, owner_m);
+        auto str_it = emit->second.find("__str__");
+        if (str_it != emit->second.end()) {
+            const FuncDecl* meth = str_it->second;
+            if (meth->params.size() != 1) throw CompileError(meth->loc, "'__str__' must take exactly 1 parameter (self)");
+            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_enum(ekey)}, meth->loc);
+            te_.unify(te_.t_str(), sig.return_type, meth->loc, "'__str__' must return 'str'");
+            typed_enums_[ekey].str_symbol = sig.symbol;
+        }
+        auto eq_it = emit->second.find("__eq__");
+        if (eq_it != emit->second.end()) {
+            const FuncDecl* meth = eq_it->second;
+            if (meth->params.size() != 2) throw CompileError(meth->loc, "'__eq__' must take exactly 2 parameters (self, other)");
+            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_enum(ekey), te_.t_enum(ekey)}, meth->loc);
+            te_.unify(te_.t_bool(), sig.return_type, meth->loc, "'__eq__' must return 'bool'");
+            typed_enums_[ekey].eq_symbol = sig.symbol;
+        }
+    }
+
     // Pass 6: If entry module has no top-level statements and a 0-arg `def main()` exists, auto-invoke it
     std::string entry_main_sym;
     TypePtr entry_main_ret;

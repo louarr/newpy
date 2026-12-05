@@ -145,3 +145,10 @@ pwsh -File tests\run_tests.ps1
 # Run a filtered subset of tests
 pwsh -File tests\run_tests.ps1 -Filter match
 ```
+
+## Documentation
+
+- [Quickstart & Cookbook](docs/QUICKSTART.md)
+- [GUI Layouts Guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`)](docs/GUI_LAYOUTS.md)
+- [Standard Library Reference](docs/STDLIB.md)
+- [Project Roadmap](ROADMAP.md)

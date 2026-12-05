@@ -913,6 +913,25 @@ TypePtr TypeChecker::check_list_method(
         call.builtin_name = "list_clear";
         return te_.t_void();
     }
+    if (mem.member == "insert") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'list.insert' expects 2 arguments: insert(index, value)");
+        }
+        te_.unify(te_.t_int(), check_expr(*call.args[0], scope), call.args[0]->loc, "list.insert index");
+        check_expr(*call.args[1], scope);
+        unify_or_lift(list_ty->elem, *call.args[1], "list.insert value");
+        call.builtin_name = "list_insert";
+        return te_.t_void();
+    }
+    if (mem.member == "index") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'list.index' expects 1 argument");
+        }
+        check_expr(*call.args[0], scope);
+        unify_or_lift(list_ty->elem, *call.args[0], "list.index value");
+        call.builtin_name = "list_index";
+        return te_.t_int();
+    }
     if (mem.member == "copy") {
         if (!call.args.empty()) {
             throw CompileError(loc, "'list.copy' takes 0 arguments");
@@ -1019,6 +1038,27 @@ TypePtr TypeChecker::check_dict_method(
         call.builtin_name = "dict_len";
         return te_.t_int();
     }
+    if (mem.member == "update") {
+        if (call.args.size() != 1) {
+            throw CompileError(loc, "'dict.update' expects 1 argument");
+        }
+        TypePtr other_ty = te_.resolve(check_expr(*call.args[0], scope));
+        te_.unify(te_.t_dict(dict_ty->key_type, dict_ty->val_type), other_ty, call.args[0]->loc, "dict.update");
+        call.builtin_name = "dict_update";
+        return te_.t_void();
+    }
+    if (mem.member == "setdefault") {
+        if (call.args.size() != 2) {
+            throw CompileError(loc, "'dict.setdefault' expects 2 arguments: setdefault(key, default)");
+        }
+        TypePtr kty = check_expr(*call.args[0], scope);
+        te_.unify(dict_ty->key_type, kty, call.args[0]->loc, "dict.setdefault key");
+        validate_dict_key_type(dict_ty->key_type, call.args[0]->loc);
+        check_expr(*call.args[1], scope);
+        unify_or_lift(dict_ty->val_type, *call.args[1], "dict.setdefault default");
+        call.builtin_name = "dict_setdefault";
+        return te_.resolve(dict_ty->val_type);
+    }
     if (mem.member == "items") {
         if (!call.args.empty()) {
             throw CompileError(loc, "'dict.items' takes 0 arguments");
@@ -1052,6 +1092,28 @@ TypePtr TypeChecker::check_str_method(
     if (mem.member == "lower") {
         if (!call.args.empty()) throw CompileError(loc, "'str.lower' takes 0 arguments");
         call.builtin_name = "str_lower";
+        return te_.t_str();
+    }
+    if (mem.member == "isalnum") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.isalnum' takes 0 arguments");
+        call.builtin_name = "str_isalnum";
+        return te_.t_bool();
+    }
+    if (mem.member == "isspace") {
+        if (!call.args.empty()) throw CompileError(loc, "'str.isspace' takes 0 arguments");
+        call.builtin_name = "str_isspace";
+        return te_.t_bool();
+    }
+    if (mem.member == "removeprefix") {
+        if (call.args.size() != 1) throw CompileError(loc, "'str.removeprefix' expects 1 argument");
+        te_.unify(te_.t_str(), check_expr(*call.args[0], scope), call.args[0]->loc, "str.removeprefix");
+        call.builtin_name = "str_removeprefix";
+        return te_.t_str();
+    }
+    if (mem.member == "removesuffix") {
+        if (call.args.size() != 1) throw CompileError(loc, "'str.removesuffix' expects 1 argument");
+        te_.unify(te_.t_str(), check_expr(*call.args[0], scope), call.args[0]->loc, "str.removesuffix");
+        call.builtin_name = "str_removesuffix";
         return te_.t_str();
     }
     if (mem.member == "startswith") {

@@ -1270,6 +1270,23 @@ int64_t np_dict_get(NpDict* d, int64_t key) {
     return d->entries[d->buckets[slot]].val;
 }
 
+void np_dict_update(NpDict* dst, NpDict* src) {
+    if (!dst || !src || dst == src) return;
+    for (int64_t i = 0; i < src->entries_len; ++i) {
+        if (!src->entries[i].deleted) {
+            np_dict_set(dst, src->entries[i].key, src->entries[i].val);
+        }
+    }
+}
+
+int64_t np_dict_setdefault(NpDict* d, int64_t key, int64_t default_val) {
+    if (!d) return default_val;
+    int64_t slot = np_dict_find_bucket(d, key, NULL);
+    if (slot != -1) return d->entries[d->buckets[slot]].val;
+    np_dict_set(d, key, default_val);
+    return default_val;
+}
+
 int64_t np_dict_get_default(NpDict* d, int64_t key, int64_t default_val) {
     if (!d) return default_val;
     int64_t slot = np_dict_find_bucket(d, key, NULL);
@@ -1528,6 +1545,48 @@ bool np_str_isdigit(const char* s) {
     return true;
 }
 
+bool np_str_isalnum(const char* s) {
+    if (!s || !s[0]) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!isalnum((unsigned char)*p)) return false;
+    }
+    return true;
+}
+
+bool np_str_isspace(const char* s) {
+    if (!s || !s[0]) return false;
+    for (const char* p = s; *p; ++p) {
+        if (!isspace((unsigned char)*p)) return false;
+    }
+    return true;
+}
+
+char* np_str_removeprefix(const char* s, const char* prefix) {
+    if (!s) s = "";
+    if (!prefix || !prefix[0]) return np_strdup_gc(s);
+    size_t slen = strlen(s);
+    size_t plen = strlen(prefix);
+    if (slen >= plen && memcmp(s, prefix, plen) == 0) {
+        return np_strdup_gc(s + plen);
+    }
+    return np_strdup_gc(s);
+}
+
+char* np_str_removesuffix(const char* s, const char* suffix) {
+    if (!s) s = "";
+    if (!suffix || !suffix[0]) return np_strdup_gc(s);
+    size_t slen = strlen(s);
+    size_t suflen = strlen(suffix);
+    if (slen >= suflen && memcmp(s + slen - suflen, suffix, suflen) == 0) {
+        size_t n = slen - suflen;
+        char* out = (char*)np_alloc(n + 1);
+        if (n > 0) memcpy(out, s, n);
+        out[n] = '\0';
+        return out;
+    }
+    return np_strdup_gc(s);
+}
+
 bool np_str_isalpha(const char* s) {
     if (!s || !s[0]) return false;
     for (const char* p = s; *p; ++p) {
@@ -1771,6 +1830,24 @@ NpList* np_list_copy(NpList* list) {
         out->len = list->len;
     }
     return out;
+}
+
+void np_list_insert(NpList* list, int64_t idx, int64_t val) {
+    if (!list) return;
+    if (idx < 0) idx += list->len;
+    if (idx < 0) idx = 0;
+    if (idx > list->len) idx = list->len;
+    np_list_ensure(list, list->len + 1);
+    if (idx < list->len) {
+        memmove(list->data + idx + 1, list->data + idx, (size_t)(list->len - idx) * sizeof(int64_t));
+    }
+    list->data[idx] = val;
+    list->len++;
+}
+
+int64_t np_list_index_not_found(void) {
+    np_throw("ValueError: value is not in list");
+    return -1;
 }
 
 void np_list_extend(NpList* dst, NpList* src) {

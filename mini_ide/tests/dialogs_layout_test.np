@@ -1,0 +1,47 @@
+import gui
+import dialogs
+
+# 1. Centering helper
+cx, cy = dialogs.center_bounds(100, 50, 1200, 780, 520, 380)
+assert(cx == 440 and cy == 250)
+cx2, cy2 = dialogs.center_bounds(0, 0, 200, 200, 520, 380, fallback=48)
+assert(cx2 == 48 and cy2 == 48)
+
+# 2. Prompt dialog layout (Rename / Git Commit / Go to Line)
+prompt = dialogs.build_prompt_layout(null_ptr(), null_ptr(), null_ptr(), null_ptr(), label_w=80)
+prompt.apply(0, 0, 344, 88, apply_bounds=False)
+if let r_lbl = prompt.rect_of("label")
+    assert(r_lbl.x == 12 and r_lbl.w == 80)
+else
+    assert(False)
+end
+if let r_in = prompt.rect_of("input")
+    assert(r_in.x == 100 and r_in.w == 232)
+else
+    assert(False)
+end
+if let r_cancel = prompt.rect_of("cancel")
+    assert(r_cancel.x == 248 and r_cancel.w == 84 and r_cancel.y == 50)
+else
+    assert(False)
+end
+
+# 3. Single-button picker layout (Go to Symbol / Workspace Symbol)
+picker = dialogs.build_picker_layout(null_ptr(), null_ptr(), null_ptr(), btn1_w=76)
+picker.apply(0, 0, 504, 340, apply_bounds=False)
+if let r_tbl = picker.rect_of("table")
+    assert(r_tbl.x == 12 and r_tbl.y == 46 and r_tbl.w == 480 and r_tbl.h == 282)
+else
+    assert(False)
+end
+
+# 4. Dual-button picker layout (Quick Open)
+dp = dialogs.build_dual_picker_layout(null_ptr(), null_ptr(), null_ptr(), null_ptr())
+dp.apply(0, 0, 544, 340, apply_bounds=False)
+if let r_b2 = dp.rect_of("btn2")
+    assert(r_b2.x == 450 and r_b2.w == 82)
+else
+    assert(False)
+end
+
+print("dialogs_layout_test ok")

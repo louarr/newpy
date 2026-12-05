@@ -1,3 +1,4 @@
+from err import Result
 # NewPy Standard Library: fs (files and directories)
 
 import os
@@ -317,4 +318,38 @@ end
 
 def open(path: str, mode: str = "r") -> File
     return File(np_file_open(path, mode))
+end
+
+def try_read_text(p: str) -> Result[str, str]
+    try
+        return Result[str, str].Ok(read_text(p))
+    catch e
+        return Result[str, str].Err(e)
+    end
+end
+
+def try_write_text(p: str, content: str) -> Result[bool, str]
+    try
+        write_text(p, content)
+        return Result[bool, str].Ok(True)
+    catch e
+        return Result[bool, str].Err(e)
+    end
+end
+
+def try_read_bytes(p: str) -> Result[bytes, str]
+    try
+        return Result[bytes, str].Ok(read_bytes(p))
+    catch e
+        return Result[bytes, str].Err(e)
+    end
+end
+
+def try_write_bytes(p: str, data: bytes) -> Result[bool, str]
+    try
+        write_bytes(p, data)
+        return Result[bool, str].Ok(True)
+    catch e
+        return Result[bool, str].Err(e)
+    end
 end

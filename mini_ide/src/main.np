@@ -6,6 +6,7 @@ import path
 import subprocess
 import config
 import diagnostics
+import dialogs
 import state
 import runner
 import explorer
@@ -18,7 +19,7 @@ import palettes
 import git
 import watch
 
-APP_VERSION = "0.6.1"
+APP_VERSION = "0.8.0"
 
 st = state.IdeState()
 
@@ -1390,6 +1391,22 @@ end
 
 def on_format(_: int) -> void
     idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    cur_txt = tab.editor.text()
+    if tab.path != ""
+        formatted = lsp.lsp_format(st.compiler, tab.path, cur_txt, st.settings.tab_size)
+        if formatted != cur_txt
+            tab.editor.set_text(formatted)
+            tab.dirty = True
+            update_tab_title(idx)
+            refresh_outline()
+            sb.set_text("Formatted via LSP", 0)
+            return
+        end
+    end
     p = save_tab(idx)
     if p == ""
         set_output("Save cancelled.\r\n")
@@ -1404,6 +1421,35 @@ def on_format(_: int) -> void
         st.tabs[idx].editor.set_text(fs.read_text(p))
         refresh_outline()
     end
+end
+
+def on_find_references(_: int) -> void
+    idx = active_tab_index()
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    if tab.path == ""
+        sb.set_text("Save file first to find references", 0)
+        return
+    end
+    ln = tab.editor.cursor_line()
+    col = tab.editor.cursor_col()
+    src = tab.editor.text()
+    w = lsp.word_at(src, ln, col)
+    refs = lsp.lsp_references(st.compiler, tab.path, src, ln, col, True)
+    if len(refs) == 0
+        set_output(f"No references found for '{w}'.\r\n")
+        sb.set_text("No references found", 0)
+        return
+    end
+    lines_out: list[str] = [f"References for '{w}' ({len(refs)} found):"]
+    for rf in refs
+        rf_p, rf_ln, rf_col = rf
+        lines_out.append(f"  {rf_p}:{rf_ln}:{rf_col}")
+    end
+    set_output("\r\n".join(lines_out) + "\r\n")
+    sb.set_text(f"{len(refs)} reference(s) for '{w}'", 0)
 end
 
 def on_build(_: int) -> void
@@ -1636,14 +1682,16 @@ def on_lsp_rename(_: int) -> void
     end
     st.rn_old = w
     on_rn_cancel(0)
-    dlg = win.dialog(f"Rename Symbol '{w}'", 360, 120, resizable=False)
+    dlg = win.dialog(f"Rename Symbol '{w}'", 360, 128, resizable=False)
+    dialogs.center_dialog(win, dlg, 360, 128)
     dlg.set_theme(st.theme)
-    dlg.label("New name:", 14, 16, 80, 22)
-    rin = dlg.input(w, 96, 14, 246, 24)
+    rlbl = dlg.label("New name:", 0, 0, 80, 22)
+    rin = dlg.input(w, 0, 0, 240, 26)
     rin.on_submit(fn_ptr(on_rn_ok))
     rin.on_key(fn_ptr(on_rn_key))
-    dlg.button("Rename", 174, 54, 80, 28, fn_ptr(on_rn_ok))
-    dlg.button("Cancel", 262, 54, 80, 28, fn_ptr(on_rn_cancel))
+    rok = dlg.button("Rename", 0, 0, 84, 28, fn_ptr(on_rn_ok))
+    rcan = dlg.button("Cancel", 0, 0, 84, 28, fn_ptr(on_rn_cancel))
+    dialogs.build_prompt_layout(rlbl.handle, rin.handle, rok.handle, rcan.handle, label_w=80).apply(0, 0, 344, 90)
     st.rn_win = dlg
     st.rn_in = rin
     dlg.show()
@@ -2141,15 +2189,17 @@ end
 
 def on_git_commit(_: int) -> void
     on_git_commit_cancel(0)
-    dlg = win.dialog("Git Commit", 420, 124, resizable=False)
+    dlg = win.dialog("Git Commit", 420, 128, resizable=False)
+    dialogs.center_dialog(win, dlg, 420, 128)
     dlg.set_theme(st.theme)
-    dlg.label("Message:", 14, 16, 70, 22)
-    gin = dlg.input("", 88, 14, 314, 24)
+    glbl = dlg.label("Message:", 0, 0, 72, 22)
+    gin = dlg.input("", 0, 0, 300, 26)
     gin.set_placeholder("Enter commit message...")
     gin.on_submit(fn_ptr(on_git_commit_ok))
     gin.on_key(fn_ptr(on_git_commit_key))
-    dlg.button("Commit", 234, 54, 80, 28, fn_ptr(on_git_commit_ok))
-    dlg.button("Cancel", 322, 54, 80, 28, fn_ptr(on_git_commit_cancel))
+    gok = dlg.button("Commit", 0, 0, 84, 28, fn_ptr(on_git_commit_ok))
+    gcan = dlg.button("Cancel", 0, 0, 84, 28, fn_ptr(on_git_commit_cancel))
+    dialogs.build_prompt_layout(glbl.handle, gin.handle, gok.handle, gcan.handle, label_w=72).apply(0, 0, 404, 90)
     st.git_commit_win = dlg
     st.git_commit_in = gin
     dlg.show()
@@ -2217,19 +2267,12 @@ def on_quick_open(_: int) -> void
     st.qo_all_rels = []
     _collect_ws_files(st.workspace, "", 0, st.qo_all_paths, st.qo_all_rels)
     qw = gui.Window("Quick Open (Ctrl+P)", 560, 380)
-    qx = win.x() + (win.width() - 560) // 2
-    qy = win.y() + (win.height() - 380) // 2
-    if qx < 0
-        qx = 40
-    end
-    if qy < 0
-        qy = 40
-    end
-    qw.set_bounds(qx, qy, 560, 380)
-    qi = qw.input("", x=12, y=10, w=352, h=26)
-    qw.button("Filter", x=370, y=10, w=74, h=26, on_click=fn_ptr(on_qo_filter))
-    qw.button("Open 1st", x=450, y=10, w=82, h=26, on_click=fn_ptr(on_qo_open_first))
-    qt = qw.table(["File", "Path"], x=12, y=44, w=520, h=284)
+    dialogs.center_dialog(win, qw, 560, 380)
+    qi = qw.input("", x=0, y=0, w=340, h=26)
+    qb1 = qw.button("Filter", x=0, y=0, w=74, h=26, on_click=fn_ptr(on_qo_filter))
+    qb2 = qw.button("Open 1st", x=0, y=0, w=82, h=26, on_click=fn_ptr(on_qo_open_first))
+    qt = qw.table(["File", "Path"], x=0, y=0, w=520, h=284)
+    qw.set_vbox(dialogs.build_dual_picker_layout(qi.handle, qb1.handle, qb2.handle, qt.handle))
     qt.set_col_width(0, 190)
     qt.set_col_width(1, 310)
     qt.on_select(fn_ptr(on_qo_select))
@@ -2292,23 +2335,16 @@ def on_goto_line(_: int) -> void
         return
     end
     cur_ln = st.tabs[idx].editor.cursor_line()
-    gw = win.dialog("Go to Line (Ctrl+G)", 340, 124)
-    gx = win.x() + (win.width() - 340) // 2
-    gy = win.y() + (win.height() - 124) // 2
-    if gx < 0
-        gx = 60
-    end
-    if gy < 0
-        gy = 60
-    end
-    gw.set_bounds(gx, gy, 340, 124)
-    gw.label("Line number:", x=14, y=16, w=90, h=20)
-    gi = gw.input(f"{cur_ln}", x=108, y=12, w=206, h=26)
+    gw = win.dialog("Go to Line (Ctrl+G)", 340, 128)
+    dialogs.center_dialog(win, gw, 340, 128, fallback=60)
+    glbl = gw.label("Line number:", x=0, y=0, w=90, h=22)
+    gi = gw.input(f"{cur_ln}", x=0, y=0, w=200, h=26)
     gi.set_placeholder("e.g. 42")
     gi.on_submit(fn_ptr(on_gl_ok))
     gi.on_key(fn_ptr(on_gl_key))
-    gw.button("Go", x=148, y=50, w=80, h=28, on_click=fn_ptr(on_gl_ok))
-    gw.button("Cancel", x=234, y=50, w=80, h=28, on_click=fn_ptr(on_gl_cancel))
+    gok = gw.button("Go", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_gl_ok))
+    gcan = gw.button("Cancel", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_gl_cancel))
+    gw.set_vbox(dialogs.build_prompt_layout(glbl.handle, gi.handle, gok.handle, gcan.handle, label_w=90))
     st.gl_win = gw
     st.gl_in = gi
     gw.set_theme(st.theme)
@@ -2387,21 +2423,14 @@ def on_goto_symbol(_: int) -> void
     end
     refresh_outline()
     gw = win.dialog("Go to Symbol in File (Ctrl+Shift+O)", 520, 380)
-    gx = win.x() + (win.width() - 520) // 2
-    gy = win.y() + (win.height() - 380) // 2
-    if gx < 0
-        gx = 40
-    end
-    if gy < 0
-        gy = 40
-    end
-    gw.set_bounds(gx, gy, 520, 380)
-    gi = gw.input("", x=12, y=10, w=396, h=26)
+    dialogs.center_dialog(win, gw, 520, 380)
+    gi = gw.input("", x=0, y=0, w=396, h=26)
     gi.set_placeholder("Filter functions, classes, enums...")
     gi.on_submit(fn_ptr(on_gs_open_first))
     gi.on_key(fn_ptr(on_gs_key))
-    gw.button("Jump", x=416, y=10, w=76, h=26, on_click=fn_ptr(on_gs_open_first))
-    gt = gw.table(["Symbol", "Line"], x=12, y=44, w=480, h=284)
+    gb = gw.button("Jump", x=0, y=0, w=76, h=26, on_click=fn_ptr(on_gs_open_first))
+    gt = gw.table(["Symbol", "Line"], x=0, y=0, w=480, h=284)
+    gw.set_vbox(dialogs.build_picker_layout(gi.handle, gb.handle, gt.handle, btn1_w=76))
     gt.set_col_width(0, 390)
     gt.set_col_width(1, 70)
     gt.on_select(fn_ptr(on_gs_select))
@@ -2417,6 +2446,137 @@ def on_goto_symbol(_: int) -> void
     st.gs_win = None
     st.gs_in = None
     st.gs_tbl = None
+end
+
+def _ws_apply_filter() -> void
+    wi = st.ws_in
+    wt = st.ws_tbl
+    if wi == None or wt == None
+        return
+    end
+    q = wi.value().strip()
+    wt.clear()
+    st.ws_paths = []
+    st.ws_lines = []
+    syms = lsp.lsp_workspace_symbols(st.compiler, st.workspace, q)
+    for sym in syms
+        sname, fpath, ln1 = sym
+        st.ws_paths.append(fpath)
+        st.ws_lines.append(ln1)
+        wt.add_row([sname, path.basename(fpath), f"{ln1}"])
+    end
+end
+
+def on_ws_change(_: int, __: int) -> void
+    _ws_apply_filter()
+end
+
+def on_ws_cancel(_: int) -> void
+    ww = st.ws_win
+    if ww != None
+        ww.end_modal()
+    end
+end
+
+def _ws_jump_to(row: int) -> void
+    if row < 0 or row >= len(st.ws_paths)
+        return
+    end
+    fp = st.ws_paths[row]
+    ln = st.ws_lines[row]
+    ww = st.ws_win
+    if ww != None
+        ww.end_modal()
+    end
+    if fp != ""
+        open_file_path(fp)
+        idx = active_tab_index()
+        if idx >= 0 and idx < len(st.tabs)
+            st.tabs[idx].editor.goto_line(ln, 1)
+            st.tabs[idx].editor.focus()
+            sb.set_text(f"Jumped to workspace symbol | {path.basename(fp)}:{ln}")
+        end
+    end
+end
+
+def on_ws_select(row: int) -> void
+    _ws_jump_to(row)
+end
+
+def on_ws_open_first(_: int) -> void
+    if len(st.ws_paths) > 0
+        _ws_jump_to(0)
+    end
+end
+
+def on_ws_key(vk: int) -> void
+    if vk == 27
+        on_ws_cancel(0)
+    end
+end
+
+def on_goto_workspace_symbol(_: int) -> void
+    ww = win.dialog("Go to Symbol in Workspace (Ctrl+Shift+T)", 620, 400)
+    dialogs.center_dialog(win, ww, 620, 400)
+    wi = ww.input("", x=0, y=0, w=496, h=26)
+    wi.set_placeholder("Search workspace symbols (functions, structs, enums, types)...")
+    wi.on_submit(fn_ptr(on_ws_open_first))
+    wi.on_key(fn_ptr(on_ws_key))
+    wb = ww.button("Jump", x=0, y=0, w=76, h=26, on_click=fn_ptr(on_ws_open_first))
+    wt = ww.table(["Symbol", "File", "Line"], x=0, y=0, w=580, h=304)
+    ww.set_vbox(dialogs.build_picker_layout(wi.handle, wb.handle, wt.handle, btn1_w=76))
+    wt.set_col_width(0, 290)
+    wt.set_col_width(1, 210)
+    wt.set_col_width(2, 60)
+    wt.on_select(fn_ptr(on_ws_select))
+    ww.on_command(wi.hwnd(), 768, fn_ptr(on_ws_change))
+    st.ws_win = ww
+    st.ws_in = wi
+    st.ws_tbl = wt
+    _ws_apply_filter()
+    ww.set_theme(st.theme)
+    wi.focus()
+    wi.move_caret_end()
+    ww.show_modal()
+    st.ws_win = None
+    st.ws_in = None
+    st.ws_tbl = None
+end
+
+def on_check_workspace(_: int) -> void
+    prob_tbl.clear()
+    st.problems = []
+    dock.show_pane(PANE_PROBLEMS)
+    dock.select_pane(PANE_PROBLEMS)
+    files = fs.walk_files(st.workspace)
+    checked = 0
+    total_probs = 0
+    for fpath in files
+        if not fpath.lower().endswith(".np")
+            continue
+        end
+        if ("\\build\\" in fpath) or ("/build/" in fpath) or ("\\.git\\" in fpath)
+            continue
+        end
+        checked = checked + 1
+        if checked > 60
+            break
+        end
+        res = subprocess.run([st.compiler, fpath, "--check", "--warn", "--json"], cwd=st.workspace)
+        raw = res.stdout.strip()
+        if raw == ""
+            raw = res.stderr.strip()
+        end
+        if raw != ""
+            items = diagnostics.parse_diagnostics(raw)
+            for d in items
+                prob_tbl.add_row([d.severity, path.basename(fpath), f"{d.line}:{d.col}", d.message])
+                st.problems.append(state.ProblemEntry(fpath, d.line, d.col, d.message))
+                total_probs = total_probs + 1
+            end
+        end
+    end
+    sb.set_text(f"Workspace check: {total_probs} problem(s) across {checked} file(s)")
 end
 
 def on_run_in_terminal(_: int) -> void
@@ -2513,6 +2673,7 @@ def _settings_populate_controls() -> void
     dlg.in_compiler.set_value(cfg.compiler_path)
     dlg.sel_opt.set_value(cfg.default_opt)
     dlg.chk_ac_dot.set_checked(cfg.auto_complete_dot)
+    dlg.chk_inlay_hints.set_checked(cfg.show_inlay_hints)
 end
 
 def _settings_commit_from_controls() -> void
@@ -2543,6 +2704,8 @@ def _settings_commit_from_controls() -> void
         cfg.default_opt = opt
     end
     cfg.auto_complete_dot = dlg.chk_ac_dot.is_checked()
+    cfg.show_inlay_hints = dlg.chk_inlay_hints.is_checked()
+    lsp.notify_inlay_hints_config(st.compiler, cfg.show_inlay_hints)
     apply_all_settings()
     dlg.win.set_theme(cfg.theme)
     sb.set_text("Settings applied", 0)
@@ -2582,6 +2745,7 @@ def on_settings_reset(_: int) -> void
     st.settings.compiler_path = def_cfg.compiler_path
     st.settings.default_opt = def_cfg.default_opt
     st.settings.auto_complete_dot = def_cfg.auto_complete_dot
+    st.settings.show_inlay_hints = def_cfg.show_inlay_hints
     _settings_populate_controls()
     apply_all_settings()
     dlg = st.settings_dlg
@@ -2650,6 +2814,7 @@ def on_open_settings(_: int) -> void
     p_tool.label("Default Optimization:", x=10, y=108, w=150, h=22)
     sel_opt = p_tool.select(["-O0", "-O1", "-O2", "-O3"], x=168, y=104, w=100, h=26)
     chk_ac_dot = p_tool.checkbox("Auto-Trigger LSP Completion on '.'", x=10, y=148, w=280, h=24, checked=True)
+    chk_inlay_hints = p_tool.checkbox("Show Inferred Type Inlay Hints (LSP)", x=10, y=180, w=300, h=24, checked=True)
 
     # Bottom Action Bar
     sw.button("Reset Defaults", x=12, y=362, w=116, h=28, on_click=fn_ptr(on_settings_reset))
@@ -2661,7 +2826,7 @@ def on_open_settings(_: int) -> void
         sw, p_app, p_ed, p_search_s, p_tool,
         sel_theme, sel_out_sz, sel_ed_font, sel_ed_sz, sel_tab_sz,
         chk_line_nums, chk_fmt_save, chk_search_case, sel_search_max,
-        in_search_excl, in_compiler, sel_opt, chk_ac_dot
+        in_search_excl, in_compiler, sel_opt, chk_ac_dot, chk_inlay_hints
     )
     _settings_populate_controls()
     _settings_show_cat("Appearance")
@@ -2798,9 +2963,11 @@ m_edit.item_icon("Find...\tCtrl+F", "find", fn_ptr(on_find))
 m_edit.item_icon("Find in Files...\tCtrl+Shift+H", "find", fn_ptr(on_find_in_files))
 m_edit.item("Go to Line...\tCtrl+G", fn_ptr(on_goto_line))
 m_edit.item("Go to Symbol...\tCtrl+Shift+O", fn_ptr(on_goto_symbol))
+m_edit.item("Go to Symbol in Workspace...\tCtrl+Shift+T", fn_ptr(on_goto_workspace_symbol))
 m_edit.item("Go to Definition (LSP)\tF12", fn_ptr(on_goto_def))
 m_edit.item("Rename Symbol (LSP)\tF2", fn_ptr(on_lsp_rename))
 m_edit.item("Quick Fix (LSP)\tCtrl+.", fn_ptr(on_lsp_quick_fix))
+m_edit.item("Find All References (LSP)\tShift+F12", fn_ptr(on_find_references))
 m_edit.item("Call Hierarchy (LSP)\tShift+Alt+H", fn_ptr(on_call_hierarchy))
 m_edit.item("Hover / Docs at Cursor (LSP)\tCtrl+K", fn_ptr(on_hover_info))
 m_edit.item("Autocomplete (LSP)\tCtrl+Space", fn_ptr(on_complete))
@@ -3044,6 +3211,8 @@ win.add_shortcut(72, fn_ptr(on_find_in_files), ctrl=True, shift=True)
 win.add_shortcut(80, fn_ptr(on_quick_open), ctrl=True)
 win.add_shortcut(71, fn_ptr(on_goto_line), ctrl=True)
 win.add_shortcut(79, fn_ptr(on_goto_symbol), ctrl=True, shift=True)
+win.add_shortcut(84, fn_ptr(on_goto_workspace_symbol), ctrl=True, shift=True)
+win.add_shortcut(77, fn_ptr(on_check_workspace), ctrl=True, shift=True)
 win.add_shortcut(188, fn_ptr(on_open_settings), ctrl=True)
 win.add_shortcut(113, fn_ptr(on_lsp_rename))
 win.add_shortcut(190, fn_ptr(on_lsp_quick_fix), ctrl=True)
@@ -3059,6 +3228,7 @@ term_in.on_submit(fn_ptr(on_term_run))
 term_in.on_key(fn_ptr(on_term_key))
 win.add_shortcut(192, fn_ptr(on_show_terminal), ctrl=True)
 win.add_shortcut(123, fn_ptr(on_goto_def))
+win.add_shortcut(123, fn_ptr(on_find_references), shift=True)
 win.add_shortcut(72, fn_ptr(on_call_hierarchy), alt=True, shift=True)
 tv_ch.on_select(fn_ptr(on_ch_select))
 win.add_shortcut(75, fn_ptr(on_hover_info), ctrl=True)
@@ -3466,28 +3636,32 @@ end
 def _open_file_action_dialog(title: str, prompt: str, default_val: str, mode: str, target: str, show_tpl: bool, default_tpl: str) -> void
     h = 195 if show_tpl else 155
     fw = gui.Window(title, 440, h)
-    fx = win.x() + (win.width() - 440) // 2
-    fy = win.y() + (win.height() - h) // 2
-    if fx < 0
-        fx = 40
-    end
-    if fy < 0
-        fy = 40
-    end
-    fw.set_bounds(fx, fy, 440, h)
-    fw.label(prompt, x=14, y=12, w=396, h=20)
-    fi = fw.input(default_val, x=14, y=36, w=396, h=26)
+    dialogs.center_dialog(win, fw, 440, h)
+    flbl = fw.label(prompt, x=0, y=0, w=396, h=20)
+    fi = fw.input(default_val, x=0, y=0, w=396, h=26)
     ft: gui.Input? = None
-    btn_y = 78
+    root = gui.VBox(padding=14, gap=8)
+    root.add(flbl.handle, height=20)
+    root.add(fi.handle, height=26)
     if show_tpl
-        fw.label("Template:", x=14, y=74, w=76, h=22)
-        sel = fw.select(["Module (empty)", "Runnable Script (main)", "Unit Test (*_test.np)"], x=96, y=70, w=314, h=26)
+        tlbl = fw.label("Template:", x=0, y=0, w=76, h=22)
+        sel = fw.select(["Module (empty)", "Runnable Script (main)", "Unit Test (*_test.np)"], x=0, y=0, w=314, h=26)
         sel.set_value(default_tpl)
         ft = sel
-        btn_y = 116
+        trow = gui.HBox(padding=0, gap=8)
+        trow.add(tlbl.handle, width=76, height=22, align="center")
+        trow.add(sel.handle, weight=1, height=26, align="center")
+        root.add_hbox(trow, height=28)
     end
-    fw.button("OK", x=244, y=btn_y, w=80, h=28, on_click=fn_ptr(on_fa_ok))
-    fw.button("Cancel", x=330, y=btn_y, w=80, h=28, on_click=fn_ptr(on_fa_cancel))
+    fok = fw.button("OK", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_fa_ok))
+    fcan = fw.button("Cancel", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_fa_cancel))
+    brow = gui.HBox(padding=0, gap=8)
+    brow.add_spacer(weight=1)
+    brow.add(fok.handle, width=84, height=28)
+    brow.add(fcan.handle, width=84, height=28)
+    root.add_spacer(weight=1)
+    root.add_hbox(brow, height=28)
+    fw.set_vbox(root)
     st.fa_win = fw
     st.fa_in = fi
     st.fa_tpl = ft
@@ -3621,6 +3795,7 @@ def on_prob_ctx_clear(_: int) -> void
 end
 
 prob_tbl.add_context_item("Go to Problem", fn_ptr(on_prob_ctx_goto))
+prob_tbl.add_context_item("Check Workspace (Ctrl+Shift+M)", fn_ptr(on_check_workspace))
 prob_tbl.add_context_item("Clear Problems", fn_ptr(on_prob_ctx_clear))
 
 def on_dbg_ctx_goto(row: int) -> void

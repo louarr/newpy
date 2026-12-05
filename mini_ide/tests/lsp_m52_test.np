@@ -1,0 +1,40 @@
+# Headless unit tests for M52 LSP helpers & settings (references, formatting, toggleable inlay hints)
+import config
+import lsp
+
+# 1. parse_references_resp
+ref_json = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"uri\":\"file:///C:/proj/a.np\",\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":10}}},{\"uri\":\"file:///C:/proj/b.np\",\"range\":{\"start\":{\"line\":5,\"character\":2},\"end\":{\"line\":5,\"character\":8}}}]}"
+refs = lsp.parse_references_resp(ref_json)
+assert(len(refs) == 2)
+p0, l0, c0 = refs[0]
+assert(l0 == 1 and c0 == 5)
+p1, l1, c1 = refs[1]
+assert(l1 == 6 and c1 == 3)
+assert(len(lsp.parse_references_resp("")) == 0)
+
+# 2. parse_format_resp
+fmt_json = "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":2,\"character\":3}},\"newText\":\"def f()\\n    return 1\\nend\\n\"}]}"
+formatted = lsp.parse_format_resp(fmt_json, "raw")
+assert("    return 1" in formatted)
+assert(lsp.parse_format_resp("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[]}", "raw") == "raw")
+
+# 3. parse_inlay_hints_resp & disabled toggle short-circuit
+ih_json = "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[{\"position\":{\"line\":0,\"character\":18},\"label\":\" -> int\",\"kind\":1},{\"position\":{\"line\":4,\"character\":1},\"label\":\": int\",\"kind\":1}]}"
+hints = lsp.parse_inlay_hints_resp(ih_json)
+assert(len(hints) == 2)
+hl0, hc0, lbl0 = hints[0]
+assert(hl0 == 1 and hc0 == 19 and lbl0 == " -> int")
+hl1, hc1, lbl1 = hints[1]
+assert(hl1 == 5 and hc1 == 2 and lbl1 == ": int")
+
+# Disabled inlay hints must short-circuit to empty list without spawning LSP
+disabled = lsp.lsp_inlay_hints("nonexistent_newpyc", "a.np", "x = 1", False)
+assert(len(disabled) == 0)
+
+# 4. IdeSettings.show_inlay_hints default is True
+cfg = config.IdeSettings(".")
+assert(cfg.show_inlay_hints == True)
+cfg.show_inlay_hints = False
+assert(cfg.show_inlay_hints == False)
+
+print("mini_ide_lsp_m52_ok")

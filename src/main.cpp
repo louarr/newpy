@@ -220,6 +220,7 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
     std::string line;
     bool in_extern = false;
     bool in_type = false;
+    bool in_enum = false;
     bool printed_header = false;
     while (std::getline(in, line)) {
         std::string trimmed = trim_str(line);
@@ -244,12 +245,23 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
         if (is_top_level) {
             if (trimmed == "end") {
                 in_type = false;
+                in_enum = false;
                 continue;
             }
             if (trimmed.rfind("class ", 0) == 0 || trimmed.rfind("enum ", 0) == 0 ||
-                trimmed.rfind("struct ", 0) == 0 || trimmed.rfind("trait ", 0) == 0) {
+                trimmed.rfind("struct ", 0) == 0 || trimmed.rfind("trait ", 0) == 0 ||
+                trimmed.rfind("impl ", 0) == 0) {
                 std::cout << "\n" << trimmed << "\n";
                 in_type = true;
+                in_enum = (trimmed.rfind("enum ", 0) == 0);
+            } else if (trimmed.rfind("type ", 0) == 0) {
+                if (trimmed.rfind("type _", 0) != 0) {
+                    std::cout << trimmed << "\n";
+                }
+            } else if (trimmed.rfind("const ", 0) == 0) {
+                if (trimmed.rfind("const _", 0) != 0) {
+                    std::cout << trimmed << "\n";
+                }
             } else if (trimmed.rfind("def ", 0) == 0) {
                 if (trimmed.rfind("def _", 0) != 0) {
                     std::cout << trimmed << "\n";
@@ -257,6 +269,8 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
             }
         } else if (in_type) {
             if (trimmed.rfind("def ", 0) == 0 && (trimmed.rfind("def __", 0) == 0 || trimmed.rfind("def _", 0) != 0)) {
+                std::cout << "  " << trimmed << "\n";
+            } else if (in_enum && !trimmed.empty() && trimmed[0] != '#' && trimmed.rfind("def ", 0) != 0) {
                 std::cout << "  " << trimmed << "\n";
             }
         }
@@ -335,12 +349,40 @@ static std::string first_word(const std::string& s) {
     return s.substr(0, i);
 }
 
+static bool has_fat_arrow_outside_str(const std::string& s) {
+    char quote = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (quote != 0) {
+            if (c == '\\' && i + 1 < s.size()) {
+                ++i;
+            } else if (c == quote) {
+                quote = 0;
+            }
+            continue;
+        }
+        if (c == '#') break;
+        if (c == '"' || c == '\'') {
+            quote = c;
+            continue;
+        }
+        if (c == '=' && i + 1 < s.size() && s[i + 1] == '>') {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool line_opens_block(const std::string& trimmed) {
     if (trimmed.empty() || trimmed[0] == '#') return false;
     std::string w = first_word(trimmed);
+    if (w == "case") {
+        // Single-line match expression arm `case pat => value` does not open a multi-line block
+        return !has_fat_arrow_outside_str(trimmed);
+    }
     if (w == "if" || w == "elif" || w == "else" || w == "while" || w == "for" ||
-        w == "class" || w == "struct" || w == "enum" || w == "match" || w == "case" ||
-        w == "try" || w == "catch" || w == "with" || w == "trait") {
+        w == "class" || w == "struct" || w == "enum" || w == "match" ||
+        w == "try" || w == "catch" || w == "with" || w == "trait" || w == "impl") {
         // Single-line ternary `x = a if b else c` doesn't start with `if`
         return true;
     }
@@ -353,20 +395,25 @@ static bool line_opens_block(const std::string& trimmed) {
         return trimmed.find(" def ") == std::string::npos;
     }
     // Multi-statement `fn(...) ...` (not single-line `=>`)
-    if (trimmed.find("= fn(") != std::string::npos && trimmed.find("=>") == std::string::npos) {
+    if (trimmed.find("= fn(") != std::string::npos && !has_fat_arrow_outside_str(trimmed)) {
+        return true;
+    }
+    // Match expression assigned or returned: `x = match ...` / `return match ...`
+    if (trimmed.find("= match ") != std::string::npos || trimmed.rfind("return match ", 0) == 0) {
         return true;
     }
     return false;
 }
 
-static std::string format_newpy_source(const std::string& src) {
+namespace newpy {
+std::string format_newpy_source(const std::string& src) {
+    enum class FmtBlockKind { Normal, Match, MatchCase, Trait };
     std::istringstream in(src);
     std::ostringstream out;
     std::string line;
-    int indent = 0;
+    std::vector<FmtBlockKind> block_stack;
     bool in_triple_dq = false;
     bool in_triple_sq = false;
-    bool in_match_case = false;
 
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -385,20 +432,24 @@ static std::string format_newpy_source(const std::string& src) {
         }
 
         std::string w = first_word(trimmed);
+        bool is_mid_clause = (w == "elif" || w == "else" || w == "catch");
         if (w == "end") {
-            if (in_match_case && indent > 0) {
-                indent--;
-                in_match_case = false;
+            if (!block_stack.empty() && block_stack.back() == FmtBlockKind::MatchCase) {
+                block_stack.pop_back();
             }
-            if (indent > 0) indent--;
-        } else if (w == "elif" || w == "else" || w == "catch") {
-            if (indent > 0) indent--;
+            if (!block_stack.empty()) {
+                block_stack.pop_back();
+            }
         } else if (w == "case") {
-            if (in_match_case && indent > 0) indent--;
-            in_match_case = true;
+            if (!block_stack.empty() && block_stack.back() == FmtBlockKind::MatchCase) {
+                block_stack.pop_back();
+            }
         }
 
-        for (int i = 0; i < indent; ++i) out << "    ";
+        int cur_indent = static_cast<int>(block_stack.size());
+        if (is_mid_clause && cur_indent > 0) cur_indent--;
+
+        for (int i = 0; i < cur_indent; ++i) out << "    ";
         out << trimmed << "\n";
 
         // Track triple-quoted multiline strings opened on this line
@@ -411,14 +462,25 @@ static std::string format_newpy_source(const std::string& src) {
             in_triple_sq = true;
         }
 
-        if (line_opens_block(trimmed)) {
-            // Skip indenting trait method declarations (`def foo(...) -> T` with no body)
-            // Keep simple heuristic: `def` inside `trait` is a signature unless body follows, handled naturally
-            indent++;
+        if (!is_mid_clause && line_opens_block(trimmed)) {
+            if (w == "def" && !block_stack.empty() && block_stack.back() == FmtBlockKind::Trait) {
+                // Trait method declarations (`def foo(...) -> T`) have no body or `end`
+            } else if (w == "trait") {
+                block_stack.push_back(FmtBlockKind::Trait);
+            } else if (w == "match" || trimmed.find("= match ") != std::string::npos ||
+                       trimmed.rfind("return match ", 0) == 0) {
+                block_stack.push_back(FmtBlockKind::Match);
+            } else if (w == "case") {
+                block_stack.push_back(FmtBlockKind::MatchCase);
+            } else {
+                block_stack.push_back(FmtBlockKind::Normal);
+            }
         }
     }
     return out.str();
 }
+
+} // namespace newpy
 
 static int run_fmt_command(int argc, char** argv) {
     bool check_only = false;
@@ -455,7 +517,7 @@ static int run_fmt_command(int argc, char** argv) {
         std::ifstream in(f, std::ios::binary);
         if (!in) continue;
         std::string orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        std::string formatted = format_newpy_source(orig);
+        std::string formatted = newpy::format_newpy_source(orig);
         // Normalize CRLF for comparison
         std::string orig_lf;
         orig_lf.reserve(orig.size());
@@ -481,6 +543,60 @@ static int run_fmt_command(int argc, char** argv) {
     return 0;
 }
 
+static bool is_repl_bare_expr(const std::string& trimmed) {
+    if (trimmed.empty() || trimmed[0] == '#') return false;
+    std::string w = first_word(trimmed);
+    if (w == "def" || w == "class" || w == "struct" || w == "enum" || w == "trait" ||
+        w == "impl" || w == "import" || w == "from" || w == "if" || w == "elif" ||
+        w == "else" || w == "while" || w == "for" || w == "match" || w == "case" ||
+        w == "try" || w == "catch" || w == "with" || w == "return" || w == "raise" ||
+        w == "defer" || w == "pass" || w == "break" || w == "continue" || w == "assert" ||
+        w == "print" || w == "global" || w == "const" || w == "type" || w == "extern" ||
+        w == "export" || w == "end") {
+        return false;
+    }
+    char quote = 0;
+    int paren = 0, brack = 0, brace = 0;
+    for (size_t i = 0; i < trimmed.size(); ++i) {
+        char c = trimmed[i];
+        if (quote != 0) {
+            if (c == '\\' && i + 1 < trimmed.size()) ++i;
+            else if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '#') break;
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == '(') { paren++; continue; }
+        if (c == ')') { if (paren > 0) paren--; continue; }
+        if (c == '[') { brack++; continue; }
+        if (c == ']') { if (brack > 0) brack--; continue; }
+        if (c == '{') { brace++; continue; }
+        if (c == '}') { if (brace > 0) brace--; continue; }
+        if (paren == 0 && brack == 0 && brace == 0) {
+            if (c == ';') return false;
+            if (c == '=') {
+                char prev = (i > 0) ? trimmed[i - 1] : '\0';
+                char next = (i + 1 < trimmed.size()) ? trimmed[i + 1] : '\0';
+                if (next == '=' || next == '>') { ++i; continue; }
+                if (prev == '!' || prev == '<' || prev == '>') continue;
+                return false; // top-level assignment or augmented assignment
+            }
+        }
+    }
+    return true;
+}
+
+static bool repl_check_source_ok(const fs::path& src_path) {
+    try {
+        newpy::ModuleGraph graph = newpy::load_module_graph(src_path, {});
+        newpy::TypeChecker checker;
+        (void)checker.check(graph);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 static int run_repl_command(const std::string& self_exe) {
     std::cout << "NewPy REPL (type ':help' for commands, ':quit' to exit)\n";
     std::vector<std::string> history_stmts;
@@ -496,6 +612,7 @@ static int run_repl_command(const std::string& self_exe) {
 
     std::string pending;
     int depth = 0;
+    bool in_trait = false;
     std::string line;
     while (true) {
         std::cout << (depth > 0 ? "... " : ">>> ") << std::flush;
@@ -516,33 +633,55 @@ static int run_repl_command(const std::string& self_exe) {
         }
 
         std::string w = first_word(trimmed);
-        if (w == "end" && depth > 0) depth--;
-        else if (line_opens_block(trimmed) && w != "elif" && w != "else" && w != "catch" && w != "case") depth++;
+        if (w == "end" && depth > 0) {
+            depth--;
+            if (depth == 0) in_trait = false;
+        } else if (w == "trait") {
+            in_trait = true;
+            depth++;
+        } else if (line_opens_block(trimmed) && w != "elif" && w != "else" && w != "catch" && w != "case") {
+            if (!(in_trait && w == "def")) {
+                depth++;
+            }
+        }
 
         pending += line + "\n";
         if (depth > 0) continue;
 
         std::string snippet = pending;
         pending.clear();
+        std::string trimmed_snippet = trim_str(snippet);
 
         // Build full session source: prior defs/assignments + current snippet
-        std::ostringstream full;
-        for (const auto& h : history_stmts) full << h;
-        full << snippet;
+        std::ostringstream history_buf;
+        for (const auto& h : history_stmts) history_buf << h;
 
-        {
+        bool auto_printed = false;
+        if (snippet.find('\n') == snippet.size() - 1 && is_repl_bare_expr(trimmed_snippet)) {
+            std::string wrapped = history_buf.str() + "print(" + trimmed_snippet + ")\n";
+            {
+                std::ofstream out(repl_src, std::ios::binary);
+                out << wrapped;
+            }
+            if (repl_check_source_ok(repl_src)) {
+                auto_printed = true;
+            }
+        }
+
+        if (!auto_printed) {
             std::ofstream out(repl_src, std::ios::binary);
-            out << full.str();
+            out << history_buf.str() << snippet;
         }
 
         int rc = newpy::run_executable(
             fs::path(self_exe),
             {repl_src.string(), "-O0", "-o", repl_exe.string(), "--run"});
-        if (rc == 0) {
+        if (rc == 0 && !auto_printed) {
             // Persist declarations & assignments (skip bare print(...) calls so they don't replay)
-            std::string sw = first_word(trim_str(snippet));
+            std::string sw = first_word(trimmed_snippet);
             if (sw == "def" || sw == "class" || sw == "struct" || sw == "enum" ||
-                sw == "trait" || sw == "import" || sw == "from" ||
+                sw == "trait" || sw == "impl" || sw == "const" || sw == "type" ||
+                sw == "import" || sw == "from" ||
                 (snippet.find('=') != std::string::npos && sw != "print")) {
                 history_stmts.push_back(snippet);
             }
@@ -879,7 +1018,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.14.1 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.18.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

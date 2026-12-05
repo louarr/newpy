@@ -5094,8 +5094,503 @@ if (Test-MatchesFilter "m44_lsp_symbols_and_workspace") {
     }
 }
 
+# M45: Result.expect/unwrap_err/map, std/fs + std/json try_* with ?, and struct/enum impl __str__/__eq__
+Run-Inline "m45_result_stdlib_and_impl_dunders" @"
+import fs
+import json
+from err import Result
+
+struct Pt
+    x: i64
+    y: i64
+end
+
+impl Pt
+    def __str__(self) -> str
+        return f"Pt({self.x},{self.y})"
+    end
+
+    def __eq__(self, other: Pt) -> bool
+        return (self.x + self.y) == (other.x + other.y)
+    end
+end
+
+enum Tag
+    Num(int)
+    Text(str)
+end
+
+impl Tag
+    def __str__(self) -> str
+        return match self
+            case Tag.Num(n) => f"#{n}"
+            case Tag.Text(s) => f"'{s}'"
+        end
+    end
+
+    def __eq__(self, other: Tag) -> bool
+        return f"{self}" == f"{other}"
+    end
+end
+
+r_ok = Result[int, str].Ok(21)
+r_mapped = r_ok.map(fn(v: int) -> int => v * 2)
+assert(r_mapped.expect("should be ok") == 42)
+
+r_err = Result[int, str].Err("oops")
+r_err_mapped = r_err.map(fn(v: int) -> int => v * 2)
+assert(r_err_mapped.unwrap_err() == "oops")
+
+def load_port(cfg_path: str) -> Result[int, str]
+    raw = fs.try_read_text(cfg_path)?
+    doc = json.try_parse(raw)?
+    return Result[int, str].Ok(json.get_int(doc, "port", 8080))
+end
+
+p1 = Pt(2, 3)
+p2 = Pt(1, 4)
+assert(f"{p1}" == "Pt(2,3)")
+assert(p1 == p2)
+
+t1 = Tag.Num(7)
+t2 = Tag.Num(7)
+assert(f"{t1}" == "#7")
+assert(t1 == t2)
+
+missing = load_port("nonexistent_m45_file.json")
+assert(missing.is_err())
+bad_json = json.try_parse("{bad json")
+assert(bad_json.is_err())
+good_json = json.try_parse("{\"port\": 9000}")
+assert(good_json.is_ok())
+assert(json.get_int(good_json.expect("valid json"), "port", 0) == 9000)
+print("m45_ok")
+"@ @(
+    "m45_ok"
+)
+
+# M46: std/gui dynamic layout managers (VBox, HBox, GridLayout, LayoutRect)
+Run-Inline "m46_gui_layout_managers" @"
+import gui
+
+# Nested VBox + GridLayout + HBox with spacer, fixed sizes, weights, alignment, and spans
+form = gui.GridLayout(3, 2, padding=0, hgap=10, vgap=8)
+form.set_col_fixed(0, 80).set_col_weight(1, 1)
+form.set_row_fixed(0, 28).set_row_fixed(1, 28).set_row_weight(2, 1)
+form.add(null_ptr(), 0, 0, tag="lbl_host")
+form.add(null_ptr(), 0, 1, tag="in_host")
+form.add(null_ptr(), 1, 0, tag="lbl_port")
+form.add(null_ptr(), 1, 1, tag="in_port")
+form.add(null_ptr(), 2, 0, row_span=1, col_span=2, tag="notes")
+
+bar = gui.HBox(padding=0, gap=8)
+bar.add_spacer(weight=1)
+bar.add(null_ptr(), width=90, height=30, align="center", tag="btn_ok")
+bar.add(null_ptr(), width=90, height=30, align="center", tag="btn_cancel")
+
+root = gui.VBox(padding=10, gap=10)
+root.add(null_ptr(), height=24, tag="header")
+root.add_grid(form, weight=1)
+root.add_hbox(bar, height=30)
+
+# Solve headlessly for 500x300 container
+root.apply(0, 0, 500, 300, apply_bounds=False)
+
+if let r_hdr = root.rect_of("header")
+    assert(r_hdr == gui.LayoutRect(10, 10, 480, 24))
+else
+    assert(False)
+end
+
+if let r_lbl = root.rect_of("lbl_host")
+    assert(r_lbl == gui.LayoutRect(10, 44, 80, 28))
+else
+    assert(False)
+end
+
+if let r_in = root.rect_of("in_host")
+    assert(r_in == gui.LayoutRect(100, 44, 390, 28))
+else
+    assert(False)
+end
+
+# col_span=2 spans full 480px width (80 + 10 + 390)
+if let r_notes = root.rect_of("notes")
+    assert(r_notes.x == 10 and r_notes.w == 480 and r_notes.h == 134)
+else
+    assert(False)
+end
+
+# Spacer pushes OK + Cancel to the right edge (10 + 480 = 490)
+if let r_cancel = root.rect_of("btn_cancel")
+    assert(r_cancel == gui.LayoutRect(400, 260, 90, 30))
+else
+    assert(False)
+end
+
+if let r_ok = root.rect_of("btn_ok")
+    assert(r_ok == gui.LayoutRect(302, 260, 90, 30))
+else
+    assert(False)
+end
+
+# Re-apply at larger size (700x400) -> flex items grow cleanly
+root.apply(0, 0, 700, 400, apply_bounds=False)
+if let r_in2 = root.rect_of("in_host")
+    assert(r_in2.w == 590)
+else
+    assert(False)
+end
+if let r_cancel2 = root.rect_of("btn_cancel")
+    assert(r_cancel2.x == 600 and r_cancel2.y == 360)
+else
+    assert(False)
+end
+
+print("m46_ok")
+"@ @(
+    "m46_ok"
+)
+
+# M48: AST-backed LSP (exact Method kind=6, canonical signatures & type-alias member completion)
+if (Test-MatchesFilter "m48_ast_lsp_symbols_and_alias_completion") {
+    $wsDir = Join-Path $TmpDir "m48_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $wsDir | Out-Null
+    $f1 = Join-Path $wsDir "ast_lsp.np"
+    $src = "const LIMIT: int = 42`nenum MyRes[T, E]`n    Ok(T)`n    Err(E)`nend`nimpl MyRes[T, E]`n    def is_ok(self) -> bool`n        return True`n    end`nend`ntype IntRes = MyRes[int, str]`ndef run(x: IntRes) -> bool`n    return x.is_ok()`nend`n"
+    Set-Content -Path $f1 -Value $src -Encoding UTF8
+
+    $rootUri = "file:///" + ($wsDir -replace "\\", "/")
+    $uri1 = "file:///" + ($f1 -replace "\\", "/")
+    function Make-LspFrame48([string]$json) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+        return "Content-Length: $bytes`r`n`r`n$json"
+    }
+    $m1 = @{ jsonrpc="2.0"; id=1; method="initialize"; params=@{ rootUri=$rootUri } } | ConvertTo-Json -Compress -Depth 5
+    $m2 = @{ jsonrpc="2.0"; method="textDocument/didOpen"; params=@{ textDocument=@{ uri=$uri1; languageId="newpy"; version=1; text=$src } } } | ConvertTo-Json -Compress -Depth 5
+    $m3 = @{ jsonrpc="2.0"; id=2; method="textDocument/documentSymbol"; params=@{ textDocument=@{ uri=$uri1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m4 = @{ jsonrpc="2.0"; id=3; method="textDocument/completion"; params=@{ textDocument=@{ uri=$uri1 }; position=@{ line=12; character=13 } } } | ConvertTo-Json -Compress -Depth 5
+    $m5 = @{ jsonrpc="2.0"; id=4; method="shutdown"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $m6 = @{ jsonrpc="2.0"; method="exit"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $payload = (Make-LspFrame48 $m1) + (Make-LspFrame48 $m2) + (Make-LspFrame48 $m3) + (Make-LspFrame48 $m4) + (Make-LspFrame48 $m5) + (Make-LspFrame48 $m6)
+
+    $lspOut = $payload | & $Compiler lsp 2>$null | Out-String
+    if ($LASTEXITCODE -eq 0 -and $lspOut -match '"name":"is_ok","kind":6' -and $lspOut -match '"label":"Ok"' -and $lspOut -match '"label":"is_ok"') {
+        Write-Host "[PASS] m48_ast_lsp_symbols_and_alias_completion" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m48_ast_lsp_symbols_and_alias_completion (got: $lspOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M50: std/gui layout polish (justify, min/max clamping, margins, grid cell alignment & set_visible)
+Run-Inline "m50_gui_layout_polish" @"
+import gui
+
+# 1. HBox justify="center"
+hc = gui.HBox(padding=0, gap=10, justify="center")
+hc.add(null_ptr(), width=80, height=30, tag="a")
+hc.add(null_ptr(), width=80, height=30, tag="b")
+hc.apply(0, 0, 400, 40, apply_bounds=False)
+if let ra = hc.rect_of("a")
+    assert(ra.x == 115 and ra.w == 80)
+else
+    assert(False)
+end
+if let rb = hc.rect_of("b")
+    assert(rb.x == 205 and rb.w == 80)
+else
+    assert(False)
+end
+
+# 2. HBox justify="space-between" and "space-evenly"
+hsb = gui.HBox(padding=0, gap=0, justify="space-between")
+hsb.add(null_ptr(), width=50, tag="s0").add(null_ptr(), width=50, tag="s1").add(null_ptr(), width=50, tag="s2")
+hsb.apply(0, 0, 350, 40, apply_bounds=False)
+if let r0 = hsb.rect_of("s0")
+    assert(r0.x == 0)
+else
+    assert(False)
+end
+if let r1 = hsb.rect_of("s1")
+    assert(r1.x == 150)
+else
+    assert(False)
+end
+if let r2 = hsb.rect_of("s2")
+    assert(r2.x == 300)
+else
+    assert(False)
+end
+
+hse = gui.HBox(padding=0, gap=0, justify="space-evenly")
+hse.add(null_ptr(), width=50, tag="e0").add(null_ptr(), width=50, tag="e1")
+hse.apply(0, 0, 250, 40, apply_bounds=False)
+if let re0 = hse.rect_of("e0")
+    assert(re0.x == 50)
+else
+    assert(False)
+end
+if let re1 = hse.rect_of("e1")
+    assert(re1.x == 150)
+else
+    assert(False)
+end
+
+# 3. Min/Max clamping with redistribution
+hmm = gui.HBox(padding=0, gap=0)
+hmm.add(null_ptr(), weight=1, max_width=120, tag="side")
+hmm.add(null_ptr(), weight=1, tag="main")
+hmm.apply(0, 0, 600, 40, apply_bounds=False)
+if let rs = hmm.rect_of("side")
+    assert(rs.w == 120)
+else
+    assert(False)
+end
+if let rm = hmm.rect_of("main")
+    assert(rm.x == 120 and rm.w == 480)
+else
+    assert(False)
+end
+
+# 4. Collapsible visibility (hidden item collapses space + gap)
+vv = gui.VBox(padding=0, gap=10)
+vv.add(null_ptr(), height=30, tag="top")
+vv.add(null_ptr(), height=30, tag="mid")
+vv.add(null_ptr(), weight=1, tag="bot")
+vv.set_visible("mid", False)
+vv.apply(0, 0, 200, 200, apply_bounds=False)
+if let rmid = vv.rect_of("mid")
+    assert(rmid == gui.LayoutRect(0, 0, 0, 0))
+else
+    assert(False)
+end
+if let rbot = vv.rect_of("bot")
+    assert(rbot.y == 40 and rbot.h == 160)
+else
+    assert(False)
+end
+
+# 5. GridLayout per-cell alignment and margins
+g = gui.GridLayout(1, 2, padding=0, hgap=0, vgap=0)
+g.add(null_ptr(), 0, 0, width=40, height=20, halign="center", valign="center", tag="c0")
+g.add(null_ptr(), 0, 1, margin=10, tag="c1")
+g.apply(0, 0, 200, 100, apply_bounds=False)
+if let rc0 = g.rect_of("c0")
+    assert(rc0 == gui.LayoutRect(30, 40, 40, 20))
+else
+    assert(False)
+end
+if let rc1 = g.rect_of("c1")
+    assert(rc1 == gui.LayoutRect(110, 10, 80, 80))
+else
+    assert(False)
+end
+
+print("m50_ok")
+"@ @(
+    "m50_ok"
+)
+
+# =========================================================================
+# Milestone 51: Usability Quick Wins (doc, fmt, repl, QUICKSTART)
+# =========================================================================
+
+if (Test-MatchesFilter "m51_doc_impl_and_variants") {
+    Write-Host -NoNewline "Test: m51_doc_impl_and_variants ..."
+    $docOut = (& $Compiler doc err) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $docOut -match "enum Result\[T, E\]" -and $docOut -match "Ok\(T\)" -and $docOut -match "impl Result\[T, E\]" -and $docOut -match "def unwrap\(self\)") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m51_fmt_impl_trait_and_match_arrow") {
+    Write-Host -NoNewline "Test: m51_fmt_impl_trait_and_match_arrow ..."
+    $fmtFile = Join-Path $TmpDir "m51_fmt_sample.np"
+    Set-Content -Path $fmtFile -Encoding UTF8 -Value @"
+trait Greet
+def greet(self) -> str
+end
+
+enum Opt
+Some(int)
+NoneVal
+end
+
+impl Opt
+def is_some(self) -> bool
+return match self
+case Opt.Some(_) => True
+case Opt.NoneVal => False
+end
+end
+end
+"@
+    & $Compiler fmt $fmtFile | Out-Null
+    $fmtRc = $LASTEXITCODE
+    & $Compiler fmt --check $fmtFile | Out-Null
+    $chkRc = $LASTEXITCODE
+    $fmtText = (Get-Content -Path $fmtFile -Raw) -replace "`r`n", "`n"
+    if ($fmtRc -eq 0 -and $chkRc -eq 0 -and $fmtText -match "    def greet\(self\) -> str\nend" -and $fmtText -match "            case Opt\.Some\(_\) => True\n            case Opt\.NoneVal => False") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m51_repl_bare_expr_autoprint") {
+    Write-Host -NoNewline "Test: m51_repl_bare_expr_autoprint ..."
+    $replOut = ("x = 20`nx + 22`n:quit`n" | & $Compiler repl) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $replOut -match "42") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 52: LSP Daily-Driver Polish (references, formatting, inlayHint)
+# =========================================================================
+
+if (Test-MatchesFilter "m52_lsp_refs_fmt_and_inlay_toggle") {
+    Write-Host -NoNewline "Test: m52_lsp_refs_fmt_and_inlay_toggle ..."
+    $lspDir = Join-Path $TmpDir "m52_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $lspDir | Out-Null
+    $lspFile = Join-Path $lspDir "sample.np"
+    $sampleSrc = "def double(n: int)`nreturn n * 2`nend`n`nx = 21`nys = [1, 2, 3]`nres = double(x)`nprint(res)`n"
+    Set-Content -Path $lspFile -Encoding UTF8 -NoNewline -Value $sampleSrc
+    $uri = "file:///" + ($lspFile -replace "\\", "/")
+    $rootUri = "file:///" + ($lspDir -replace "\\", "/")
+
+    function Frame-Lsp([string]$jsonBody) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($jsonBody)
+        return "Content-Length: $bytes`r`n`r`n$jsonBody"
+    }
+
+    $escSrc = ($sampleSrc -replace "\\", "\\\\" -replace '"', '\"' -replace "`r", "" -replace "`n", "\n")
+    $payload = ""
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"' + $rootUri + '"}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $uri + '","languageId":"newpy","version":1,"text":"' + $escSrc + '"}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"' + $uri + '"},"position":{"line":0,"character":5},"context":{"includeDeclaration":true}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":3,"method":"textDocument/formatting","params":{"textDocument":{"uri":"' + $uri + '"},"options":{"tabSize":4,"insertSpaces":true}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"' + $uri + '"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"newpy":{"inlayHints":{"enabled":false}}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"' + $uri + '"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"exit","params":null}')
+
+    $lspOut = ($payload | & $Compiler lsp) -join "`n"
+    $okCaps = ($lspOut -match '"referencesProvider":true' -and $lspOut -match '"documentFormattingProvider":true' -and $lspOut -match '"inlayHintProvider":true')
+    $okFmt = ($lspOut -match '    return n \* 2')
+    $okIhOn = ($lspOut -match ': int' -and $lspOut -match ': list\[int\]' -and $lspOut -match ' -> int')
+    $okIhOff = ($lspOut -match '"id":5,"result":\[\]')
+    if ($LASTEXITCODE -eq 0 -and $okCaps -and $okFmt -and $okIhOn -and $okIhOff) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 53: Language & Stdlib Ergonomics
+# =========================================================================
+
+Run-Inline "m53_ergonomics_result_try_and_collections" @'
+import fs
+import json
+import toml
+import db
+import http
+import gui
+from err import Result
+
+# 1. str methods: removeprefix, removesuffix, isalnum, isspace
+assert("hello_world".removeprefix("hello_") == "world")
+assert("hello_world".removeprefix("nope") == "hello_world")
+assert("report.pdf".removesuffix(".pdf") == "report")
+assert("report.pdf".removesuffix(".txt") == "report.pdf")
+assert("abc123".isalnum() and not "abc_123".isalnum() and not "".isalnum())
+assert(" \t\r\n".isspace() and not " a ".isspace() and not "".isspace())
+
+# 2. list methods: insert, index
+xs = [10, 30, 40]
+xs.insert(1, 20)
+xs.insert(0, 5)
+xs.insert(99, 50)
+xs.insert(-1, 45)
+assert(xs == [5, 10, 20, 30, 40, 45, 50])
+assert(xs.index(20) == 2)
+assert(xs.index(50) == 6)
+
+caught = False
+try
+    _ = xs.index(999)
+catch e
+    caught = "ValueError" in e
+end
+assert(caught)
+
+# 3. dict methods: update, setdefault
+d = {"a": 1, "b": 2}
+d.update({"b": 20, "c": 30})
+assert(d["a"] == 1 and d["b"] == 20 and d["c"] == 30)
+v1 = d.setdefault("b", 99)
+v2 = d.setdefault("d", 40)
+assert(v1 == 20 and v2 == 40 and d["d"] == 40)
+
+# 4. Result[T, E] combinators
+r_ok = Result[int, str].Ok(10)
+r_err = Result[int, str].Err("bad")
+assert(r_ok.map(fn(x: int) => x * 2).unwrap() == 20)
+assert(r_ok.and_then(fn(x: int) => Result[int, str].Ok(x + 5)).unwrap() == 15)
+assert(r_err.map_err(fn(e: str) => "wrapped: " + e).unwrap_err() == "wrapped: bad")
+assert(r_err.or_else(fn(e: str) => Result[int, str].Ok(len(e))).unwrap() == 3)
+assert(r_ok.ok() == 10 and r_ok.err() == None)
+assert(r_err.ok() == None and r_err.err() == "bad")
+assert(r_err.unwrap_or_else(fn(e: str) => len(e) * 10) == 30)
+
+# 5. Broader try_* stdlib coverage
+rt = toml.try_parse("name = \"newpy\"\nver = 18\n")
+assert(rt.is_ok())
+rt_bad = toml.try_parse("= invalid")
+assert(rt_bad.is_err())
+rj_bad = json.try_load("__no_such_file_m53__.json")
+assert(rj_bad.is_err())
+rf_bad = fs.try_read_bytes("__no_such_file_m53__.bin")
+assert(rf_bad.is_err())
+rt_file_bad = toml.try_load("__no_such_file_m53__.toml")
+assert(rt_file_bad.is_err())
+
+# Typecheck references to db.try_open, http.try_get, and gui closure callbacks
+def _check_refs(run_it: bool) -> void
+    if run_it
+        _d = db.try_open(":memory:")
+        _h = http.try_get("http://127.0.0.1:1/")
+        w = gui.Window("t", 200, 120)
+        w.on_close_fn(fn() -> void => print("closed"))
+        _s = w.slider_fn(10, 10, 100, 24, 0, 100, 50, fn() -> void => print("slide"))
+    end
+end
+_check_refs(False)
+
+print("m53_ok")
+'@ @(
+    "m53_ok"
+)
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
-foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np")) {
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."

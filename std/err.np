@@ -35,6 +35,87 @@ impl Result[T, E]
             case Result.Err(_) => default_val
         end
     end
+
+    def expect(self, msg: str) -> T
+        match self
+            case Result.Ok(v)
+                return v
+            case Result.Err(e)
+                raise f"{msg}: {e}"
+        end
+    end
+
+    def unwrap_err(self) -> E
+        match self
+            case Result.Err(e)
+                return e
+            case Result.Ok(v)
+                raise f"called unwrap_err() on Ok({v})"
+        end
+    end
+
+    def map(self, f: (T) -> T) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                return Result[T, E].Ok(f(v))
+            case Result.Err(e)
+                return Result[T, E].Err(e)
+        end
+    end
+
+    def map_err(self, f: (E) -> E) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                return Result[T, E].Ok(v)
+            case Result.Err(e)
+                return Result[T, E].Err(f(e))
+        end
+    end
+
+    def and_then(self, f: (T) -> Result[T, E]) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                return f(v)
+            case Result.Err(e)
+                return Result[T, E].Err(e)
+        end
+    end
+
+    def or_else(self, f: (E) -> Result[T, E]) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                return Result[T, E].Ok(v)
+            case Result.Err(e)
+                return f(e)
+        end
+    end
+
+    def ok(self) -> T?
+        match self
+            case Result.Ok(v)
+                return v
+            case Result.Err(_)
+                return None
+        end
+    end
+
+    def err(self) -> E?
+        match self
+            case Result.Ok(_)
+                return None
+            case Result.Err(e)
+                return e
+        end
+    end
+
+    def unwrap_or_else(self, f: (E) -> T) -> T
+        match self
+            case Result.Ok(v)
+                return v
+            case Result.Err(e)
+                return f(e)
+        end
+    end
 end
 
 class Error

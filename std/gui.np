@@ -18,6 +18,8 @@ extern
     def np_gui_window_restore(win: ptr) -> void
     def np_gui_window_set_dark_titlebar(win: ptr, enabled: int) -> void
     def np_gui_window_on_close(win: ptr, cb: ptr) -> void
+    def np_gui_window_on_resize(win: ptr, cb: ptr) -> void
+    def np_gui_window_is_alive(win: ptr) -> int
     def np_gui_ctrl_set_enabled(ctrl: ptr, enabled: int) -> void
     def np_gui_ctrl_set_visible(ctrl: ptr, visible: int) -> void
     def np_gui_ctrl_set_bounds(ctrl: ptr, x: int, y: int, w: int, h: int) -> void
@@ -496,6 +498,10 @@ class Input
         np_gui_input_on_submit(self.handle, cb)
     end
 
+    def on_submit_fn(self, cb: () -> void) -> void
+        np_gui_input_on_submit(self.handle, _gui_register_fn(cb))
+    end
+
     def on_key(self, cb: ptr) -> void
         np_gui_input_on_key(self.handle, cb)
     end
@@ -698,11 +704,155 @@ end
 def _gui_tramp_15() -> void
     _gui_fn_run(15)
 end
+def _gui_tramp_16() -> void
+    _gui_fn_run(16)
+end
+def _gui_tramp_17() -> void
+    _gui_fn_run(17)
+end
+def _gui_tramp_18() -> void
+    _gui_fn_run(18)
+end
+def _gui_tramp_19() -> void
+    _gui_fn_run(19)
+end
+def _gui_tramp_20() -> void
+    _gui_fn_run(20)
+end
+def _gui_tramp_21() -> void
+    _gui_fn_run(21)
+end
+def _gui_tramp_22() -> void
+    _gui_fn_run(22)
+end
+def _gui_tramp_23() -> void
+    _gui_fn_run(23)
+end
+def _gui_tramp_24() -> void
+    _gui_fn_run(24)
+end
+def _gui_tramp_25() -> void
+    _gui_fn_run(25)
+end
+def _gui_tramp_26() -> void
+    _gui_fn_run(26)
+end
+def _gui_tramp_27() -> void
+    _gui_fn_run(27)
+end
+def _gui_tramp_28() -> void
+    _gui_fn_run(28)
+end
+def _gui_tramp_29() -> void
+    _gui_fn_run(29)
+end
+def _gui_tramp_30() -> void
+    _gui_fn_run(30)
+end
+def _gui_tramp_31() -> void
+    _gui_fn_run(31)
+end
+def _gui_tramp_32() -> void
+    _gui_fn_run(32)
+end
+def _gui_tramp_33() -> void
+    _gui_fn_run(33)
+end
+def _gui_tramp_34() -> void
+    _gui_fn_run(34)
+end
+def _gui_tramp_35() -> void
+    _gui_fn_run(35)
+end
+def _gui_tramp_36() -> void
+    _gui_fn_run(36)
+end
+def _gui_tramp_37() -> void
+    _gui_fn_run(37)
+end
+def _gui_tramp_38() -> void
+    _gui_fn_run(38)
+end
+def _gui_tramp_39() -> void
+    _gui_fn_run(39)
+end
+def _gui_tramp_40() -> void
+    _gui_fn_run(40)
+end
+def _gui_tramp_41() -> void
+    _gui_fn_run(41)
+end
+def _gui_tramp_42() -> void
+    _gui_fn_run(42)
+end
+def _gui_tramp_43() -> void
+    _gui_fn_run(43)
+end
+def _gui_tramp_44() -> void
+    _gui_fn_run(44)
+end
+def _gui_tramp_45() -> void
+    _gui_fn_run(45)
+end
+def _gui_tramp_46() -> void
+    _gui_fn_run(46)
+end
+def _gui_tramp_47() -> void
+    _gui_fn_run(47)
+end
+def _gui_tramp_48() -> void
+    _gui_fn_run(48)
+end
+def _gui_tramp_49() -> void
+    _gui_fn_run(49)
+end
+def _gui_tramp_50() -> void
+    _gui_fn_run(50)
+end
+def _gui_tramp_51() -> void
+    _gui_fn_run(51)
+end
+def _gui_tramp_52() -> void
+    _gui_fn_run(52)
+end
+def _gui_tramp_53() -> void
+    _gui_fn_run(53)
+end
+def _gui_tramp_54() -> void
+    _gui_fn_run(54)
+end
+def _gui_tramp_55() -> void
+    _gui_fn_run(55)
+end
+def _gui_tramp_56() -> void
+    _gui_fn_run(56)
+end
+def _gui_tramp_57() -> void
+    _gui_fn_run(57)
+end
+def _gui_tramp_58() -> void
+    _gui_fn_run(58)
+end
+def _gui_tramp_59() -> void
+    _gui_fn_run(59)
+end
+def _gui_tramp_60() -> void
+    _gui_fn_run(60)
+end
+def _gui_tramp_61() -> void
+    _gui_fn_run(61)
+end
+def _gui_tramp_62() -> void
+    _gui_fn_run(62)
+end
+def _gui_tramp_63() -> void
+    _gui_fn_run(63)
+end
 
 def _gui_register_fn(cb: () -> void) -> ptr
     idx = len(_gui_fn_cbs)
-    if idx >= 16
-        raise "GuiError: maximum of 16 closure callbacks exceeded; use fn_ptr() for additional callbacks"
+    if idx >= 64
+        raise "GuiError: maximum of 64 closure callbacks exceeded; use fn_ptr() for additional callbacks"
     end
     _gui_fn_cbs.append(cb)
     if idx == 0
@@ -735,8 +885,199 @@ def _gui_register_fn(cb: () -> void) -> ptr
         return fn_ptr(_gui_tramp_13)
     elif idx == 14
         return fn_ptr(_gui_tramp_14)
+    elif idx == 15
+        return fn_ptr(_gui_tramp_15)
+    elif idx == 16
+        return fn_ptr(_gui_tramp_16)
+    elif idx == 17
+        return fn_ptr(_gui_tramp_17)
+    elif idx == 18
+        return fn_ptr(_gui_tramp_18)
+    elif idx == 19
+        return fn_ptr(_gui_tramp_19)
+    elif idx == 20
+        return fn_ptr(_gui_tramp_20)
+    elif idx == 21
+        return fn_ptr(_gui_tramp_21)
+    elif idx == 22
+        return fn_ptr(_gui_tramp_22)
+    elif idx == 23
+        return fn_ptr(_gui_tramp_23)
+    elif idx == 24
+        return fn_ptr(_gui_tramp_24)
+    elif idx == 25
+        return fn_ptr(_gui_tramp_25)
+    elif idx == 26
+        return fn_ptr(_gui_tramp_26)
+    elif idx == 27
+        return fn_ptr(_gui_tramp_27)
+    elif idx == 28
+        return fn_ptr(_gui_tramp_28)
+    elif idx == 29
+        return fn_ptr(_gui_tramp_29)
+    elif idx == 30
+        return fn_ptr(_gui_tramp_30)
+    elif idx == 31
+        return fn_ptr(_gui_tramp_31)
+    elif idx == 32
+        return fn_ptr(_gui_tramp_32)
+    elif idx == 33
+        return fn_ptr(_gui_tramp_33)
+    elif idx == 34
+        return fn_ptr(_gui_tramp_34)
+    elif idx == 35
+        return fn_ptr(_gui_tramp_35)
+    elif idx == 36
+        return fn_ptr(_gui_tramp_36)
+    elif idx == 37
+        return fn_ptr(_gui_tramp_37)
+    elif idx == 38
+        return fn_ptr(_gui_tramp_38)
+    elif idx == 39
+        return fn_ptr(_gui_tramp_39)
+    elif idx == 40
+        return fn_ptr(_gui_tramp_40)
+    elif idx == 41
+        return fn_ptr(_gui_tramp_41)
+    elif idx == 42
+        return fn_ptr(_gui_tramp_42)
+    elif idx == 43
+        return fn_ptr(_gui_tramp_43)
+    elif idx == 44
+        return fn_ptr(_gui_tramp_44)
+    elif idx == 45
+        return fn_ptr(_gui_tramp_45)
+    elif idx == 46
+        return fn_ptr(_gui_tramp_46)
+    elif idx == 47
+        return fn_ptr(_gui_tramp_47)
+    elif idx == 48
+        return fn_ptr(_gui_tramp_48)
+    elif idx == 49
+        return fn_ptr(_gui_tramp_49)
+    elif idx == 50
+        return fn_ptr(_gui_tramp_50)
+    elif idx == 51
+        return fn_ptr(_gui_tramp_51)
+    elif idx == 52
+        return fn_ptr(_gui_tramp_52)
+    elif idx == 53
+        return fn_ptr(_gui_tramp_53)
+    elif idx == 54
+        return fn_ptr(_gui_tramp_54)
+    elif idx == 55
+        return fn_ptr(_gui_tramp_55)
+    elif idx == 56
+        return fn_ptr(_gui_tramp_56)
+    elif idx == 57
+        return fn_ptr(_gui_tramp_57)
+    elif idx == 58
+        return fn_ptr(_gui_tramp_58)
+    elif idx == 59
+        return fn_ptr(_gui_tramp_59)
+    elif idx == 60
+        return fn_ptr(_gui_tramp_60)
+    elif idx == 61
+        return fn_ptr(_gui_tramp_61)
+    elif idx == 62
+        return fn_ptr(_gui_tramp_62)
+    elif idx == 63
+        return fn_ptr(_gui_tramp_63)
     end
-    return fn_ptr(_gui_tramp_15)
+    return fn_ptr(_noop_click)
+end
+
+
+_gui_resize_cbs: list[(int, int) -> void] = []
+_gui_resize_owners: list[ptr] = []
+
+def _gui_rtramp_0(w: int, h: int) -> void
+    _gui_resize_cbs[0](w, h)
+end
+def _gui_rtramp_1(w: int, h: int) -> void
+    _gui_resize_cbs[1](w, h)
+end
+def _gui_rtramp_2(w: int, h: int) -> void
+    _gui_resize_cbs[2](w, h)
+end
+def _gui_rtramp_3(w: int, h: int) -> void
+    _gui_resize_cbs[3](w, h)
+end
+def _gui_rtramp_4(w: int, h: int) -> void
+    _gui_resize_cbs[4](w, h)
+end
+def _gui_rtramp_5(w: int, h: int) -> void
+    _gui_resize_cbs[5](w, h)
+end
+def _gui_rtramp_6(w: int, h: int) -> void
+    _gui_resize_cbs[6](w, h)
+end
+def _gui_rtramp_7(w: int, h: int) -> void
+    _gui_resize_cbs[7](w, h)
+end
+
+def _gui_rtramp_ptr(idx: int) -> ptr
+    if idx == 0
+        return fn_ptr(_gui_rtramp_0)
+    elif idx == 1
+        return fn_ptr(_gui_rtramp_1)
+    elif idx == 2
+        return fn_ptr(_gui_rtramp_2)
+    elif idx == 3
+        return fn_ptr(_gui_rtramp_3)
+    elif idx == 4
+        return fn_ptr(_gui_rtramp_4)
+    elif idx == 5
+        return fn_ptr(_gui_rtramp_5)
+    elif idx == 6
+        return fn_ptr(_gui_rtramp_6)
+    end
+    return fn_ptr(_gui_rtramp_7)
+end
+
+def _gui_register_resize_fn(owner: ptr, cb: (int, int) -> void) -> ptr
+    i = 0
+    free_idx = -1
+    while i < len(_gui_resize_owners)
+        own = _gui_resize_owners[i]
+        if own != null_ptr() and own != owner and np_gui_window_is_alive(own) == 0
+            _gui_resize_owners[i] = null_ptr()
+            own = null_ptr()
+        end
+        if own == owner and owner != null_ptr()
+            _gui_resize_cbs[i] = cb
+            return _gui_rtramp_ptr(i)
+        end
+        if free_idx < 0 and own == null_ptr()
+            free_idx = i
+        end
+        i += 1
+    end
+    if free_idx >= 0
+        _gui_resize_owners[free_idx] = owner
+        _gui_resize_cbs[free_idx] = cb
+        return _gui_rtramp_ptr(free_idx)
+    end
+    idx = len(_gui_resize_cbs)
+    if idx >= 8
+        raise "GuiError: maximum of 8 active window resize callbacks exceeded; call win.clear_resize() when closing dialogs"
+    end
+    _gui_resize_owners.append(owner)
+    _gui_resize_cbs.append(cb)
+    return _gui_rtramp_ptr(idx)
+end
+
+def _gui_release_resize_fn(owner: ptr) -> void
+    if owner == null_ptr()
+        return
+    end
+    i = 0
+    while i < len(_gui_resize_owners)
+        if _gui_resize_owners[i] == owner
+            _gui_resize_owners[i] = null_ptr()
+        end
+        i += 1
+    end
 end
 
 class Menu
@@ -808,6 +1149,969 @@ class HStack
     end
 end
 
+class LayoutRect
+    x: int
+    y: int
+    w: int
+    h: int
+
+    def __init__(self, x: int = 0, y: int = 0, w: int = 0, h: int = 0)
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    end
+
+    def __str__(self) -> str
+        return f"LayoutRect({self.x}, {self.y}, {self.w}, {self.h})"
+    end
+
+    def __eq__(self, other: LayoutRect) -> bool
+        return self.x == other.x and self.y == other.y and self.w == other.w and self.h == other.h
+    end
+end
+
+def _layout_distribute(total: int, fixed: list[int], weights: list[int], mins: list[int], maxs: list[int]) -> list[int]
+    n = len(fixed)
+    sizes: list[int] = []
+    frozen: list[bool] = []
+    if n == 0
+        return sizes
+    end
+    used = 0
+    i = 0
+    while i < n
+        if fixed[i] > 0
+            sz = fixed[i]
+            if mins[i] > 0 and sz < mins[i]
+                sz = mins[i]
+            end
+            if maxs[i] > 0 and sz > maxs[i]
+                sz = maxs[i]
+            end
+            sizes.append(sz)
+            frozen.append(True)
+            used += sz
+        else
+            sizes.append(0)
+            frozen.append(False)
+        end
+        i += 1
+    end
+
+    # Iterative min/max clamp redistribution so clamped flex items don't starve or overflow siblings
+    it_pass = 0
+    while it_pass < n + 1
+        total_w = 0
+        last_flex = -1
+        i = 0
+        while i < n
+            if not frozen[i]
+                w = weights[i]
+                if w < 1
+                    w = 1
+                end
+                total_w += w
+                last_flex = i
+            end
+            i += 1
+        end
+        if total_w <= 0
+            break
+        end
+        rem = total - used
+        if rem < 0
+            rem = 0
+        end
+        clamped_any = False
+        i = 0
+        while i < n
+            if not frozen[i]
+                w = weights[i]
+                if w < 1
+                    w = 1
+                end
+                sz = (rem * w) // total_w
+                if mins[i] > 0 and sz < mins[i]
+                    sizes[i] = mins[i]
+                    frozen[i] = True
+                    used += mins[i]
+                    clamped_any = True
+                elif maxs[i] > 0 and sz > maxs[i]
+                    sizes[i] = maxs[i]
+                    frozen[i] = True
+                    used += maxs[i]
+                    clamped_any = True
+                end
+            end
+            i += 1
+        end
+        if not clamped_any
+            assigned = 0
+            i = 0
+            while i < n
+                if not frozen[i]
+                    w = weights[i]
+                    if w < 1
+                        w = 1
+                    end
+                    sz = (rem * w) // total_w
+                    sizes[i] = sz
+                    assigned += sz
+                end
+                i += 1
+            end
+            if last_flex >= 0 and assigned < rem
+                extra = rem - assigned
+                if maxs[last_flex] > 0 and (sizes[last_flex] + extra) > maxs[last_flex]
+                    sizes[last_flex] = maxs[last_flex]
+                else
+                    sizes[last_flex] += extra
+                end
+            end
+            break
+        end
+        it_pass += 1
+    end
+    return sizes
+end
+
+def _layout_justify(avail: int, n: int, sum_sizes: int, base_gap: int, justify: str) -> tuple[int, int]
+    if n <= 0
+        return (0, base_gap)
+    end
+    used_with_gap = sum_sizes + base_gap * (n - 1)
+    leftover = avail - used_with_gap
+    if leftover <= 0
+        return (0, base_gap)
+    end
+    if justify == "center"
+        return (leftover // 2, base_gap)
+    elif justify == "end"
+        return (leftover, base_gap)
+    elif justify == "space-between"
+        if n == 1
+            return (0, base_gap)
+        end
+        free_no_gap = avail - sum_sizes
+        if free_no_gap < 0
+            free_no_gap = 0
+        end
+        return (0, free_no_gap // (n - 1))
+    elif justify == "space-around"
+        free_no_gap = avail - sum_sizes
+        if free_no_gap < 0
+            free_no_gap = 0
+        end
+        step = free_no_gap // n
+        return (step // 2, step)
+    elif justify == "space-evenly"
+        free_no_gap = avail - sum_sizes
+        if free_no_gap < 0
+            free_no_gap = 0
+        end
+        step = free_no_gap // (n + 1)
+        return (step, step)
+    end
+    return (0, base_gap)
+end
+
+def _layout_cross(start: int, avail: int, fixed_cross: int, align: str) -> tuple[int, int]
+    if fixed_cross <= 0 or fixed_cross >= avail or align == "stretch"
+        return (start, avail)
+    end
+    if align == "center"
+        return (start + (avail - fixed_cross) // 2, fixed_cross)
+    end
+    if align == "end"
+        return (start + avail - fixed_cross, fixed_cross)
+    end
+    return (start, fixed_cross)
+end
+
+class _LayoutItem
+    kind: int
+    ctrl: ptr
+    tag: str
+    fixed: int
+    weight: int
+    min_size: int
+    max_size: int
+    cross_size: int
+    align: str
+    halign: str
+    valign: str
+    margin_l: int
+    margin_t: int
+    margin_r: int
+    margin_b: int
+    visible: bool
+    vbox_child: VBox?
+    hbox_child: HBox?
+    grid_child: GridLayout?
+    row: int
+    col: int
+    row_span: int
+    col_span: int
+    rect: LayoutRect
+
+    def __init__(self, kind: int, ctrl: ptr, tag: str, fixed: int, weight: int, min_size: int, max_size: int, cross_size: int, align: str, margin: int = 0)
+        self.kind = kind
+        self.ctrl = ctrl
+        self.tag = tag
+        self.fixed = fixed
+        self.weight = weight
+        self.min_size = min_size
+        self.max_size = max_size
+        self.cross_size = cross_size
+        self.align = align
+        self.halign = "stretch"
+        self.valign = "stretch"
+        self.margin_l = margin
+        self.margin_t = margin
+        self.margin_r = margin
+        self.margin_b = margin
+        self.visible = True
+        self.vbox_child = None
+        self.hbox_child = None
+        self.grid_child = None
+        self.row = 0
+        self.col = 0
+        self.row_span = 1
+        self.col_span = 1
+        self.rect = LayoutRect(0, 0, 0, 0)
+    end
+end
+
+class VBox
+    pad_l: int
+    pad_t: int
+    pad_r: int
+    pad_b: int
+    gap: int
+    justify: str
+    align_items: str
+    items: list[_LayoutItem]
+
+    def __init__(self, padding: int = 12, gap: int = 8, justify: str = "start", align_items: str = "stretch")
+        self.pad_l = padding
+        self.pad_t = padding
+        self.pad_r = padding
+        self.pad_b = padding
+        self.gap = gap
+        self.justify = justify
+        self.align_items = align_items
+        self.items = []
+    end
+
+    def set_padding(self, left: int, top: int, right: int, bottom: int) -> VBox
+        self.pad_l = left
+        self.pad_t = top
+        self.pad_r = right
+        self.pad_b = bottom
+        return self
+    end
+
+    def set_gap(self, gap: int) -> VBox
+        self.gap = gap
+        return self
+    end
+
+    def set_justify(self, mode: str) -> VBox
+        self.justify = mode
+        return self
+    end
+
+    def set_align_items(self, align: str) -> VBox
+        self.align_items = align
+        return self
+    end
+
+    def add(self, ctrl: ptr, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, width: int = 0, align: str = "", margin: int = 0, tag: str = "") -> VBox
+        self.items.append(_LayoutItem(0, ctrl, tag, height, weight, min_height, max_height, width, align, margin))
+        return self
+    end
+
+    def add_spacer(self, weight: int = 1, height: int = 0) -> VBox
+        self.items.append(_LayoutItem(1, null_ptr(), "", height, weight, 0, 0, 0, "stretch", 0))
+        return self
+    end
+
+    def add_vbox(self, child: VBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+        it = _LayoutItem(2, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+        it.vbox_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def add_hbox(self, child: HBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+        it = _LayoutItem(3, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+        it.hbox_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def add_grid(self, child: GridLayout, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
+        it = _LayoutItem(4, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+        it.grid_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def set_visible(self, tag: str, visible: bool) -> VBox
+        for it in self.items
+            if it.tag == tag and tag != ""
+                it.visible = visible
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    vc.set_visible(tag, visible)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.set_visible(tag, visible)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.set_visible(tag, visible)
+                end
+            end
+        end
+        return self
+    end
+
+    def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+        vis_items: list[_LayoutItem] = []
+        for it in self.items
+            if it.visible
+                vis_items.append(it)
+            else
+                it.rect = LayoutRect(0, 0, 0, 0)
+                if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 0)
+                end
+            end
+        end
+        n = len(vis_items)
+        if n == 0
+            return
+        end
+        inner_x = x + self.pad_l
+        inner_y = y + self.pad_t
+        inner_w = w - self.pad_l - self.pad_r
+        if inner_w < 0
+            inner_w = 0
+        end
+        avail_h = h - self.pad_t - self.pad_b
+        if avail_h < 0
+            avail_h = 0
+        end
+        total_gaps = self.gap * (n - 1)
+        inner_h = avail_h - total_gaps
+        if inner_h < 0
+            inner_h = 0
+        end
+        fixed: list[int] = []
+        weights: list[int] = []
+        mins: list[int] = []
+        maxs: list[int] = []
+        for it in vis_items
+            fixed.append(it.fixed)
+            weights.append(it.weight)
+            mins.append(it.min_size)
+            maxs.append(it.max_size)
+        end
+        heights = _layout_distribute(inner_h, fixed, weights, mins, maxs)
+        sum_h = 0
+        for hv in heights
+            sum_h += hv
+        end
+        start_off, eff_gap = _layout_justify(avail_h, n, sum_h, self.gap, self.justify)
+        cur_y = inner_y + start_off
+        i = 0
+        while i < n
+            it = vis_items[i]
+            ih = heights[i]
+            eff_align = it.align if it.align != "" else self.align_items
+            cx, cw = _layout_cross(inner_x, inner_w, it.cross_size, eff_align)
+            rx = cx + it.margin_l
+            ry = cur_y + it.margin_t
+            rw = cw - it.margin_l - it.margin_r
+            rh = ih - it.margin_t - it.margin_b
+            if rw < 0
+                rw = 0
+            end
+            if rh < 0
+                rh = 0
+            end
+            it.rect = LayoutRect(rx, ry, rw, rh)
+            if it.kind == 0
+                if apply_bounds and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 1)
+                    np_gui_ctrl_set_bounds(it.ctrl, rx, ry, rw, rh)
+                end
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            end
+            cur_y += ih + eff_gap
+            i += 1
+        end
+    end
+
+    def rect_of(self, tag: str) -> LayoutRect?
+        for it in self.items
+            if it.tag == tag and tag != ""
+                return it.rect
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    if let r = vc.rect_of(tag)
+                        return r
+                    end
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    if let r = hc.rect_of(tag)
+                        return r
+                    end
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    if let r = gc.rect_of(tag)
+                        return r
+                    end
+                end
+            end
+        end
+        return None
+    end
+end
+
+class HBox
+    pad_l: int
+    pad_t: int
+    pad_r: int
+    pad_b: int
+    gap: int
+    justify: str
+    align_items: str
+    items: list[_LayoutItem]
+
+    def __init__(self, padding: int = 0, gap: int = 8, justify: str = "start", align_items: str = "stretch")
+        self.pad_l = padding
+        self.pad_t = padding
+        self.pad_r = padding
+        self.pad_b = padding
+        self.gap = gap
+        self.justify = justify
+        self.align_items = align_items
+        self.items = []
+    end
+
+    def set_padding(self, left: int, top: int, right: int, bottom: int) -> HBox
+        self.pad_l = left
+        self.pad_t = top
+        self.pad_r = right
+        self.pad_b = bottom
+        return self
+    end
+
+    def set_gap(self, gap: int) -> HBox
+        self.gap = gap
+        return self
+    end
+
+    def set_justify(self, mode: str) -> HBox
+        self.justify = mode
+        return self
+    end
+
+    def set_align_items(self, align: str) -> HBox
+        self.align_items = align
+        return self
+    end
+
+    def add(self, ctrl: ptr, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, height: int = 0, align: str = "", margin: int = 0, tag: str = "") -> HBox
+        self.items.append(_LayoutItem(0, ctrl, tag, width, weight, min_width, max_width, height, align, margin))
+        return self
+    end
+
+    def add_spacer(self, weight: int = 1, width: int = 0) -> HBox
+        self.items.append(_LayoutItem(1, null_ptr(), "", width, weight, 0, 0, 0, "stretch", 0))
+        return self
+    end
+
+    def add_vbox(self, child: VBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+        it = _LayoutItem(2, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+        it.vbox_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def add_hbox(self, child: HBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+        it = _LayoutItem(3, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+        it.hbox_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def add_grid(self, child: GridLayout, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
+        it = _LayoutItem(4, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+        it.grid_child = child
+        self.items.append(it)
+        return self
+    end
+
+    def set_visible(self, tag: str, visible: bool) -> HBox
+        for it in self.items
+            if it.tag == tag and tag != ""
+                it.visible = visible
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    vc.set_visible(tag, visible)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.set_visible(tag, visible)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.set_visible(tag, visible)
+                end
+            end
+        end
+        return self
+    end
+
+    def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+        vis_items: list[_LayoutItem] = []
+        for it in self.items
+            if it.visible
+                vis_items.append(it)
+            else
+                it.rect = LayoutRect(0, 0, 0, 0)
+                if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 0)
+                end
+            end
+        end
+        n = len(vis_items)
+        if n == 0
+            return
+        end
+        inner_x = x + self.pad_l
+        inner_y = y + self.pad_t
+        avail_w = w - self.pad_l - self.pad_r
+        if avail_w < 0
+            avail_w = 0
+        end
+        total_gaps = self.gap * (n - 1)
+        inner_w = avail_w - total_gaps
+        if inner_w < 0
+            inner_w = 0
+        end
+        inner_h = h - self.pad_t - self.pad_b
+        if inner_h < 0
+            inner_h = 0
+        end
+        fixed: list[int] = []
+        weights: list[int] = []
+        mins: list[int] = []
+        maxs: list[int] = []
+        for it in vis_items
+            fixed.append(it.fixed)
+            weights.append(it.weight)
+            mins.append(it.min_size)
+            maxs.append(it.max_size)
+        end
+        widths = _layout_distribute(inner_w, fixed, weights, mins, maxs)
+        sum_w = 0
+        for wv in widths
+            sum_w += wv
+        end
+        start_off, eff_gap = _layout_justify(avail_w, n, sum_w, self.gap, self.justify)
+        cur_x = inner_x + start_off
+        i = 0
+        while i < n
+            it = vis_items[i]
+            iw = widths[i]
+            eff_align = it.align if it.align != "" else self.align_items
+            cy, ch = _layout_cross(inner_y, inner_h, it.cross_size, eff_align)
+            rx = cur_x + it.margin_l
+            ry = cy + it.margin_t
+            rw = iw - it.margin_l - it.margin_r
+            rh = ch - it.margin_t - it.margin_b
+            if rw < 0
+                rw = 0
+            end
+            if rh < 0
+                rh = 0
+            end
+            it.rect = LayoutRect(rx, ry, rw, rh)
+            if it.kind == 0
+                if apply_bounds and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 1)
+                    np_gui_ctrl_set_bounds(it.ctrl, rx, ry, rw, rh)
+                end
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            end
+            cur_x += iw + eff_gap
+            i += 1
+        end
+    end
+
+    def rect_of(self, tag: str) -> LayoutRect?
+        for it in self.items
+            if it.tag == tag and tag != ""
+                return it.rect
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    if let r = vc.rect_of(tag)
+                        return r
+                    end
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    if let r = hc.rect_of(tag)
+                        return r
+                    end
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    if let r = gc.rect_of(tag)
+                        return r
+                    end
+                end
+            end
+        end
+        return None
+    end
+end
+
+class GridLayout
+    rows: int
+    cols: int
+    pad_l: int
+    pad_t: int
+    pad_r: int
+    pad_b: int
+    hgap: int
+    vgap: int
+    row_fixed: list[int]
+    row_weights: list[int]
+    row_mins: list[int]
+    row_maxs: list[int]
+    col_fixed: list[int]
+    col_weights: list[int]
+    col_mins: list[int]
+    col_maxs: list[int]
+    items: list[_LayoutItem]
+
+    def __init__(self, rows: int, cols: int, padding: int = 12, hgap: int = 8, vgap: int = 8)
+        self.rows = rows
+        self.cols = cols
+        self.pad_l = padding
+        self.pad_t = padding
+        self.pad_r = padding
+        self.pad_b = padding
+        self.hgap = hgap
+        self.vgap = vgap
+        self.row_fixed = []
+        self.row_weights = []
+        self.row_mins = []
+        self.row_maxs = []
+        self.col_fixed = []
+        self.col_weights = []
+        self.col_mins = []
+        self.col_maxs = []
+        self.items = []
+        r = 0
+        while r < rows
+            self.row_fixed.append(0)
+            self.row_weights.append(1)
+            self.row_mins.append(0)
+            self.row_maxs.append(0)
+            r += 1
+        end
+        c = 0
+        while c < cols
+            self.col_fixed.append(0)
+            self.col_weights.append(1)
+            self.col_mins.append(0)
+            self.col_maxs.append(0)
+            c += 1
+        end
+    end
+
+    def set_padding(self, left: int, top: int, right: int, bottom: int) -> GridLayout
+        self.pad_l = left
+        self.pad_t = top
+        self.pad_r = right
+        self.pad_b = bottom
+        return self
+    end
+
+    def set_gaps(self, hgap: int, vgap: int) -> GridLayout
+        self.hgap = hgap
+        self.vgap = vgap
+        return self
+    end
+
+    def set_col_weight(self, col: int, weight: int) -> GridLayout
+        if col >= 0 and col < self.cols
+            self.col_fixed[col] = 0
+            self.col_weights[col] = weight
+        end
+        return self
+    end
+
+    def set_col_fixed(self, col: int, width: int) -> GridLayout
+        if col >= 0 and col < self.cols
+            self.col_fixed[col] = width
+        end
+        return self
+    end
+
+    def set_col_min(self, col: int, min_w: int) -> GridLayout
+        if col >= 0 and col < self.cols
+            self.col_mins[col] = min_w
+        end
+        return self
+    end
+
+    def set_col_max(self, col: int, max_w: int) -> GridLayout
+        if col >= 0 and col < self.cols
+            self.col_maxs[col] = max_w
+        end
+        return self
+    end
+
+    def set_row_weight(self, row: int, weight: int) -> GridLayout
+        if row >= 0 and row < self.rows
+            self.row_fixed[row] = 0
+            self.row_weights[row] = weight
+        end
+        return self
+    end
+
+    def set_row_fixed(self, row: int, height: int) -> GridLayout
+        if row >= 0 and row < self.rows
+            self.row_fixed[row] = height
+        end
+        return self
+    end
+
+    def set_row_min(self, row: int, min_h: int) -> GridLayout
+        if row >= 0 and row < self.rows
+            self.row_mins[row] = min_h
+        end
+        return self
+    end
+
+    def set_row_max(self, row: int, max_h: int) -> GridLayout
+        if row >= 0 and row < self.rows
+            self.row_maxs[row] = max_h
+        end
+        return self
+    end
+
+    def add(self, ctrl: ptr, row: int, col: int, row_span: int = 1, col_span: int = 1, width: int = 0, height: int = 0, halign: str = "stretch", valign: str = "stretch", margin: int = 0, tag: str = "") -> GridLayout
+        it = _LayoutItem(0, ctrl, tag, width, 1, 0, 0, height, "stretch", margin)
+        it.halign = halign
+        it.valign = valign
+        it.row = row
+        it.col = col
+        it.row_span = row_span
+        it.col_span = col_span
+        self.items.append(it)
+        return self
+    end
+
+    def add_vbox(self, child: VBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
+        it = _LayoutItem(2, null_ptr(), "", 0, 1, 0, 0, 0, "stretch", margin)
+        it.vbox_child = child
+        it.row = row
+        it.col = col
+        it.row_span = row_span
+        it.col_span = col_span
+        self.items.append(it)
+        return self
+    end
+
+    def add_hbox(self, child: HBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
+        it = _LayoutItem(3, null_ptr(), "", 0, 1, 0, 0, 0, "stretch", margin)
+        it.hbox_child = child
+        it.row = row
+        it.col = col
+        it.row_span = row_span
+        it.col_span = col_span
+        self.items.append(it)
+        return self
+    end
+
+    def set_visible(self, tag: str, visible: bool) -> GridLayout
+        for it in self.items
+            if it.tag == tag and tag != ""
+                it.visible = visible
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    vc.set_visible(tag, visible)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.set_visible(tag, visible)
+                end
+            end
+        end
+        return self
+    end
+
+    def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
+        if self.rows <= 0 or self.cols <= 0
+            return
+        end
+        inner_x = x + self.pad_l
+        inner_y = y + self.pad_t
+        inner_w = w - self.pad_l - self.pad_r - self.hgap * (self.cols - 1)
+        if inner_w < 0
+            inner_w = 0
+        end
+        inner_h = h - self.pad_t - self.pad_b - self.vgap * (self.rows - 1)
+        if inner_h < 0
+            inner_h = 0
+        end
+        col_ws = _layout_distribute(inner_w, self.col_fixed, self.col_weights, self.col_mins, self.col_maxs)
+        row_hs = _layout_distribute(inner_h, self.row_fixed, self.row_weights, self.row_mins, self.row_maxs)
+        col_xs: list[int] = []
+        cx = inner_x
+        ci = 0
+        while ci < self.cols
+            col_xs.append(cx)
+            cx += col_ws[ci] + self.hgap
+            ci += 1
+        end
+        row_ys: list[int] = []
+        cy = inner_y
+        ri = 0
+        while ri < self.rows
+            row_ys.append(cy)
+            cy += row_hs[ri] + self.vgap
+            ri += 1
+        end
+        for it in self.items
+            if not it.visible
+                it.rect = LayoutRect(0, 0, 0, 0)
+                if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 0)
+                end
+                continue
+            end
+            if it.row < 0 or it.row >= self.rows or it.col < 0 or it.col >= self.cols
+                continue
+            end
+            r_end = it.row + it.row_span
+            if r_end > self.rows
+                r_end = self.rows
+            end
+            c_end = it.col + it.col_span
+            if c_end > self.cols
+                c_end = self.cols
+            end
+            cw = 0
+            c = it.col
+            while c < c_end
+                cw += col_ws[c]
+                if c > it.col
+                    cw += self.hgap
+                end
+                c += 1
+            end
+            ch = 0
+            r = it.row
+            while r < r_end
+                ch += row_hs[r]
+                if r > it.row
+                    ch += self.vgap
+                end
+                r += 1
+            end
+            ix = col_xs[it.col] + it.margin_l
+            iy = row_ys[it.row] + it.margin_t
+            aw = cw - it.margin_l - it.margin_r
+            ah = ch - it.margin_t - it.margin_b
+            if aw < 0
+                aw = 0
+            end
+            if ah < 0
+                ah = 0
+            end
+            rx, rw = _layout_cross(ix, aw, it.fixed, it.halign)
+            ry, rh = _layout_cross(iy, ah, it.cross_size, it.valign)
+            it.rect = LayoutRect(rx, ry, rw, rh)
+            if it.kind == 0
+                if apply_bounds and it.ctrl != null_ptr()
+                    np_gui_ctrl_set_visible(it.ctrl, 1)
+                    np_gui_ctrl_set_bounds(it.ctrl, rx, ry, rw, rh)
+                end
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc.apply(rx, ry, rw, rh, apply_bounds)
+                end
+            end
+        end
+    end
+
+    def rect_of(self, tag: str) -> LayoutRect?
+        for it in self.items
+            if it.tag == tag and tag != ""
+                return it.rect
+            end
+            if it.kind == 2
+                if let vc = it.vbox_child
+                    if let r = vc.rect_of(tag)
+                        return r
+                    end
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    if let r = hc.rect_of(tag)
+                        return r
+                    end
+                end
+            end
+        end
+        return None
+    end
+end
+
 class PropertyGrid
     handle: ptr
 
@@ -837,6 +2141,10 @@ class PropertyGrid
 
     def on_change(self, cb: ptr) -> void
         np_gui_pg_on_change(self.handle, cb)
+    end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_pg_on_change(self.handle, _gui_register_fn(cb))
     end
 
     def hwnd(self) -> ptr
@@ -1406,6 +2714,10 @@ class CodeEditor
         np_gui_codeedit_on_change(self.handle, cb)
     end
 
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_codeedit_on_change(self.handle, _gui_register_fn(cb))
+    end
+
     def on_cursor(self, cb: ptr) -> void
         np_gui_codeedit_on_cursor(self.handle, cb)
     end
@@ -1497,6 +2809,10 @@ class Panel
 
     def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
         return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, on_change))
+    end
+
+    def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn(on_change)))
     end
 
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
@@ -1710,6 +3026,31 @@ class Window
         np_gui_window_set_rect(self.handle, x, y, w, h)
     end
 
+    def on_resize(self, cb: ptr) -> void
+        np_gui_window_on_resize(self.handle, cb)
+    end
+
+    def on_resize_fn(self, cb: (int, int) -> void) -> void
+        np_gui_window_on_resize(self.handle, _gui_register_resize_fn(self.handle, cb))
+    end
+
+    def clear_resize(self) -> void
+        np_gui_window_on_resize(self.handle, null_ptr())
+        _gui_release_resize_fn(self.handle)
+    end
+
+    def set_vbox(self, layout: VBox) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+    end
+
+    def set_hbox(self, layout: HBox) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+    end
+
+    def set_grid(self, layout: GridLayout) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+    end
+
     def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
         return Label(np_gui_label(self.handle, text, x, y, w, h))
     end
@@ -1748,6 +3089,10 @@ class Window
 
     def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
         return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, on_change))
+    end
+
+    def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn(on_change)))
     end
 
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
@@ -1891,6 +3236,10 @@ class Window
         np_gui_window_on_close(self.handle, cb)
     end
 
+    def on_close_fn(self, cb: () -> void) -> void
+        np_gui_window_on_close(self.handle, _gui_register_fn(cb))
+    end
+
     def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
         np_gui_set_tooltip(self.handle, ctrl_hwnd, text)
     end
@@ -1924,8 +3273,14 @@ class Window
         np_gui_dialog_show(self.handle)
     end
 
+    def is_alive(self) -> bool
+        return np_gui_window_is_alive(self.handle) != 0
+    end
+
     def show_modal(self) -> int
-        return np_gui_dialog_show_modal(self.handle)
+        res = np_gui_dialog_show_modal(self.handle)
+        self.clear_resize()
+        return res
     end
 
     def end_modal(self, result: int = 0) -> void
@@ -1933,6 +3288,7 @@ class Window
     end
 
     def close(self) -> void
+        self.clear_resize()
         np_gui_window_close(self.handle)
     end
 

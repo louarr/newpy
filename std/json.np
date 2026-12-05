@@ -1,3 +1,4 @@
+from err import Result
 # NewPy Standard Library: json (RFC 8259 JSON parser, serializer & query helpers)
 import fs
 
@@ -536,4 +537,20 @@ def get_bool(v: Json, key: str, default: bool = False) -> bool
         end
     end
     return default
+end
+
+def try_parse(text: str) -> Result[Json, str]
+    try
+        return Result[Json, str].Ok(parse(text))
+    catch e
+        return Result[Json, str].Err(e)
+    end
+end
+
+def try_load(path: str) -> Result[Json, str]
+    try
+        return Result[Json, str].Ok(load(path))
+    catch e
+        return Result[Json, str].Err(e)
+    end
 end

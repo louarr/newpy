@@ -2,7 +2,7 @@
   "name": "newpy-lang",
   "displayName": "NewPy Language Support",
   "description": "Syntax highlighting, live diagnostics, hover info, completions, and go-to-definition for NewPy (.np).",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "newpy",
   "engines": {
     "vscode": "^1.80.0"
@@ -53,6 +53,11 @@
           "type": "string",
           "default": "newpyc",
           "description": "Path to the newpyc compiler executable (or leave as 'newpyc' if in PATH / workspace build/)."
+        },
+        "newpy.inlayHints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred type inlay hints for unannotated variables and functions."
         }
       }
     }

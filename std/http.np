@@ -1,5 +1,6 @@
 # NewPy Standard Library: http (HTTP/HTTPS client, URL helpers, and lightweight HTTP/1.1 server)
 
+from err import Result
 import json
 import fs
 import net
@@ -910,4 +911,12 @@ end
 
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
     conn.send(resp.to_bytes())
+end
+
+def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(get(url, headers, timeout_ms))
+    catch e
+        return Result[Response, str].Err(e)
+    end
 end

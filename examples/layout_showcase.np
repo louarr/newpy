@@ -1,0 +1,207 @@
+# NewPy Comprehensive Layout Showcase (M46-M50 std/gui)
+# Demonstrates:
+#   - Nested VBox + HBox + GridLayout with live WM_SIZE auto-reflow
+#   - Main-axis justify modes (start, center, end, space-between, space-around, space-evenly)
+#   - Min/Max flex clamping with sibling redistribution (sidebar 150..240px)
+#   - Cross-axis alignment (align_items & per-cell GridLayout halign/valign)
+#   - GridLayout column weights, fixed tracks, cell spans, and per-item margins
+#   - Collapsible visibility (set_visible collapses space & gap live)
+#   - Dynamic gap toggling (Compact vs Cozy spacing)
+#
+# Run: build\newpyc run examples\layout_showcase.np
+
+import gui
+
+win = gui.Window("NewPy Layout Showcase (M50)", width=780, height=520)
+win.set_theme("dark")
+
+# --- State ---
+cur_w = 764
+cur_h = 481
+sidebar_visible = True
+compact_gap = False
+dark_theme = True
+justify_modes = ["start", "center", "end", "space-between", "space-around", "space-evenly"]
+justify_idx = 3
+
+btn_sidebar_ref: gui.Button? = None
+btn_gap_ref: gui.Button? = None
+btn_justify_ref: gui.Button? = None
+btn_theme_ref: gui.Button? = None
+
+# --- Controls (placeholder bounds; layouts position everything) ---
+lbl_title = win.label("Layout Showcase — Resize this window!", 0, 0, 260, 24)
+nav_tbl = win.table(["Sections"], 0, 0, 180, 300)
+nav_tbl.set_col_width(0, 165)
+nav_tbl.add_row(["Overview"])
+nav_tbl.add_row(["Server Config"])
+nav_tbl.add_row(["Justify Modes"])
+nav_tbl.add_row(["Min/Max Clamping"])
+nav_tbl.add_row(["Grid Spans"])
+
+lbl_host = win.label("Host:", 0, 0, 76, 22)
+in_host = win.input("127.0.0.1", 0, 0, 240, 26)
+lbl_port = win.label("Port:", 0, 0, 76, 22)
+in_port = win.input("8080", 0, 0, 240, 26)
+lbl_env = win.label("Mode:", 0, 0, 76, 22)
+sel_env = win.select(["Development", "Staging", "Production"], 0, 0, 240, 26)
+lbl_load = win.label("Load:", 0, 0, 76, 22)
+prog = win.progress(0, 0, 240, 20, pct=65)
+sld = win.slider(0, 0, 240, 28, min_val=0, max_val=100, value=65)
+
+log_tbl = win.table(["Event", "Details"], 0, 0, 400, 160)
+log_tbl.set_col_width(0, 130)
+log_tbl.set_col_width(1, 340)
+
+# --- Layout Containers ---
+form_grid = gui.GridLayout(5, 2, padding=0, hgap=10, vgap=8)
+form_grid.set_col_fixed(0, 76).set_col_weight(1, 1).set_col_min(1, 160)
+form_grid.set_row_fixed(0, 26)
+form_grid.set_row_fixed(1, 26)
+form_grid.set_row_fixed(2, 26)
+form_grid.set_row_fixed(3, 22)
+form_grid.set_row_fixed(4, 28)
+
+form_grid.add(lbl_host.handle, 0, 0, width=76, height=20, halign="end", valign="center")
+form_grid.add(in_host.handle, 0, 1)
+form_grid.add(lbl_port.handle, 1, 0, width=76, height=20, halign="end", valign="center")
+form_grid.add(in_port.handle, 1, 1)
+form_grid.add(lbl_env.handle, 2, 0, width=76, height=20, halign="end", valign="center")
+form_grid.add(sel_env.handle, 2, 1)
+form_grid.add(lbl_load.handle, 3, 0, width=76, height=20, halign="end", valign="center")
+form_grid.add(prog.handle, 3, 1, height=18, valign="center")
+form_grid.add(sld.handle, 4, 0, row_span=1, col_span=2, margin=2)
+
+right_col = gui.VBox(padding=0, gap=10)
+right_col.add_grid(form_grid, height=166)
+right_col.add(log_tbl.handle, weight=1, min_height=80)
+
+main_split = gui.HBox(padding=0, gap=12)
+main_split.add(nav_tbl.handle, weight=1, min_width=150, max_width=240, tag="sidebar")
+main_split.add_vbox(right_col, weight=3)
+
+footer = gui.HBox(padding=4, gap=10, justify=justify_modes[justify_idx], align_items="center")
+toolbar_left = gui.HBox(padding=0, gap=8, align_items="center")
+toolbar_right = gui.HBox(padding=0, gap=8, justify="end", align_items="center")
+toolbar = gui.HBox(padding=0, gap=12, align_items="center")
+toolbar.add_hbox(toolbar_left, weight=2)
+toolbar.add_hbox(toolbar_right, weight=1)
+
+root = gui.VBox(padding=14, gap=12)
+root.add_hbox(toolbar, height=30)
+root.add_hbox(main_split, weight=1)
+root.add_hbox(footer, height=38)
+
+# --- Interactive Callbacks ---
+def add_log(evt: str, detail: str) -> void
+    log_tbl.add_row([evt, detail])
+end
+
+def reapply() -> void
+    root.apply(0, 0, cur_w, cur_h)
+end
+
+def on_win_resize(cw: int, ch: int) -> void
+    global cur_w, cur_h
+    cur_w = cw
+    cur_h = ch
+    root.apply(0, 0, cw, ch)
+end
+
+def on_toggle_sidebar(_: int) -> void
+    global sidebar_visible
+    sidebar_visible = not sidebar_visible
+    root.set_visible("sidebar", sidebar_visible)
+    if let b = btn_sidebar_ref
+        b.set_text("Hide Sidebar" if sidebar_visible else "Show Sidebar")
+    end
+    reapply()
+    add_log("Sidebar", "Visible" if sidebar_visible else "Collapsed (0px + 0 gap)")
+end
+
+def on_toggle_gap(_: int) -> void
+    global compact_gap
+    compact_gap = not compact_gap
+    g = 4 if compact_gap else 12
+    root.set_gap(g)
+    main_split.set_gap(g)
+    form_grid.set_gaps(6 if compact_gap else 10, 4 if compact_gap else 8)
+    if let b = btn_gap_ref
+        b.set_text("Gap: Compact" if compact_gap else "Gap: Cozy")
+    end
+    reapply()
+    add_log("Spacing", f"gap={g}px")
+end
+
+def on_cycle_justify(_: int) -> void
+    global justify_idx
+    justify_idx = (justify_idx + 1) % len(justify_modes)
+    mode = justify_modes[justify_idx]
+    footer.set_justify(mode)
+    if let b = btn_justify_ref
+        b.set_text(f"Justify: {mode}")
+    end
+    reapply()
+    add_log("Justify", f"footer.set_justify(\"{mode}\")")
+end
+
+def on_toggle_theme(_: int) -> void
+    global dark_theme
+    dark_theme = not dark_theme
+    t = "dark" if dark_theme else "light"
+    win.set_theme(t)
+    if let b = btn_theme_ref
+        b.set_text("Light Theme" if dark_theme else "Dark Theme")
+    end
+    add_log("Theme", t)
+end
+
+def on_apply(_: int) -> void
+    val = sld.value()
+    prog.set_value(val)
+    add_log("Apply", f"{in_host.value()}:{in_port.value()} ({sel_env.value()}) load={val}%")
+end
+
+def on_reset(_: int) -> void
+    in_host.set_value("127.0.0.1")
+    in_port.set_value("8080")
+    sel_env.set_value("Development")
+    prog.set_value(50)
+    add_log("Reset", "Restored default form values")
+end
+
+def on_close(_: int) -> void
+    win.close()
+end
+
+# --- Wire Toolbar & Footer Buttons ---
+btn_sidebar = win.button("Hide Sidebar", 0, 0, 104, 28, on_click=fn_ptr(on_toggle_sidebar))
+btn_gap = win.button("Gap: Cozy", 0, 0, 92, 28, on_click=fn_ptr(on_toggle_gap))
+btn_justify = win.button("Justify: space-between", 0, 0, 168, 28, on_click=fn_ptr(on_cycle_justify))
+btn_theme = win.button("Light Theme", 0, 0, 96, 28, on_click=fn_ptr(on_toggle_theme))
+
+btn_sidebar_ref = btn_sidebar
+btn_gap_ref = btn_gap
+btn_justify_ref = btn_justify
+btn_theme_ref = btn_theme
+
+toolbar_left.add(lbl_title.handle, weight=1, min_width=180, height=22)
+toolbar_left.add(btn_sidebar.handle, width=104, height=28)
+toolbar_left.add(btn_gap.handle, width=92, height=28)
+
+toolbar_right.add(btn_justify.handle, width=168, height=28)
+toolbar_right.add(btn_theme.handle, width=96, height=28)
+
+btn_apply = win.button("Apply", 0, 0, 96, 30, on_click=fn_ptr(on_apply))
+btn_reset = win.button("Reset", 0, 0, 96, 30, on_click=fn_ptr(on_reset))
+btn_close = win.button("Close", 0, 0, 96, 30, on_click=fn_ptr(on_close))
+
+footer.add(btn_apply.handle, width=96, height=30)
+footer.add(btn_reset.handle, width=96, height=30)
+footer.add(btn_close.handle, width=96, height=30)
+
+# --- Start Live Reflow & Event Loop ---
+win.on_resize_fn(on_win_resize)
+add_log("Ready", "Resize window or click toolbar buttons to test live reflow")
+
+win.run()

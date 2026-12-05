@@ -1,0 +1,58 @@
+# NewPy Mini-IDE: Reusable Layout-Driven Dialog Builders (std/gui VBox + HBox)
+import gui
+
+def center_bounds(px: int, py: int, pw: int, ph: int, w: int, h: int, fallback: int = 40) -> tuple[int, int]
+    x = px + (pw - w) // 2
+    y = py + (ph - h) // 2
+    if x < 0
+        x = fallback
+    end
+    if y < 0
+        y = fallback
+    end
+    return (x, y)
+end
+
+def center_dialog(parent: gui.Window, dlg: gui.Window, w: int, h: int, fallback: int = 40) -> void
+    x, y = center_bounds(parent.x(), parent.y(), parent.width(), parent.height(), w, h, fallback)
+    dlg.set_bounds(x, y, w, h)
+end
+
+def build_prompt_layout(lbl_h: ptr, inp_h: ptr, ok_h: ptr, cancel_h: ptr, label_w: int = 86) -> gui.VBox
+    row_in = gui.HBox(padding=0, gap=8)
+    row_in.add(lbl_h, width=label_w, height=22, align="center", tag="label")
+    row_in.add(inp_h, weight=1, height=26, align="center", tag="input")
+
+    row_btn = gui.HBox(padding=0, gap=8)
+    row_btn.add_spacer(weight=1)
+    row_btn.add(ok_h, width=84, height=28, tag="ok")
+    row_btn.add(cancel_h, width=84, height=28, tag="cancel")
+
+    root = gui.VBox(padding=12, gap=10)
+    root.add_hbox(row_in, height=28)
+    root.add_hbox(row_btn, height=28)
+    return root
+end
+
+def build_picker_layout(inp_h: ptr, btn1_h: ptr, tbl_h: ptr, btn1_w: int = 76) -> gui.VBox
+    top = gui.HBox(padding=0, gap=8)
+    top.add(inp_h, weight=1, height=26, tag="input")
+    top.add(btn1_h, width=btn1_w, height=26, tag="btn1")
+
+    root = gui.VBox(padding=12, gap=8)
+    root.add_hbox(top, height=26)
+    root.add(tbl_h, weight=1, tag="table")
+    return root
+end
+
+def build_dual_picker_layout(inp_h: ptr, btn1_h: ptr, btn2_h: ptr, tbl_h: ptr, btn1_w: int = 74, btn2_w: int = 82) -> gui.VBox
+    top = gui.HBox(padding=0, gap=6)
+    top.add(inp_h, weight=1, height=26, tag="input")
+    top.add(btn1_h, width=btn1_w, height=26, tag="btn1")
+    top.add(btn2_h, width=btn2_w, height=26, tag="btn2")
+
+    root = gui.VBox(padding=12, gap=8)
+    root.add_hbox(top, height=26)
+    root.add(tbl_h, weight=1, tag="table")
+    return root
+end

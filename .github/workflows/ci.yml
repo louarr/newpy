@@ -14,11 +14,12 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
-      - name: Type-check Mini-IDE & Examples
+      - name: Type-check Mini-IDE & All Examples
         run: |
           ./build/newpyc mini_ide/src/main.np -I mini_ide/src --check
-          ./build/newpyc mini_ide/tests/basic_test.np -I mini_ide/src --check
-          ./build/newpyc examples/hello.np --emit-ll -o build/hello.ll
+          for f in mini_ide/tests/*_test.np; do ./build/newpyc "$f" -I mini_ide/src --check; done
+          for f in examples/*.np; do ./build/newpyc "$f" --check; done
+          ./build/newpyc examples/layout_managers_demo.np --emit-ll -o build/layout_managers_demo.ll
 
   windows:
     runs-on: windows-latest

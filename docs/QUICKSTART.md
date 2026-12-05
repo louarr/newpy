@@ -21,13 +21,13 @@ import cli
 import fs
 import sys
 
-p = cli.Parser("wordcount", "Count lines and words in a file")
+p = cli.CliParser()
 p.flag("lines", "l", "Only print line count")
-p.option("ext", "e", "Filter extension", ".txt")
+p.option("ext", "e", ".txt", "Filter extension")
 res = p.parse(sys.args())
 
 if len(res.positionals) == 0
-    print(p.usage())
+    print(p.usage("wordcount"))
     sys.exit(1)
 end
 
@@ -61,9 +61,9 @@ end
 import db
 
 with db.open(":memory:") as conn
-    conn.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score INT)")
-    conn.exec("INSERT INTO users (name, score) VALUES ('Alice', 95)")
-    conn.exec("INSERT INTO users (name, score) VALUES ('Bob', 88)")
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score INT)")
+    conn.execute("INSERT INTO users (name, score) VALUES ('Alice', 95)")
+    conn.execute("INSERT INTO users (name, score) VALUES ('Bob', 88)")
 
     total = conn.scalar_int("SELECT COUNT(*) FROM users")
     top = conn.scalar_str("SELECT name FROM users ORDER BY score DESC LIMIT 1")
@@ -85,10 +85,10 @@ def on_click()
 end
 
 win = gui.Window("NewPy Counter", 360, 180)
-win.center()
+win.center_on_screen()
 lbl = win.label("Click the button below", 24, 24, 300, 28)
 btn = win.button("Click Me", 24, 68, 120, 34, fn_ptr(on_click))
-btn.set_tooltip("Increment the counter")
+win.set_tooltip(btn.hwnd(), "Increment the counter")
 win.run()
 ```
 
@@ -125,4 +125,4 @@ img.close()
 | `newpyc repl` | Start interactive REPL |
 | `newpyc --check --json app.np` | Machine-readable diagnostics |
 
-See [STDLIB.md](STDLIB.md) for the full standard library API reference.
+See [STDLIB.md](STDLIB.md) for the full standard library API reference and [GUI_LAYOUTS.md](GUI_LAYOUTS.md) for the `std/gui` layout guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`).

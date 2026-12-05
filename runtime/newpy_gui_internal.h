@@ -34,6 +34,7 @@ typedef void (*NpGuiCmd2Fn)(int64_t, int64_t);
 typedef void (*NpGuiNotifyFn)(void*);
 typedef int64_t (*NpGuiWndProcFn)(void*, int64_t, int64_t, int64_t);
 typedef int64_t (*NpGuiCloseFn)(void);
+typedef void (*NpGuiResizeFn)(int64_t, int64_t);
 
 typedef struct NpGuiCmdEntry {
     int id;
@@ -72,6 +73,7 @@ typedef struct NpGuiWindow {
     int modal_active;
     int64_t modal_result;
     NpGuiCloseFn on_close_fn;
+    NpGuiResizeFn on_resize_fn;
     NpGuiStrFn on_drop_fn;
     HWND comp_lb;
     NpGuiStrFn comp_cb;

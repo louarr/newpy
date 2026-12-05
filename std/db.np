@@ -1,5 +1,6 @@
 # NewPy Standard Library: db (Dynamic SQLite3 Database)
 
+from err import Result
 extern
     def np_db_open(path: str, lib_path: str) -> ptr
     def np_db_close(conn: ptr) -> void
@@ -295,4 +296,12 @@ end
 def open(path: str = ":memory:", lib_path: str = "") -> Connection
     h = np_db_open(path, lib_path)
     return Connection(h, path)
+end
+
+def try_open(path: str = ":memory:", lib_path: str = "") -> Result[Connection, str]
+    try
+        return Result[Connection, str].Ok(open(path, lib_path))
+    catch e
+        return Result[Connection, str].Err(e)
+    end
 end
