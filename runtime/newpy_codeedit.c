@@ -115,6 +115,12 @@ typedef struct {
 } CeDiag;
 
 typedef struct {
+    int line;       /* 0-based */
+    int col;        /* 0-based */
+    char* label;
+} CeInlayHint;
+
+typedef struct {
     char* text;
     int cur_line, cur_col;
     int anc_line, anc_col;
@@ -167,6 +173,10 @@ typedef struct CeEditor {
     CeDiag* diags;
     int diag_count;
     int diag_cap;
+
+    CeInlayHint* inlay_hints;
+    int inlay_count;
+    int inlay_cap;
 
     char* search_query;
 
@@ -1161,6 +1171,33 @@ static void ce_paint(CeEditor* ed, HDC paint_dc) {
                               (ed->diags[d].severity == 2) ? RGB(229, 192, 123) : RGB(86, 156, 214);
                 ce_draw_squiggle(hdc, x0, x1, y + ed->line_h - 2, dc);
             }
+        }
+
+        /* 8b. End-of-line ghost inlay hint pills */
+        if (ed->inlay_count > 0) {
+            int hx = text_x0 + (ce_col_to_visual(ed, ln, line->len) + 2) * ed->char_w - ed->scroll_x;
+            COLORREF pill_bg = ce_blend_color(ed->colors[COL_BG], ed->colors[COL_GUTTER_BG], 1, 2);
+            COLORREF pill_fg = ed->colors[COL_GUTTER_FG];
+            HBRUSH pbr = CreateSolidBrush(pill_bg);
+            SelectObject(hdc, ed->font);
+            SetTextColor(hdc, pill_fg);
+            SetBkMode(hdc, TRANSPARENT);
+            for (int ih = 0; ih < ed->inlay_count; ++ih) {
+                if (ed->inlay_hints[ih].line != ln) continue;
+                const char* lbl = ed->inlay_hints[ih].label;
+                if (!lbl || !lbl[0]) continue;
+                int wl = 0;
+                wchar_t* ws = ce_u8_to_w(lbl, (int)strlen(lbl), &wl);
+                int pw = wl * ed->char_w + 8;
+                if (hx + pw >= gutter && hx < w) {
+                    RECT prc = { hx, y + 2, hx + pw, y + ed->line_h - 2 };
+                    FillRect(hdc, &prc, pbr);
+                    TextOutW(hdc, hx + 4, y + 2, ws, wl);
+                }
+                free(ws);
+                hx += pw + 6;
+            }
+            DeleteObject(pbr);
         }
 
         SelectClipRgn(hdc, NULL);
@@ -2348,6 +2385,29 @@ void np_gui_codeedit_clear_diagnostics(void* p) {
     InvalidateRect(ed->hwnd, NULL, FALSE);
 }
 
+void np_gui_codeedit_add_inlay_hint(void* p, int64_t line_1based, int64_t col_1based, const char* label) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed || !label || !label[0]) return;
+    if (ed->inlay_count >= ed->inlay_cap) {
+        int nc = ed->inlay_cap ? ed->inlay_cap * 2 : 32;
+        ed->inlay_hints = (CeInlayHint*)realloc(ed->inlay_hints, (size_t)nc * sizeof(CeInlayHint));
+        ed->inlay_cap = nc;
+    }
+    CeInlayHint* h = &ed->inlay_hints[ed->inlay_count++];
+    h->line = (int)line_1based - 1;
+    h->col = (int)col_1based - 1;
+    h->label = ce_strdup_c(label);
+    InvalidateRect(ed->hwnd, NULL, FALSE);
+}
+
+void np_gui_codeedit_clear_inlay_hints(void* p) {
+    CeEditor* ed = (CeEditor*)p;
+    if (!ed) return;
+    for (int i = 0; i < ed->inlay_count; ++i) free(ed->inlay_hints[i].label);
+    ed->inlay_count = 0;
+    InvalidateRect(ed->hwnd, NULL, FALSE);
+}
+
 int64_t np_gui_codeedit_find_next(void* p, const char* query) {
     CeEditor* ed = (CeEditor*)p;
     if (!ed) return 0;
@@ -2524,6 +2584,8 @@ int64_t np_gui_codeedit_get_marker(void* p, int64_t l) { (void)p;(void)l; return
 void np_gui_codeedit_clear_markers(void* p) { (void)p; }
 void np_gui_codeedit_add_diagnostic(void* p, int64_t l, int64_t a, int64_t b, int64_t s, const char* m) { (void)p;(void)l;(void)a;(void)b;(void)s;(void)m; }
 void np_gui_codeedit_clear_diagnostics(void* p) { (void)p; }
+void np_gui_codeedit_add_inlay_hint(void* p, int64_t l, int64_t c, const char* s) { (void)p;(void)l;(void)c;(void)s; }
+void np_gui_codeedit_clear_inlay_hints(void* p) { (void)p; }
 int64_t np_gui_codeedit_find_next(void* p, const char* q) { (void)p;(void)q; return 0; }
 void np_gui_codeedit_clear_search(void* p) { (void)p; }
 void np_gui_codeedit_on_change(void* p, void* c) { (void)p;(void)c; }

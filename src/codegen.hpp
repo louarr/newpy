@@ -13,6 +13,8 @@ struct CodeGenOptions {
     std::string source_file;
     std::string target_triple; // empty => host default
     bool shared_lib = false;   // true => build DLL / shared library without @main
+    bool emit_trace = true;       // emit function-level np_trace_push/pop frames
+    bool emit_line_trace = false; // emit per-statement np_trace_set_line updates (-g / -O0 / --trace-lines)
 };
 
 class CodeGen {
@@ -142,6 +144,8 @@ private:
     int di_globals_list_id_ = -1;
     int current_sp_md_id_ = -1;
     int current_dbg_loc_id_ = -1;
+    std::string current_trace_file_;
+    int last_trace_line_ = -1;
     std::vector<int> di_global_expr_ids_;
     std::vector<std::string> dbg_metadata_lines_;
     std::unordered_map<std::string, int> di_file_cache_;

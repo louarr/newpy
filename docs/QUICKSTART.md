@@ -76,19 +76,22 @@ end
 ```python
 import gui
 
-clicks = 0
-
-def on_click()
-    global clicks
-    clicks = clicks + 1
-    lbl.set_text(f"Clicked {clicks} times")
-end
-
 win = gui.Window("NewPy Counter", 360, 180)
 win.center_on_screen()
-lbl = win.label("Click the button below", 24, 24, 300, 28)
-btn = win.button("Click Me", 24, 68, 120, 34, fn_ptr(on_click))
+
+clicks = [0]
+lbl = win.label("Click the button below", 0, 0, 300, 28)
+on_click = fn() -> void
+    clicks[0] = clicks[0] + 1
+    lbl.set_text(f"Clicked {clicks[0]} times")
+end
+btn = win.button_fn("Click Me", 0, 0, 120, 34, on_click)
 win.set_tooltip(btn.hwnd(), "Increment the counter")
+
+layout = gui.VBox(padding=20, gap=12, justify="center")
+layout.add(lbl.hwnd(), height=28)
+layout.add(btn.hwnd(), width=140, height=34, align="start")
+win.set_vbox(layout)
 win.run()
 ```
 
@@ -123,6 +126,9 @@ img.close()
 | `newpyc fmt app.np` | Format NewPy source code in place |
 | `newpyc doc <module>` | Print stdlib module documentation |
 | `newpyc repl` | Start interactive REPL |
+| `newpyc doctor` | Check compiler, `std/`, runtime, and linker toolchain |
+| `newpyc check [file\|folder]` | Type-check a file or `newpy.toml` project + tests |
+| `newpyc run --watch app.np` | Re-run automatically when `.np` files change |
 | `newpyc --check --json app.np` | Machine-readable diagnostics |
 
 See [STDLIB.md](STDLIB.md) for the full standard library API reference and [GUI_LAYOUTS.md](GUI_LAYOUTS.md) for the `std/gui` layout guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`).

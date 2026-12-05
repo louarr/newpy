@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
+#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -50,6 +52,9 @@ static void print_usage() {
         << "  newpyc test [filter] [options]     Discover and run tests/*_test.np (default -O0)\n"
         << "  newpyc clean                       Remove the project target/ directory\n"
         << "  newpyc doc [module]                List stdlib modules or show a module's public API\n"
+        << "  newpyc doctor                      Check compiler, stdlib, runtime, and linker toolchain\n"
+        << "  newpyc check [file|folder]         Type-check a file or project (newpy.toml + tests)\n"
+        << "  newpyc run --watch <file.np>       Re-run automatically when .np files change\n"
         << "  newpyc fmt [paths...] [--check]    Format NewPy source files (4-space indentation)\n"
         << "  newpyc repl                        Start an interactive NewPy REPL session\n"
         << "  newpyc lsp                         Start the built-in LSP server over stdio\n"
@@ -71,6 +76,8 @@ static void print_usage() {
         << "  --emit-ll, -S      Emit LLVM IR (.ll) only without linking an executable\n"
         << "  --keep-ll          Keep the generated .ll file alongside the executable\n"
         << "  --keep-obj         Keep the intermediate object file\n"
+        << "  --no-trace         Disable runtime traceback frames for maximum release speed\n"
+        << "  --trace-lines      Force exact per-line tracebacks even at -O2/-O3\n"
         << "  -g, --debug        Emit LLVM debug info (!dbg) and PDB/DWARF debug symbols\n"
         << "  --target <triple>  Override LLVM target triple (default: host target)\n"
         << "  -O0/-O1/-O2/-O3    Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
@@ -690,9 +697,238 @@ static int run_repl_command(const std::string& self_exe) {
     return 0;
 }
 
+static int run_doctor_command(const std::string& self_exe) {
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.20.2)\n";
+    int missing = 0;
+    std::error_code ec;
+
+    std::cout << "  [OK]      newpyc: " << self_exe << "\n";
+
+    fs::path std_dir = find_std_dir(self_exe);
+    if (!std_dir.empty() && fs::exists(std_dir, ec)) {
+        int mod_count = 0;
+        for (const auto& entry : fs::directory_iterator(std_dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".np") mod_count++;
+        }
+        std::cout << "  [OK]      std/:   " << std_dir.string() << " (" << mod_count << " modules)\n";
+    } else {
+        std::cout << "  [MISSING] std/:   standard library directory not found next to newpyc\n";
+        missing++;
+    }
+
+    try {
+        newpy::ToolchainPaths tc = newpy::discover_toolchain(false);
+        if (!tc.clang_exe.empty() && fs::exists(tc.clang_exe, ec)) {
+            std::cout << "  [OK]      clang:  " << tc.clang_exe.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] clang:  not found in PATH\n";
+            missing++;
+        }
+        if (!tc.runtime_lib.empty() && fs::exists(tc.runtime_lib, ec)) {
+            std::cout << "  [OK]      rtlib:  " << tc.runtime_lib.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] rtlib:  newpy_rt library not found\n";
+            missing++;
+        }
+#ifdef _WIN32
+        if (!tc.msvc_link_exe.empty() && fs::exists(tc.msvc_link_exe, ec)) {
+            std::cout << "  [OK]      link:   " << tc.msvc_link_exe.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] link:   MSVC link.exe not found\n";
+            missing++;
+        }
+        if (!tc.msvc_lib_dir.empty() && fs::exists(tc.msvc_lib_dir, ec)) {
+            std::cout << "  [OK]      msvc:   " << tc.msvc_lib_dir.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] msvc:   MSVC lib directory not found\n";
+            missing++;
+        }
+        if (!tc.ucrt_lib_dir.empty() && fs::exists(tc.ucrt_lib_dir, ec)) {
+            std::cout << "  [OK]      ucrt:   " << tc.ucrt_lib_dir.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] ucrt:   Windows UCRT lib directory not found\n";
+            missing++;
+        }
+        if (!tc.um_lib_dir.empty() && fs::exists(tc.um_lib_dir, ec)) {
+            std::cout << "  [OK]      winsdk: " << tc.um_lib_dir.string() << "\n";
+        } else {
+            std::cout << "  [MISSING] winsdk: Windows SDK um lib directory not found\n";
+            missing++;
+        }
+#endif
+    } catch (const std::exception& e) {
+        std::cout << "  [MISSING] toolchain: " << e.what() << "\n";
+        missing++;
+    }
+
+    if (missing == 0) {
+        std::cout << "\nAll checks passed — ready to compile native NewPy executables.\n";
+        return 0;
+    }
+    std::cout << "\n" << missing << " issue(s) found. Ensure LLVM/clang is in PATH"
+#ifdef _WIN32
+              << ", Visual Studio C++ Build Tools (vcvars64.bat) are installed,"
+#endif
+              << " and rebuild with 'cmake --build build'.\n";
+    return 1;
+}
+
+static int run_check_command(const std::string& self_exe, int argc, char** argv) {
+    fs::path target = fs::current_path();
+    bool target_given = false;
+    std::vector<std::string> extra_flags;
+    for (int k = 2; k < argc; ++k) {
+        std::string a = argv[k];
+        if (a == "--warn" || a == "--deny-warnings" || a == "--json") {
+            extra_flags.push_back(a);
+        } else if (a == "-I" && k + 1 < argc) {
+            extra_flags.push_back(a);
+            extra_flags.push_back(argv[++k]);
+        } else if (!a.empty() && a[0] != '-' && !target_given) {
+            target = fs::path(a);
+            target_given = true;
+        }
+    }
+
+    std::error_code ec;
+    if (!fs::exists(target, ec)) {
+        std::cerr << "error: path not found: " << target.string() << "\n";
+        return 1;
+    }
+    if (fs::is_regular_file(target, ec)) {
+        std::vector<std::string> args = {target.string(), "--check"};
+        for (const auto& f : extra_flags) args.push_back(f);
+        return newpy::run_executable(fs::path(self_exe), args) == 0 ? 0 : 1;
+    }
+
+    // Directory / project check
+    fs::path root = fs::absolute(target, ec);
+    std::vector<std::pair<fs::path, std::vector<std::string>>> jobs;
+    fs::path manifest_path = root / "newpy.toml";
+    if (fs::exists(manifest_path, ec)) {
+        ProjectManifest m;
+        if (!load_project_manifest(manifest_path, m)) {
+            std::cerr << "error: failed to parse " << manifest_path.string() << "\n";
+            return 1;
+        }
+        std::vector<std::string> inc_args;
+        for (const auto& inc : m.include_dirs) {
+            inc_args.push_back("-I");
+            inc_args.push_back((root / inc).string());
+        }
+        fs::path src_dir = root / "src";
+        if (fs::exists(src_dir, ec)) {
+            inc_args.push_back("-I");
+            inc_args.push_back(src_dir.string());
+        }
+        fs::path entry_p = root / m.entry;
+        if (fs::exists(entry_p, ec)) {
+            jobs.emplace_back(entry_p, inc_args);
+        }
+        fs::path tests_dir = root / "tests";
+        if (fs::exists(tests_dir, ec) && fs::is_directory(tests_dir, ec)) {
+            std::vector<fs::path> tfiles;
+            for (const auto& entry : fs::directory_iterator(tests_dir, ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == ".np") {
+                    std::string fn = entry.path().filename().string();
+                    if (fn.size() > 8 && fn.substr(fn.size() - 8) == "_test.np") {
+                        tfiles.push_back(entry.path());
+                    }
+                }
+            }
+            std::sort(tfiles.begin(), tfiles.end());
+            for (const auto& tf : tfiles) jobs.emplace_back(tf, inc_args);
+        }
+    } else {
+        std::vector<fs::path> all_np;
+        for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".np") {
+                std::string p = entry.path().string();
+                if (p.find("build") != std::string::npos || p.find("target") != std::string::npos) continue;
+                all_np.push_back(entry.path());
+            }
+        }
+        std::sort(all_np.begin(), all_np.end());
+        for (const auto& f : all_np) jobs.emplace_back(f, std::vector<std::string>{});
+    }
+
+    if (jobs.empty()) {
+        std::cout << "No .np files found to check in " << root.string() << "\n";
+        return 0;
+    }
+
+    int passed = 0, failed = 0;
+    for (const auto& job : jobs) {
+        std::vector<std::string> args = {job.first.string(), "--check"};
+        for (const auto& ia : job.second) args.push_back(ia);
+        for (const auto& f : extra_flags) args.push_back(f);
+        int rc = newpy::run_executable(fs::path(self_exe), args);
+        std::string rel = fs::relative(job.first, root, ec).generic_string();
+        if (rel.empty()) rel = job.first.filename().string();
+        if (rc == 0) {
+            std::cout << "  [OK]   " << rel << "\n";
+            passed++;
+        } else {
+            std::cout << "  [FAIL] " << rel << "\n";
+            failed++;
+        }
+    }
+    std::cout << "Checked " << (passed + failed) << " file(s): " << passed << " passed, " << failed << " failed.\n";
+    return failed == 0 ? 0 : 1;
+}
+
+static std::unordered_map<std::string, fs::file_time_type> snapshot_np_mtimes(const fs::path& watch_dir) {
+    std::unordered_map<std::string, fs::file_time_type> snap;
+    std::error_code ec;
+    if (!fs::exists(watch_dir, ec)) return snap;
+    for (const auto& entry : fs::directory_iterator(watch_dir, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".np") {
+            auto wt = entry.last_write_time(ec);
+            if (!ec) snap[entry.path().string()] = wt;
+        }
+    }
+    return snap;
+}
+
+static int run_watch_file(const std::string& self_exe, const fs::path& file_path,
+                          const std::vector<std::string>& passthrough_args, bool once_only) {
+    std::error_code ec;
+    fs::path abs_file = fs::absolute(file_path, ec);
+    fs::path watch_dir = abs_file.has_parent_path() ? abs_file.parent_path() : fs::current_path();
+    auto snap = snapshot_np_mtimes(watch_dir);
+
+    auto run_once = [&]() -> int {
+        std::cout << "[watch] running " << file_path.string() << "...\n" << std::flush;
+        std::vector<std::string> args = {abs_file.string(), "-O0", "--run"};
+        for (const auto& a : passthrough_args) args.push_back(a);
+        return newpy::run_executable(fs::path(self_exe), args);
+    };
+
+    int last_rc = run_once();
+    if (once_only) return last_rc == 0 ? 0 : 1;
+
+    std::cout << "[watch] watching " << watch_dir.string() << " for .np changes (Ctrl+C to stop)...\n" << std::flush;
+    while (true) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto cur = snapshot_np_mtimes(watch_dir);
+        if (cur != snap) {
+            snap = std::move(cur);
+            std::cout << "\n[watch] change detected — re-running...\n" << std::flush;
+            (void)run_once();
+        }
+    }
+    return 0;
+}
+
 static int run_subcommand(const std::string& self_exe, const std::string& cmd, int argc, char** argv) {
     if (cmd == "doc") {
         return run_doc_command(self_exe, argc, argv);
+    }
+    if (cmd == "doctor") {
+        return run_doctor_command(self_exe);
+    }
+    if (cmd == "check") {
+        return run_check_command(self_exe, argc, argv);
     }
     if (cmd == "fmt") {
         return run_fmt_command(argc, argv);
@@ -752,14 +988,34 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         return 0;
     }
 
-    // Convenience: `newpyc run <file.np> [-- args...]` works even without newpy.toml
+    // Convenience: `newpyc run [--watch] <file.np> [-- args...]` works even without newpy.toml
     if (cmd == "run" && argc >= 3) {
-        std::string arg2 = argv[2];
-        if (arg2.size() > 3 && arg2.substr(arg2.size() - 3) == ".np") {
-            std::vector<std::string> run_cmd_args = {arg2, "--run"};
-            for (int k = 3; k < argc; ++k) {
-                run_cmd_args.emplace_back(argv[k]);
+        bool watch_mode = false;
+        bool watch_once = false;
+        std::string np_file;
+        std::vector<std::string> extra;
+        bool after_dd = false;
+        for (int k = 2; k < argc; ++k) {
+            std::string a = argv[k];
+            if (!after_dd && a == "--") {
+                after_dd = true;
+                extra.push_back(a);
+            } else if (!after_dd && (a == "--watch" || a == "-w")) {
+                watch_mode = true;
+            } else if (!after_dd && a == "--once") {
+                watch_once = true;
+            } else if (!after_dd && np_file.empty() && a.size() > 3 && a.substr(a.size() - 3) == ".np") {
+                np_file = a;
+            } else {
+                extra.push_back(a);
             }
+        }
+        if (!np_file.empty()) {
+            if (watch_mode) {
+                return run_watch_file(self_exe, fs::path(np_file), extra, watch_once);
+            }
+            std::vector<std::string> run_cmd_args = {np_file, "--run"};
+            for (const auto& a : extra) run_cmd_args.push_back(a);
             int rc = newpy::run_executable(fs::path(self_exe), run_cmd_args);
             return rc == 0 ? 0 : 1;
         }
@@ -984,7 +1240,8 @@ int main(int argc, char** argv) {
     std::string first_arg = argv[1];
     if (first_arg == "init" || first_arg == "build" || first_arg == "run" ||
         first_arg == "test" || first_arg == "clean" || first_arg == "doc" ||
-        first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp" || first_arg == "dap") {
+        first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp" || first_arg == "dap" ||
+        first_arg == "doctor" || first_arg == "check") {
         return run_subcommand(get_self_exe_path(argv[0]), first_arg, argc, argv);
     }
 
@@ -994,6 +1251,8 @@ int main(int argc, char** argv) {
     bool check_only = false;
     bool json_diagnostics = false;
     bool show_warnings = false;
+    bool no_trace = false;
+    bool force_trace_lines = false;
     bool deny_warnings = false;
     bool show_timing = false;
     std::string eval_code;
@@ -1018,10 +1277,14 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.18.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.20.2 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
+        } else if (arg == "--no-trace") {
+            no_trace = true;
+        } else if (arg == "--trace-lines") {
+            force_trace_lines = true;
         } else if (arg == "--warn") {
             show_warnings = true;
         } else if (arg == "--deny-warnings") {
@@ -1288,6 +1551,8 @@ int main(int argc, char** argv) {
         cg_opts.source_file = fs::absolute(opts.input_path).string();
         cg_opts.target_triple = opts.target_triple;
         cg_opts.shared_lib = opts.shared_lib;
+        cg_opts.emit_trace = !no_trace;
+        cg_opts.emit_line_trace = cg_opts.emit_trace && (opts.debug_info || opts.opt_level == 0 || force_trace_lines);
 
         auto t_cg0 = Clock::now();
         CodeGen codegen;

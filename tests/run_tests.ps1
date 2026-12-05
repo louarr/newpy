@@ -5589,6 +5589,99 @@ print("m53_ok")
     "m53_ok"
 )
 
+# =========================================================================
+# Milestone 54: Line-Accurate Runtime Tracebacks (-g / -O0 / --no-trace)
+# =========================================================================
+
+if (Test-MatchesFilter "m54_line_accurate_traceback") {
+    Write-Host -NoNewline "Test: m54_line_accurate_traceback ..."
+    $tbSrc = Join-Path $TmpDir "m54_tb.np"
+    $tbExe = Join-Path $TmpDir "m54_tb.exe"
+    $tbNoTraceExe = Join-Path $TmpDir "m54_tb_notrace.exe"
+    Set-Content -Path $tbSrc -Encoding UTF8 -Value @'
+def inner(x: int) -> int
+    a = x + 1
+    b = a * 2
+    if b > 0
+        raise "m54_boom"
+    end
+    return b
+end
+
+def outer(v: int) -> int
+    y = v + 10
+    return inner(y)
+end
+
+z = 5
+print(outer(z))
+'@
+    & $Compiler $tbSrc -O0 -o $tbExe | Out-Null
+    $rcCompile1 = $LASTEXITCODE
+    $tbErr = (& $tbExe 2>&1) -join "`n"
+    $rcRun1 = $LASTEXITCODE
+
+    & $Compiler $tbSrc -O2 --no-trace -o $tbNoTraceExe | Out-Null
+    $rcCompile2 = $LASTEXITCODE
+    $ntErr = (& $tbNoTraceExe 2>&1) -join "`n"
+    $rcRun2 = $LASTEXITCODE
+
+    $okLines = ($tbErr -match "line 16, in <module>" -and $tbErr -match "line 12, in outer" -and $tbErr -match "line 5, in inner" -and $tbErr -match "m54_boom")
+    $okNoTrace = ($ntErr -notmatch "Traceback" -and $ntErr -match "m54_boom")
+    if ($rcCompile1 -eq 0 -and $rcRun1 -ne 0 -and $okLines -and $rcCompile2 -eq 0 -and $rcRun2 -ne 0 -and $okNoTrace) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        Write-Host "  -O0 stderr: $tbErr"
+        Write-Host "  --no-trace stderr: $ntErr"
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 55: Developer Experience CLI (doctor, check, run --watch)
+# =========================================================================
+
+if (Test-MatchesFilter "m55_doctor_check_and_watch") {
+    Write-Host -NoNewline "Test: m55_doctor_check_and_watch ..."
+    $docOut = (& $Compiler doctor) -join "`n"
+    $rcDoc = $LASTEXITCODE
+
+    $chkOut = (& $Compiler check (Join-Path $Root "mini_ide")) -join "`n"
+    $rcChk = $LASTEXITCODE
+
+    $wFile = Join-Path $TmpDir "m55_watch.np"
+    Set-Content -Path $wFile -Encoding UTF8 -Value 'print("m55_watch_ok")'
+    $wOut = (& $Compiler run --watch --once $wFile) -join "`n"
+    $rcWatch = $LASTEXITCODE
+
+    if ($rcDoc -eq 0 -and $docOut -match "All checks passed" -and
+        $rcChk -eq 0 -and $chkOut -match "0 failed" -and
+        $rcWatch -eq 0 -and $wOut -match "m55_watch_ok") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        Write-Host "  doctor($rcDoc): $docOut"
+        Write-Host "  check($rcChk): $chkOut"
+        Write-Host "  watch($rcWatch): $wOut"
+        $Failed++
+    }
+}
+
+Run-Inline "entry_main_with_top_level_consts" @'
+const APP_VER = "1.2.3"
+GREETING = "hello"
+
+def main() -> int
+    print(f"{GREETING} {APP_VER}")
+    return 0
+end
+'@ @(
+    "hello 1.2.3"
+)
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"

@@ -252,6 +252,12 @@ void np_trace_pop(void) {
     }
 }
 
+void np_trace_set_line(int64_t line) {
+    if (g_trace_depth > 0 && g_trace_depth <= NP_TRACE_MAX) {
+        g_trace_stack[g_trace_depth - 1].line = line;
+    }
+}
+
 static NP_THREAD_LOCAL NpTryNode* g_try_top = NULL;
 static NP_THREAD_LOCAL char g_last_error_buf[1024] = {0};
 

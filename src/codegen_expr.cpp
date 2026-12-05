@@ -686,7 +686,7 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                     for (int td = 0; td < try_depth_; ++td) {
                         emit("call void @np_try_pop()");
                     }
-                    emit("call void @np_trace_pop()");
+                    if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                     emit("ret ptr null");
                 }
                 emit_label(ok_lbl);
@@ -719,7 +719,7 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                     for (int td = 0; td < try_depth_; ++td) {
                         emit("call void @np_try_pop()");
                     }
-                    emit("call void @np_trace_pop()");
+                    if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                     emit("ret ptr " + ret_val);
                 }
                 emit_label(ok_lbl);

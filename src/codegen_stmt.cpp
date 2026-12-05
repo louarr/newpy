@@ -62,6 +62,11 @@ std::string CodeGen::emit_aug_op(
 
 void CodeGen::emit_stmt(const Stmt& stmt) {
     if (block_terminated_) return;
+    if (cg_opts_.emit_line_trace && stmt.loc.line > 0 && stmt.loc.line != last_trace_line_ &&
+        (current_trace_file_.empty() || stmt.loc.file.empty() || stmt.loc.file == current_trace_file_)) {
+        emit("call void @np_trace_set_line(i64 " + std::to_string(stmt.loc.line) + ")");
+        last_trace_line_ = stmt.loc.line;
+    }
     if (cg_opts_.debug_info && current_sp_md_id_ >= 0 && stmt.loc.line > 0) {
         current_dbg_loc_id_ = get_or_create_di_loc(stmt.loc.line, stmt.loc.col, current_sp_md_id_);
     }
@@ -206,14 +211,14 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
-                emit("call void @np_trace_pop()");
+                if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                 emit("ret " + llvm_type(current_ret_type_) + " " + v);
             } else {
                 emit_defers_down_to(0);
                 for (int td = 0; td < try_depth_; ++td) {
                     emit("call void @np_try_pop()");
                 }
-                emit("call void @np_trace_pop()");
+                if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                 emit("ret void");
             }
             block_terminated_ = true;

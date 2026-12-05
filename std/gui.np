@@ -273,6 +273,8 @@ extern
     def np_gui_codeedit_clear_markers(ce: ptr) -> void
     def np_gui_codeedit_add_diagnostic(ce: ptr, line: int, col_start: int, col_end: int, severity: int, msg: str) -> void
     def np_gui_codeedit_clear_diagnostics(ce: ptr) -> void
+    def np_gui_codeedit_add_inlay_hint(ce: ptr, line: int, col: int, label: str) -> void
+    def np_gui_codeedit_clear_inlay_hints(ce: ptr) -> void
     def np_gui_codeedit_find_next(ce: ptr, query: str) -> int
     def np_gui_codeedit_clear_search(ce: ptr) -> void
     def np_gui_codeedit_on_change(ce: ptr, cb: ptr) -> void
@@ -2696,6 +2698,14 @@ class CodeEditor
 
     def clear_diagnostics(self) -> void
         np_gui_codeedit_clear_diagnostics(self.handle)
+    end
+
+    def add_inlay_hint(self, line_1based: int, col_1based: int, label: str) -> void
+        np_gui_codeedit_add_inlay_hint(self.handle, line_1based, col_1based, label)
+    end
+
+    def clear_inlay_hints(self) -> void
+        np_gui_codeedit_clear_inlay_hints(self.handle)
     end
 
     def find(self, query: str) -> int

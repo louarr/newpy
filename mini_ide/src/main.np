@@ -19,7 +19,7 @@ import palettes
 import git
 import watch
 
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.8.1"
 
 st = state.IdeState()
 
@@ -1389,6 +1389,30 @@ def on_check(_: int) -> void
     end
 end
 
+def refresh_inlay_hints(idx: int) -> void
+    if idx < 0 or idx >= len(st.tabs)
+        return
+    end
+    tab = st.tabs[idx]
+    tab.editor.clear_inlay_hints()
+    if not st.settings.show_inlay_hints or not is_lsp_file(tab.path)
+        return
+    end
+    hints = lsp.lsp_inlay_hints(st.compiler, tab.path, tab.editor.text(), True)
+    for h in hints
+        h_ln, h_col, h_lbl = h
+        tab.editor.add_inlay_hint(h_ln, h_col, h_lbl)
+    end
+end
+
+def refresh_all_inlay_hints() -> void
+    i = 0
+    while i < len(st.tabs)
+        refresh_inlay_hints(i)
+        i = i + 1
+    end
+end
+
 def on_format(_: int) -> void
     idx = active_tab_index()
     if idx < 0 or idx >= len(st.tabs)
@@ -2634,6 +2658,7 @@ def apply_all_settings() -> void
         sed.set_tab_size(cfg.tab_size)
         sed.set_show_line_numbers(cfg.show_line_numbers)
     end
+    refresh_all_inlay_hints()
     refresh_welcome_html()
     sb.set_text(f"Theme: {cfg.theme}", 3)
     save_ide_config()

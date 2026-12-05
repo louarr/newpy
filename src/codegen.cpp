@@ -191,6 +191,7 @@ void CodeGen::emit_label(const std::string& label) {
     body_out_ << label << ":\n";
     current_block_ = label;
     block_terminated_ = false;
+    last_trace_line_ = -1;
 }
 
 void CodeGen::emit(const std::string& line) {
@@ -1240,6 +1241,7 @@ std::string CodeGen::generate(const TypedProgram& prog, const CodeGenOptions& op
     mod << "declare void @np_assert_fail(ptr, i64)\n";
     mod << "declare void @np_trace_push(ptr, ptr, i64)\n";
     mod << "declare void @np_trace_pop()\n";
+    mod << "declare void @np_trace_set_line(i64)\n";
     mod << "declare i64 @np_ipow(i64, i64)\n";
     mod << "declare i64 @np_floordiv(i64, i64)\n";
     mod << "declare i64 @np_floormod(i64, i64)\n";
@@ -2125,9 +2127,13 @@ void CodeGen::emit_function(const TypedFunc& fn) {
         emit_dbg_local_var(l.name, slot, l.type, fn.loc.line, 0);
     }
 
-    std::string trace_fn = intern_string(fn.display_name);
-    std::string trace_file = intern_string(fn.loc.file.empty() ? "<unknown>" : fn.loc.file);
-    emit("call void @np_trace_push(ptr " + trace_fn + ", ptr " + trace_file + ", i64 " + std::to_string(fn.loc.line) + ")");
+    current_trace_file_ = fn.loc.file;
+    last_trace_line_ = fn.loc.line;
+    if (cg_opts_.emit_trace) {
+        std::string trace_fn = intern_string(fn.display_name);
+        std::string trace_file = intern_string(fn.loc.file.empty() ? "<unknown>" : fn.loc.file);
+        emit("call void @np_trace_push(ptr " + trace_fn + ", ptr " + trace_file + ", i64 " + std::to_string(fn.loc.line) + ")");
+    }
 
     emit_stmts(fn.body);
 
@@ -2137,7 +2143,9 @@ void CodeGen::emit_function(const TypedFunc& fn) {
     defer_stack_.clear();
 
     if (!block_terminated_) {
-        emit("call void @np_trace_pop()");
+        if (cg_opts_.emit_trace) {
+            emit("call void @np_trace_pop()");
+        }
         if (fn.return_type->kind == TypeKind::Void) {
             emit("ret void");
         } else {
@@ -2226,6 +2234,13 @@ void CodeGen::emit_main(const TypedProgram& prog) {
         }
     }
     emit("call void @np_init_args(i32 %argc, ptr %argv)");
+    current_trace_file_ = cg_opts_.source_file;
+    last_trace_line_ = 1;
+    if (cg_opts_.emit_trace) {
+        std::string mod_fn = intern_string("<module>");
+        std::string mod_file = intern_string(cg_opts_.source_file.empty() ? "<module>" : cg_opts_.source_file);
+        emit("call void @np_trace_push(ptr " + mod_fn + ", ptr " + mod_file + ", i64 1)");
+    }
 
     if (!prog.exports.empty()) {
         emit("call void @__np_module_init()");
@@ -2245,6 +2260,7 @@ void CodeGen::emit_main(const TypedProgram& prog) {
                 std::string r32 = next_reg("ret32");
                 emit(r + " = call i64 @" + prog.entry_main_symbol + "()");
                 emit(r32 + " = trunc i64 " + r + " to i32");
+                if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                 emit("ret i32 " + r32);
             } else {
                 std::string rty = llvm_type(prog.entry_main_return_type);
@@ -2254,9 +2270,11 @@ void CodeGen::emit_main(const TypedProgram& prog) {
                     std::string r = next_reg("ignored");
                     emit(r + " = call " + rty + " @" + prog.entry_main_symbol + "()");
                 }
+                if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
                 emit("ret i32 0");
             }
         } else {
+            if (cg_opts_.emit_trace) emit("call void @np_trace_pop()");
             emit("ret i32 0");
         }
     }

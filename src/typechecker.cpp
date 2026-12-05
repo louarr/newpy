@@ -1473,10 +1473,36 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         }
     }
 
-    // Pass 6: If entry module has no top-level statements and a 0-arg `def main()` exists, auto-invoke it
+    // Pass 6: If entry module has no executable top-level statements (only optional variable/const
+    // initializers that do not call `main`) and a 0-arg `def main()` exists, auto-invoke it.
     std::string entry_main_sym;
     TypePtr entry_main_ret;
-    if (entry_top_level.empty() && mod_states_[entry_id].func_decls.count("main")) {
+    bool entry_only_inits = true;
+    for (const auto& s : entry_top_level) {
+        if (!s) continue;
+        if (const auto* asg = std::get_if<AssignStmt>(&s->node)) {
+            if (asg->aug_op.has_value() || !asg->target || !std::holds_alternative<VarExpr>(asg->target->node)) {
+                entry_only_inits = false;
+                break;
+            }
+            if (asg->value) {
+                if (const auto* ce = std::get_if<CallExpr>(&asg->value->node)) {
+                    if (ce->callee) {
+                        if (const auto* ve = std::get_if<VarExpr>(&ce->callee->node)) {
+                            if (ve->name == "main") {
+                                entry_only_inits = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            entry_only_inits = false;
+            break;
+        }
+    }
+    if (entry_only_inits && mod_states_[entry_id].func_decls.count("main")) {
         ModGuard guard(cur_mod_, entry_id);
         const FuncDecl* main_decl = mod_states_[entry_id].func_decls["main"];
         if (main_decl->params.empty()) {

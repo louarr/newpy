@@ -170,11 +170,11 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **208 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
+Current test status: **234 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
 
 ---
 
-## Active & Upcoming Milestones (M32–M53)
+## Active & Upcoming Milestones (M32–M56)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -200,6 +200,9 @@ Current test status: **208 passed, 0 failed** (`tests/run_tests.ps1`, supports `
 | **M51** | `newpyc 0.16.2` | Usability Quick Wins (Fix `docs/QUICKSTART.md` snippets, upgrade `newpyc doc` for `impl`/enum variants/`const`/`type` & regenerate `docs/STDLIB.md`, fix `newpyc fmt` for `impl`/`trait`/`=>`, auto-print bare expressions in `newpyc repl`) | `[x]` Completed |
 | **M52** | `newpyc 0.17.0` / `mini_ide 0.8.0` / `vscode 0.4.1` | LSP Daily-Driver Polish (`textDocument/references`, `textDocument/formatting`, toggleable `textDocument/inlayHint` in `src/lsp.cpp` + Mini-IDE & VS Code wiring) | `[x]` Completed |
 | **M53** | `newpyc 0.18.0` | Language & Stdlib Ergonomics (64-slot closure-backed `std/gui` callbacks, `Result` `map_err`/`and_then`/`or_else`/`ok`/`err`/`unwrap_or_else`, `try_*` stdlib coverage, and `str`/`list`/`dict` helpers) | `[x]` Completed |
+| **M54** | `newpyc 0.19.0` | Line-Accurate Runtime Tracebacks (`np_trace_set_line` + `<module>` frame on `-O0`/`-g`/`--trace-lines`, zero per-line overhead in `-O2`/`-O3`, and `--no-trace` release flag) | `[x]` Completed |
+| **M55** | `newpyc 0.20.0` | Developer Experience CLI (`newpyc doctor`, `newpyc check [file\|folder]`, `newpyc run --watch <file.np>`) & Docs Sync | `[x]` Completed |
+| **M56** | `newpyc 0.20.1` / `mini_ide 0.8.1` | Live Inline Inlay Hint Pills in `CodeEditor` (`runtime/newpy_codeedit.c` + `std/gui.np` + Mini-IDE `show_inlay_hints` wiring) & Modern `VBox`/`button_fn` `QUICKSTART.md` | `[x]` Completed |
 
 ### Usability Audit Notes (M51–M53)
 - **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:

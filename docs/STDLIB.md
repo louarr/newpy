@@ -594,6 +594,8 @@ class CodeEditor
   def clear_markers(self) -> void
   def add_diagnostic(self, line: int, col_start: int, col_end: int, severity: int = 1, message: str = "") -> void
   def clear_diagnostics(self) -> void
+  def add_inlay_hint(self, line_1based: int, col_1based: int, label: str) -> void
+  def clear_inlay_hints(self) -> void
   def find(self, query: str) -> int
   def find_next(self) -> int
   def clear_search(self) -> void
