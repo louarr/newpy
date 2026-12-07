@@ -53,18 +53,20 @@ static int ce_word_in_pipe(const char* word, int wlen, const char* pipe) {
 }
 
 static const char* const KW_NEWPY[] = {
-    "def","end","class","struct","enum","trait","match","case","extern","export","from","import",
+    "def","end","class","struct","enum","trait","impl","type","match","case","extern","export","from","import",
     "as","if","elif","else","for","in","while","let","const","break","continue","return","yield",
     "pass","try","catch","except","finally","raise","with","defer","fn","lambda","and","or","not","is",
     "True","False","None","self","async","await","global","nonlocal","del","assert", NULL
 };
 static const char* const TY_NEWPY[] = {
-    "int","float","str","bool","bytes","ptr","void","list","dict","tuple","set","any","Self", NULL
+    "int","float","str","bool","bytes","ptr","void","list","dict","tuple","set","any","Self",
+    "i8","u8","i16","u16","i32","u32","i64","u64","f32","f64", NULL
 };
 static const char* const BI_NEWPY[] = {
-    "print","len","range","fn_ptr","str","int","float","bool","abs","min","max",
-    "sum","any","all","enumerate","zip","reversed","sorted","map","filter","input",
-    "isinstance","typeof","chr","ord","hex","bin","round","pow","divmod","open", NULL
+    "print","len","range","fn_ptr","str","int","float","bool","abs","min","max","sqrt",
+    "sum","any","all","enumerate","zip","reversed","sort","map","filter","input",
+    "isinstance","typeof","chr","ord","hex","bin","round","pow","divmod","open",
+    "sizeof","addr_of","null_ptr","bytes_from_hex","gc_collect","gc_stats", NULL
 };
 
 static const char* const KW_C[] = {

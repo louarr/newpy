@@ -1,6 +1,7 @@
 # NewPy Standard Library: image (Pillow-inspired native RGBA image module)
 # Windows: SIMD-accelerated WIC (PNG, JPEG, BMP, GIF, TIFF, ICO, WebP) + HBITMAP bridge
 # POSIX:   BMP codec fallback
+from err import Result
 
 extern
     def np_img_new(w: int, h: int, r: int, g: int, b: int, a: int) -> ptr
@@ -51,6 +52,14 @@ class Color
         self.g = g
         self.b = b
         self.a = a
+    end
+
+    def __str__(self) -> str
+        return f"Color({self.r}, {self.g}, {self.b}, {self.a})"
+    end
+
+    def __eq__(self, other: Color) -> bool
+        return self.r == other.r and self.g == other.g and self.b == other.b and self.a == other.a
     end
 end
 
@@ -225,4 +234,28 @@ end
 
 def open(path: str) -> Image
     return Image(np_img_open(path))
+end
+
+def try_open(path: str) -> Result[Image, str]
+    try
+        img = open(path)
+        if not img.is_valid()
+            return Result[Image, str].Err(f"ImageError: failed to open '{path}'")
+        end
+        return Result[Image, str].Ok(img)
+    catch e
+        return Result[Image, str].Err(e)
+    end
+end
+
+def try_from_bytes(data: bytes) -> Result[Image, str]
+    try
+        img = from_bytes(data)
+        if not img.is_valid()
+            return Result[Image, str].Err("ImageError: failed to decode image from bytes")
+        end
+        return Result[Image, str].Ok(img)
+    catch e
+        return Result[Image, str].Err(e)
+    end
 end

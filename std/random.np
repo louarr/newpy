@@ -1,4 +1,5 @@
 # NewPy Standard Library: random
+import math as _math
 
 extern
     def np_rand_seed(s: int) -> void
@@ -14,12 +15,41 @@ def randint(lo: int, hi: int) -> int
     return np_rand_int(lo, hi)
 end
 
+def randrange(start: int, stop: int, step: int = 1) -> int
+    if step == 0
+        raise "ValueError: random.randrange step cannot be 0"
+    end
+    if step > 0
+        if start >= stop
+            raise "ValueError: empty range for random.randrange"
+        end
+        count = (stop - start + step - 1) // step
+        return start + np_rand_int(0, count - 1) * step
+    end
+    if start <= stop
+        raise "ValueError: empty range for random.randrange"
+    end
+    neg_step = -step
+    count = (start - stop + neg_step - 1) // neg_step
+    return start + np_rand_int(0, count - 1) * step
+end
+
 def random() -> float
     return np_rand_float()
 end
 
 def uniform(lo: float, hi: float) -> float
     return lo + (hi - lo) * np_rand_float()
+end
+
+def gauss(mu: float = 0.0, sigma: float = 1.0) -> float
+    u1 = np_rand_float()
+    if u1 < 0.000000000001
+        u1 = 0.000000000001
+    end
+    u2 = np_rand_float()
+    z = _math.sqrt(-2.0 * _math.log(u1)) * _math.cos(_math.TAU * u2)
+    return mu + sigma * z
 end
 
 def randbool() -> bool
@@ -34,6 +64,50 @@ def choice[T](xs: list[T]) -> T
     return xs[np_rand_int(0, n - 1)]
 end
 
+def choices[T](xs: list[T], k: int) -> list[T]
+    n = len(xs)
+    if k < 0
+        raise f"ValueError: random.choices k={k} must be non-negative"
+    end
+    if k == 0
+        return []
+    end
+    if n == 0
+        raise "IndexError: random.choices from empty list"
+    end
+    out: list[T] = []
+    for _ in range(k)
+        out.append(xs[np_rand_int(0, n - 1)])
+    end
+    return out
+end
+
+def weighted_choice[T](xs: list[T], weights: list[float]) -> T
+    n = len(xs)
+    if n == 0 or n != len(weights)
+        raise "ValueError: random.weighted_choice requires non-empty equal-length lists"
+    end
+    total = 0.0
+    for w in weights
+        if w < 0.0
+            raise "ValueError: random.weighted_choice weights must be non-negative"
+        end
+        total = total + w
+    end
+    if total <= 0.0
+        raise "ValueError: random.weighted_choice total weight must be positive"
+    end
+    r = np_rand_float() * total
+    acc = 0.0
+    for i in range(n)
+        acc = acc + weights[i]
+        if r <= acc
+            return xs[i]
+        end
+    end
+    return xs[n - 1]
+end
+
 def shuffle[T](xs: list[T]) -> void
     i = len(xs) - 1
     while i > 0
@@ -43,4 +117,53 @@ def shuffle[T](xs: list[T]) -> void
         xs[j] = tmp
         i = i - 1
     end
+end
+
+def sample[T](xs: list[T], k: int) -> list[T]
+    if k < 0 or k > len(xs)
+        raise f"ValueError: random.sample k={k} out of range for list of length {len(xs)}"
+    end
+    pool = xs.copy()
+    shuffle(pool)
+    return pool[:k]
+end
+
+def rand_bytes(n: int) -> bytes
+    if n <= 0
+        return b""
+    end
+    out = bytes(n)
+    for i in range(n)
+        out[i] = np_rand_int(0, 255)
+    end
+    return out
+end
+
+def rand_hex(n_bytes: int) -> str
+    if n_bytes <= 0
+        return ""
+    end
+    digits = "0123456789abcdef"
+    parts: list[str] = []
+    for _ in range(n_bytes)
+        b = np_rand_int(0, 255)
+        parts.append(digits[(b >> 4) & 15] + digits[b & 15])
+    end
+    return "".join(parts)
+end
+
+def rand_str(n: int, alphabet: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") -> str
+    if n <= 0
+        return ""
+    end
+    alen = len(alphabet)
+    if alen == 0
+        raise "ValueError: random.rand_str alphabet cannot be empty"
+    end
+    parts: list[str] = []
+    for _ in range(n)
+        idx = np_rand_int(0, alen - 1)
+        parts.append(alphabet[idx])
+    end
+    return "".join(parts)
 end

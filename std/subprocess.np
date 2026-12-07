@@ -1,6 +1,10 @@
 # NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
 
 import sys as _sys
+import os as _os
+import fs as _fs
+import path as _path
+import time as _time
 from err import Result
 
 extern
@@ -47,6 +51,17 @@ class CompletedProcess
         return self.stdout.strip()
     end
 
+    def lines(self) -> list[str]
+        raw = self.stdout.replace("\r\n", "\n").replace("\r", "\n")
+        if raw.endswith("\n")
+            raw = raw[:len(raw) - 1]
+        end
+        if raw == ""
+            return []
+        end
+        return raw.split("\n")
+    end
+
     def check(self) -> CompletedProcess
         if self.returncode != 0
             detail = self.stderr.strip()
@@ -56,6 +71,10 @@ class CompletedProcess
             raise f"SubprocessError: process exited with code {self.returncode}: {detail}"
         end
         return self
+    end
+
+    def __str__(self) -> str
+        return f"CompletedProcess(code={self.returncode}, stdout={len(self.stdout)}B, stderr={len(self.stderr)}B)"
     end
 end
 
@@ -81,6 +100,63 @@ def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0
     err = np_subproc_res_stderr(rh)
     np_subproc_res_free(rh)
     return CompletedProcess(code, out, err)
+end
+
+def shell_output(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
+    return shell(command, cwd, input_text, timeout_ms).check().output()
+end
+
+def which(exe_name: str) -> str?
+    if exe_name == ""
+        return None
+    end
+    is_win = _sys.platform() == "windows"
+    if ("/" in exe_name) or ("\\" in exe_name)
+        if _fs.is_file(exe_name)
+            return exe_name
+        end
+        if is_win and _path.ext(exe_name) == ""
+            for ext in [".exe", ".cmd", ".bat", ".com"]
+                cand = exe_name + ext
+                if _fs.is_file(cand)
+                    return cand
+                end
+            end
+        end
+        return None
+    end
+    path_env = _os.getenv_or("PATH", "")
+    if path_env == ""
+        return None
+    end
+    sep = ";" if is_win else ":"
+    exts: list[str] = [""]
+    if is_win and _path.ext(exe_name) == ""
+        pathext = _os.getenv_or("PATHEXT", ".EXE;.CMD;.BAT;.COM")
+        exts = [""]
+        for raw_ext in pathext.split(";")
+            e = raw_ext.strip()
+            if e != ""
+                exts.append(e)
+            end
+        end
+    end
+    for raw_dir in path_env.split(sep)
+        d = raw_dir.strip()
+        if d == ""
+            continue
+        end
+        if len(d) >= 2 and d.startswith("\"") and d.endswith("\"")
+            d = d[1:len(d) - 1]
+        end
+        for ext in exts
+            cand = _path.join(d, exe_name + ext)
+            if _fs.is_file(cand)
+                return cand
+            end
+        end
+    end
+    return None
 end
 
 class Popen
@@ -119,6 +195,33 @@ class Popen
         return np_subproc_read_available(self.handle)
     end
 
+    def read_all(self, timeout_ms: int = 0) -> str
+        parts: list[str] = []
+        deadline = _time.monotonic_ms() + timeout_ms if timeout_ms > 0 else 0
+        while True
+            chunk = self.read_available()
+            if chunk != ""
+                parts.append(chunk)
+                continue
+            end
+            if self.poll() != None
+                chunk2 = self.read_available()
+                while chunk2 != ""
+                    parts.append(chunk2)
+                    chunk2 = self.read_available()
+                end
+                _code = self.wait(0)
+                break
+            end
+            if deadline > 0 and _time.monotonic_ms() >= deadline
+                self.kill()
+                raise "TimeoutError: subprocess read_all timed out"
+            end
+            _time.sleep_ms(5)
+        end
+        return "".join(parts)
+    end
+
     def __exit__(self) -> void
         if self.poll() == None
             self.kill()
@@ -136,5 +239,21 @@ def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: in
         return Result[CompletedProcess, str].Ok(run(args, cwd, input_text, timeout_ms))
     catch e
         return Result[CompletedProcess, str].Err(e)
+    end
+end
+
+def try_shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
+    try
+        return Result[CompletedProcess, str].Ok(shell(command, cwd, input_text, timeout_ms))
+    catch e
+        return Result[CompletedProcess, str].Err(e)
+    end
+end
+
+def try_check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[str, str]
+    try
+        return Result[str, str].Ok(check_output(args, cwd, input_text, timeout_ms))
+    catch e
+        return Result[str, str].Err(e)
     end
 end

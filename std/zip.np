@@ -43,6 +43,10 @@ class ZipInfo
     def is_dir(self) -> bool
         return self.name.endswith("/")
     end
+
+    def __str__(self) -> str
+        return f"ZipInfo({self.name}, {self.size}B -> {self.compressed_size}B)"
+    end
 end
 
 class ZipWriter
@@ -81,6 +85,10 @@ class ZipWriter
 
     def close(self) -> void
         np_zip_writer_close(self.handle)
+    end
+
+    def __exit__(self) -> void
+        self.close()
     end
 end
 
@@ -139,6 +147,31 @@ class ZipReader
         return self.read_bytes(name).to_str()
     end
 
+    def try_read_bytes(self, name: str) -> Result[bytes, str]
+        try
+            return Result[bytes, str].Ok(self.read_bytes(name))
+        catch e
+            return Result[bytes, str].Err(e)
+        end
+    end
+
+    def try_read_text(self, name: str) -> Result[str, str]
+        try
+            return Result[str, str].Ok(self.read_text(name))
+        catch e
+            return Result[str, str].Err(e)
+        end
+    end
+
+    def extract(self, name: str, dest_path: str) -> void
+        data = self.read_bytes(name)
+        parent = path.dirname(dest_path)
+        if parent != ""
+            fs.mkdir_all(parent)
+        end
+        fs.write_bytes(dest_path, data)
+    end
+
     def extract_all(self, dest_dir: str) -> void
         fs.mkdir_all(dest_dir)
         n = self.count()
@@ -167,6 +200,10 @@ class ZipReader
 
     def close(self) -> void
         np_zip_reader_close(self.handle)
+    end
+
+    def __exit__(self) -> void
+        self.close()
     end
 end
 
@@ -197,10 +234,36 @@ def list_names(zip_path: str) -> list[str]
     return out
 end
 
+def try_create(zip_path: str) -> Result[ZipWriter, str]
+    try
+        return Result[ZipWriter, str].Ok(create(zip_path))
+    catch e
+        return Result[ZipWriter, str].Err(e)
+    end
+end
+
 def try_open(zip_path: str) -> Result[ZipReader, str]
     try
         return Result[ZipReader, str].Ok(open(zip_path))
     catch e
         return Result[ZipReader, str].Err(e)
+    end
+end
+
+def try_zip_dir(src_dir: str, out_zip: str, compress: bool = True) -> Result[bool, str]
+    try
+        zip_dir(src_dir, out_zip, compress)
+        return Result[bool, str].Ok(True)
+    catch e
+        return Result[bool, str].Err(e)
+    end
+end
+
+def try_unzip(zip_path: str, dest_dir: str) -> Result[bool, str]
+    try
+        unzip(zip_path, dest_dir)
+        return Result[bool, str].Ok(True)
+    catch e
+        return Result[bool, str].Err(e)
     end
 end

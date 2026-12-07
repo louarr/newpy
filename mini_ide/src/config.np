@@ -14,7 +14,7 @@ def resolve_newpyc() -> str
     if fs.exists(c2)
         return c2
     end
-    d = path.dirname(sys.exe_path())
+    d = path.parent(sys.exe_path())
     i = 0
     while i < 5
         cand1 = path.join(d, "newpyc.exe")
@@ -25,7 +25,7 @@ def resolve_newpyc() -> str
         if fs.exists(cand2)
             return cand2
         end
-        parent = path.dirname(d)
+        parent = path.parent(d)
         if parent == d or parent == ""
             break
         end
@@ -36,7 +36,7 @@ def resolve_newpyc() -> str
 end
 
 def config_path() -> str
-    appdata = os.getenv("APPDATA") ?? ""
+    appdata = os.getenv_or("APPDATA", "")
     if appdata != ""
         cfg_dir = path.join(appdata, "NewPyMiniIDE")
         fs.mkdir_all(cfg_dir)

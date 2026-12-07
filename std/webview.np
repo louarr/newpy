@@ -1,14 +1,27 @@
 # NewPy Standard Library: webview (Native Edge WebView2 Desktop GUI + OS Dialogs)
+from err import Result
+import json
+import path
 
 extern
     def np_webview_is_available() -> int
     def np_webview_new(title: str, width: int, height: int, resizable: int, debug: int) -> ptr
     def np_webview_set_title(h: ptr, title: str) -> void
     def np_webview_set_size(h: ptr, width: int, height: int) -> void
+    def np_webview_center(h: ptr) -> void
+    def np_webview_set_min_size(h: ptr, width: int, height: int) -> void
+    def np_webview_set_dark_titlebar(h: ptr, enabled: int) -> void
+    def np_webview_set_fullscreen(h: ptr, enabled: int) -> void
     def np_webview_set_html(h: ptr, html: str) -> void
     def np_webview_navigate(h: ptr, url: str) -> void
     def np_webview_eval_js(h: ptr, js: str) -> void
+    def np_webview_init_js(h: ptr, js: str) -> void
+    def np_webview_emit(h: ptr, event_name: str, data: str) -> void
+    def np_webview_set_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_close_dispatcher(dispatch_fn: ptr) -> void
     def np_webview_bind(h: ptr, name: str, handler: ptr) -> void
+    def np_webview_bind_id(h: ptr, name: str, cb_id: int) -> void
+    def np_webview_on_close_id(h: ptr, cb_id: int) -> void
     def np_webview_close(h: ptr) -> void
     def np_webview_run(h: ptr) -> void
 
@@ -16,6 +29,10 @@ extern
     def np_dialog_confirm(title: str, message: str) -> int
     def np_dialog_open_file(title: str, filter: str) -> str
     def np_dialog_save_file(title: str, filter: str) -> str
+    def np_webview_alert(h: ptr, title: str, message: str) -> void
+    def np_webview_confirm(h: ptr, title: str, message: str) -> int
+    def np_webview_open_file(h: ptr, title: str, filter: str) -> str
+    def np_webview_save_file(h: ptr, title: str, filter: str) -> str
 end
 
 def is_available() -> bool
@@ -50,14 +67,8 @@ class Window
     handle: ptr
 
     def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
-        r = 1
-        if not resizable
-            r = 0
-        end
-        d = 0
-        if debug
-            d = 1
-        end
+        r = 1 if resizable else 0
+        d = 1 if debug else 0
         self.handle = np_webview_new(title, width, height, r, d)
     end
 
@@ -69,6 +80,22 @@ class Window
         np_webview_set_size(self.handle, width, height)
     end
 
+    def center(self) -> void
+        np_webview_center(self.handle)
+    end
+
+    def set_min_size(self, width: int, height: int) -> void
+        np_webview_set_min_size(self.handle, width, height)
+    end
+
+    def set_dark_titlebar(self, enabled: bool = True) -> void
+        np_webview_set_dark_titlebar(self.handle, 1 if enabled else 0)
+    end
+
+    def set_fullscreen(self, enabled: bool = True) -> void
+        np_webview_set_fullscreen(self.handle, 1 if enabled else 0)
+    end
+
     def set_html(self, html: str) -> void
         np_webview_set_html(self.handle, html)
     end
@@ -77,12 +104,83 @@ class Window
         np_webview_navigate(self.handle, url)
     end
 
+    def load_file(self, file_path: str) -> void
+        ap = path.abspath(file_path).replace("\\", "/")
+        url = f"file:///{ap}" if not ap.startswith("/") else f"file://{ap}"
+        np_webview_navigate(self.handle, url)
+    end
+
     def eval_js(self, js: str) -> void
         np_webview_eval_js(self.handle, js)
     end
 
+    def init_js(self, js: str) -> void
+        np_webview_init_js(self.handle, js)
+    end
+
+    def emit(self, event: str, data: str = "") -> void
+        np_webview_emit(self.handle, event, data)
+    end
+
+    def emit_json(self, event: str, value: json.Json) -> void
+        np_webview_emit(self.handle, event, value.stringify())
+    end
+
     def bind(self, name: str, handler: ptr) -> void
         np_webview_bind(self.handle, name, handler)
+    end
+
+    def bind_fn(self, name: str, handler: (str) -> str) -> void
+        cid = _wv_register_cb(handler)
+        np_webview_bind_id(self.handle, name, cid)
+    end
+
+    def bind_void_fn(self, name: str, handler: () -> void) -> void
+        wrapper = fn(arg: str) -> str
+            _ = arg
+            handler()
+            return ""
+        end
+        self.bind_fn(name, wrapper)
+    end
+
+    def bind_json_fn(self, name: str, handler: (json.Json) -> json.Json) -> void
+        wrapper = fn(arg: str) -> str
+            parsed = json.try_parse(arg)
+            inp = parsed.unwrap_or(json.Json.Str(arg))
+            out = handler(inp)
+            return out.stringify()
+        end
+        self.bind_fn(name, wrapper)
+    end
+
+    def on_close_fn(self, handler: () -> bool) -> void
+        cid = _wv_register_close_cb(handler)
+        np_webview_on_close_id(self.handle, cid)
+    end
+
+    def alert(self, title: str, message: str) -> void
+        np_webview_alert(self.handle, title, message)
+    end
+
+    def confirm(self, title: str, message: str) -> bool
+        return np_webview_confirm(self.handle, title, message) != 0
+    end
+
+    def open_file_dialog(self, title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+        res = np_webview_open_file(self.handle, title, filter)
+        if res == ""
+            return None
+        end
+        return res
+    end
+
+    def save_file_dialog(self, title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+        res = np_webview_save_file(self.handle, title, filter)
+        if res == ""
+            return None
+        end
+        return res
     end
 
     def close(self) -> void
@@ -92,4 +190,55 @@ class Window
     def run(self) -> void
         np_webview_run(self.handle)
     end
+end
+
+def try_new(title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False) -> Result[Window, str]
+    try
+        return Result[Window, str].Ok(Window(title, width, height, resizable, debug))
+    catch e
+        return Result[Window, str].Err(e)
+    end
+end
+
+_wv_cbs: list[(str) -> str] = []
+_wv_dispatch_ready: bool = False
+_wv_close_cbs: list[() -> bool] = []
+_wv_close_dispatch_ready: bool = False
+
+def _wv_dispatch(cb_id: int, arg: str) -> str
+    if cb_id >= 0 and cb_id < len(_wv_cbs)
+        f = _wv_cbs[cb_id]
+        return f(arg)
+    end
+    return ""
+end
+
+def _wv_register_cb(handler: (str) -> str) -> int
+    global _wv_dispatch_ready
+    if not _wv_dispatch_ready
+        np_webview_set_closure_dispatcher(fn_ptr(_wv_dispatch))
+        _wv_dispatch_ready = True
+    end
+    cid = len(_wv_cbs)
+    _wv_cbs.append(handler)
+    return cid
+end
+
+def _wv_dispatch_close(cb_id: int) -> int
+    if cb_id >= 0 and cb_id < len(_wv_close_cbs)
+        f = _wv_close_cbs[cb_id]
+        return 1 if f() else 0
+    end
+    return 1
+end
+
+def _wv_register_close_cb(handler: () -> bool) -> int
+    global _wv_close_dispatch_ready
+    if not _wv_close_dispatch_ready
+        np_webview_set_close_dispatcher(fn_ptr(_wv_dispatch_close))
+        _wv_close_dispatch_ready = True
+    end
+    cid = len(_wv_close_cbs)
+    _wv_close_cbs.append(handler)
+    return cid
 end

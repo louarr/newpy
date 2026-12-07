@@ -639,6 +639,8 @@ bool read_file_text(const fs::path& p, std::string& out) {
             size_t lp = rhs.find('(');
             if (lp != std::string::npos) {
                 std::string callee = rhs.substr(0, lp);
+                size_t br = callee.find('[');
+                if (br != std::string::npos) callee = callee.substr(0, br);
                 size_t dot = callee.rfind('.');
                 if (dot != std::string::npos) callee = callee.substr(dot + 1);
                 if (!callee.empty() && std::isupper(static_cast<unsigned char>(callee[0]))) {
@@ -889,6 +891,8 @@ bool infer_receiver_type(const std::string& text, const std::string& var_name, i
             if (ty.rfind("dict[", 0) == 0 || ty == "dict") { out_cls = "dict"; return true; }
             if (ty.rfind("set[", 0) == 0 || ty == "set") { out_cls = "set"; return true; }
             if (ty == "str" || ty == "bytes") { out_cls = ty; return true; }
+            size_t br = ty.find('[');
+            if (br != std::string::npos) ty = ty.substr(0, br);
             size_t dot = ty.rfind('.');
             if (dot != std::string::npos) {
                 out_mod = ty.substr(0, dot);
@@ -917,6 +921,8 @@ bool infer_receiver_type(const std::string& text, const std::string& var_name, i
         if (ty.rfind("dict[", 0) == 0 || ty == "dict") { out_cls = "dict"; return true; }
         if (ty.rfind("set[", 0) == 0 || ty == "set") { out_cls = "set"; return true; }
         if (ty == "str" || ty == "bytes") { out_cls = ty; return true; }
+        size_t br = ty.find('[');
+        if (br != std::string::npos) ty = ty.substr(0, br);
         size_t dot = ty.rfind('.');
         if (dot != std::string::npos) {
             out_mod = ty.substr(0, dot);
@@ -1674,7 +1680,7 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"renameProvider\":{\"prepareProvider\":true},"
                 "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.27.0\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.45.0\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;

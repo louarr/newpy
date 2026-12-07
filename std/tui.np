@@ -179,6 +179,19 @@ class Event
     def is_resize(self) -> bool
         return self.kind == "resize"
     end
+
+    def __str__(self) -> str
+        if self.kind == "key"
+            return f"Event(key='{self.key}')"
+        end
+        if self.kind == "mouse"
+            return f"Event(mouse={self.action}:{self.button} @ {self.x},{self.y})"
+        end
+        if self.kind == "resize"
+            return f"Event(resize={self.x}x{self.y})"
+        end
+        return "Event(none)"
+    end
 end
 
 def poll_event(timeout_ms: int = 50) -> Event
@@ -248,6 +261,56 @@ class Rect
         end
         return (Rect(self.x, self.y, self.w, th), Rect(self.x, self.y + th, self.w, self.h - th))
     end
+
+    def pad(self, top: int, right: int, bottom: int, left: int) -> Rect
+        nw = self.w - left - right
+        nh = self.h - top - bottom
+        if nw < 0
+            nw = 0
+        end
+        if nh < 0
+            nh = 0
+        end
+        return Rect(self.x + left, self.y + top, nw, nh)
+    end
+
+    def centered(self, w: int, h: int) -> Rect
+        cw = w if w <= self.w else self.w
+        ch = h if h <= self.h else self.h
+        cx = self.x + (self.w - cw) // 2
+        cy = self.y + (self.h - ch) // 2
+        return Rect(cx, cy, cw, ch)
+    end
+
+    def split_cols(self, specs: list[int]) -> list[Rect]
+        widths = _resolve_flex_sizes(self.w, specs)
+        out: list[Rect] = []
+        cx = self.x
+        for cw in widths
+            out.append(Rect(cx, self.y, cw, self.h))
+            cx += cw
+        end
+        return out
+    end
+
+    def split_rows(self, specs: list[int]) -> list[Rect]
+        heights = _resolve_flex_sizes(self.h, specs)
+        out: list[Rect] = []
+        cy = self.y
+        for ch in heights
+            out.append(Rect(self.x, cy, self.w, ch))
+            cy += ch
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return f"Rect({self.x}, {self.y}, {self.w}, {self.h})"
+    end
+
+    def __eq__(self, other: Rect) -> bool
+        return self.x == other.x and self.y == other.y and self.w == other.w and self.h == other.h
+    end
 end
 
 def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool, dim: bool = False) -> str
@@ -271,6 +334,104 @@ def _style_key(fg: str, bg: str, bold: bool, underline: bool, reverse: bool, dim
         parts.append(bg)
     end
     return ";".join(parts)
+end
+
+def _resolve_flex_sizes(total: int, specs: list[int]) -> list[int]
+    n = len(specs)
+    out: list[int] = []
+    if n == 0
+        return out
+    end
+    fixed_sum = 0
+    flex_weight = 0
+    for sp in specs
+        if sp >= 0
+            fixed_sum += sp
+        else
+            flex_weight += (-sp)
+        end
+    end
+    rem = total - fixed_sum
+    if rem < 0
+        rem = 0
+    end
+    used_flex = 0
+    last_flex = -1
+    for i in range(n)
+        sp = specs[i]
+        if sp >= 0
+            out.append(sp)
+        else
+            last_flex = i
+            w = (rem * (-sp)) // flex_weight if flex_weight > 0 else 0
+            out.append(w)
+            used_flex += w
+        end
+    end
+    if last_flex >= 0 and rem > used_flex
+        out[last_flex] = out[last_flex] + (rem - used_flex)
+    end
+    return out
+end
+
+class Style
+    fg: str
+    bg: str
+    bold: bool
+    underline: bool
+    reverse: bool
+    dim: bool
+
+    def __init__(self, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False, dim: bool = False)
+        self.fg = fg
+        self.bg = bg
+        self.bold = bold
+        self.underline = underline
+        self.reverse = reverse
+        self.dim = dim
+    end
+
+    def sgr(self) -> str
+        return _style_key(self.fg, self.bg, self.bold, self.underline, self.reverse, self.dim)
+    end
+end
+
+class Theme
+    name: str
+    fg: str
+    bg: str
+    muted: str
+    accent: str
+    border: str
+    sel_fg: str
+    sel_bg: str
+    bar_fg: str
+    bar_bg: str
+
+    def __init__(self, name: str, fg: str, bg: str, muted: str, accent: str, border: str, sel_fg: str, sel_bg: str, bar_fg: str, bar_bg: str)
+        self.name = name
+        self.fg = fg
+        self.bg = bg
+        self.muted = muted
+        self.accent = accent
+        self.border = border
+        self.sel_fg = sel_fg
+        self.sel_bg = sel_bg
+        self.bar_fg = bar_fg
+        self.bar_bg = bar_bg
+    end
+end
+
+def theme_dark() -> Theme
+    return Theme("dark", BRIGHT_WHITE, "", GRAY, BRIGHT_CYAN, CYAN, BRIGHT_WHITE, BG_BLUE, BRIGHT_WHITE, BG_BLUE)
+end
+
+def theme_light() -> Theme
+    return Theme("light", BLACK, BG_WHITE, GRAY, BLUE, BLUE, BRIGHT_WHITE, BG_BLUE, BRIGHT_WHITE, BG_BLACK)
+end
+
+def theme_nord() -> Theme
+    return Theme("nord", fg_rgb(236, 239, 244), bg_rgb(46, 52, 64), fg_rgb(129, 161, 193), fg_rgb(136, 192, 208), fg_rgb(94, 129, 172), fg_rgb(46, 52, 64), bg_rgb(136, 192, 208), fg_rgb(236, 239, 244), bg_rgb(59, 66, 82))
 end
 
 # =========================================================================
@@ -346,6 +507,10 @@ class Screen
     def put(self, x: int, y: int, text: str, fg: str = "", bg: str = "", bold: bool = False, underline: bool = False, reverse: bool = False, dim: bool = False, max_w: int = -1) -> int
         st = _style_key(fg, bg, bold, underline, reverse, dim)
         return np_tui_buf_put(self.handle, x, y, text, st, max_w)
+    end
+
+    def put_styled(self, x: int, y: int, text: str, style: Style, max_w: int = -1) -> int
+        return np_tui_buf_put(self.handle, x, y, text, style.sgr(), max_w)
     end
 
     def fill_rect(self, x: int, y: int, w: int, h: int, ch: str = " ", fg: str = "", bg: str = "") -> void
@@ -509,7 +674,7 @@ class Screen
         end
     end
 
-    def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+    def table(self, x: int, y: int, w: int, h: int, headers: list[str], rows: list[list[str]], selected: int = -1, title: str = "", border_fg: str = CYAN, border: str = "rounded", col_widths: list[int] = []) -> void
         self.box(x, y, w, h, title, border_fg, "", False, border)
         inner_w = w - 2
         inner_h = h - 2
@@ -517,37 +682,85 @@ class Screen
             return
         end
         ncols = len(headers)
-        col_w = inner_w // ncols
-        if col_w < 3
-            col_w = 3
+        cwidths: list[int] = []
+        if len(col_widths) == ncols
+            cwidths = _resolve_flex_sizes(inner_w, col_widths)
+        else
+            eq_w = inner_w // ncols
+            if eq_w < 3
+                eq_w = 3
+            end
+            for _ in range(ncols)
+                cwidths.append(eq_w)
+            end
         end
+        cx = x + 1
         for c in range(ncols)
-            cx = x + 1 + c * col_w
-            self.put(cx, y + 1, str_fit(headers[c], col_w - 1), BRIGHT_YELLOW, "", bold=True)
+            cw = cwidths[c]
+            if cw > 1
+                self.put(cx, y + 1, str_fit(headers[c], cw - 1), BRIGHT_YELLOW, "", bold=True)
+            end
+            cx += cw
         end
         self.hline(x + 1, y + 2, inner_w, GRAY)
         vis_rows = inner_h - 2
+        scroll = 0
+        if selected >= vis_rows
+            scroll = selected - vis_rows + 1
+        end
         for r in range(vis_rows)
-            if r >= len(rows)
+            idx = scroll + r
+            if idx >= len(rows)
                 break
             end
-            is_sel = (r == selected)
+            is_sel = (idx == selected)
             if is_sel
                 self.fill_rect(x + 1, y + 3 + r, inner_w, 1, " ", BRIGHT_WHITE, BG_BLUE)
             end
-            row_cells = rows[r]
+            row_cells = rows[idx]
+            cx = x + 1
             for c in range(ncols)
+                cw = cwidths[c]
                 if c >= len(row_cells)
                     break
                 end
-                cx = x + 1 + c * col_w
-                cell = str_fit(row_cells[c], col_w - 1)
-                if is_sel
-                    self.put(cx, y + 3 + r, cell, BRIGHT_WHITE, BG_BLUE, bold=True)
-                else
-                    self.put(cx, y + 3 + r, cell, WHITE)
+                if cw > 1
+                    cell = str_fit(row_cells[c], cw - 1)
+                    if is_sel
+                        self.put(cx, y + 3 + r, cell, BRIGHT_WHITE, BG_BLUE, bold=True)
+                    else
+                        self.put(cx, y + 3 + r, cell, WHITE)
+                    end
                 end
+                cx += cw
             end
+        end
+    end
+
+    def log_view(self, x: int, y: int, w: int, h: int, lines: list[str], scroll: int = -1, title: str = "", border_fg: str = CYAN, border: str = "rounded") -> void
+        self.box(x, y, w, h, title, border_fg, "", False, border)
+        inner_w = w - 2
+        inner_h = h - 2
+        if inner_w <= 0 or inner_h <= 0
+            return
+        end
+        n = len(lines)
+        start = scroll
+        if start < 0
+            start = n - inner_h
+        end
+        if start < 0
+            start = 0
+        end
+        if start > n
+            start = n
+        end
+        for row in range(inner_h)
+            idx = start + row
+            if idx >= n
+                break
+            end
+            self.put(x + 1, y + 1 + row, str_fit(lines[idx], inner_w), WHITE)
         end
     end
 
@@ -571,7 +784,228 @@ class Screen
         return np_tui_buf_render_str(self.handle)
     end
 
+    def wrap_text(self, x: int, y: int, w: int, h: int, text: str, fg: str = WHITE, bg: str = "", bold: bool = False) -> int
+        if w <= 0 or h <= 0
+            return 0
+        end
+        row = 0
+        for para in text.split("\n")
+            if row >= h
+                break
+            end
+            if para == ""
+                row += 1
+                continue
+            end
+            cur = ""
+            for word in para.split(" ")
+                if cur == ""
+                    if str_width(word) > w
+                        self.put(x, y + row, str_fit(word, w), fg, bg, bold=bold)
+                        row += 1
+                        if row >= h
+                            break
+                        end
+                    else
+                        cur = word
+                    end
+                elif str_width(cur) + 1 + str_width(word) <= w
+                    cur = cur + " " + word
+                else
+                    self.put(x, y + row, cur, fg, bg, bold=bold)
+                    row += 1
+                    if row >= h
+                        cur = ""
+                        break
+                    end
+                    cur = str_fit(word, w)
+                end
+            end
+            if cur != "" and row < h
+                self.put(x, y + row, cur, fg, bg, bold=bold)
+                row += 1
+            end
+        end
+        return row
+    end
+
+    def modal(self, w: int, h: int, title: str, lines: list[str], border_fg: str = BRIGHT_CYAN, bg: str = BG_BLACK, border: str = "rounded") -> Rect
+        r = self.rect().centered(w, h)
+        self.fill_rect(r.x, r.y, r.w, r.h, " ", WHITE, bg)
+        self.box(r.x, r.y, r.w, r.h, title, border_fg, bg, False, border)
+        inner = r.inset(1)
+        for i in range(len(lines))
+            if i >= inner.h
+                break
+            end
+            self.put(inner.x, inner.y + i, str_fit(lines[i], inner.w), BRIGHT_WHITE, bg)
+        end
+        return r
+    end
+
+    def close(self) -> void
+        np_tui_buf_free(self.handle)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
     def to_plain_text(self) -> str
         return np_tui_buf_plain(self.handle)
+    end
+end
+
+def edit_line(text: str, cursor: int, ev: Event) -> tuple[str, int, bool]
+    n = np_tui_str_cp_len(text)
+    cp = cursor
+    if cp < 0
+        cp = n
+    end
+    if cp > n
+        cp = n
+    end
+    if ev.kind != "key"
+        return (text, cp, False)
+    end
+    k = ev.key
+    if k == "left"
+        return (text, cp - 1 if cp > 0 else 0, False)
+    end
+    if k == "right"
+        return (text, cp + 1 if cp < n else n, False)
+    end
+    if k == "home"
+        return (text, 0, False)
+    end
+    if k == "end"
+        return (text, n, False)
+    end
+    if k == "backspace"
+        if cp > 0
+            nt = np_tui_str_cp_slice(text, 0, cp - 1) + np_tui_str_cp_slice(text, cp, n)
+            return (nt, cp - 1, True)
+        end
+        return (text, cp, False)
+    end
+    if k == "delete"
+        if cp < n
+            nt = np_tui_str_cp_slice(text, 0, cp) + np_tui_str_cp_slice(text, cp + 1, n)
+            return (nt, cp, True)
+        end
+        return (text, cp, False)
+    end
+    if np_tui_str_cp_len(k) == 1
+        nt = np_tui_str_cp_slice(text, 0, cp) + k + np_tui_str_cp_slice(text, cp, n)
+        return (nt, cp + 1, True)
+    end
+    return (text, cp, False)
+end
+
+class Session
+    _active: bool = True
+
+    def __init__(self, mouse: bool = False, mouse_mode: int = 0)
+        enter()
+        mm = mouse_mode
+        if mm == 0 and mouse
+            mm = 1
+        end
+        if mm > 0
+            enable_mouse(mm)
+        end
+        self._active = True
+    end
+
+    def close(self) -> void
+        if self._active
+            self._active = False
+            exit()
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def session(mouse: bool = False, mouse_mode: int = 0) -> Session
+    return Session(mouse, mouse_mode)
+end
+
+def tabs_hit(x: int, y: int, w: int, labels: list[str], mx: int, my: int) -> int
+    if my != y or mx < x or mx >= x + w
+        return -1
+    end
+    cx = x + 1
+    for i in range(len(labels))
+        lw = str_width(f" {labels[i]} ")
+        if cx + lw > x + w
+            break
+        end
+        if mx >= cx and mx < cx + lw
+            return i
+        end
+        cx += lw + 1
+    end
+    return -1
+end
+
+def list_hit(x: int, y: int, w: int, h: int, item_count: int, selected: int, mx: int, my: int) -> int
+    inner_h = h - 2
+    if inner_h <= 0 or mx < x + 1 or mx >= x + w - 1 or my < y + 1 or my >= y + 1 + inner_h
+        return -1
+    end
+    scroll = 0
+    if selected >= inner_h
+        scroll = selected - inner_h + 1
+    end
+    idx = scroll + (my - (y + 1))
+    if idx < 0 or idx >= item_count
+        return -1
+    end
+    return idx
+end
+
+def table_hit(x: int, y: int, w: int, h: int, row_count: int, selected: int, mx: int, my: int) -> int
+    vis_rows = h - 4
+    if vis_rows <= 0 or mx < x + 1 or mx >= x + w - 1 or my < y + 3 or my >= y + 3 + vis_rows
+        return -1
+    end
+    scroll = 0
+    if selected >= vis_rows
+        scroll = selected - vis_rows + 1
+    end
+    idx = scroll + (my - (y + 3))
+    if idx < 0 or idx >= row_count
+        return -1
+    end
+    return idx
+end
+
+def run_app(on_draw: (Screen) -> void, on_event: (Event) -> bool, fps: int = 30, mouse_mode: int = 1, title: str = "") -> void
+    timeout_ms = 1000 // (fps if fps > 0 else 30)
+    if timeout_ms < 5
+        timeout_ms = 5
+    end
+    with session(mouse_mode=mouse_mode) as _sess
+        if title != ""
+            set_title(title)
+        end
+        with Screen() as scr
+            running = True
+            while running
+                scr.sync_size()
+                on_draw(scr)
+                scr.render()
+                ev = poll_event(timeout_ms)
+                if ev.is_resize()
+                    scr.sync_size()
+                end
+                if not on_event(ev)
+                    running = False
+                end
+            end
+        end
     end
 end

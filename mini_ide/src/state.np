@@ -207,6 +207,9 @@ class IdeState
     dbg_thread_id: int
     dbg_frames: list[DebugFrame]
     dbg_var_reqs: list[VarRequest]
+    dbg_var_row_refs: list[int]
+    dbg_var_row_names: list[str]
+    dbg_stop_on_entry: bool
     dbg_paused: bool
     dbg_cur_file: str
     dbg_cur_line: int
@@ -294,6 +297,9 @@ class IdeState
         self.dbg_thread_id = 1
         self.dbg_frames = []
         self.dbg_var_reqs = []
+        self.dbg_var_row_refs = []
+        self.dbg_var_row_names = []
+        self.dbg_stop_on_entry = False
         self.dbg_paused = False
         self.dbg_cur_file = ""
         self.dbg_cur_line = 0

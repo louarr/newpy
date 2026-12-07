@@ -239,7 +239,17 @@ typedef struct SciEditor {
     SciVoidCb on_change;
     SciInt2Cb on_cursor;
     SciIntCb on_gutter_click;
+    int64_t on_change_id;
+    int64_t on_cursor_id;
+    int64_t on_gutter_id;
 } SciEditor;
+
+typedef void (*SciClosureVoidFn)(int64_t);
+typedef void (*SciClosureInt2Fn)(int64_t, int64_t, int64_t);
+typedef void (*SciClosureIntFn)(int64_t, int64_t);
+static SciClosureVoidFn g_sci_change_dispatch = NULL;
+static SciClosureInt2Fn g_sci_cursor_dispatch = NULL;
+static SciClosureIntFn g_sci_gutter_dispatch = NULL;
 
 static intptr_t sci_call(SciEditor* ed, unsigned int msg, uintptr_t wp, intptr_t lp) {
     if (!ed || !ed->hwnd) return 0;
@@ -352,16 +362,18 @@ static LRESULT CALLBACK sci_parent_subclass(HWND hwnd, UINT msg, WPARAM wp, LPAR
                 return 0;
             }
             if (scn->nmhdr.code == SCN_MODIFIED) {
-                if ((scn->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) && ed->on_change) {
-                    ed->on_change();
+                if (scn->modificationType & (SC_MOD_INSERTTEXT | SC_MOD_DELETETEXT)) {
+                    if (ed->on_change_id >= 0 && g_sci_change_dispatch) g_sci_change_dispatch(ed->on_change_id);
+                    else if (ed->on_change) ed->on_change();
                 }
                 return 0;
             }
-            if (scn->nmhdr.code == SCN_UPDATEUI && ed->on_cursor) {
+            if (scn->nmhdr.code == SCN_UPDATEUI && (ed->on_cursor || ed->on_cursor_id >= 0)) {
                 intptr_t pos = sci_call(ed, SCI_GETCURRENTPOS, 0, 0);
                 intptr_t ln  = sci_call(ed, SCI_LINEFROMPOSITION, (uintptr_t)pos, 0);
                 intptr_t col = sci_call(ed, SCI_GETCOLUMN, (uintptr_t)pos, 0);
-                ed->on_cursor((int64_t)(ln + 1), (int64_t)(col + 1));
+                if (ed->on_cursor_id >= 0 && g_sci_cursor_dispatch) g_sci_cursor_dispatch(ed->on_cursor_id, (int64_t)(ln + 1), (int64_t)(col + 1));
+                else if (ed->on_cursor) ed->on_cursor((int64_t)(ln + 1), (int64_t)(col + 1));
                 return 0;
             }
             if (scn->nmhdr.code == SCN_MARGINCLICK) {
@@ -369,7 +381,8 @@ static LRESULT CALLBACK sci_parent_subclass(HWND hwnd, UINT msg, WPARAM wp, LPAR
                 intptr_t mask = sci_call(ed, SCI_MARKERGET, (uintptr_t)ln, 0);
                 if (mask & (1 << 1)) sci_call(ed, SCI_MARKERDELETE, (uintptr_t)ln, 1);
                 else sci_call(ed, SCI_MARKERADD, (uintptr_t)ln, 1);
-                if (ed->on_gutter_click) ed->on_gutter_click((int64_t)(ln + 1));
+                if (ed->on_gutter_id >= 0 && g_sci_gutter_dispatch) g_sci_gutter_dispatch(ed->on_gutter_id, (int64_t)(ln + 1));
+                else if (ed->on_gutter_click) ed->on_gutter_click((int64_t)(ln + 1));
                 return 0;
             }
         }
@@ -408,6 +421,10 @@ void* np_sci_new(void* win_or_panel, int64_t x, int64_t y, int64_t w, int64_t h)
     if (!hwnd) return NULL;
 
     SciEditor* ed = (SciEditor*)calloc(1, sizeof(SciEditor));
+    if (!ed) return NULL;
+    ed->on_change_id = -1;
+    ed->on_cursor_id = -1;
+    ed->on_gutter_id = -1;
     ed->hwnd = hwnd;
     ed->parent_hwnd = parent;
     ed->fn  = (SciDirectFn)SendMessageW(hwnd, SCI_GETDIRECTFUNCTION, 0, 0);
@@ -592,9 +609,17 @@ void np_sci_clear_diagnostics(void* p) {
     }
 }
 
-void np_sci_on_change(void* p, void* cb)       { SciEditor* ed = (SciEditor*)p; if (ed) ed->on_change = (SciVoidCb)cb; }
-void np_sci_on_cursor(void* p, void* cb)       { SciEditor* ed = (SciEditor*)p; if (ed) ed->on_cursor = (SciInt2Cb)cb; }
-void np_sci_on_gutter_click(void* p, void* cb) { SciEditor* ed = (SciEditor*)p; if (ed) ed->on_gutter_click = (SciIntCb)cb; }
+void np_sci_set_closure_dispatchers(void* change_fn, void* cursor_fn, void* gutter_fn) {
+    g_sci_change_dispatch = (SciClosureVoidFn)change_fn;
+    g_sci_cursor_dispatch = (SciClosureInt2Fn)cursor_fn;
+    g_sci_gutter_dispatch = (SciClosureIntFn)gutter_fn;
+}
+void np_sci_on_change(void* p, void* cb)       { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_change = (SciVoidCb)cb; ed->on_change_id = -1; } }
+void np_sci_on_cursor(void* p, void* cb)       { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_cursor = (SciInt2Cb)cb; ed->on_cursor_id = -1; } }
+void np_sci_on_gutter_click(void* p, void* cb) { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_gutter_click = (SciIntCb)cb; ed->on_gutter_id = -1; } }
+void np_sci_on_change_id(void* p, int64_t id)       { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_change_id = id; ed->on_change = NULL; } }
+void np_sci_on_cursor_id(void* p, int64_t id)       { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_cursor_id = id; ed->on_cursor = NULL; } }
+void np_sci_on_gutter_click_id(void* p, int64_t id) { SciEditor* ed = (SciEditor*)p; if (ed) { ed->on_gutter_id = id; ed->on_gutter_click = NULL; } }
 
 #else
 int64_t np_sci_load(const char* p) { (void)p; return 0; }
@@ -625,7 +650,11 @@ void np_sci_set_marker(void* p, int64_t l, int64_t k) { (void)p;(void)l;(void)k;
 void np_sci_clear_markers(void* p) { (void)p; }
 void np_sci_add_diagnostic(void* p, int64_t l, int64_t a, int64_t b, int64_t s) { (void)p;(void)l;(void)a;(void)b;(void)s; }
 void np_sci_clear_diagnostics(void* p) { (void)p; }
+void np_sci_set_closure_dispatchers(void* a, void* b, void* c) { (void)a;(void)b;(void)c; }
 void np_sci_on_change(void* p, void* c) { (void)p;(void)c; }
 void np_sci_on_cursor(void* p, void* c) { (void)p;(void)c; }
 void np_sci_on_gutter_click(void* p, void* c) { (void)p;(void)c; }
+void np_sci_on_change_id(void* p, int64_t id) { (void)p;(void)id; }
+void np_sci_on_cursor_id(void* p, int64_t id) { (void)p;(void)id; }
+void np_sci_on_gutter_click_id(void* p, int64_t id) { (void)p;(void)id; }
 #endif

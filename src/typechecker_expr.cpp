@@ -380,6 +380,12 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 te_.unify(te_.t_int(), op_ty, expr.loc, "'~' bitwise operand");
                 return te_.t_int();
             }
+            if (n.op == UnaryOp::Neg && op_ty->kind == TypeKind::Class && class_methods_[op_ty->class_name].count("__neg__")) {
+                const FuncDecl* neg_decl = class_methods_[op_ty->class_name].at("__neg__");
+                FuncSig sig = instantiate_function(*neg_decl, class_owner_mod_[op_ty->class_name], {op_ty}, expr.loc);
+                n.dunder_symbol = sig.symbol;
+                return te_.resolve(sig.return_type);
+            }
             if (!TypeEngine::is_numeric(op_ty)) {
                 throw CompileError(expr.loc, "unary arithmetic operator requires 'int' or 'float', got '" + te_.to_string(op_ty) + "'");
             }
@@ -488,14 +494,27 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 case BinOp::Lt:
                 case BinOp::Le:
                 case BinOp::Gt:
-                case BinOp::Ge:
+                case BinOp::Ge: {
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return te_.t_bool();
                     }
                     if (lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) {
                         return te_.t_bool();
                     }
+                    const char* cmp_dunder =
+                        (n.op == BinOp::Lt) ? "__lt__" :
+                        (n.op == BinOp::Le) ? "__le__" :
+                        (n.op == BinOp::Gt) ? "__gt__" : "__ge__";
+                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count(cmp_dunder)) {
+                        const FuncDecl* ddecl = class_methods_[lt->class_name].at(cmp_dunder);
+                        FuncSig sig = instantiate_function(
+                            *ddecl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                        te_.unify(te_.t_bool(), sig.return_type, ddecl->loc, std::string("'") + cmp_dunder + "' must return 'bool'");
+                        n.dunder_symbol = sig.symbol;
+                        return te_.t_bool();
+                    }
                     throw CompileError(expr.loc, "cannot compare '" + te_.to_string(lt) + "' and '" + te_.to_string(rt) + "'");
+                }
 
                 case BinOp::Add:
                     if (lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) return te_.t_str();
@@ -521,20 +540,43 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         (lt->kind == TypeKind::Int && rt->kind == TypeKind::Str)) {
                         return te_.t_str();
                     }
+                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count("__mul__")) {
+                        const FuncDecl* mul_decl = class_methods_[lt->class_name].at("__mul__");
+                        FuncSig sig = instantiate_function(
+                            *mul_decl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return (lt->kind == TypeKind::Float || rt->kind == TypeKind::Float) ? te_.t_float() : te_.t_int();
                     }
                     throw CompileError(expr.loc, "cannot apply '*' to '" + te_.to_string(lt) + "' and '" + te_.to_string(rt) + "'");
 
                 case BinOp::Sub:
-                case BinOp::Mod:
+                case BinOp::Mod: {
+                    const char* dname = (n.op == BinOp::Sub) ? "__sub__" : "__mod__";
+                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count(dname)) {
+                        const FuncDecl* ddecl = class_methods_[lt->class_name].at(dname);
+                        FuncSig sig = instantiate_function(
+                            *ddecl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return (lt->kind == TypeKind::Float || rt->kind == TypeKind::Float) ? te_.t_float() : te_.t_int();
                     }
                     throw CompileError(expr.loc, "arithmetic operator requires numeric operands, got '" +
                         te_.to_string(lt) + "' and '" + te_.to_string(rt) + "'");
+                }
 
                 case BinOp::Div:
+                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count("__truediv__")) {
+                        const FuncDecl* div_decl = class_methods_[lt->class_name].at("__truediv__");
+                        FuncSig sig = instantiate_function(
+                            *div_decl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return te_.t_float();
                     }
@@ -542,6 +584,13 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         te_.to_string(lt) + "' and '" + te_.to_string(rt) + "'");
 
                 case BinOp::FloorDiv:
+                    if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count("__floordiv__")) {
+                        const FuncDecl* fdiv_decl = class_methods_[lt->class_name].at("__floordiv__");
+                        FuncSig sig = instantiate_function(
+                            *fdiv_decl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (lt->kind == TypeKind::Int && rt->kind == TypeKind::Int) return te_.t_int();
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) return te_.t_float();
                     throw CompileError(expr.loc, "'//' requires numeric operands, got '" +
@@ -639,6 +688,12 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 }
                 n.resolved_tuple_index = static_cast<int>(tidx);
                 return te_.resolve(obj_ty->tuple_elems[static_cast<size_t>(tidx)]);
+            }
+            if (obj_ty->kind == TypeKind::Class && class_methods_[obj_ty->class_name].count("__getitem__")) {
+                const FuncDecl* gdecl = class_methods_[obj_ty->class_name].at("__getitem__");
+                FuncSig sig = instantiate_function(*gdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty}, expr.loc);
+                n.getitem_symbol = sig.symbol;
+                return te_.resolve(sig.return_type);
             }
             throw CompileError(expr.loc, "cannot index into type '" + te_.to_string(obj_ty) + "'");
         } else if constexpr (std::is_same_v<T, SliceExpr>) {

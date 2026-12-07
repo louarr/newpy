@@ -65,7 +65,7 @@ def build_html(app_version: str, workspace: str, recent_files: list[str], recent
             ridx = len(out_paths)
             out_paths.append(rf)
             out_is_dir.append(False)
-            disp_dir = truncate_dir(path.dirname(rf), 36)
+            disp_dir = truncate_dir(path.parent(rf), 36)
             rec_rows = rec_rows + f"<tr><td><code>File</code> <a href=\"file:{ridx}\">{html_esc(path.basename(rf))}</a></td><td>{html_esc(disp_dir)}</td></tr>"
         end
     end

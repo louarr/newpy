@@ -739,3 +739,53 @@ def try_load(path: str) -> Result[Toml, str]
         return Result[Toml, str].Err(e)
     end
 end
+
+impl Toml
+    def get(self, key: str) -> Toml?
+        return get(self, key)
+    end
+
+    def as_str(self) -> str?
+        return as_str(self)
+    end
+
+    def as_int(self) -> int?
+        return as_int(self)
+    end
+
+    def as_float(self) -> float?
+        return as_float(self)
+    end
+
+    def as_bool(self) -> bool?
+        return as_bool(self)
+    end
+
+    def as_array(self) -> list[Toml]?
+        return as_array(self)
+    end
+
+    def as_table(self) -> dict[str, Toml]?
+        return as_table(self)
+    end
+
+    def get_str(self, key: str, default: str = "") -> str
+        return get_str(self, key, default)
+    end
+
+    def get_int(self, key: str, default: int = 0) -> int
+        return get_int(self, key, default)
+    end
+
+    def get_float(self, key: str, default: float = 0.0) -> float
+        return get_float(self, key, default)
+    end
+
+    def get_bool(self, key: str, default: bool = False) -> bool
+        return get_bool(self, key, default)
+    end
+
+    def stringify(self) -> str
+        return stringify(self)
+    end
+end

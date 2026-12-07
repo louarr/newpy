@@ -1,0 +1,37 @@
+# NewPy Example: std/ndarray (NumPy-style N-D arrays, broadcasting & linear algebra)
+import ndarray as np
+
+def main()
+    print("OpenBLAS active:", np.has_blas())
+
+    # 1. Constructors, reshaping & zero-copy views
+    a = np.arange(1.0, 7.0).reshape([2, 3])
+    print("a =", a)
+    print("a.T =", a.transpose())
+
+    # 2. Broadcasting & operator overloads (M79 dunders)
+    bias = np.from_list([10.0, 20.0, 30.0])
+    shifted = a + bias
+    print("a + bias =", shifted)
+    print("col means =", shifted.mean_axis(0))
+
+    # 3. Indexing & in-place mutation
+    v = np.linspace(0.0, 1.0, 5)
+    v[2] += 10.0
+    print("v =", v, "max at idx", v.argmax())
+
+    # 4. Linear algebra: matmul, determinant, solve(A, b), inv(A)
+    A = np.from_2d([
+        [3.0, 1.0],
+        [1.0, 2.0]
+    ])
+    b = np.from_list([9.0, 8.0])
+    x = np.solve(A, b)
+    print("solve(A, b) =", x)
+    print("det(A) =", np.det(A))
+    print("A @ inv(A) =", A.matmul(np.inv(A)))
+
+    # 5. u8 pixel buffer interop (zero-copy .data_ptr() / .to_bytes())
+    img = np.full([2, 2, 3], 128.0, "u8")
+    print("u8 img shape:", img.shape(), "nbytes:", img.nbytes())
+end

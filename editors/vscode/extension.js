@@ -5,9 +5,9 @@ const fs = require('fs');
 const os = require('os');
 
 const STDLIB_MODULES = [
-  'cli', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
-  'image', 'io', 'json', 'math', 'net', 'os', 'path', 'pdf', 'py', 'random', 're',
-  'scintilla', 'soup', 'subprocess', 'sys', 'thread', 'time', 'toml',
+  'cli', 'com', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
+  'image', 'io', 'json', 'math', 'ndarray', 'net', 'os', 'path', 'pdf', 'py', 'random',
+  're', 'scintilla', 'soup', 'subprocess', 'sys', 'thread', 'time', 'toml',
   'tui', 'ui', 'webview', 'zip'
 ];
 
@@ -647,6 +647,29 @@ function activate(context) {
       const term = vscode.window.createTerminal('NewPy Tests');
       term.show();
       term.sendText(`"${compiler}" test`);
+    }),
+    vscode.debug.registerDebugAdapterDescriptorFactory('newpy', {
+      createDebugAdapterDescriptor(_session) {
+        const editor = vscode.window.activeTextEditor;
+        const compiler = resolveCompiler(editor ? editor.document : null);
+        return new vscode.DebugAdapterExecutable(compiler, ['dap']);
+      }
+    }),
+    vscode.debug.registerDebugConfigurationProvider('newpy', {
+      resolveDebugConfiguration(_folder, config) {
+        if (!config.type && !config.request && !config.name) {
+          const editor = vscode.window.activeTextEditor;
+          if (editor && editor.document.languageId === 'newpy') {
+            config.type = 'newpy';
+            config.name = 'NewPy: Debug Current File';
+            config.request = 'launch';
+            config.program = '${file}';
+            config.args = [];
+            config.stopOnEntry = false;
+          }
+        }
+        return config;
+      }
     })
   );
 }

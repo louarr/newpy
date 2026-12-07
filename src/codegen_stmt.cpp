@@ -98,7 +98,22 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 std::string idx_val = emit_expr(*idx->index);
                 std::string rhs = emit_expr(*n.value);
 
-                if (idx->object->inferred_type->kind == TypeKind::Dict) {
+                if (!n.setitem_symbol.empty()) {
+                    std::string val_to_store = rhs;
+                    TypePtr store_ty = n.value->inferred_type;
+                    if (n.aug_op.has_value()) {
+                        std::string cur = next_reg("dcur");
+                        emit(cur + " = call " + llvm_type(n.target->inferred_type) + " @" + n.getitem_symbol + "(" +
+                             llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
+                             llvm_type(idx->index->inferred_type) + " " + idx_val + ")");
+                        val_to_store = emit_aug_op(*n.aug_op, cur, n.target->inferred_type, rhs, n.value->inferred_type);
+                        store_ty = n.target->inferred_type;
+                    }
+                    emit("call void @" + n.setitem_symbol + "(" +
+                         llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
+                         llvm_type(idx->index->inferred_type) + " " + idx_val + ", " +
+                         llvm_type(store_ty) + " " + val_to_store + ")");
+                } else if (idx->object->inferred_type->kind == TypeKind::Dict) {
                     TypePtr val_ty = idx->object->inferred_type->val_type;
                     std::string pkey = pack_to_i64(idx_val, idx->index->inferred_type);
                     if (n.aug_op.has_value()) {

@@ -53,12 +53,12 @@ From highest to lowest:
 - **Functions**: `def add(a: int, b: int = 1) -> int ... end`. Supports default parameters, keyword arguments (`add(b=5, a=2)`), and monomorphized unannotated parameters (`def add(a, b) return a + b end`).
 - **Lambdas & closures**: `fn(x: int) => x * 2`, multi-line `fn(x: int) -> int ... end`, `lambda x => x + 1`. Captures outer variables by value (with mutable heap cell support for shared mutation).
 - **Generics & method-level generics**:
-  - `def id[T](x: T) -> T`, `class Box[T]`, `enum Result[T, E]`.
+  - `def id[T](x: T) -> T`, `class Box[T]` (including typed `def __init__(self, x: T)`), `enum Result[T, E]`, and module-qualified instantiation (`mod.Class[T](...)`, inferred `mod.Class(...)`, `mod.fn[T](...)`, `mod.Enum[T].Variant(...)`).
   - Methods on classes, structs, and `impl` blocks can declare their own type parameters (`def map[U](self, f: (T) -> U) -> Result[U, E]`) and can be called with inferred or explicit type arguments (`r.map[str](...)`).
 
 ## 6. `class`, `struct`, `enum`, `impl`, `trait`
 
-- **`class`**: GC-managed reference type with fields, automatic positional constructor, methods (`self`), and dunders (`__init__`, `__str__`, `__eq__`, `__add__`, `__enter__`, `__exit__`).
+- **`class`**: GC-managed reference type with fields, automatic positional constructor, methods (`self`), and dunders (`__init__`, `__str__`, `__eq__`, `__lt__`/`__le__`/`__gt__`/`__ge__`, `__add__`/`__sub__`/`__mul__`/`__truediv__`/`__floordiv__`/`__mod__`/`__neg__`, `__getitem__`/`__setitem__`, `__enter__`/`__exit__`).
 - **`struct`**: C-ABI value layout with exact alignment/padding, fixed arrays `T[N]`, `sizeof()`, `addr_of()`, `.from_ptr(p)`, `.write_to(p)`, `.copy()`.
 - **`impl`**: Attach methods (including `__str__` and `__eq__`) to any `struct` or `enum` (including generic enums like `impl Result[T, E]`).
 - **`trait`**: Declare structural method contracts enforced on generic bounds (`def show[T: Printable](x: T)`).
@@ -73,6 +73,7 @@ From highest to lowest:
 
 - **Imports**: `extern "kernel32.dll" ... end` (dynamic `LoadLibraryA`/`dlopen`) or `extern "kernel32.lib" ... end` (import library linking), with calling conventions (`"C"`, `"stdcall"`, `"winapi"`, `"win64"`, `"sysv64"`, `"fastcall"`, `"vectorcall"`) and `as symbol` aliases.
 - **Callbacks**: `fn_ptr(func[, cc])` produces a C-callable function pointer.
+- **Windows COM Automation (`std/com`)**: Late-bound `IDispatch` / `IEnumVARIANT` scripting for Office and WMI via `ComObject` (`with` `__exit__`, `get_path`, `get_grid`/`set_grid`), `impl ComVal`, `get_active`, and `wmi_rows` (rather than a VB6 dynamic `Object` type).
 - **Exports**: `export ["cc"] def name(...) [as alias]` compiled with `newpyc --shared [--emit-stub]` builds a native `.dll`/`.so` with automatic one-time runtime/GC initialization.
 
 ## 9. Memory Management & Concurrency

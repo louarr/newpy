@@ -44,7 +44,70 @@ class Stopwatch
         return float(self.elapsed_ms()) / 1000.0
     end
 
+    def lap_ms(self) -> int
+        now = np_time_monotonic_ms()
+        dt = now - self.start_ms
+        self.start_ms = now
+        return dt
+    end
+
     def reset(self) -> void
         self.start_ms = np_time_monotonic_ms()
     end
+
+    def __str__(self) -> str
+        return format_duration(self.elapsed_ms())
+    end
+end
+
+class Deadline
+    end_ms: int
+
+    def __init__(self, duration_ms: int)
+        self.end_ms = np_time_monotonic_ms() + duration_ms
+    end
+
+    def expired(self) -> bool
+        return np_time_monotonic_ms() >= self.end_ms
+    end
+
+    def remaining_ms(self) -> int
+        rem = self.end_ms - np_time_monotonic_ms()
+        return rem if rem > 0 else 0
+    end
+end
+
+def after_ms(duration_ms: int) -> Deadline
+    return Deadline(duration_ms)
+end
+
+def measure_ms(body: () -> void) -> int
+    t0 = np_time_monotonic_ms()
+    body()
+    return np_time_monotonic_ms() - t0
+end
+
+def format_duration(ms: int) -> str
+    neg = ms < 0
+    v = -ms if neg else ms
+    prefix = "-" if neg else ""
+    if v < 1000
+        return f"{prefix}{v}ms"
+    end
+    if v < 60000
+        whole = v // 1000
+        frac = (v % 1000) // 10
+        fstr = f"0{frac}" if frac < 10 else f"{frac}"
+        return f"{prefix}{whole}.{fstr}s"
+    end
+    total_s = v // 1000
+    hrs = total_s // 3600
+    mins = (total_s % 3600) // 60
+    secs = total_s % 60
+    sstr = f"0{secs}" if secs < 10 else f"{secs}"
+    if hrs > 0
+        mstr = f"0{mins}" if mins < 10 else f"{mins}"
+        return f"{prefix}{hrs}h {mstr}m {sstr}s"
+    end
+    return f"{prefix}{mins}m {sstr}s"
 end

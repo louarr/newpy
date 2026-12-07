@@ -6,6 +6,7 @@ extern
     def np_io_flush_stdout() -> void
     def np_io_flush_stderr() -> void
     def np_io_read_all_stdin() -> str
+    def np_tui_is_tty() -> int
 end
 
 def read_line() -> str
@@ -18,6 +19,72 @@ end
 
 def read_all() -> str
     return np_io_read_all_stdin()
+end
+
+def read_lines() -> list[str]
+    raw = read_all()
+    if raw == ""
+        return []
+    end
+    clean = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if clean.endswith("\n")
+        clean = clean[:len(clean) - 1]
+    end
+    if clean == ""
+        return []
+    end
+    return clean.split("\n")
+end
+
+def prompt_default(msg: str, default: str) -> str
+    ans = input(f"{msg} [{default}]: ").strip()
+    if ans == ""
+        return default
+    end
+    return ans
+end
+
+def prompt_int(msg: str, default: int = 0) -> int
+    ans = input(f"{msg} [{default}]: ").strip()
+    if ans == ""
+        return default
+    end
+    try
+        return int(ans)
+    catch _e
+        return default
+    end
+end
+
+def prompt_float(msg: str, default: float = 0.0) -> float
+    ans = input(f"{msg} [{default}]: ").strip()
+    if ans == ""
+        return default
+    end
+    try
+        return float(ans)
+    catch _e
+        return default
+    end
+end
+
+def confirm(msg: str, default: bool = False) -> bool
+    hint = "Y/n" if default else "y/N"
+    ans = input(f"{msg} [{hint}]: ").strip().lower()
+    if ans == ""
+        return default
+    end
+    if ans == "y" or ans == "yes" or ans == "true" or ans == "1"
+        return True
+    end
+    if ans == "n" or ans == "no" or ans == "false" or ans == "0"
+        return False
+    end
+    return default
+end
+
+def is_tty() -> bool
+    return np_tui_is_tty() != 0
 end
 
 def write(s: str) -> void

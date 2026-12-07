@@ -1,0 +1,40 @@
+# NewPy Example: Windows COM Automation (WMI + Excel) via std/com
+import com
+
+def main()
+    if not com.is_available()
+        print("std/com is Windows-only.")
+        return
+    end
+
+    # 1. One-liner WMI query (handles closed automatically)
+    for row in com.wmi_rows("SELECT Caption, Version FROM Win32_OperatingSystem", ["Caption", "Version"])
+        print("OS:", row["Caption"], row["Version"])
+    end
+
+    # 2. Optional Excel automation with bulk 2D SAFEARRAY read/write
+    xl_res = com.try_create("Excel.Application")
+    if xl_res.is_ok()
+        with xl_res.unwrap() as xl
+            xl.set_bool("Visible", False)
+            with xl.get_obj("Workbooks") as books
+                with books.call_obj("Add") as wb
+                    with wb.get_obj("ActiveSheet") as ws
+                        with ws.get_obj("Range", [com.s("A1:B2")]) as rng
+                            rng.set_grid([
+                                ["Language", "Status"],
+                                ["NewPy", "Ready"]
+                            ])
+                            grid = rng.get_grid()
+                            print("Grid:", grid)
+                        end
+                    end
+                    wb.call("Close", [com.b(False)])
+                end
+            end
+            xl.call("Quit")
+        end
+    else
+        print("Excel not installed; WMI check completed.")
+    end
+end

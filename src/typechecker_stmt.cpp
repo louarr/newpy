@@ -254,8 +254,41 @@ void TypeChecker::check_stmt(
                     }
                     n.target->inferred_type = elem_ty;
                     n.var_type = elem_ty;
+                } else if (obj_ty->kind == TypeKind::Class && class_methods_[obj_ty->class_name].count("__setitem__")) {
+                    const FuncDecl* sdecl = class_methods_[obj_ty->class_name].at("__setitem__");
+                    TypePtr rhs_ty = te_.resolve(check_expr(*n.value, scope));
+                    if (n.aug_op.has_value()) {
+                        if (!class_methods_[obj_ty->class_name].count("__getitem__")) {
+                            throw CompileError(stmt.loc, "augmented index assignment requires both '__getitem__' and '__setitem__'");
+                        }
+                        const FuncDecl* gdecl = class_methods_[obj_ty->class_name].at("__getitem__");
+                        FuncSig gsig = instantiate_function(*gdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty}, stmt.loc);
+                        TypePtr elem_ty = te_.resolve(gsig.return_type);
+                        if (*n.aug_op == BinOp::Add && elem_ty->kind == TypeKind::Str && rhs_ty->kind == TypeKind::Str) {
+                            // ok
+                        } else if (TypeEngine::is_numeric(elem_ty) && TypeEngine::is_numeric(rhs_ty)) {
+                            if (*n.aug_op == BinOp::Div && elem_ty->kind != TypeKind::Float) {
+                                throw CompileError(stmt.loc, "cannot use '/=' on integer indexed element");
+                            }
+                            if (elem_ty->kind == TypeKind::Int && rhs_ty->kind == TypeKind::Float) {
+                                throw CompileError(stmt.loc, "cannot store 'float' into integer indexed element");
+                            }
+                        } else {
+                            throw CompileError(stmt.loc, "invalid augmented assignment on indexed element");
+                        }
+                        FuncSig ssig = instantiate_function(*sdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty, elem_ty}, stmt.loc);
+                        n.getitem_symbol = gsig.symbol;
+                        n.setitem_symbol = ssig.symbol;
+                        n.target->inferred_type = elem_ty;
+                        n.var_type = elem_ty;
+                    } else {
+                        FuncSig ssig = instantiate_function(*sdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty, rhs_ty}, stmt.loc);
+                        n.setitem_symbol = ssig.symbol;
+                        n.target->inferred_type = rhs_ty;
+                        n.var_type = rhs_ty;
+                    }
                 } else {
-                    throw CompileError(stmt.loc, "index assignment requires a list, dict, bytes, or fixed array, got '" + te_.to_string(obj_ty) + "'");
+                    throw CompileError(stmt.loc, "index assignment requires a list, dict, bytes, fixed array, or class with '__setitem__', got '" + te_.to_string(obj_ty) + "'");
                 }
             } else if (auto* mem = std::get_if<MemberExpr>(&n.target->node)) {
                 if (n.type_annot.has_value()) {

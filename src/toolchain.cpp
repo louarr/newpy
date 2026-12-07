@@ -552,6 +552,8 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         "kernel32.lib",
         "ws2_32.lib",
         "winhttp.lib",
+        "ole32.lib",
+        "oleaut32.lib",
         "legacy_stdio_definitions.lib"
     };
     if (opts.shared_lib) {

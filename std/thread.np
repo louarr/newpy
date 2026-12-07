@@ -1,4 +1,4 @@
-# NewPy Standard Library: thread (OS Threads, Mutex, IntChannel, StrChannel)
+# NewPy Standard Library: thread (OS Threads, Mutex, WaitGroup, Shared, Channels)
 
 extern
     def np_thread_spawn(func: ptr, arg: int) -> ptr
@@ -62,8 +62,114 @@ class Mutex
         np_mutex_unlock(self.handle)
     end
 
+    def guard(self) -> LockGuard
+        self.lock()
+        return LockGuard(self.handle)
+    end
+
+    def with_lock(self, body: () -> void) -> void
+        self.lock()
+        defer self.unlock()
+        body()
+    end
+
     def close(self) -> void
         np_mutex_free(self.handle)
+    end
+end
+
+class LockGuard
+    _handle: ptr
+    _active: bool = True
+
+    def __init__(self, handle: ptr)
+        self._handle = handle
+        self._active = True
+    end
+
+    def unlock(self) -> void
+        if self._active
+            self._active = False
+            np_mutex_unlock(self._handle)
+        end
+    end
+
+    def __exit__(self) -> void
+        self.unlock()
+    end
+end
+
+class WaitGroup
+    _mu: Mutex
+    _count: int
+
+    def __init__(self)
+        self._mu = Mutex()
+        self._count = 0
+    end
+
+    def add(self, delta: int = 1) -> void
+        self._mu.lock()
+        next_val = self._count + delta
+        if next_val < 0
+            self._mu.unlock()
+            raise "ValueError: WaitGroup counter cannot be negative"
+        end
+        self._count = next_val
+        self._mu.unlock()
+    end
+
+    def done(self) -> void
+        self.add(-1)
+    end
+
+    def pending(self) -> int
+        self._mu.lock()
+        c = self._count
+        self._mu.unlock()
+        return c
+    end
+
+    def wait(self) -> void
+        while True
+            self._mu.lock()
+            c = self._count
+            self._mu.unlock()
+            if c == 0
+                return
+            end
+            sleep_ms(1)
+        end
+    end
+end
+
+class Shared[T]
+    _mu: Mutex
+    _val: T
+
+    def __init__(self, initial: T)
+        self._mu = Mutex()
+        self._val = initial
+    end
+
+    def get(self) -> T
+        self._mu.lock()
+        v = self._val
+        self._mu.unlock()
+        return v
+    end
+
+    def set(self, v: T) -> void
+        self._mu.lock()
+        self._val = v
+        self._mu.unlock()
+    end
+
+    def update(self, f: (T) -> T) -> T
+        self._mu.lock()
+        defer self._mu.unlock()
+        self._val = f(self._val)
+        return self._val
     end
 end
 
@@ -164,6 +270,14 @@ class Channel[T]
         return None
     end
 
+    def drain(self) -> list[T]
+        self.mu.lock()
+        out = self.items
+        self.items = []
+        self.mu.unlock()
+        return out
+    end
+
     def recv(self) -> T?
         while True
             self.mu.lock()
@@ -224,4 +338,24 @@ def spawn_fn(f: () -> void) -> Thread
     _closures[cid] = f
     _closure_mu.unlock()
     return spawn(fn_ptr(_run_closure), cid)
+end
+
+def spawn_all(fns: list[() -> void]) -> list[Thread]
+    out: list[Thread] = []
+    for f in fns
+        out.append(spawn_fn(f))
+    end
+    return out
+end
+
+def join_all(threads: list[Thread]) -> list[int]
+    codes: list[int] = []
+    for t in threads
+        codes.append(t.join())
+    end
+    return codes
+end
+
+def shared[T](initial: T) -> Shared[T]
+    return Shared[T](initial)
 end

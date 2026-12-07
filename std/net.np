@@ -1,4 +1,5 @@
 # NewPy Standard Library: net (TCP, UDP, DNS, Polling & Address Utilities)
+from err import Result
 
 extern
     def np_net_resolve_open(host: str) -> ptr
@@ -419,4 +420,36 @@ def split_host_port(addr: str) -> tuple[str, int]
         raise f"NetError: missing port in '{addr}'"
     end
     return (s[:idx], int(s[idx + 1:]))
+end
+
+def try_tcp_connect(host: str, port: int, timeout_ms: int = 5000) -> Result[TcpStream, str]
+    try
+        return Result[TcpStream, str].Ok(tcp_connect(host, port, timeout_ms))
+    catch e
+        return Result[TcpStream, str].Err(e)
+    end
+end
+
+def try_tcp_listen(host: str = "127.0.0.1", port: int = 0, backlog: int = 128) -> Result[TcpListener, str]
+    try
+        return Result[TcpListener, str].Ok(tcp_listen(host, port, backlog))
+    catch e
+        return Result[TcpListener, str].Err(e)
+    end
+end
+
+def try_udp_bind(host: str = "127.0.0.1", port: int = 0) -> Result[UdpSocket, str]
+    try
+        return Result[UdpSocket, str].Ok(udp_bind(host, port))
+    catch e
+        return Result[UdpSocket, str].Err(e)
+    end
+end
+
+def try_resolve(host: str) -> Result[list[str], str]
+    try
+        return Result[list[str], str].Ok(resolve(host))
+    catch e
+        return Result[list[str], str].Err(e)
+    end
 end

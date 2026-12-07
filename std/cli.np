@@ -40,6 +40,28 @@ class CliResult
         return default_val
     end
 
+    def try_get_int(self, name: str) -> Result[int, str]
+        if name not in self.options or self.options[name] == ""
+            return Result[int, str].Err(f"CliError: missing option '--{name}'")
+        end
+        try
+            return Result[int, str].Ok(int(self.options[name]))
+        catch e
+            return Result[int, str].Err(e)
+        end
+    end
+
+    def try_get_float(self, name: str) -> Result[float, str]
+        if name not in self.options or self.options[name] == ""
+            return Result[float, str].Err(f"CliError: missing option '--{name}'")
+        end
+        try
+            return Result[float, str].Ok(float(self.options[name]))
+        catch e
+            return Result[float, str].Err(e)
+        end
+    end
+
     def get_float(self, name: str, default_val: float = 0.0) -> float
         if name in self.options
             v = self.options[name]

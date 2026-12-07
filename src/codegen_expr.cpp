@@ -328,6 +328,12 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 return r;
             }
             // Neg
+            if (!n.dunder_symbol.empty()) {
+                std::string r = next_reg("dneg");
+                emit(r + " = call " + llvm_type(val_ty) + " @" + n.dunder_symbol + "(" +
+                     llvm_type(n.operand->inferred_type) + " " + opv + ")");
+                return r;
+            }
             std::string r = next_reg("neg");
             if (val_ty->kind == TypeKind::Float) {
                 emit(r + " = fneg double " + opv);
@@ -543,6 +549,13 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
                 return unpack_from_i64(raw, val_ty);
             }
             std::string idx = emit_expr(*n.index);
+            if (!n.getitem_symbol.empty()) {
+                std::string r = next_reg("dget");
+                emit(r + " = call " + llvm_type(val_ty) + " @" + n.getitem_symbol + "(" +
+                     llvm_type(n.object->inferred_type) + " " + obj + ", " +
+                     llvm_type(n.index->inferred_type) + " " + idx + ")");
+                return r;
+            }
             if (n.object->inferred_type->kind == TypeKind::Str) {
                 std::string r = next_reg("sch");
                 emit(r + " = call ptr @np_str_index(ptr " + obj + ", i64 " + idx + ")");
@@ -867,8 +880,8 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
         return found;
     }
 
-    if (bin.op == BinOp::Add && !bin.dunder_symbol.empty()) {
-        std::string r = next_reg("dadd");
+    if (!bin.dunder_symbol.empty()) {
+        std::string r = next_reg("dop");
         emit(r + " = call " + llvm_type(res_ty) + " @" + bin.dunder_symbol + "(" +
              llvm_type(lt) + " " + lhs + ", " + llvm_type(rt) + " " + rhs + ")");
         return r;

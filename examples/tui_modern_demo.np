@@ -1,0 +1,243 @@
+# Modern std/tui Demo (M71 + M72)
+# Showcases: run_app, flex split_rows/split_cols, Style/Theme presets,
+# tabs_hit/list_hit/table_hit, custom table col_widths, log_view,
+# edit_line text input, wrap_text, and centered modal dialogs.
+#
+# Rename to tui_modern_demo.np and run: newpyc run tui_modern_demo.np
+
+import tui
+
+class AppState
+    tab_idx: int = 0
+    theme_idx: int = 0
+    sel_item: int = 0
+    sel_row: int = 0
+    filter_text: str = ""
+    filter_cursor: int = 0
+    filter_focused: bool = False
+    show_help: bool = False
+    logs: list[str] = []
+    tab_labels: list[str] = ["Services", "Notes"]
+    sidebar_items: list[str] = ["api-gateway", "auth-worker", "billing-db", "cache-node", "search-idx", "web-edge"]
+    table_rows: list[list[str]] = []
+    last_top: tui.Rect
+    last_side: tui.Rect
+    last_main: tui.Rect
+
+    def __init__(self)
+        self.last_top = tui.Rect(0, 0, 80, 1)
+        self.last_side = tui.Rect(0, 1, 22, 18)
+        self.last_main = tui.Rect(22, 1, 34, 18)
+        self.logs = [
+            "TUI started (mouse + keyboard enabled)",
+            "Click tabs, sidebar items, or table rows",
+            "Press 't' to cycle theme, '/' to filter, '?' for help, 'q' to quit"
+        ]
+        self.table_rows = [
+            ["101", "api-gateway /healthz 200 OK", "UP"],
+            ["102", "auth-worker token refresh", "UP"],
+            ["103", "billing-db replica lag 4ms", "UP"],
+            ["104", "cache-node eviction rate normal", "UP"],
+            ["105", "search-idx reindexing shard #3", "WARN"],
+            ["106", "web-edge TLS cert expires in 42d", "UP"],
+            ["107", "metrics-sink batch flushed", "UP"],
+            ["108", "queue-runner 0 dead letters", "UP"]
+        ]
+    end
+
+    def push_log(self, msg: str) -> void
+        self.logs.append(msg)
+        if len(self.logs) > 200
+            self.logs = self.logs[len(self.logs) - 200:]
+        end
+    end
+
+    def current_theme(self) -> tui.Theme
+        if self.theme_idx == 1
+            return tui.theme_nord()
+        end
+        if self.theme_idx == 2
+            return tui.theme_light()
+        end
+        return tui.theme_dark()
+    end
+
+    def filtered_rows(self) -> list[list[str]]
+        q = self.filter_text.strip().lower()
+        if q == ""
+            return self.table_rows
+        end
+        out: list[list[str]] = []
+        for r in self.table_rows
+            if q in r[0].lower() or q in r[1].lower() or q in r[2].lower()
+                out.append(r)
+            end
+        end
+        return out
+    end
+end
+
+def main() -> void
+    app = AppState()
+
+    on_draw = fn(scr: tui.Screen) -> void
+        th = app.current_theme()
+        scr.clear(th.fg, th.bg)
+
+        rows = scr.rect().split_rows([1, -1, 3, 1])
+        r_top = rows[0]
+        r_body = rows[1]
+        r_input = rows[2]
+        r_bar = rows[3]
+
+        cols = r_body.split_cols([22, -1, 30])
+        r_side = cols[0]
+        r_main = cols[1]
+        r_logs = cols[2]
+
+        app.last_top = r_top
+        app.last_side = r_side
+        app.last_main = r_main
+
+        # Top tab bar + theme badge
+        scr.tabs(r_top.x, r_top.y, r_top.w, app.tab_labels, app.tab_idx, th.bar_fg, th.bar_bg)
+        badge = f" Theme: {th.name} "
+        st_badge = tui.Style(th.accent, th.bar_bg, bold=True)
+        bx = r_top.w - tui.str_width(badge) - 1
+        if bx > 24
+            scr.put_styled(bx, r_top.y, badge, st_badge)
+        end
+
+        # Left sidebar list
+        scr.list_view(r_side.x, r_side.y, r_side.w, r_side.h, app.sidebar_items, app.sel_item, "Nodes", th.border)
+
+        # Center pane (tab 0 = custom-width scrolling table, tab 1 = wrapped notes)
+        if app.tab_idx == 0
+            frows = app.filtered_rows()
+            if app.sel_row >= len(frows) and len(frows) > 0
+                app.sel_row = len(frows) - 1
+            end
+            scr.table(
+                r_main.x, r_main.y, r_main.w, r_main.h,
+                ["ID", "Service Message", "State"],
+                frows,
+                selected=app.sel_row,
+                title="Services (Click or Up/Down)",
+                border_fg=th.border,
+                col_widths=[6, -1, 8]
+            )
+        else
+            scr.box(r_main.x, r_main.y, r_main.w, r_main.h, "Release Notes", th.border, th.bg, False, "rounded")
+            inner = r_main.inset(1)
+            note = "NewPy std/tui supports flex multi-pane layouts (split_rows / split_cols), widget mouse hit-testing (tabs_hit, list_hit, table_hit), custom table column widths, auto-tailing log_view, reusable Style/Theme presets, UTF-8 edit_line, and run_app.\n\nTry resizing the terminal window or pressing 't' to switch between Dark, Nord, and Light themes!"
+            scr.wrap_text(inner.x, inner.y, inner.w, inner.h, note, th.fg, th.bg)
+        end
+
+        # Right auto-tailing event log
+        scr.log_view(r_logs.x, r_logs.y, r_logs.w, r_logs.h, app.logs, -1, "Event Log", th.border)
+
+        # Filter input bar
+        scr.box(r_input.x, r_input.y, r_input.w, r_input.h, "Filter ('/' to edit, Enter/Esc to finish)", th.border, th.bg, False, "rounded")
+        in_rect = r_input.inset(1)
+        scr.text_input(in_rect.x, in_rect.y, in_rect.w, app.filter_text, app.filter_cursor, app.filter_focused, "Type to filter services...")
+
+        # Status bar
+        scr.status_bar(r_bar.y, " [Tab] Switch  [t] Theme  [/] Filter  [?] Help  [q] Quit ", f"{scr.width}x{scr.height}", th.bar_fg, th.bar_bg)
+
+        # Optional centered help modal
+        if app.show_help
+            scr.modal(46, 10, "Keyboard & Mouse Help", [
+                "Up / Down   : Move table selection",
+                "Tab         : Switch Services / Notes",
+                "t           : Cycle Dark / Nord / Light",
+                "/           : Focus filter input",
+                "Mouse click : Select tab, node, or row",
+                "? / Esc     : Close this dialog",
+                "q / Ctrl+C  : Quit"
+            ], th.accent, tui.BG_BLACK, "rounded")
+        end
+    end
+
+    on_event = fn(ev: tui.Event) -> bool
+        if ev.kind == "none" or ev.is_resize()
+            return True
+        end
+
+        if ev.is_key("ctrl+c")
+            return False
+        end
+
+        if app.show_help
+            if ev.is_key("esc") or ev.is_key("?") or ev.is_key("enter") or ev.is_click("left")
+                app.show_help = False
+                app.push_log("Closed help modal")
+            end
+            return True
+        end
+
+        if app.filter_focused
+            if ev.is_key("esc") or ev.is_key("enter")
+                app.filter_focused = False
+                app.push_log(f"Filter applied: '{app.filter_text}'")
+                return True
+            end
+            nt, nc, chg = tui.edit_line(app.filter_text, app.filter_cursor, ev)
+            app.filter_text = nt
+            app.filter_cursor = nc
+            if chg
+                app.sel_row = 0
+            end
+            return True
+        end
+
+        if ev.is_key("q")
+            return False
+        elif ev.is_key("?")
+            app.show_help = True
+            app.push_log("Opened help modal")
+        elif ev.is_key("tab")
+            app.tab_idx = (app.tab_idx + 1) % len(app.tab_labels)
+            app.push_log(f"Tab -> {app.tab_labels[app.tab_idx]}")
+        elif ev.is_key("t")
+            app.theme_idx = (app.theme_idx + 1) % 3
+            app.push_log(f"Theme -> {app.current_theme().name}")
+        elif ev.is_key("/")
+            app.filter_focused = True
+            app.filter_cursor = len(app.filter_text)
+        elif ev.is_key("up")
+            if app.sel_row > 0
+                app.sel_row -= 1
+            end
+        elif ev.is_key("down")
+            frows = app.filtered_rows()
+            if app.sel_row + 1 < len(frows)
+                app.sel_row += 1
+            end
+        elif ev.is_click("left")
+            thit = tui.tabs_hit(app.last_top.x, app.last_top.y, app.last_top.w, app.tab_labels, ev.x, ev.y)
+            if thit >= 0
+                app.tab_idx = thit
+                app.push_log(f"Clicked tab: {app.tab_labels[thit]}")
+                return True
+            end
+            lhit = tui.list_hit(app.last_side.x, app.last_side.y, app.last_side.w, app.last_side.h, len(app.sidebar_items), app.sel_item, ev.x, ev.y)
+            if lhit >= 0
+                app.sel_item = lhit
+                app.push_log(f"Selected node: {app.sidebar_items[lhit]}")
+                return True
+            end
+            if app.tab_idx == 0
+                frows = app.filtered_rows()
+                rhit = tui.table_hit(app.last_main.x, app.last_main.y, app.last_main.w, app.last_main.h, len(frows), app.sel_row, ev.x, ev.y)
+                if rhit >= 0
+                    app.sel_row = rhit
+                    app.push_log(f"Selected row #{frows[rhit][0]}")
+                    return True
+                end
+            end
+        end
+        return True
+    end
+
+    tui.run_app(on_draw, on_event, 30, 1, "NewPy Modern TUI Demo")
+end

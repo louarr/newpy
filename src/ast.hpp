@@ -107,6 +107,7 @@ enum class UnaryOp { Neg, Pos, Not, BitNot };
 struct UnaryExpr {
     UnaryOp op;
     ExprPtr operand;
+    std::string dunder_symbol = ""; // set when unary - dispatches to __neg__
 };
 
 enum class BinOp {
@@ -128,7 +129,7 @@ struct BinaryExpr {
     BinOp op;
     ExprPtr lhs;
     ExprPtr rhs;
-    std::string dunder_symbol; // set when + dispatches to __add__
+    std::string dunder_symbol; // set when operator dispatches to __add__/__sub__/__mul__/__truediv__/__floordiv__/__mod__/__lt__/__le__/__gt__/__ge__
 };
 
 enum class CallingConv {
@@ -179,6 +180,7 @@ struct IndexExpr {
     ExprPtr object;
     ExprPtr index;
     int resolved_tuple_index = -1;
+    std::string getitem_symbol = ""; // set when obj[idx] dispatches to __getitem__
 };
 
 struct SliceExpr {
@@ -336,6 +338,8 @@ struct AssignStmt {
     bool is_const = false;
     bool is_new_var = false;
     TypePtr var_type;
+    std::string setitem_symbol; // set when obj[idx] = val dispatches to __setitem__
+    std::string getitem_symbol = ""; // set when obj[idx] op= val also dispatches to __getitem__
 };
 
 struct UnpackAssignStmt {

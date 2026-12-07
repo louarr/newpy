@@ -43,7 +43,7 @@ def sync_breakpoints_for_file(st: state.IdeState, file_path: str) -> void
     end
 end
 
-def start_session(st: state.IdeState, exe_path: str, cwd: str) -> bool
+def start_session(st: state.IdeState, exe_path: str, cwd: str, stop_on_entry: bool = False) -> bool
     if not fs.exists(st.compiler) or not fs.exists(exe_path)
         return False
     end
@@ -53,6 +53,8 @@ def start_session(st: state.IdeState, exe_path: str, cwd: str) -> bool
     st.dbg_thread_id = 1
     st.dbg_frames = []
     st.dbg_var_reqs = []
+    st.dbg_var_row_refs = []
+    st.dbg_var_row_names = []
     st.dbg_paused = False
     st.dbg_cur_file = ""
     st.dbg_cur_line = 0
@@ -66,6 +68,9 @@ def start_session(st: state.IdeState, exe_path: str, cwd: str) -> bool
     launch_args = "{\"program\":\"" + _esc(exe_path) + "\""
     if cwd != ""
         launch_args = launch_args + ",\"cwd\":\"" + _esc(cwd) + "\""
+    end
+    if stop_on_entry
+        launch_args = launch_args + ",\"stopOnEntry\":true"
     end
     launch_args = launch_args + "}"
     send_req(st, "launch", launch_args)

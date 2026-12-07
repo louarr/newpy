@@ -1,3 +1,5 @@
+from err import Result
+import fs
 # NewPy Standard Library: soup (BeautifulSoup4-style HTML/XML Parser & CSS Selectors)
 
 _NAMED_ENTITIES: dict[str, str] = {
@@ -490,6 +492,10 @@ class Element
         end
         return None
     end
+
+    def __str__(self) -> str
+        return self.outer_html()
+    end
 end
 
 def parse(html: str) -> Element
@@ -627,4 +633,16 @@ def parse(html: str) -> Element
         end
     end
     return root
+end
+
+def parse_file(path: str) -> Element
+    return parse(fs.read_text(path))
+end
+
+def try_parse(html: str) -> Result[Element, str]
+    try
+        return Result[Element, str].Ok(parse(html))
+    catch e
+        return Result[Element, str].Err(e)
+    end
 end

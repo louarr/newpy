@@ -1,5 +1,6 @@
 # NewPy Standard Library: pdf (Dynamic PDFium wrapper — inspect members, extract/search text, render pages)
 # Requires pdfium.dll (Windows) / libpdfium.so (Linux) / libpdfium.dylib (macOS) at runtime.
+from err import Result
 
 extern
     def np_pdf_is_null(p: ptr) -> int
@@ -37,6 +38,10 @@ class Bookmark
     title: str
     page: int
     depth: int
+
+    def __str__(self) -> str
+        return f"Bookmark(p.{self.page}, depth={self.depth}, '{self.title}')"
+    end
 end
 
 class TextRect
@@ -44,6 +49,10 @@ class TextRect
     top: float
     right: float
     bottom: float
+
+    def __str__(self) -> str
+        return f"TextRect({self.left}, {self.top}, {self.right}, {self.bottom})"
+    end
 end
 
 class SearchMatch
@@ -52,6 +61,10 @@ class SearchMatch
     length: int
     snippet: str
     rects: list[TextRect]
+
+    def __str__(self) -> str
+        return f"SearchMatch(p.{self.page}@{self.index}: '{self.snippet}')"
+    end
 end
 
 class Page
@@ -156,6 +169,14 @@ class Page
     def close(self) -> void
         np_pdf_close_page(self.handle)
     end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        return f"Page({self.index}, {self.width()}x{self.height()})"
+    end
 end
 
 class Document
@@ -167,6 +188,14 @@ class Document
 
     def meta(self, tag: str) -> str
         return np_pdf_meta(self.handle, tag)
+    end
+
+    def title(self) -> str
+        return self.meta("Title")
+    end
+
+    def author(self) -> str
+        return self.meta("Author")
     end
 
     def metadata(self) -> dict[str, str]
@@ -207,15 +236,19 @@ class Document
         return Page(ph, index)
     end
 
-    def extract_all_text(self, page_sep: str = "\n\n") -> str
+    def page_texts(self) -> list[str]
         parts: list[str] = []
         n = self.page_count()
         for i in range(n)
-            p = self.page(i)
-            parts.append(p.text())
-            p.close()
+            with self.page(i) as p
+                parts.append(p.text())
+            end
         end
-        return page_sep.join(parts)
+        return parts
+    end
+
+    def extract_all_text(self, page_sep: str = "\n\n") -> str
+        return page_sep.join(self.page_texts())
     end
 
     def search(self, query: str, match_case: bool = False, whole_word: bool = False, max_results: int = 200) -> list[SearchMatch]
@@ -228,14 +261,14 @@ class Document
             if len(results) >= max_results
                 break
             end
-            p = self.page(i)
-            ms = p.search_matches(query, match_case, whole_word)
-            p.close()
-            for m in ms
-                if len(results) >= max_results
-                    break
+            with self.page(i) as p
+                ms = p.search_matches(query, match_case, whole_word)
+                for m in ms
+                    if len(results) >= max_results
+                        break
+                    end
+                    results.append(m)
                 end
-                results.append(m)
             end
         end
         return results
@@ -243,6 +276,14 @@ class Document
 
     def close(self) -> void
         np_pdf_close(self.handle)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        return f"Document({self.page_count()} pages)"
     end
 end
 
@@ -266,4 +307,20 @@ def open_bytes(data: bytes, password: str = "") -> Document
         raise "pdf: failed to open PDF from bytes"
     end
     return Document(h)
+end
+
+def try_open(path: str, password: str = "") -> Result[Document, str]
+    try
+        return Result[Document, str].Ok(open(path, password))
+    catch e
+        return Result[Document, str].Err(e)
+    end
+end
+
+def try_open_bytes(data: bytes, password: str = "") -> Result[Document, str]
+    try
+        return Result[Document, str].Ok(open_bytes(data, password))
+    catch e
+        return Result[Document, str].Err(e)
+    end
 end

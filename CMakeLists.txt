@@ -30,6 +30,8 @@ add_library(newpy_rt STATIC
     runtime/newpy_tui.c
     runtime/newpy_pdf.c
     runtime/newpy_image.c
+    runtime/newpy_ndarray.c
+    runtime/newpy_com.c
 )
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 

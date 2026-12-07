@@ -56,6 +56,10 @@ class Match
     def span(self, idx: int = 0) -> tuple[int, int]
         return (self.start(idx), self.stop(idx))
     end
+
+    def __str__(self) -> str
+        return f"Match({self.start(0)}..{self.stop(0)}, '{self.group(0)}')"
+    end
 end
 
 def _build_match(text: str, mh: ptr) -> Match
@@ -147,6 +151,32 @@ class Regex
             end
         end
         return out
+    end
+
+    def sub_fn(self, text: str, repl_fn: (Match) -> str, count: int = 0) -> str
+        matches = self.find_all(text)
+        if len(matches) == 0
+            return text
+        end
+        parts: list[str] = []
+        pos = 0
+        done = 0
+        for m in matches
+            if count > 0 and done >= count
+                break
+            end
+            s = m.start(0)
+            e = m.stop(0)
+            if s < pos
+                continue
+            end
+            parts.append(text[pos:s])
+            parts.append(repl_fn(m))
+            pos = e
+            done += 1
+        end
+        parts.append(text[pos:])
+        return "".join(parts)
     end
 
     def sub(self, repl: str, text: str, count: int = 0) -> str
@@ -256,4 +286,8 @@ def try_compile(pattern: str, flags: int = 0) -> Result[Regex, str]
     catch e
         return Result[Regex, str].Err(e)
     end
+end
+
+def sub_fn(pattern: str, text: str, repl_fn: (Match) -> str, count: int = 0, flags: int = 0) -> str
+    return compile(pattern, flags).sub_fn(text, repl_fn, count)
 end

@@ -288,6 +288,10 @@ class Url
         end
         return out
     end
+
+    def __str__(self) -> str
+        return self.to_str()
+    end
 end
 
 def parse_url(url: str) -> Url
@@ -942,5 +946,13 @@ def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30
         return Result[json.Json, str].Ok(get_json(url, headers, timeout_ms))
     catch e
         return Result[json.Json, str].Err(e)
+    end
+end
+
+def try_download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(download(url, path, headers, timeout_ms))
+    catch e
+        return Result[Response, str].Err(e)
     end
 end

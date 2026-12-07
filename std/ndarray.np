@@ -1,0 +1,416 @@
+# NewPy Standard Library: ndarray (N-D numeric arrays, views, broadcasting & linear algebra)
+# Supports f64, f32, and u8 dtypes with zero-copy reshape/transpose/slice views
+# and automatic dynamic OpenBLAS acceleration when libopenblas is available.
+
+extern
+    def np_nd_has_blas() -> int
+    def np_nd_new(shape_csv: str, dtype: int, fill_val: f64) -> ptr
+    def np_nd_arange(start: f64, stop: f64, step: f64) -> ptr
+    def np_nd_linspace(start: f64, stop: f64, n: int) -> ptr
+    def np_nd_eye(n: int, dtype: int) -> ptr
+    def np_nd_from_bytes(data: ptr, nbytes: int, shape_csv: str, dtype: int) -> ptr
+    def np_nd_rand(shape_csv: str, is_gauss: int) -> ptr
+
+    def np_nd_ndim(h: ptr) -> int
+    def np_nd_size(h: ptr) -> int
+    def np_nd_dtype(h: ptr) -> int
+    def np_nd_is_contiguous(h: ptr) -> int
+    def np_nd_shape_dim(h: ptr, axis: int) -> int
+    def np_nd_nbytes(h: ptr) -> int
+    def np_nd_data_ptr(h: ptr) -> ptr
+
+    def np_nd_get_flat(h: ptr, idx: int) -> f64
+    def np_nd_set_flat(h: ptr, idx: int, val: f64) -> void
+    def np_nd_get_2d(h: ptr, r: int, c: int) -> f64
+    def np_nd_set_2d(h: ptr, r: int, c: int, val: f64) -> void
+
+    def np_nd_astype(h: ptr, new_dtype: int) -> ptr
+    def np_nd_copy(h: ptr) -> ptr
+    def np_nd_contiguous(h: ptr) -> ptr
+    def np_nd_reshape(h: ptr, shape_csv: str) -> ptr
+    def np_nd_transpose(h: ptr) -> ptr
+    def np_nd_row(h: ptr, idx: int) -> ptr
+    def np_nd_slice(h: ptr, start: int, stop: int) -> ptr
+    def np_nd_to_bytes(h: ptr, dst: ptr, nbytes: int) -> void
+
+    def np_nd_binop(a: ptr, b: ptr, op: int) -> ptr
+    def np_nd_scalar_op(a: ptr, s: f64, op: int) -> ptr
+    def np_nd_unary(a: ptr, op: int) -> ptr
+    def np_nd_clip(a: ptr, lo: f64, hi: f64) -> ptr
+    def np_nd_eq(a: ptr, b: ptr) -> int
+
+    def np_nd_reduce(a: ptr, op: int) -> f64
+    def np_nd_argreduce(a: ptr, is_max: int) -> int
+    def np_nd_reduce_axis(a: ptr, axis: int, op: int) -> ptr
+
+    def np_nd_dot(a: ptr, b: ptr) -> f64
+    def np_nd_matmul(a: ptr, b: ptr) -> ptr
+    def np_nd_det(a: ptr) -> f64
+    def np_nd_solve(a: ptr, b: ptr) -> ptr
+    def np_nd_inv(a: ptr) -> ptr
+    def np_nd_format(a: ptr) -> str
+end
+
+def _dtype_code(name: str) -> int
+    lo = name.strip().lower()
+    if lo == "f64" or lo == "float64" or lo == "float"
+        return 0
+    end
+    if lo == "f32" or lo == "float32"
+        return 1
+    end
+    if lo == "u8" or lo == "uint8" or lo == "byte"
+        return 2
+    end
+    raise f"ValueError: unsupported ndarray dtype '{name}' (expected 'f64', 'f32', or 'u8')"
+end
+
+def _dtype_name(code: int) -> str
+    if code == 1
+        return "f32"
+    end
+    if code == 2
+        return "u8"
+    end
+    return "f64"
+end
+
+def _shape_csv(shape: list[int]) -> str
+    parts: list[str] = []
+    for d in shape
+        parts.append(str(d))
+    end
+    return ",".join(parts)
+end
+
+def has_blas() -> bool
+    return np_nd_has_blas() != 0
+end
+
+class NdArray
+    handle: ptr
+
+    def ndim(self) -> int
+        return np_nd_ndim(self.handle)
+    end
+
+    def size(self) -> int
+        return np_nd_size(self.handle)
+    end
+
+    def shape(self) -> list[int]
+        n = np_nd_ndim(self.handle)
+        out: list[int] = []
+        for i in range(n)
+            out.append(np_nd_shape_dim(self.handle, i))
+        end
+        return out
+    end
+
+    def dtype(self) -> str
+        return _dtype_name(np_nd_dtype(self.handle))
+    end
+
+    def nbytes(self) -> int
+        return np_nd_nbytes(self.handle)
+    end
+
+    def data_ptr(self) -> ptr
+        return np_nd_data_ptr(self.handle)
+    end
+
+    def is_contiguous(self) -> bool
+        return np_nd_is_contiguous(self.handle) != 0
+    end
+
+    def __getitem__(self, idx: int) -> float
+        return np_nd_get_flat(self.handle, idx)
+    end
+
+    def __setitem__(self, idx: int, val: float) -> void
+        np_nd_set_flat(self.handle, idx, val)
+    end
+
+    def at(self, r: int, c: int) -> float
+        return np_nd_get_2d(self.handle, r, c)
+    end
+
+    def set_at(self, r: int, c: int, val: float) -> void
+        np_nd_set_2d(self.handle, r, c, val)
+    end
+
+    def copy(self) -> NdArray
+        return NdArray(np_nd_copy(self.handle))
+    end
+
+    def contiguous(self) -> NdArray
+        return NdArray(np_nd_contiguous(self.handle))
+    end
+
+    def astype(self, dtype: str) -> NdArray
+        return NdArray(np_nd_astype(self.handle, _dtype_code(dtype)))
+    end
+
+    def reshape(self, shape: list[int]) -> NdArray
+        return NdArray(np_nd_reshape(self.handle, _shape_csv(shape)))
+    end
+
+    def flatten(self) -> NdArray
+        return NdArray(np_nd_reshape(self.handle, str(self.size())))
+    end
+
+    def transpose(self) -> NdArray
+        return NdArray(np_nd_transpose(self.handle))
+    end
+
+    def row(self, idx: int) -> NdArray
+        return NdArray(np_nd_row(self.handle, idx))
+    end
+
+    def slice(self, start: int, stop: int) -> NdArray
+        return NdArray(np_nd_slice(self.handle, start, stop))
+    end
+
+    def __add__(self, other: NdArray) -> NdArray
+        return NdArray(np_nd_binop(self.handle, other.handle, 0))
+    end
+
+    def __sub__(self, other: NdArray) -> NdArray
+        return NdArray(np_nd_binop(self.handle, other.handle, 1))
+    end
+
+    def __mul__(self, other: NdArray) -> NdArray
+        return NdArray(np_nd_binop(self.handle, other.handle, 2))
+    end
+
+    def __truediv__(self, other: NdArray) -> NdArray
+        return NdArray(np_nd_binop(self.handle, other.handle, 3))
+    end
+
+    def __neg__(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 0))
+    end
+
+    def __eq__(self, other: NdArray) -> bool
+        return np_nd_eq(self.handle, other.handle) != 0
+    end
+
+    def add_scalar(self, s: float) -> NdArray
+        return NdArray(np_nd_scalar_op(self.handle, s, 0))
+    end
+
+    def sub_scalar(self, s: float) -> NdArray
+        return NdArray(np_nd_scalar_op(self.handle, s, 1))
+    end
+
+    def scale(self, s: float) -> NdArray
+        return NdArray(np_nd_scalar_op(self.handle, s, 2))
+    end
+
+    def div_scalar(self, s: float) -> NdArray
+        return NdArray(np_nd_scalar_op(self.handle, s, 3))
+    end
+
+    def pow(self, exp: float) -> NdArray
+        return NdArray(np_nd_scalar_op(self.handle, exp, 4))
+    end
+
+    def abs(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 1))
+    end
+
+    def sqrt(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 2))
+    end
+
+    def exp(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 3))
+    end
+
+    def log(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 4))
+    end
+
+    def sin(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 5))
+    end
+
+    def cos(self) -> NdArray
+        return NdArray(np_nd_unary(self.handle, 6))
+    end
+
+    def clip(self, lo: float, hi: float) -> NdArray
+        return NdArray(np_nd_clip(self.handle, lo, hi))
+    end
+
+    def sum(self) -> float
+        return np_nd_reduce(self.handle, 0)
+    end
+
+    def mean(self) -> float
+        return np_nd_reduce(self.handle, 1)
+    end
+
+    def std(self) -> float
+        return np_nd_reduce(self.handle, 2)
+    end
+
+    def min(self) -> float
+        return np_nd_reduce(self.handle, 3)
+    end
+
+    def max(self) -> float
+        return np_nd_reduce(self.handle, 4)
+    end
+
+    def norm(self) -> float
+        return np_nd_reduce(self.handle, 5)
+    end
+
+    def argmin(self) -> int
+        return np_nd_argreduce(self.handle, 0)
+    end
+
+    def argmax(self) -> int
+        return np_nd_argreduce(self.handle, 1)
+    end
+
+    def sum_axis(self, axis: int) -> NdArray
+        return NdArray(np_nd_reduce_axis(self.handle, axis, 0))
+    end
+
+    def mean_axis(self, axis: int) -> NdArray
+        return NdArray(np_nd_reduce_axis(self.handle, axis, 1))
+    end
+
+    def dot(self, other: NdArray) -> float
+        return np_nd_dot(self.handle, other.handle)
+    end
+
+    def matmul(self, other: NdArray) -> NdArray
+        return NdArray(np_nd_matmul(self.handle, other.handle))
+    end
+
+    def to_list(self) -> list[float]
+        n = self.size()
+        out: list[float] = []
+        for i in range(n)
+            out.append(np_nd_get_flat(self.handle, i))
+        end
+        return out
+    end
+
+    def to_2d(self) -> list[list[float]]
+        if self.ndim() != 2
+            raise f"ValueError: to_2d() requires 2D ndarray, got {self.ndim()}D"
+        end
+        rows = np_nd_shape_dim(self.handle, 0)
+        cols = np_nd_shape_dim(self.handle, 1)
+        out: list[list[float]] = []
+        for r in range(rows)
+            row: list[float] = []
+            for c in range(cols)
+                row.append(np_nd_get_2d(self.handle, r, c))
+            end
+            out.append(row)
+        end
+        return out
+    end
+
+    def to_bytes(self) -> bytes
+        nb = self.nbytes()
+        if nb <= 0
+            return b""
+        end
+        out = bytes(nb)
+        np_nd_to_bytes(self.handle, out.ptr(), nb)
+        return out
+    end
+
+    def __str__(self) -> str
+        return np_nd_format(self.handle)
+    end
+end
+
+def zeros(shape: list[int], dtype: str = "f64") -> NdArray
+    return NdArray(np_nd_new(_shape_csv(shape), _dtype_code(dtype), 0.0))
+end
+
+def ones(shape: list[int], dtype: str = "f64") -> NdArray
+    return NdArray(np_nd_new(_shape_csv(shape), _dtype_code(dtype), 1.0))
+end
+
+def full(shape: list[int], val: float, dtype: str = "f64") -> NdArray
+    return NdArray(np_nd_new(_shape_csv(shape), _dtype_code(dtype), val))
+end
+
+def arange(start: float, stop: float, step: float = 1.0) -> NdArray
+    return NdArray(np_nd_arange(start, stop, step))
+end
+
+def linspace(start: float, stop: float, n: int = 50) -> NdArray
+    return NdArray(np_nd_linspace(start, stop, n))
+end
+
+def eye(n: int, dtype: str = "f64") -> NdArray
+    return NdArray(np_nd_eye(n, _dtype_code(dtype)))
+end
+
+def from_list(xs: list[float], dtype: str = "f64") -> NdArray
+    a = zeros([len(xs)], dtype)
+    for i in range(len(xs))
+        np_nd_set_flat(a.handle, i, xs[i])
+    end
+    return a
+end
+
+def from_2d(rows: list[list[float]], dtype: str = "f64") -> NdArray
+    r_cnt = len(rows)
+    if r_cnt == 0
+        return zeros([0, 0], dtype)
+    end
+    c_cnt = len(rows[0])
+    a = zeros([r_cnt, c_cnt], dtype)
+    for r in range(r_cnt)
+        row = rows[r]
+        if len(row) != c_cnt
+            raise "ValueError: from_2d() requires rectangular rows"
+        end
+        for c in range(c_cnt)
+            np_nd_set_2d(a.handle, r, c, row[c])
+        end
+    end
+    return a
+end
+
+def from_bytes(data: bytes, shape: list[int], dtype: str = "u8") -> NdArray
+    return NdArray(np_nd_from_bytes(data.ptr(), len(data), _shape_csv(shape), _dtype_code(dtype)))
+end
+
+def rand(shape: list[int]) -> NdArray
+    return NdArray(np_nd_rand(_shape_csv(shape), 0))
+end
+
+def randn(shape: list[int]) -> NdArray
+    return NdArray(np_nd_rand(_shape_csv(shape), 1))
+end
+
+def dot(a: NdArray, b: NdArray) -> float
+    return np_nd_dot(a.handle, b.handle)
+end
+
+def matmul(a: NdArray, b: NdArray) -> NdArray
+    return NdArray(np_nd_matmul(a.handle, b.handle))
+end
+
+def det(a: NdArray) -> float
+    return np_nd_det(a.handle)
+end
+
+def solve(a: NdArray, b: NdArray) -> NdArray
+    return NdArray(np_nd_solve(a.handle, b.handle))
+end
+
+def inv(a: NdArray) -> NdArray
+    return NdArray(np_nd_inv(a.handle))
+end

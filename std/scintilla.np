@@ -4,6 +4,8 @@
 # highlighter via SCLEX_CONTAINER so NewPy/Python/C/JS/JSON/SQL/HTML work
 # even with bare Scintilla.dll (no Lexilla.dll required).
 
+from err import Result
+
 extern
     def np_sci_load(dll_path: str) -> int
     def np_sci_is_available() -> int
@@ -33,22 +35,39 @@ extern
     def np_sci_clear_markers(ed: ptr) -> void
     def np_sci_add_diagnostic(ed: ptr, line: int, col_start: int, col_end: int, severity: int) -> void
     def np_sci_clear_diagnostics(ed: ptr) -> void
+    def np_sci_set_closure_dispatchers(change_fn: ptr, cursor_fn: ptr, gutter_fn: ptr) -> void
     def np_sci_on_change(ed: ptr, cb: ptr) -> void
     def np_sci_on_cursor(ed: ptr, cb: ptr) -> void
     def np_sci_on_gutter_click(ed: ptr, cb: ptr) -> void
+    def np_sci_on_change_id(ed: ptr, cb_id: int) -> void
+    def np_sci_on_cursor_id(ed: ptr, cb_id: int) -> void
+    def np_sci_on_gutter_click_id(ed: ptr, cb_id: int) -> void
 end
 
 # Common Scintilla message IDs for raw send() escape hatch
-SCI_GETLENGTH       = 2006
-SCI_GETCURRENTPOS   = 2008
-SCI_GETLINECOUNT    = 2154
-SCI_SETZOOM         = 2373
-SCI_GETZOOM         = 2374
-SCI_SETWRAPMODE     = 2268
-SCI_SETVIEWWS       = 2021
-SCI_SETVIEWEOL      = 2356
-SCI_SETEOLMODE      = 2031
-SCI_SETTABWIDTH     = 2036
+SCI_GETLENGTH           = 2006
+SCI_GETCURRENTPOS       = 2008
+SCI_GETANCHOR           = 2009
+SCI_SETSAVEPOINT        = 2014
+SCI_SETVIEWWS           = 2021
+SCI_GOTOPOS             = 2025
+SCI_SETEOLMODE          = 2031
+SCI_SETTABWIDTH         = 2036
+SCI_GETREADONLY         = 2140
+SCI_GETSELECTIONSTART   = 2143
+SCI_GETSELECTIONEND     = 2145
+SCI_GETFIRSTVISIBLELINE = 2152
+SCI_GETLINECOUNT        = 2154
+SCI_GETMODIFY           = 2159
+SCI_SETSEL              = 2160
+SCI_LINESCROLL          = 2168
+SCI_SCROLLCARET         = 2169
+SCI_EMPTYUNDOBUFFER     = 2175
+SCI_SETMARGINWIDTHN     = 2242
+SCI_SETWRAPMODE         = 2268
+SCI_SETVIEWEOL          = 2356
+SCI_SETZOOM             = 2373
+SCI_GETZOOM             = 2374
 
 def load(dll_path: str = "") -> bool
     return np_sci_load(dll_path) != 0
@@ -85,8 +104,41 @@ class ScintillaEditor
         return np_sci_get_text(self.handle)
     end
 
+    def length(self) -> int
+        return np_sci_send(self.handle, SCI_GETLENGTH, 0, 0)
+    end
+
     def line_count(self) -> int
         return np_sci_line_count(self.handle)
+    end
+
+    def get_line(self, line: int) -> str
+        if line < 1
+            return ""
+        end
+        lines = self.text().replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        if line > len(lines)
+            return ""
+        end
+        return lines[line - 1]
+    end
+
+    def find_text(self, query: str, from_pos: int = 0) -> int
+        if query == ""
+            return -1
+        end
+        txt = self.text()
+        if from_pos <= 0
+            return txt.find(query)
+        end
+        if from_pos >= len(txt)
+            return -1
+        end
+        rel = txt[from_pos:].find(query)
+        if rel < 0
+            return -1
+        end
+        return from_pos + rel
     end
 
     def set_language(self, lang: str) -> void
@@ -109,16 +161,57 @@ class ScintillaEditor
         np_sci_set_read_only(self.handle, 1 if read_only else 0)
     end
 
+    def is_read_only(self) -> bool
+        return np_sci_send(self.handle, SCI_GETREADONLY, 0, 0) != 0
+    end
+
+    def is_modified(self) -> bool
+        return np_sci_send(self.handle, SCI_GETMODIFY, 0, 0) != 0
+    end
+
+    def set_save_point(self) -> void
+        np_sci_send(self.handle, SCI_SETSAVEPOINT, 0, 0)
+    end
+
+    def clear_undo_buffer(self) -> void
+        np_sci_send(self.handle, SCI_EMPTYUNDOBUFFER, 0, 0)
+    end
+
     def set_word_wrap(self, enabled: bool) -> void
         np_sci_send(self.handle, SCI_SETWRAPMODE, 1 if enabled else 0, 0)
+    end
+
+    def set_line_numbers(self, visible: bool, width_px: int = 44) -> void
+        np_sci_send(self.handle, SCI_SETMARGINWIDTHN, 0, width_px if visible else 0)
+    end
+
+    def set_whitespace_visible(self, visible: bool) -> void
+        np_sci_send(self.handle, SCI_SETVIEWWS, 1 if visible else 0, 0)
+    end
+
+    def set_eol_visible(self, visible: bool) -> void
+        np_sci_send(self.handle, SCI_SETVIEWEOL, 1 if visible else 0, 0)
     end
 
     def set_zoom(self, zoom: int) -> void
         np_sci_send(self.handle, SCI_SETZOOM, zoom, 0)
     end
 
+    def zoom(self) -> int
+        return np_sci_send(self.handle, SCI_GETZOOM, 0, 0)
+    end
+
     def goto_line(self, line: int) -> void
         np_sci_goto_line(self.handle, line)
+    end
+
+    def goto_pos(self, pos: int) -> void
+        np_sci_send(self.handle, SCI_GOTOPOS, pos, 0)
+        np_sci_send(self.handle, SCI_SCROLLCARET, 0, 0)
+    end
+
+    def cursor_pos(self) -> int
+        return np_sci_send(self.handle, SCI_GETCURRENTPOS, 0, 0)
     end
 
     def cursor_line(self) -> int
@@ -127,6 +220,47 @@ class ScintillaEditor
 
     def cursor_col(self) -> int
         return np_sci_cursor_col(self.handle)
+    end
+
+    def selection_range(self) -> tuple[int, int]
+        s = np_sci_send(self.handle, SCI_GETSELECTIONSTART, 0, 0)
+        e = np_sci_send(self.handle, SCI_GETSELECTIONEND, 0, 0)
+        return (s, e)
+    end
+
+    def set_selection(self, start: int, end_pos: int) -> void
+        np_sci_send(self.handle, SCI_SETSEL, start, end_pos)
+    end
+
+    def selected_text(self) -> str
+        s, e = self.selection_range()
+        if e <= s
+            return ""
+        end
+        raw = bytes(self.text())
+        if s < 0 or e > len(raw)
+            return ""
+        end
+        return raw[s:e].to_str()
+    end
+
+    def replace_selection(self, replacement: str) -> void
+        s, e = self.selection_range()
+        raw = bytes(self.text())
+        if s < 0
+            s = 0
+        end
+        if e < s
+            e = s
+        end
+        if e > len(raw)
+            e = len(raw)
+        end
+        rep = bytes(replacement)
+        merged = raw[:s] + rep + raw[e:]
+        self.set_text(merged.to_str())
+        new_pos = s + len(rep)
+        self.set_selection(new_pos, new_pos)
     end
 
     def undo(self) -> void
@@ -180,8 +314,79 @@ class ScintillaEditor
     def on_gutter_click(self, cb: ptr) -> void
         np_sci_on_gutter_click(self.handle, cb)
     end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        _sci_ensure_dispatchers()
+        cid = len(_sci_change_cbs)
+        _sci_change_cbs.append(cb)
+        np_sci_on_change_id(self.handle, cid)
+    end
+
+    def on_cursor_fn(self, cb: (int, int) -> void) -> void
+        _sci_ensure_dispatchers()
+        cid = len(_sci_cursor_cbs)
+        _sci_cursor_cbs.append(cb)
+        np_sci_on_cursor_id(self.handle, cid)
+    end
+
+    def on_gutter_click_fn(self, cb: (int) -> void) -> void
+        _sci_ensure_dispatchers()
+        cid = len(_sci_gutter_cbs)
+        _sci_gutter_cbs.append(cb)
+        np_sci_on_gutter_click_id(self.handle, cid)
+    end
+
+    def __str__(self) -> str
+        return f"ScintillaEditor(lines={self.line_count()}, valid={self.is_valid()})"
+    end
+end
+
+_sci_change_cbs: list[() -> void] = []
+_sci_cursor_cbs: list[(int, int) -> void] = []
+_sci_gutter_cbs: list[(int) -> void] = []
+_sci_dispatch_ready: bool = False
+
+def _sci_dispatch_change(cid: int) -> void
+    if cid >= 0 and cid < len(_sci_change_cbs)
+        f = _sci_change_cbs[cid]
+        f()
+    end
+end
+
+def _sci_dispatch_cursor(cid: int, ln: int, col: int) -> void
+    if cid >= 0 and cid < len(_sci_cursor_cbs)
+        f = _sci_cursor_cbs[cid]
+        f(ln, col)
+    end
+end
+
+def _sci_dispatch_gutter(cid: int, ln: int) -> void
+    if cid >= 0 and cid < len(_sci_gutter_cbs)
+        f = _sci_gutter_cbs[cid]
+        f(ln)
+    end
+end
+
+def _sci_ensure_dispatchers() -> void
+    global _sci_dispatch_ready
+    if not _sci_dispatch_ready
+        np_sci_set_closure_dispatchers(fn_ptr(_sci_dispatch_change), fn_ptr(_sci_dispatch_cursor), fn_ptr(_sci_dispatch_gutter))
+        _sci_dispatch_ready = True
+    end
 end
 
 def create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> ScintillaEditor
     return ScintillaEditor(np_sci_new(parent_handle, x, y, w, h))
+end
+
+def try_create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> Result[ScintillaEditor, str]
+    try
+        ed = create(parent_handle, x, y, w, h)
+        if not ed.is_valid()
+            return Result[ScintillaEditor, str].Err("ScintillaError: failed to create ScintillaEditor control")
+        end
+        return Result[ScintillaEditor, str].Ok(ed)
+    catch e
+        return Result[ScintillaEditor, str].Err(e)
+    end
 end

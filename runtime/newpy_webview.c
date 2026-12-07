@@ -9,7 +9,10 @@
 #include <string.h>
 
 /* Implemented in newpy_rt.c */
+typedef void (*NpGcFinalizer)(void* payload);
 extern void* np_alloc(int64_t bytes);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 extern void np_throw(const char* msg);
 
 static char* np_wv_strdup_gc(const char* s) {
@@ -152,15 +155,20 @@ typedef struct { NpWebView2EnvVtbl* lpVtbl; } NpWebView2Env;
 
 /* ---- Binding & Window state ---- */
 typedef const char* (*NpWebViewBindFn)(const char*);
+typedef const char* (*NpWebViewClosureDispatchFn)(int64_t, const char*);
+typedef int64_t (*NpWebViewCloseDispatchFn)(int64_t);
+static NpWebViewClosureDispatchFn g_wv_closure_dispatch = NULL;
+static NpWebViewCloseDispatchFn g_wv_close_dispatch = NULL;
 
 typedef struct NpWvBinding {
     char* name;
     NpWebViewBindFn fn;
+    int64_t cb_id;
     struct NpWvBinding* next;
 } NpWvBinding;
 
 typedef struct NpWvPending {
-    int kind; /* 1=html, 2=url, 3=js */
+    int kind; /* 1=html, 2=url, 3=js, 4=init_js */
     char* text;
     struct NpWvPending* next;
 } NpWvPending;
@@ -172,10 +180,49 @@ typedef struct NpWebViewWindow {
     int debug;
     int ready;
     int closed;
+    int min_w;
+    int min_h;
+    int is_fullscreen;
+    DWORD saved_style;
+    WINDOWPLACEMENT saved_wp;
+    int64_t on_close_id;
     NpWvBinding* bindings;
     NpWvPending* pending_head;
     NpWvPending* pending_tail;
 } NpWebViewWindow;
+
+static void np_wv_cleanup(NpWebViewWindow* w) {
+    if (!w) return;
+    if (w->controller) {
+        w->controller->lpVtbl->Close(w->controller);
+        w->controller->lpVtbl->base.Release(w->controller);
+        w->controller = NULL;
+    }
+    if (w->webview) {
+        w->webview->lpVtbl->base.Release(w->webview);
+        w->webview = NULL;
+    }
+    NpWvBinding* b = w->bindings;
+    w->bindings = NULL;
+    while (b) {
+        NpWvBinding* nxt = b->next;
+        free(b->name);
+        free(b);
+        b = nxt;
+    }
+    NpWvPending* p = w->pending_head;
+    w->pending_head = w->pending_tail = NULL;
+    while (p) {
+        NpWvPending* nxt = p->next;
+        free(p->text);
+        free(p);
+        p = nxt;
+    }
+}
+
+static void np_wv_finalize(void* ptr) {
+    np_wv_cleanup((NpWebViewWindow*)ptr);
+}
 
 /* ---- Locate Edge WebView2 Runtime DLL ---- */
 static HMODULE np_wv_load_runtime(int* out_is_loader) {
@@ -259,6 +306,12 @@ static void np_wv_inject_bridge(NpWebViewWindow* w) {
         "    var s = (arg === undefined || arg === null) ? '' : (typeof arg === 'string' ? arg : JSON.stringify(arg));"
         "    window.chrome.webview.postMessage(id + '|' + name + '|' + s);"
         "  });"
+        "};"
+        "window.__np_ev = {};"
+        "window.newpy = {"
+        "  on: function(e, fn){ (window.__np_ev[e] = window.__np_ev[e] || []).push(fn); },"
+        "  off: function(e, fn){ if(window.__np_ev[e]) window.__np_ev[e] = window.__np_ev[e].filter(function(f){ return f !== fn; }); },"
+        "  emit: function(e, data){ (window.__np_ev[e] || []).forEach(function(fn){ fn(data); }); }"
         "};";
     wchar_t* winit = np_utf8_to_wide(init_js);
     if (winit) {
@@ -290,6 +343,7 @@ static void np_wv_flush_pending(NpWebViewWindow* w) {
             if (cur->kind == 1) w->webview->lpVtbl->NavigateToString(w->webview, wt);
             else if (cur->kind == 2) w->webview->lpVtbl->Navigate(w->webview, wt);
             else if (cur->kind == 3) w->webview->lpVtbl->ExecuteScript(w->webview, wt, NULL);
+            else if (cur->kind == 4) w->webview->lpVtbl->AddScriptToExecuteOnDocumentCreated(w->webview, wt, NULL);
         }
         if (wt) free(wt);
         free(cur->text);
@@ -305,9 +359,11 @@ typedef struct NpMsgHandler {
     NpWebViewWindow* win;
 } NpMsgHandler;
 
+static ULONG STDMETHODCALLTYPE np_cb_addref(void* self);
 static HRESULT STDMETHODCALLTYPE np_cb_qi(void* self, const GUID* riid, void** ppv) {
     (void)riid;
     *ppv = self;
+    np_cb_addref(self);
     return S_OK;
 }
 static ULONG STDMETHODCALLTYPE np_cb_addref(void* self) {
@@ -324,7 +380,7 @@ static ULONG STDMETHODCALLTYPE np_cb_release(void* self) {
 static char* np_js_escape_string(const char* s) {
     if (!s) s = "";
     size_t len = strlen(s);
-    char* out = (char*)malloc(len * 2 + 3);
+    char* out = (char*)malloc(len * 6 + 3);
     if (!out) return NULL;
     size_t j = 0;
     out[j++] = '"';
@@ -335,7 +391,13 @@ static char* np_js_escape_string(const char* s) {
         else if (c == '\n') { out[j++] = '\\'; out[j++] = 'n'; }
         else if (c == '\r') { out[j++] = '\\'; out[j++] = 'r'; }
         else if (c == '\t') { out[j++] = '\\'; out[j++] = 't'; }
-        else { out[j++] = (char)c; }
+        else if (c == '\b') { out[j++] = '\\'; out[j++] = 'b'; }
+        else if (c == '\f') { out[j++] = '\\'; out[j++] = 'f'; }
+        else if (c < 0x20) {
+            static const char hex[] = "0123456789abcdef";
+            out[j++] = '\\'; out[j++] = 'u'; out[j++] = '0'; out[j++] = '0';
+            out[j++] = hex[(c >> 4) & 0xF]; out[j++] = hex[c & 0xF];
+        } else { out[j++] = (char)c; }
     }
     out[j++] = '"';
     out[j] = '\0';
@@ -367,7 +429,12 @@ static HRESULT STDMETHODCALLTYPE np_msg_invoke(void* self, NpWebView2* sender, N
         for (NpWvBinding* b = h->win->bindings; b; b = b->next) {
             if (strcmp(b->name, name) == 0) {
                 char* gc_arg = np_wv_strdup_gc(arg);
-                const char* r = b->fn(gc_arg);
+                const char* r = NULL;
+                if (b->cb_id >= 0 && g_wv_closure_dispatch) {
+                    r = g_wv_closure_dispatch(b->cb_id, gc_arg);
+                } else if (b->fn) {
+                    r = b->fn(gc_arg);
+                }
                 result = r ? r : "";
                 break;
             }
@@ -468,6 +535,22 @@ static LRESULT CALLBACK np_wv_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 w->controller->lpVtbl->put_Bounds(w->controller, rc);
             }
             return 0;
+        case WM_GETMINMAXINFO:
+            if (w && (w->min_w > 0 || w->min_h > 0)) {
+                MINMAXINFO* mmi = (MINMAXINFO*)lp;
+                if (w->min_w > 0) mmi->ptMinTrackSize.x = w->min_w;
+                if (w->min_h > 0) mmi->ptMinTrackSize.y = w->min_h;
+                return 0;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_CLOSE:
+            if (w && w->on_close_id >= 0 && g_wv_close_dispatch) {
+                if (g_wv_close_dispatch(w->on_close_id) == 0) {
+                    return 0; /* cancel close */
+                }
+            }
+            DestroyWindow(hwnd);
+            return 0;
         case WM_DESTROY:
             if (w) w->closed = 1;
             PostQuitMessage(0);
@@ -505,9 +588,10 @@ void* np_webview_new(const char* title, int64_t width, int64_t height, int64_t r
         cls_registered = 1;
     }
 
-    NpWebViewWindow* w = (NpWebViewWindow*)calloc(1, sizeof(NpWebViewWindow));
+    NpWebViewWindow* w = (NpWebViewWindow*)np_alloc_finalizable((int64_t)sizeof(NpWebViewWindow), np_wv_finalize);
     if (!w) np_throw("MemoryError: out of memory allocating WebView window");
     w->debug = (int)debug;
+    w->on_close_id = -1;
 
     DWORD style = WS_OVERLAPPEDWINDOW;
     if (!resizable) {
@@ -522,7 +606,7 @@ void* np_webview_new(const char* title, int64_t width, int64_t height, int64_t r
     );
     free(wtitle);
     if (!w->hwnd) {
-        free(w);
+        np_gc_set_finalizer(w, NULL);
         np_throw("WebViewError: failed to create Win32 window");
     }
     SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, (LONG_PTR)w);
@@ -550,7 +634,7 @@ void* np_webview_new(const char* title, int64_t width, int64_t height, int64_t r
     }
     if (FAILED(hr)) {
         DestroyWindow(w->hwnd);
-        free(w);
+        np_gc_set_finalizer(w, NULL);
         np_throw("WebViewError: failed to initialize Edge WebView2 environment");
     }
     return w;
@@ -610,12 +694,132 @@ void np_webview_eval_js(void* h, const char* js) {
     }
 }
 
-void np_webview_bind(void* h, const char* name, void* fn_ptr) {
-    if (!h || !name || !fn_ptr) return;
+void np_webview_set_closure_dispatcher(void* dispatch_fn) {
+    g_wv_closure_dispatch = (NpWebViewClosureDispatchFn)dispatch_fn;
+}
+
+void np_webview_set_close_dispatcher(void* dispatch_fn) {
+    g_wv_close_dispatch = (NpWebViewCloseDispatchFn)dispatch_fn;
+}
+
+void np_webview_on_close_id(void* h, int64_t cb_id) {
+    if (!h) return;
+    ((NpWebViewWindow*)h)->on_close_id = cb_id;
+}
+
+void np_webview_center(void* h) {
+    if (!h) return;
     NpWebViewWindow* w = (NpWebViewWindow*)h;
+    if (!w->hwnd) return;
+    RECT wr;
+    if (!GetWindowRect(w->hwnd, &wr)) return;
+    int ww = wr.right - wr.left;
+    int wh = wr.bottom - wr.top;
+    HMONITOR mon = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - ww) / 2;
+        int y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - wh) / 2;
+        SetWindowPos(w->hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    }
+}
+
+void np_webview_set_min_size(void* h, int64_t min_w, int64_t min_h) {
+    if (!h) return;
+    NpWebViewWindow* w = (NpWebViewWindow*)h;
+    w->min_w = (min_w > 0) ? (int)min_w : 0;
+    w->min_h = (min_h > 0) ? (int)min_h : 0;
+}
+
+void np_webview_set_dark_titlebar(void* h, int64_t enabled) {
+    if (!h) return;
+    NpWebViewWindow* w = (NpWebViewWindow*)h;
+    if (!w->hwnd) return;
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+    DwmSetAttrFn fn = (DwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (fn) {
+        BOOL val = enabled ? TRUE : FALSE;
+        fn(w->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+    }
+}
+
+void np_webview_set_fullscreen(void* h, int64_t enabled) {
+    if (!h) return;
+    NpWebViewWindow* w = (NpWebViewWindow*)h;
+    if (!w->hwnd) return;
+    int want = enabled ? 1 : 0;
+    if (want == w->is_fullscreen) return;
+    if (want) {
+        w->saved_style = (DWORD)GetWindowLongW(w->hwnd, GWL_STYLE);
+        w->saved_wp.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(w->hwnd, &w->saved_wp);
+        HMONITOR mon = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            SetWindowLongW(w->hwnd, GWL_STYLE, (LONG)(w->saved_style & ~WS_OVERLAPPEDWINDOW));
+            SetWindowPos(w->hwnd, HWND_TOP,
+                         mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top,
+                         SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            w->is_fullscreen = 1;
+        }
+    } else {
+        SetWindowLongW(w->hwnd, GWL_STYLE, (LONG)w->saved_style);
+        SetWindowPlacement(w->hwnd, &w->saved_wp);
+        SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        w->is_fullscreen = 0;
+    }
+}
+
+void np_webview_init_js(void* h, const char* js) {
+    if (!h || !js) return;
+    NpWebViewWindow* w = (NpWebViewWindow*)h;
+    if (w->ready && w->webview) {
+        wchar_t* wjs = np_utf8_to_wide(js);
+        if (wjs) {
+            w->webview->lpVtbl->AddScriptToExecuteOnDocumentCreated(w->webview, wjs, NULL);
+            free(wjs);
+        }
+    } else {
+        np_wv_queue_pending(w, 4, js);
+    }
+}
+
+void np_webview_emit(void* h, const char* event_name, const char* data) {
+    if (!h || !event_name) return;
+    char* ev_esc = np_js_escape_string(event_name);
+    char* dt_esc = np_js_escape_string(data ? data : "");
+    if (ev_esc && dt_esc) {
+        size_t sz = strlen(ev_esc) + strlen(dt_esc) + 64;
+        char* js = (char*)malloc(sz);
+        if (js) {
+            snprintf(js, sz, "if(window.newpy){window.newpy.emit(%s, %s);}", ev_esc, dt_esc);
+            np_webview_eval_js(h, js);
+            free(js);
+        }
+    }
+    free(ev_esc);
+    free(dt_esc);
+}
+
+static void np_webview_register_binding(NpWebViewWindow* w, const char* name, NpWebViewBindFn fn, int64_t cb_id) {
+    for (NpWvBinding* existing = w->bindings; existing; existing = existing->next) {
+        if (strcmp(existing->name, name) == 0) {
+            existing->fn = fn;
+            existing->cb_id = cb_id;
+            return;
+        }
+    }
     NpWvBinding* b = (NpWvBinding*)calloc(1, sizeof(NpWvBinding));
     b->name = _strdup(name);
-    b->fn = (NpWebViewBindFn)fn_ptr;
+    b->fn = fn;
+    b->cb_id = cb_id;
     b->next = w->bindings;
     w->bindings = b;
     if (w->ready && w->webview) {
@@ -623,10 +827,25 @@ void np_webview_bind(void* h, const char* name, void* fn_ptr) {
         char* js = (char*)malloc(sz);
         if (js) {
             snprintf(js, sz, "window.%s = function(arg){ return window.__np_call('%s', arg); };", name, name);
+            wchar_t* wjs = np_utf8_to_wide(js);
+            if (wjs) {
+                w->webview->lpVtbl->AddScriptToExecuteOnDocumentCreated(w->webview, wjs, NULL);
+                free(wjs);
+            }
             np_wv_exec_js_now(w, js);
             free(js);
         }
     }
+}
+
+void np_webview_bind(void* h, const char* name, void* fn_ptr) {
+    if (!h || !name || !fn_ptr) return;
+    np_webview_register_binding((NpWebViewWindow*)h, name, (NpWebViewBindFn)fn_ptr, -1);
+}
+
+void np_webview_bind_id(void* h, const char* name, int64_t cb_id) {
+    if (!h || !name || cb_id < 0) return;
+    np_webview_register_binding((NpWebViewWindow*)h, name, NULL, cb_id);
 }
 
 void np_webview_close(void* h) {
@@ -647,15 +866,8 @@ void np_webview_run(void* h) {
         DispatchMessageW(&msg);
     }
 
-    if (w->controller) {
-        w->controller->lpVtbl->Close(w->controller);
-        w->controller->lpVtbl->base.Release(w->controller);
-        w->controller = NULL;
-    }
-    if (w->webview) {
-        w->webview->lpVtbl->base.Release(w->webview);
-        w->webview = NULL;
-    }
+    np_gc_set_finalizer(w, NULL);
+    np_wv_cleanup(w);
 }
 
 /* ---- Native OS Dialogs ---- */
@@ -691,7 +903,7 @@ static wchar_t* np_build_win_filter(const char* filter) {
     return out;
 }
 
-static char* np_dialog_file_common(const char* title, const char* filter, int is_save) {
+static char* np_dialog_file_common(HWND owner, const char* title, const char* filter, int is_save) {
     HMODULE cd = LoadLibraryA("comdlg32.dll");
     if (!cd) return np_wv_strdup_gc("");
     GetOpenSaveFn fn = (GetOpenSaveFn)GetProcAddress(cd, is_save ? "GetSaveFileNameW" : "GetOpenFileNameW");
@@ -705,6 +917,7 @@ static char* np_dialog_file_common(const char* title, const char* filter, int is
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
     ofn.lpstrFilter = wf;
     ofn.lpstrFile = file_buf;
     ofn.nMaxFile = 4096;
@@ -722,11 +935,40 @@ static char* np_dialog_file_common(const char* title, const char* filter, int is
 }
 
 char* np_dialog_open_file(const char* title, const char* filter) {
-    return np_dialog_file_common(title, filter, 0);
+    return np_dialog_file_common(NULL, title, filter, 0);
 }
 
 char* np_dialog_save_file(const char* title, const char* filter) {
-    return np_dialog_file_common(title, filter, 1);
+    return np_dialog_file_common(NULL, title, filter, 1);
+}
+
+void np_webview_alert(void* h, const char* title, const char* message) {
+    HWND owner = h ? ((NpWebViewWindow*)h)->hwnd : NULL;
+    wchar_t* wt = np_utf8_to_wide(title ? title : "Alert");
+    wchar_t* wm = np_utf8_to_wide(message ? message : "");
+    MessageBoxW(owner, wm, wt, MB_OK | MB_ICONINFORMATION);
+    free(wt);
+    free(wm);
+}
+
+int64_t np_webview_confirm(void* h, const char* title, const char* message) {
+    HWND owner = h ? ((NpWebViewWindow*)h)->hwnd : NULL;
+    wchar_t* wt = np_utf8_to_wide(title ? title : "Confirm");
+    wchar_t* wm = np_utf8_to_wide(message ? message : "");
+    int r = MessageBoxW(owner, wm, wt, MB_YESNO | MB_ICONQUESTION);
+    free(wt);
+    free(wm);
+    return (r == IDYES) ? 1 : 0;
+}
+
+char* np_webview_open_file(void* h, const char* title, const char* filter) {
+    HWND owner = h ? ((NpWebViewWindow*)h)->hwnd : NULL;
+    return np_dialog_file_common(owner, title, filter, 0);
+}
+
+char* np_webview_save_file(void* h, const char* title, const char* filter) {
+    HWND owner = h ? ((NpWebViewWindow*)h)->hwnd : NULL;
+    return np_dialog_file_common(owner, title, filter, 1);
 }
 
 #else
@@ -742,11 +984,25 @@ void np_webview_set_size(void* h, int64_t w, int64_t hi) { (void)h; (void)w; (vo
 void np_webview_set_html(void* h, const char* s) { (void)h; (void)s; }
 void np_webview_navigate(void* h, const char* u) { (void)h; (void)u; }
 void np_webview_eval_js(void* h, const char* j) { (void)h; (void)j; }
+void np_webview_set_closure_dispatcher(void* f) { (void)f; }
 void np_webview_bind(void* h, const char* n, void* f) { (void)h; (void)n; (void)f; }
+void np_webview_bind_id(void* h, const char* n, int64_t id) { (void)h; (void)n; (void)id; }
 void np_webview_close(void* h) { (void)h; }
 void np_webview_run(void* h) { (void)h; }
 void np_dialog_alert(const char* t, const char* m) { (void)t; (void)m; }
 int64_t np_dialog_confirm(const char* t, const char* m) { (void)t; (void)m; return 0; }
 char* np_dialog_open_file(const char* t, const char* f) { (void)t; (void)f; return np_wv_strdup_gc(""); }
 char* np_dialog_save_file(const char* t, const char* f) { (void)t; (void)f; return np_wv_strdup_gc(""); }
+void np_webview_set_close_dispatcher(void* f) { (void)f; }
+void np_webview_on_close_id(void* h, int64_t id) { (void)h; (void)id; }
+void np_webview_center(void* h) { (void)h; }
+void np_webview_set_min_size(void* h, int64_t w, int64_t hi) { (void)h; (void)w; (void)hi; }
+void np_webview_set_dark_titlebar(void* h, int64_t en) { (void)h; (void)en; }
+void np_webview_set_fullscreen(void* h, int64_t en) { (void)h; (void)en; }
+void np_webview_init_js(void* h, const char* j) { (void)h; (void)j; }
+void np_webview_emit(void* h, const char* e, const char* d) { (void)h; (void)e; (void)d; }
+void np_webview_alert(void* h, const char* t, const char* m) { (void)h; (void)t; (void)m; }
+int64_t np_webview_confirm(void* h, const char* t, const char* m) { (void)h; (void)t; (void)m; return 0; }
+char* np_webview_open_file(void* h, const char* t, const char* f) { (void)h; (void)t; (void)f; return np_wv_strdup_gc(""); }
+char* np_webview_save_file(void* h, const char* t, const char* f) { (void)h; (void)t; (void)f; return np_wv_strdup_gc(""); }
 #endif

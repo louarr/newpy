@@ -1,4 +1,8 @@
 #include "dap.hpp"
+#include "toolchain.hpp"
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
 
 #include <algorithm>
 #include <cctype>
@@ -290,6 +294,11 @@ struct BreakpointEntry {
     std::string file;
     int line = 0;
     bool active = false;
+    bool is_exception_bp = false;
+    std::string condition;
+    int hit_target = 0;
+    int hit_count = 0;
+    std::string log_message;
 };
 
 struct StackFrameInfo {
@@ -321,10 +330,77 @@ struct DbgGlobalMeta {
     std::string type_tag;
 };
 
+bool extract_json_bool(const std::string& json, const std::string& key, bool& out) {
+    std::string pat = "\"" + key + "\"";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + pat.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    if (json.compare(pos, 4, "true") == 0) { out = true; return true; }
+    if (json.compare(pos, 5, "false") == 0) { out = false; return true; }
+    return false;
+}
+
+bool extract_json_string_array(const std::string& json, const std::string& key, std::vector<std::string>& out) {
+    out.clear();
+    std::string pat = "\"" + key + "\"";
+    size_t pos = json.find(pat);
+    if (pos == std::string::npos) return false;
+    pos = json.find(':', pos + pat.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+    if (pos >= json.size() || json[pos] != '[') return false;
+    ++pos;
+    while (pos < json.size()) {
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == ',' || json[pos] == '\r' || json[pos] == '\n')) ++pos;
+        if (pos >= json.size() || json[pos] == ']') return true;
+        if (json[pos] != '"') return false;
+        ++pos;
+        std::string item;
+        while (pos < json.size() && json[pos] != '"') {
+            if (json[pos] == '\\' && pos + 1 < json.size()) {
+                char e = json[++pos];
+                if (e == 'n') item.push_back('\n');
+                else if (e == 'r') item.push_back('\r');
+                else if (e == 't') item.push_back('\t');
+                else item.push_back(e);
+                ++pos;
+            } else {
+                item.push_back(json[pos++]);
+            }
+        }
+        if (pos < json.size() && json[pos] == '"') ++pos;
+        out.push_back(std::move(item));
+    }
+    return true;
+}
+
+struct DbgVarNode {
+    std::string type_tag;
+    DWORD64 addr = 0;
+};
+
+struct DapVarItem {
+    std::string name;
+    std::string value;
+    std::string type;
+    int var_ref = 0;
+};
+
 struct DapState {
     std::unordered_map<std::string, std::vector<DbgFieldMeta>> dbg_classes;
     std::vector<DbgGlobalMeta> dbg_globals;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> dbg_locals;
+    std::unordered_map<int, DbgVarNode> var_nodes;
+    int next_var_ref = 200000;
+    bool stop_on_entry = false;
+    bool pause_requested = false;
+    bool live_reconfig_pending = false;
+    bool auto_resume_after_reconfig = false;
+    bool break_on_raised = false;
     DbgHelpApi dbg;
     HANDLE hProcess = nullptr;
     HANDLE hThread = nullptr;
@@ -542,14 +618,197 @@ void emit_stopped(const char* reason, DWORD tid, const std::string& desc = "") {
     send_event("stopped", oss.str());
 }
 
-void run_until_stop(DapState& st) {
+struct DapInputQueue {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<std::string> q;
+    bool eof = false;
+
+    void push(std::string m) {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            q.push_back(std::move(m));
+        }
+        cv.notify_one();
+    }
+    void mark_eof() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            eof = true;
+        }
+        cv.notify_all();
+    }
+    bool pop(std::string& out) {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&]() { return !q.empty() || eof; });
+        if (q.empty()) return false;
+        out = std::move(q.front());
+        q.pop_front();
+        return true;
+    }
+    bool peek_command(std::string& out_cmd) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (q.empty()) return false;
+        return extract_json_string(q.front(), "command", out_cmd);
+    }
+    bool try_pop(std::string& out) {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (q.empty()) return false;
+        out = std::move(q.front());
+        q.pop_front();
+        return true;
+    }
+};
+
+struct BpSpec {
+    int line = 0;
+    std::string condition;
+    int hit_target = 0;
+    std::string log_message;
+};
+
+std::vector<BpSpec> extract_breakpoint_specs(const std::string& json) {
+    std::vector<BpSpec> out;
+    size_t pos = json.find("\"breakpoints\"");
+    if (pos == std::string::npos) return out;
+    size_t lb = json.find('[', pos);
+    if (lb == std::string::npos) return out;
+    size_t i = lb + 1;
+    while (i < json.size()) {
+        while (i < json.size() && json[i] != '{' && json[i] != ']') ++i;
+        if (i >= json.size() || json[i] == ']') break;
+        int depth = 0;
+        size_t obj_start = i;
+        bool in_str = false;
+        while (i < json.size()) {
+            char c = json[i++];
+            if (in_str) {
+                if (c == '\\' && i < json.size()) { ++i; continue; }
+                if (c == '"') in_str = false;
+            } else {
+                if (c == '"') in_str = true;
+                else if (c == '{') ++depth;
+                else if (c == '}') {
+                    --depth;
+                    if (depth == 0) break;
+                }
+            }
+        }
+        std::string obj = json.substr(obj_start, i - obj_start);
+        BpSpec sp;
+        if (extract_json_int(obj, "line", sp.line) && sp.line > 0) {
+            extract_json_string(obj, "condition", sp.condition);
+            std::string hc;
+            if (extract_json_string(obj, "hitCondition", hc) && !hc.empty()) {
+                sp.hit_target = std::atoi(hc.c_str());
+            }
+            extract_json_string(obj, "logMessage", sp.log_message);
+            out.push_back(std::move(sp));
+        }
+    }
+    return out;
+}
+
+std::string dap_trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+std::vector<DapVarItem> collect_locals(DapState& st, const StackFrameInfo& frame);
+std::vector<DapVarItem> collect_globals(DapState& st);
+
+bool eval_bp_condition(DapState& st, DWORD tid, const std::string& cond_raw) {
+    std::string cond = dap_trim(cond_raw);
+    if (cond.empty()) return true;
+    auto frames = capture_stack(st, tid, 4);
+    std::unordered_map<std::string, std::string> vals;
+    for (const auto& g : collect_globals(st)) vals[g.name] = g.value;
+    if (!frames.empty()) {
+        for (const auto& lv : collect_locals(st, frames[0])) vals[lv.name] = lv.value;
+    }
+    auto resolve_tok = [&](const std::string& tok) -> std::string {
+        std::string t = dap_trim(tok);
+        auto it = vals.find(t);
+        if (it != vals.end()) return it->second;
+        return t;
+    };
+    auto strip_quotes = [](std::string s) -> std::string {
+        if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+            return s.substr(1, s.size() - 2);
+        }
+        return s;
+    };
+    auto parse_num = [](const std::string& s, double& out) -> bool {
+        try {
+            size_t idx = 0;
+            out = std::stod(s, &idx);
+            return idx == s.size() || (idx < s.size() && s[idx] == ' ');
+        } catch (...) {
+            return false;
+        }
+    };
+    const char* ops[] = {"==", "!=", ">=", "<=", ">", "<"};
+    for (const char* op : ops) {
+        size_t pos = cond.find(op);
+        if (pos != std::string::npos) {
+            std::string lhs = resolve_tok(cond.substr(0, pos));
+            std::string rhs = resolve_tok(cond.substr(pos + std::strlen(op)));
+            double ln = 0.0, rn = 0.0;
+            if (parse_num(lhs, ln) && parse_num(rhs, rn)) {
+                if (std::strcmp(op, "==") == 0) return ln == rn;
+                if (std::strcmp(op, "!=") == 0) return ln != rn;
+                if (std::strcmp(op, ">=") == 0) return ln >= rn;
+                if (std::strcmp(op, "<=") == 0) return ln <= rn;
+                if (std::strcmp(op, ">") == 0) return ln > rn;
+                if (std::strcmp(op, "<") == 0) return ln < rn;
+            }
+            std::string ls = strip_quotes(lhs);
+            std::string rs = strip_quotes(rhs);
+            if (std::strcmp(op, "==") == 0) return ls == rs;
+            if (std::strcmp(op, "!=") == 0) return ls != rs;
+            if (std::strcmp(op, ">=") == 0) return ls >= rs;
+            if (std::strcmp(op, "<=") == 0) return ls <= rs;
+            if (std::strcmp(op, ">") == 0) return ls > rs;
+            if (std::strcmp(op, "<") == 0) return ls < rs;
+        }
+    }
+    std::string v = strip_quotes(resolve_tok(cond));
+    return !v.empty() && v != "0" && v != "False" && v != "false" && v != "None" && v != "<unavailable>";
+}
+
+void run_until_stop(DapState& st, DapInputQueue& iq) {
     while (st.running) {
         if (st.has_pending_event) {
             ContinueDebugEvent(st.pending_ev.dwProcessId, st.pending_ev.dwThreadId, DBG_CONTINUE);
             st.has_pending_event = false;
         }
         DEBUG_EVENT ev{};
-        if (!WaitForDebugEvent(&ev, INFINITE)) break;
+        if (!WaitForDebugEvent(&ev, 25)) {
+            if (GetLastError() == ERROR_SEM_TIMEOUT) {
+                std::string qcmd;
+                if (iq.peek_command(qcmd)) {
+                    if (qcmd == "pause") {
+                        std::string pmsg;
+                        if (iq.try_pop(pmsg)) {
+                            int pseq = 1;
+                            extract_json_int(pmsg, "seq", pseq);
+                            send_response(pseq, "pause", true, "{}");
+                            st.pause_requested = true;
+                            if (st.hProcess) DebugBreakProcess(st.hProcess);
+                        }
+                    } else if (qcmd == "terminate" || qcmd == "disconnect") {
+                        break;
+                    } else if (qcmd == "setBreakpoints" || qcmd == "setExceptionBreakpoints") {
+                        st.live_reconfig_pending = true;
+                        if (st.hProcess) DebugBreakProcess(st.hProcess);
+                    }
+                }
+                continue;
+            }
+            break;
+        }
 
         if (ev.dwDebugEventCode == CREATE_THREAD_DEBUG_EVENT) {
             st.threads.push_back(ev.dwThreadId);
@@ -603,17 +862,8 @@ void run_until_stop(DapState& st) {
                     break;
                 }
 
-                bool hit_user_bp = false;
-                for (auto& bp : st.bps) {
-                    if (bp.active && bp.addr == ex_addr) {
-                        unpatch_bp(st, bp);
-                        rewind_rip(ev.dwThreadId, ex_addr);
-                        st.rearm_bp_addr = ex_addr;
-                        hit_user_bp = true;
-                        break;
-                    }
-                }
-                if (hit_user_bp) {
+                if (st.pause_requested) {
+                    st.pause_requested = false;
                     clear_temp_bp(st);
                     st.pending_ev = ev;
                     st.has_pending_event = true;
@@ -624,7 +874,62 @@ void run_until_stop(DapState& st) {
                     query_location(st, ex_addr, fn, fl, ln);
                     st.last_stop_file = fl;
                     st.last_stop_line = ln;
-                    emit_stopped("breakpoint", ev.dwThreadId);
+                    emit_stopped("pause", ev.dwThreadId);
+                    break;
+                }
+                if (st.live_reconfig_pending) {
+                    st.live_reconfig_pending = false;
+                    st.auto_resume_after_reconfig = true;
+                    st.pending_ev = ev;
+                    st.has_pending_event = true;
+                    break;
+                }
+
+                BreakpointEntry* hit_bp = nullptr;
+                for (auto& bp : st.bps) {
+                    if (bp.active && bp.addr == ex_addr) {
+                        unpatch_bp(st, bp);
+                        rewind_rip(ev.dwThreadId, ex_addr);
+                        st.rearm_bp_addr = ex_addr;
+                        hit_bp = &bp;
+                        break;
+                    }
+                }
+                if (hit_bp) {
+                    hit_bp->hit_count++;
+                    bool should_stop = true;
+                    if (hit_bp->hit_target > 0 && hit_bp->hit_count < hit_bp->hit_target) {
+                        should_stop = false;
+                    }
+                    if (should_stop && !hit_bp->condition.empty()) {
+                        if (!eval_bp_condition(st, ev.dwThreadId, hit_bp->condition)) {
+                            should_stop = false;
+                        }
+                    }
+                    if (should_stop && !hit_bp->log_message.empty()) {
+                        send_event("output", "{\"category\":\"console\",\"output\":\"" + json_escape(hit_bp->log_message + "\n") + "\"}");
+                        should_stop = false;
+                    }
+                    if (!should_stop) {
+                        set_trap_flag(ev.dwThreadId, true);
+                        ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE);
+                        continue;
+                    }
+                    clear_temp_bp(st);
+                    st.pending_ev = ev;
+                    st.has_pending_event = true;
+                    st.step_mode = StepMode::None;
+                    st.step_thread_id = 0;
+                    std::string fn, fl;
+                    int ln = 0;
+                    query_location(st, ex_addr, fn, fl, ln);
+                    st.last_stop_file = fl;
+                    st.last_stop_line = ln;
+                    if (hit_bp->is_exception_bp) {
+                        emit_stopped("exception", ev.dwThreadId, "NewPy raised exception");
+                    } else {
+                        emit_stopped("breakpoint", ev.dwThreadId);
+                    }
                     break;
                 }
             } else if (code == EXCEPTION_SINGLE_STEP) {
@@ -907,10 +1212,104 @@ std::string format_typed_value(DapState& st, const std::string& type_tag, DWORD6
     return format_sym_value(st, addr, 8);
 }
 
+bool is_expandable_type(const std::string& type_tag) {
+    return type_tag == "list" || type_tag.rfind("list:", 0) == 0 ||
+           type_tag == "dict" || type_tag.rfind("dict:", 0) == 0 ||
+           type_tag.rfind("class:", 0) == 0;
+}
+
+int alloc_var_ref(DapState& st, const std::string& type_tag, DWORD64 addr) {
+    if (addr == 0 || !is_expandable_type(type_tag)) return 0;
+    uint64_t ptr = 0;
+    SIZE_T rd = 0;
+    if (!st.hProcess || !ReadProcessMemory(st.hProcess, (LPCVOID)addr, &ptr, 8, &rd) || rd != 8 || ptr == 0) {
+        return 0;
+    }
+    int ref = st.next_var_ref++;
+    st.var_nodes[ref] = DbgVarNode{type_tag, addr};
+    return ref;
+}
+
+std::vector<DapVarItem> collect_var_children(DapState& st, const DbgVarNode& node) {
+    std::vector<DapVarItem> out;
+    if (!st.hProcess || node.addr == 0) return out;
+    const std::string& tt = node.type_tag;
+    SIZE_T rd = 0;
+    if (tt.rfind("class:", 0) == 0) {
+        std::string cls_name = tt.substr(6);
+        auto cit = st.dbg_classes.find(cls_name);
+        if (cit == st.dbg_classes.end()) return out;
+        uint64_t obj = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)node.addr, &obj, 8, &rd) || rd != 8 || obj == 0) return out;
+        for (const auto& f : cit->second) {
+            DWORD64 faddr = obj + f.offset;
+            DapVarItem item;
+            item.name = f.name;
+            item.value = format_typed_value(st, f.type_tag, faddr, 1);
+            item.type = f.type_tag;
+            item.var_ref = alloc_var_ref(st, f.type_tag, faddr);
+            out.push_back(std::move(item));
+        }
+        return out;
+    }
+    if (tt == "list" || tt.rfind("list:", 0) == 0) {
+        std::string elem_tag = (tt.size() > 5) ? tt.substr(5) : "int";
+        uint64_t lptr = 0, dptr = 0;
+        int64_t len = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)node.addr, &lptr, 8, &rd) || rd != 8 || lptr == 0) return out;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)lptr, &dptr, 8, &rd) || rd != 8 || dptr == 0) return out;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)(lptr + 8), &len, 8, &rd) || rd != 8 || len < 0 || len > 100000000) return out;
+        int64_t lim = (len < 64) ? len : 64;
+        for (int64_t i = 0; i < lim; ++i) {
+            DWORD64 eaddr = dptr + static_cast<uint64_t>(i) * 8;
+            DapVarItem item;
+            item.name = "[" + std::to_string(i) + "]";
+            item.value = format_typed_value(st, elem_tag, eaddr, 1);
+            item.type = elem_tag;
+            item.var_ref = alloc_var_ref(st, elem_tag, eaddr);
+            out.push_back(std::move(item));
+        }
+        return out;
+    }
+    if (tt == "dict" || tt.rfind("dict:", 0) == 0) {
+        std::string key_tag = "str", val_tag = "int";
+        if (tt.size() > 5) {
+            std::string rest = tt.substr(5);
+            size_t bar = rest.find('|');
+            if (bar != std::string::npos) {
+                key_tag = rest.substr(0, bar);
+                val_tag = rest.substr(bar + 1);
+            }
+        }
+        uint64_t dptr = 0, entries_ptr = 0;
+        int64_t entries_len = 0;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)node.addr, &dptr, 8, &rd) || rd != 8 || dptr == 0) return out;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)(dptr + 8), &entries_ptr, 8, &rd) || rd != 8 || entries_ptr == 0) return out;
+        if (!ReadProcessMemory(st.hProcess, (LPCVOID)(dptr + 16), &entries_len, 8, &rd) || rd != 8 || entries_len < 0 || entries_len > 100000000) return out;
+        int64_t scan_lim = (entries_len < 256) ? entries_len : 256;
+        int shown = 0;
+        for (int64_t i = 0; i < scan_lim && shown < 64; ++i) {
+            uint64_t ent_addr = entries_ptr + static_cast<uint64_t>(i) * 24;
+            uint8_t del = 0;
+            if (!ReadProcessMemory(st.hProcess, (LPCVOID)(ent_addr + 16), &del, 1, &rd) || rd != 1) break;
+            if (del != 0) continue;
+            DapVarItem item;
+            item.name = format_typed_value(st, key_tag, ent_addr, 1);
+            item.value = format_typed_value(st, val_tag, ent_addr + 8, 1);
+            item.type = val_tag;
+            item.var_ref = alloc_var_ref(st, val_tag, ent_addr + 8);
+            out.push_back(std::move(item));
+            shown++;
+        }
+        return out;
+    }
+    return out;
+}
+
 struct EnumLocalsCtx {
     DapState* st;
     const StackFrameInfo* frame;
-    std::vector<std::pair<std::string, std::string>> vars;
+    std::vector<DapVarItem> vars;
     std::unordered_map<std::string, DWORD64> addrs;
 };
 
@@ -932,14 +1331,18 @@ BOOL CALLBACK enum_locals_cb(PSYMBOL_INFO pSymInfo, ULONG /*SymbolSize*/, PVOID 
 
     if (addr != 0) ctx->addrs[name] = addr;
     std::string ttag = ctx->frame ? lookup_local_type(*ctx->st, ctx->frame->func, name) : "";
-    std::string val_str = !ttag.empty()
+    DapVarItem item;
+    item.name = std::move(name);
+    item.value = !ttag.empty()
         ? format_typed_value(*ctx->st, ttag, addr)
         : format_sym_value(*ctx->st, addr, pSymInfo->Size);
-    ctx->vars.emplace_back(std::move(name), std::move(val_str));
+    item.type = ttag;
+    item.var_ref = !ttag.empty() ? alloc_var_ref(*ctx->st, ttag, addr) : 0;
+    ctx->vars.push_back(std::move(item));
     return TRUE;
 }
 
-std::vector<std::pair<std::string, std::string>> collect_locals(DapState& st, const StackFrameInfo& frame) {
+std::vector<DapVarItem> collect_locals(DapState& st, const StackFrameInfo& frame) {
     EnumLocalsCtx ctx{&st, &frame, {}, {}};
     if (!st.sym_init || !st.hProcess || !st.dbg.SymSetContext || !st.dbg.SymEnumSymbols || frame.rip == 0) {
         return ctx.vars;
@@ -980,7 +1383,7 @@ BOOL CALLBACK enum_globals_cb(PSYMBOL_INFO pSymInfo, ULONG /*SymbolSize*/, PVOID
     if (name.rfind("np_glob_", 0) == 0) {
         name = name.substr(8);
     }
-    ctx->vars.emplace_back(std::move(name), format_sym_value(*ctx->st, pSymInfo->Address, pSymInfo->Size));
+    ctx->vars.push_back(DapVarItem{std::move(name), format_sym_value(*ctx->st, pSymInfo->Address, pSymInfo->Size), "", 0});
     return TRUE;
 }
 
@@ -999,14 +1402,14 @@ DWORD64 resolve_global_addr(DapState& st, const std::string& name, const std::st
     return 0;
 }
 
-std::vector<std::pair<std::string, std::string>> collect_globals(DapState& st) {
-    std::vector<std::pair<std::string, std::string>> out;
+std::vector<DapVarItem> collect_globals(DapState& st) {
+    std::vector<DapVarItem> out;
     if (!st.sym_init || !st.hProcess) return out;
     if (!st.dbg_globals.empty()) {
         for (const auto& g : st.dbg_globals) {
             DWORD64 addr = resolve_global_addr(st, g.name, g.llvm_name);
             if (addr != 0) {
-                out.emplace_back(g.name, format_typed_value(st, g.type_tag, addr));
+                out.push_back(DapVarItem{g.name, format_typed_value(st, g.type_tag, addr), g.type_tag, alloc_var_ref(st, g.type_tag, addr)});
             }
         }
         return out;
@@ -1065,9 +1468,18 @@ int run_dap_server(const std::string& self_exe) {
 
     DapState st;
     st.dbg.load();
+    DapInputQueue iq;
+    std::thread reader_thread([&iq]() {
+        std::string incoming;
+        while (read_dap_message(incoming)) {
+            iq.push(std::move(incoming));
+        }
+        iq.mark_eof();
+    });
+    reader_thread.detach();
 
     std::string msg;
-    while (read_dap_message(msg)) {
+    while (iq.pop(msg)) {
         std::string cmd;
         extract_json_string(msg, "command", cmd);
         int req_seq = 1;
@@ -1075,13 +1487,60 @@ int run_dap_server(const std::string& self_exe) {
 
         if (cmd == "initialize") {
             send_response(req_seq, cmd, true,
-                          "{\"supportsConfigurationDoneRequest\":true,\"supportsTerminateRequest\":true,\"supportsEvaluateForHovers\":true}");
+                          "{\"supportsConfigurationDoneRequest\":true,\"supportsTerminateRequest\":true,\"supportsEvaluateForHovers\":true,"
+                          "\"supportsConditionalBreakpoints\":true,\"supportsHitConditionalBreakpoints\":true,\"supportsLogPoints\":true,"
+                          "\"exceptionBreakpointFilters\":[{\"filter\":\"raised\",\"label\":\"NewPy Raised Exceptions\",\"default\":false}]}");
             send_event("initialized", "{}");
         } else if (cmd == "launch") {
             std::string prog, cwd, args_str;
+            std::vector<std::string> args_arr;
+            bool stop_on_entry = false;
             extract_json_string(msg, "program", prog);
             extract_json_string(msg, "cwd", cwd);
-            extract_json_string(msg, "args", args_str);
+            if (extract_json_string_array(msg, "args", args_arr) && !args_arr.empty()) {
+                for (size_t ai = 0; ai < args_arr.size(); ++ai) {
+                    if (ai > 0) args_str += " ";
+                    if (args_arr[ai].find(' ') != std::string::npos || args_arr[ai].find('\t') != std::string::npos) {
+                        args_str += "\"" + args_arr[ai] + "\"";
+                    } else {
+                        args_str += args_arr[ai];
+                    }
+                }
+            } else {
+                extract_json_string(msg, "args", args_str);
+            }
+            extract_json_bool(msg, "stopOnEntry", stop_on_entry);
+            st.stop_on_entry = stop_on_entry;
+            st.var_nodes.clear();
+            st.next_var_ref = 200000;
+
+            // Auto-compile .np source file with debug symbols (-g -O0)
+            if (prog.size() >= 3) {
+                std::string ext = prog.substr(prog.size() - 3);
+                for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (ext == ".np") {
+                    namespace fs = std::filesystem;
+                    fs::path src_p(prog);
+                    if (cwd.empty() && src_p.has_parent_path()) {
+                        cwd = src_p.parent_path().string();
+                    }
+                    std::error_code ec;
+                    fs::path tmp_dir = fs::temp_directory_path(ec) / "newpy_dap";
+                    fs::create_directories(tmp_dir, ec);
+                    fs::path out_exe = tmp_dir / (src_p.stem().string() + "_dbg.exe");
+                    send_event("output", "{\"category\":\"console\",\"output\":\"Compiling " + json_escape(prog) + " (-g -O0)...\\n\"}");
+                    std::string comp_out;
+                    int crc = newpy::run_executable_capture(fs::path(self_exe), {prog, "-g", "-O0", "-o", out_exe.string()}, comp_out);
+                    if (crc != 0 || !fs::exists(out_exe, ec)) {
+                        if (!comp_out.empty()) {
+                            send_event("output", "{\"category\":\"stderr\",\"output\":\"" + json_escape(comp_out) + "\"}");
+                        }
+                        send_response(req_seq, cmd, false, "{\"message\":\"Failed to compile .np file for debugging\"}");
+                        continue;
+                    }
+                    prog = out_exe.string();
+                }
+            }
 
             std::wstring wprog = u8_to_w(prog);
             std::wstring wcwd = u8_to_w(cwd);
@@ -1166,11 +1625,11 @@ int run_dap_server(const std::string& self_exe) {
         } else if (cmd == "setBreakpoints") {
             std::string src_path;
             extract_json_string(msg, "path", src_path);
-            auto lines = extract_breakpoints_lines(msg);
+            auto specs = extract_breakpoint_specs(msg);
             std::string norm_target = normalize_path(src_path);
 
             for (auto it = st.bps.begin(); it != st.bps.end();) {
-                if (normalize_path(it->file) == norm_target) {
+                if (!it->is_exception_bp && normalize_path(it->file) == norm_target) {
                     unpatch_bp(st, *it);
                     it = st.bps.erase(it);
                 } else {
@@ -1180,20 +1639,20 @@ int run_dap_server(const std::string& self_exe) {
 
             std::ostringstream oss;
             oss << "{\"breakpoints\":[";
-            for (size_t i = 0; i < lines.size(); ++i) {
+            for (size_t i = 0; i < specs.size(); ++i) {
                 if (i > 0) oss << ",";
                 bool verified = false;
                 int bp_id = st.next_bp_id++;
-                int resolved_line = lines[i];
+                int resolved_line = specs[i].line;
                 if (st.sym_init && st.hProcess && !src_path.empty()) {
                     IMAGEHLP_LINE64 ln{};
                     ln.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
                     LONG disp = 0;
-                    BOOL found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, src_path.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
+                    BOOL found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, src_path.c_str(), static_cast<DWORD>(specs[i].line), &disp, &ln);
                     if (!found_ln) {
                         std::string base = path_basename(src_path);
                         if (!base.empty() && base != src_path) {
-                            found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, base.c_str(), static_cast<DWORD>(lines[i]), &disp, &ln);
+                            found_ln = st.dbg.SymGetLineFromName64(st.hProcess, nullptr, base.c_str(), static_cast<DWORD>(specs[i].line), &disp, &ln);
                         }
                     }
                     if (found_ln) {
@@ -1202,6 +1661,9 @@ int run_dap_server(const std::string& self_exe) {
                         bp.addr = ln.Address;
                         bp.file = src_path;
                         bp.line = static_cast<int>(ln.LineNumber);
+                        bp.condition = specs[i].condition;
+                        bp.hit_target = specs[i].hit_target;
+                        bp.log_message = specs[i].log_message;
                         if (patch_bp(st, bp)) {
                             st.bps.push_back(bp);
                             verified = true;
@@ -1213,14 +1675,71 @@ int run_dap_server(const std::string& self_exe) {
             }
             oss << "]}";
             send_response(req_seq, cmd, true, oss.str());
+            if (st.auto_resume_after_reconfig) {
+                st.auto_resume_after_reconfig = false;
+                run_until_stop(st, iq);
+            }
+        } else if (cmd == "setExceptionBreakpoints") {
+            std::vector<std::string> filters;
+            extract_json_string_array(msg, "filters", filters);
+            bool want_raised = false;
+            for (const auto& flt : filters) {
+                if (flt == "raised" || flt == "all" || flt == "uncaught") want_raised = true;
+            }
+            st.break_on_raised = want_raised;
+            for (auto it = st.bps.begin(); it != st.bps.end();) {
+                if (it->is_exception_bp) {
+                    unpatch_bp(st, *it);
+                    it = st.bps.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (want_raised && st.sym_init && st.hProcess) {
+                const char* throw_syms[] = {"np_throw", "np_throwf"};
+                for (const char* tsym : throw_syms) {
+                    DWORD64 addr = resolve_global_addr(st, tsym, tsym);
+                    if (addr != 0) {
+                        BreakpointEntry bp;
+                        bp.id = st.next_bp_id++;
+                        bp.addr = addr;
+                        bp.is_exception_bp = true;
+                        bp.file = tsym;
+                        if (patch_bp(st, bp)) {
+                            st.bps.push_back(bp);
+                        }
+                    }
+                }
+            }
+            send_response(req_seq, cmd, true, "{}");
+            if (st.auto_resume_after_reconfig) {
+                st.auto_resume_after_reconfig = false;
+                run_until_stop(st, iq);
+            }
+        } else if (cmd == "pause") {
+            send_response(req_seq, cmd, true, "{}");
         } else if (cmd == "configurationDone" || cmd == "continue") {
+            st.var_nodes.clear();
+            st.next_var_ref = 200000;
             send_response(req_seq, cmd, true, "{\"allThreadsContinued\":true}");
             st.step_mode = StepMode::None;
+            if (cmd == "configurationDone" && st.stop_on_entry) {
+                st.stop_on_entry = false;
+                DWORD64 entry_addr = resolve_global_addr(st, "np_main", "main");
+                if (entry_addr != 0) {
+                    set_temp_bp(st, entry_addr);
+                } else {
+                    st.step_mode = StepMode::StepIn;
+                    if (st.has_pending_event) set_trap_flag(st.pending_ev.dwThreadId, true);
+                }
+            }
             if (st.rearm_bp_addr != 0 && st.has_pending_event) {
                 set_trap_flag(st.pending_ev.dwThreadId, true);
             }
-            run_until_stop(st);
+            run_until_stop(st, iq);
         } else if (cmd == "next" || cmd == "stepIn") {
+            st.var_nodes.clear();
+            st.next_var_ref = 200000;
             send_response(req_seq, cmd, true, "{}");
             if (st.running && st.has_pending_event) {
                 st.step_mode = (cmd == "next") ? StepMode::StepOver : StepMode::StepIn;
@@ -1235,9 +1754,11 @@ int run_dap_server(const std::string& self_exe) {
                     st.step_start_depth = start_frames.size();
                 }
                 set_trap_flag(st.pending_ev.dwThreadId, true);
-                run_until_stop(st);
+                run_until_stop(st, iq);
             }
         } else if (cmd == "stepOut") {
+            st.var_nodes.clear();
+            st.next_var_ref = 200000;
             send_response(req_seq, cmd, true, "{}");
             if (st.running && st.has_pending_event) {
                 auto frames = capture_stack(st, st.pending_ev.dwThreadId, 2);
@@ -1246,11 +1767,11 @@ int run_dap_server(const std::string& self_exe) {
                     if (st.rearm_bp_addr != 0) {
                         set_trap_flag(st.pending_ev.dwThreadId, true);
                     }
-                    run_until_stop(st);
+                    run_until_stop(st, iq);
                 } else {
                     st.step_mode = StepMode::StepIn;
                     set_trap_flag(st.pending_ev.dwThreadId, true);
-                    run_until_stop(st);
+                    run_until_stop(st, iq);
                 }
             }
         } else if (cmd == "threads") {
@@ -1301,8 +1822,13 @@ int run_dap_server(const std::string& self_exe) {
         } else if (cmd == "variables") {
             int var_ref = 1;
             extract_json_int(msg, "variablesReference", var_ref);
-            std::vector<std::pair<std::string, std::string>> vars;
-            if (var_ref == 100000) {
+            std::vector<DapVarItem> vars;
+            if (var_ref >= 200000) {
+                auto nit = st.var_nodes.find(var_ref);
+                if (nit != st.var_nodes.end()) {
+                    vars = collect_var_children(st, nit->second);
+                }
+            } else if (var_ref == 100000) {
                 vars = collect_globals(st);
             } else if (var_ref % 2 == 0) {
                 size_t frame_idx = static_cast<size_t>((var_ref / 2) - 1);
@@ -1310,15 +1836,20 @@ int run_dap_server(const std::string& self_exe) {
                     vars = collect_locals(st, st.cached_frames[frame_idx]);
                 }
             } else {
-                vars = collect_registers(st);
+                for (const auto& kv : collect_registers(st)) {
+                    vars.push_back(DapVarItem{kv.first, kv.second, "reg", 0});
+                }
             }
             std::ostringstream oss;
             oss << "{\"variables\":[";
             for (size_t i = 0; i < vars.size(); ++i) {
                 if (i > 0) oss << ",";
-                oss << "{\"name\":\"" << json_escape(vars[i].first)
-                    << "\",\"value\":\"" << json_escape(vars[i].second)
-                    << "\",\"variablesReference\":0}";
+                oss << "{\"name\":\"" << json_escape(vars[i].name)
+                    << "\",\"value\":\"" << json_escape(vars[i].value) << "\"";
+                if (!vars[i].type.empty()) {
+                    oss << ",\"type\":\"" << json_escape(vars[i].type) << "\"";
+                }
+                oss << ",\"variablesReference\":" << vars[i].var_ref << "}";
             }
             oss << "]}";
             send_response(req_seq, cmd, true, oss.str());
@@ -1474,6 +2005,7 @@ int run_dap_server(const std::string& self_exe) {
                     found = true;
                 }
             }
+            int eval_ref = (found && cur_addr != 0 && !cur_type.empty()) ? alloc_var_ref(st, cur_type, cur_addr) : 0;
             if (!found && chain.size() == 1) {
                 std::string upper_expr = expr;
                 for (char& c : upper_expr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
@@ -1486,7 +2018,11 @@ int run_dap_server(const std::string& self_exe) {
                 }
             }
             std::ostringstream oss;
-            oss << "{\"result\":\"" << json_escape(result) << "\",\"variablesReference\":0}";
+            oss << "{\"result\":\"" << json_escape(result) << "\"";
+            if (found && !cur_type.empty()) {
+                oss << ",\"type\":\"" << json_escape(cur_type) << "\"";
+            }
+            oss << ",\"variablesReference\":" << eval_ref << "}";
             send_response(req_seq, cmd, true, oss.str());
         } else if (cmd == "disconnect" || cmd == "terminate") {
             clear_temp_bp(st);

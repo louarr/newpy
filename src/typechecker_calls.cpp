@@ -30,21 +30,36 @@ TypePtr TypeChecker::check_class_constructor(
             }
             reorder_kwargs(call, pnames, hdef, "constructor '" + display_name + "'", loc);
         }
+        auto bit_ctor = class_type_bindings_.find(class_key);
         for (size_t i = 0; i < call.args.size(); ++i) {
             TypePtr exp_ty = nullptr;
             if (i + 1 < init_decl.params.size() && init_decl.params[i + 1].type_annot.has_value()) {
                 ModGuard guard(cur_mod_, owner_m);
+                TypeParamGuard tp_guard(active_type_params_);
+                if (bit_ctor != class_type_bindings_.end()) {
+                    for (const auto& [k, v] : bit_ctor->second) active_type_params_[k] = v;
+                }
                 exp_ty = resolve_annot(*init_decl.params[i + 1].type_annot);
             }
             if (!call.args[i]) {
                 ModGuard guard(cur_mod_, owner_m);
+                TypeParamGuard tp_guard(active_type_params_);
+                if (bit_ctor != class_type_bindings_.end()) {
+                    for (const auto& [k, v] : bit_ctor->second) active_type_params_[k] = v;
+                }
                 call.args[i] = clone_expr(*init_decl.params[i + 1].default_value);
                 arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], mod_states_[owner_m].global_scope, exp_ty)));
             } else {
                 arg_types.push_back(te_.resolve(check_expr_with_expected(*call.args[i], scope, exp_ty)));
             }
         }
-        fill_default_args(call, init_decl, owner_m, true, arg_types);
+        {
+            TypeParamGuard tp_guard(active_type_params_);
+            if (bit_ctor != class_type_bindings_.end()) {
+                for (const auto& [k, v] : bit_ctor->second) active_type_params_[k] = v;
+            }
+            fill_default_args(call, init_decl, owner_m, true, arg_types);
+        }
         FuncSig sig = instantiate_function(init_decl, owner_m, arg_types, loc, &call.args, true);
         if (te_.resolve(sig.return_type)->kind != TypeKind::Void) {
             throw CompileError(init_it->second->loc, "'__init__' must not return a value");
@@ -397,6 +412,53 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 if (target.class_keys.count(sym_name)) {
                     return check_class_constructor(call, target.class_keys.at(sym_name), sym_name, loc, scope);
                 }
+                if (target.generic_classes.count(sym_name)) {
+                    const ClassDecl* gcls = target.generic_classes.at(sym_name);
+                    if (!call.type_args.empty()) {
+                        if (call.type_args.size() != gcls->type_params.size()) {
+                            throw CompileError(loc, "generic class '" + sym_name + "' expects " +
+                                std::to_string(gcls->type_params.size()) + " type argument(s), got " +
+                                std::to_string(call.type_args.size()));
+                        }
+                        std::vector<TypePtr> targs;
+                        targs.reserve(call.type_args.size());
+                        for (const auto& ta : call.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+                        std::string key = instantiate_generic_class(target_id, sym_name, targs, loc);
+                        return check_class_constructor(call, key, sym_name, loc, scope);
+                    }
+                    std::unordered_map<std::string, TypePtr> tv_map;
+                    std::vector<TypePtr> inferred_targs;
+                    for (const auto& tp : gcls->type_params) {
+                        TypePtr tv = te_.fresh_var();
+                        tv_map[tp] = tv;
+                        inferred_targs.push_back(tv);
+                    }
+                    TypeParamGuard tp_guard(active_type_params_);
+                    active_type_params_ = tv_map;
+                    const FuncDecl* init_m = nullptr;
+                    for (const auto& m : gcls->methods) {
+                        if (m.name == "__init__") { init_m = &m; break; }
+                    }
+                    for (size_t i = 0; i < call.args.size(); ++i) {
+                        TypePtr at = te_.resolve(check_expr(*call.args[i], scope));
+                        ModGuard mg(cur_mod_, target_id);
+                        if (init_m && i + 1 < init_m->params.size() && init_m->params[i + 1].type_annot.has_value()) {
+                            TypePtr pt = resolve_annot(*init_m->params[i + 1].type_annot);
+                            te_.unify(pt, at, call.args[i]->loc, "generic constructor '" + sym_name + "'");
+                        } else if (!init_m && i < gcls->fields.size() && gcls->fields[i].type_annot.has_value()) {
+                            TypePtr ft = resolve_annot(*gcls->fields[i].type_annot);
+                            te_.unify(ft, at, call.args[i]->loc, "generic constructor '" + sym_name + "'");
+                        }
+                    }
+                    for (auto& ta : inferred_targs) {
+                        ta = te_.resolve(ta);
+                        if (te_.contains_typevar(ta)) {
+                            throw CompileError(loc, "cannot infer type argument for generic class '" + sym_name + "'");
+                        }
+                    }
+                    std::string key = instantiate_generic_class(target_id, sym_name, inferred_targs, loc);
+                    return check_class_constructor(call, key, sym_name, loc, scope);
+                }
                 if (target.struct_keys.count(sym_name)) {
                     return check_struct_constructor(call, target.struct_keys.at(sym_name), sym_name, loc, scope);
                 }
@@ -405,8 +467,24 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 }
                 auto fit = target.func_decls.find(sym_name);
                 if (fit != target.func_decls.end()) {
-                    std::vector<TypePtr> arg_types = check_decl_args(*fit->second, target_id, false, nullptr);
-                    FuncSig sig = instantiate_function(*fit->second, target_id, arg_types, loc, &call.args, false);
+                    const FuncDecl& fd = *fit->second;
+                    if (!call.type_args.empty()) {
+                        if (call.type_args.size() != fd.type_params.size()) {
+                            throw CompileError(loc, "function '" + sym_name + "' expects " +
+                                std::to_string(fd.type_params.size()) + " type argument(s), got " +
+                                std::to_string(call.type_args.size()));
+                        }
+                        std::unordered_map<std::string, TypePtr> explicit_tp;
+                        for (size_t i = 0; i < fd.type_params.size(); ++i) {
+                            explicit_tp[fd.type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
+                        }
+                        std::vector<TypePtr> arg_types = check_decl_args(fd, target_id, false, nullptr, &explicit_tp);
+                        FuncSig sig = instantiate_function(fd, target_id, arg_types, loc, &call.args, false, &explicit_tp);
+                        call.resolved_callee_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
+                    std::vector<TypePtr> arg_types = check_decl_args(fd, target_id, false, nullptr);
+                    FuncSig sig = instantiate_function(fd, target_id, arg_types, loc, &call.args, false);
                     call.resolved_callee_symbol = sig.symbol;
                     return te_.resolve(sig.return_type);
                 }

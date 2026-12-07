@@ -1,0 +1,469 @@
+# NewPy Standard Library: com (Windows IDispatch COM Automation for Office & WMI)
+# GC-finalized COM handles with `with` (__exit__) cleanup, VARIANT conversion,
+# 2D SAFEARRAY bulk Excel range I/O, IEnumVARIANT iteration, and POSIX stubs.
+from err import Result
+
+extern
+    def np_com_is_available() -> int
+    def np_com_create(progid: str) -> ptr
+    def np_com_get_active(progid: str) -> ptr
+    def np_com_get_object(moniker: str) -> ptr
+    def np_com_close(h: ptr) -> void
+    def np_com_is_open(h: ptr) -> int
+
+    def np_com_args_new() -> ptr
+    def np_com_args_push_null(ah: ptr) -> void
+    def np_com_args_push_bool(ah: ptr, v: int) -> void
+    def np_com_args_push_int(ah: ptr, v: int) -> void
+    def np_com_args_push_float(ah: ptr, v: f64) -> void
+    def np_com_args_push_str(ah: ptr, s: str) -> void
+    def np_com_args_push_obj(ah: ptr, o: ptr) -> void
+
+    def np_com_invoke(h: ptr, member: str, ah: ptr, flags: int) -> ptr
+    def np_com_get_grid_tsv(h: ptr, member: str, ah: ptr) -> str
+    def np_com_set_grid(h: ptr, member: str, rows: int, cols: int, ah: ptr) -> void
+    def np_com_enum_items(h: ptr) -> ptr
+    def np_com_list_len(lh: ptr) -> int
+    def np_com_list_at(lh: ptr, idx: int) -> ptr
+
+    def np_com_val_kind(vh: ptr) -> int
+    def np_com_val_int(vh: ptr) -> int
+    def np_com_val_float(vh: ptr) -> f64
+    def np_com_val_str(vh: ptr) -> str
+    def np_com_val_obj(vh: ptr) -> ptr
+end
+
+_FLAG_METHOD_GET  = 3
+_FLAG_PROPERTYPUT = 4
+
+enum ComVal
+    Null
+    Bool(bool)
+    Int(int)
+    Float(float)
+    Str(str)
+    Obj(ComObject)
+end
+
+def null_val() -> ComVal
+    return ComVal.Null
+end
+
+def bool_val(v: bool) -> ComVal
+    return ComVal.Bool(v)
+end
+
+def int_val(v: int) -> ComVal
+    return ComVal.Int(v)
+end
+
+def float_val(v: float) -> ComVal
+    return ComVal.Float(v)
+end
+
+def str_val(v: str) -> ComVal
+    return ComVal.Str(v)
+end
+
+def obj_val(v: ComObject) -> ComVal
+    return ComVal.Obj(v)
+end
+
+# Short ergonomic constructors for argument lists
+def b(v: bool) -> ComVal
+    return ComVal.Bool(v)
+end
+
+def i(v: int) -> ComVal
+    return ComVal.Int(v)
+end
+
+def f(v: float) -> ComVal
+    return ComVal.Float(v)
+end
+
+def s(v: str) -> ComVal
+    return ComVal.Str(v)
+end
+
+def o(v: ComObject) -> ComVal
+    return ComVal.Obj(v)
+end
+
+def _pack_args(args: list[ComVal]) -> ptr
+    ah = np_com_args_new()
+    for a in args
+        match a
+            case ComVal.Null
+                np_com_args_push_null(ah)
+            case ComVal.Bool(bv)
+                np_com_args_push_bool(ah, 1 if bv else 0)
+            case ComVal.Int(iv)
+                np_com_args_push_int(ah, iv)
+            case ComVal.Float(fv)
+                np_com_args_push_float(ah, fv)
+            case ComVal.Str(sv)
+                np_com_args_push_str(ah, sv)
+            case ComVal.Obj(ov)
+                np_com_args_push_obj(ah, ov.handle)
+        end
+    end
+    return ah
+end
+
+def _unbox_val(vh: ptr) -> ComVal
+    k = np_com_val_kind(vh)
+    if k == 1
+        return ComVal.Bool(np_com_val_int(vh) != 0)
+    end
+    if k == 2
+        return ComVal.Int(np_com_val_int(vh))
+    end
+    if k == 3
+        return ComVal.Float(np_com_val_float(vh))
+    end
+    if k == 4
+        return ComVal.Str(np_com_val_str(vh))
+    end
+    if k == 5
+        return ComVal.Obj(ComObject(np_com_val_obj(vh)))
+    end
+    return ComVal.Null
+end
+
+def as_str(v: ComVal) -> str
+    match v
+        case ComVal.Str(sv)
+            return sv
+        case ComVal.Int(iv)
+            return str(iv)
+        case ComVal.Float(fv)
+            return str(fv)
+        case ComVal.Bool(bv)
+            return "True" if bv else "False"
+        case ComVal.Obj(_)
+            return "<ComObject>"
+        case ComVal.Null
+            return ""
+    end
+end
+
+def as_int(v: ComVal) -> int
+    match v
+        case ComVal.Int(iv)
+            return iv
+        case ComVal.Float(fv)
+            return int(fv)
+        case ComVal.Bool(bv)
+            return 1 if bv else 0
+        case ComVal.Str(sv)
+            return int(sv.strip())
+        case _
+            raise "ComError: value cannot be converted to int"
+    end
+end
+
+def as_float(v: ComVal) -> float
+    match v
+        case ComVal.Float(fv)
+            return fv
+        case ComVal.Int(iv)
+            return float(iv)
+        case ComVal.Str(sv)
+            return float(sv.strip())
+        case _
+            raise "ComError: value cannot be converted to float"
+    end
+end
+
+def as_bool(v: ComVal) -> bool
+    match v
+        case ComVal.Bool(bv)
+            return bv
+        case ComVal.Int(iv)
+            return iv != 0
+        case ComVal.Str(sv)
+            return sv != ""
+        case ComVal.Null
+            return False
+        case _
+            return True
+    end
+end
+
+def as_obj(v: ComVal) -> ComObject
+    match v
+        case ComVal.Obj(ov)
+            return ov
+        case _
+            raise "ComError: value is not a COM object"
+    end
+end
+
+impl ComVal
+    def is_null(self) -> bool
+        match self
+            case ComVal.Null
+                return True
+            case _
+                return False
+        end
+    end
+
+    def as_str(self) -> str
+        return as_str(self)
+    end
+
+    def as_int(self) -> int
+        return as_int(self)
+    end
+
+    def as_float(self) -> float
+        return as_float(self)
+    end
+
+    def as_bool(self) -> bool
+        return as_bool(self)
+    end
+
+    def as_obj(self) -> ComObject
+        return as_obj(self)
+    end
+
+    def __str__(self) -> str
+        return as_str(self)
+    end
+end
+
+class ComObject
+    handle: ptr
+
+    def is_open(self) -> bool
+        return np_com_is_open(self.handle) != 0
+    end
+
+    def get(self, member: str, args: list[ComVal] = []) -> ComVal
+        ah = _pack_args(args)
+        vh = np_com_invoke(self.handle, member, ah, _FLAG_METHOD_GET)
+        return _unbox_val(vh)
+    end
+
+    def try_get(self, member: str, args: list[ComVal] = []) -> Result[ComVal, str]
+        try
+            return Result[ComVal, str].Ok(self.get(member, args))
+        catch e
+            return Result[ComVal, str].Err(e)
+        end
+    end
+
+    def get_str(self, member: str, args: list[ComVal] = []) -> str
+        return as_str(self.get(member, args))
+    end
+
+    def get_int(self, member: str, args: list[ComVal] = []) -> int
+        return as_int(self.get(member, args))
+    end
+
+    def get_float(self, member: str, args: list[ComVal] = []) -> float
+        return as_float(self.get(member, args))
+    end
+
+    def get_bool(self, member: str, args: list[ComVal] = []) -> bool
+        return as_bool(self.get(member, args))
+    end
+
+    def get_obj(self, member: str, args: list[ComVal] = []) -> ComObject
+        return as_obj(self.get(member, args))
+    end
+
+    # Walk dotted property paths while closing intermediate handles immediately
+    def get_path(self, dotted: str) -> ComVal
+        segs = dotted.split(".")
+        if len(segs) == 0
+            raise "ComError: empty member path"
+        end
+        if len(segs) == 1
+            return self.get(segs[0])
+        end
+        cur = self.get_obj(segs[0])
+        for idx in range(1, len(segs) - 1)
+            nxt = cur.get_obj(segs[idx])
+            cur.close()
+            cur = nxt
+        end
+        out = cur.get(segs[len(segs) - 1])
+        cur.close()
+        return out
+    end
+
+    def obj_path(self, dotted: str) -> ComObject
+        return as_obj(self.get_path(dotted))
+    end
+
+    def set(self, member: str, val: ComVal) -> void
+        ah = _pack_args([val])
+        _vh = np_com_invoke(self.handle, member, ah, _FLAG_PROPERTYPUT)
+    end
+
+    def set_str(self, member: str, val: str) -> void
+        self.set(member, ComVal.Str(val))
+    end
+
+    def set_int(self, member: str, val: int) -> void
+        self.set(member, ComVal.Int(val))
+    end
+
+    def set_float(self, member: str, val: float) -> void
+        self.set(member, ComVal.Float(val))
+    end
+
+    def set_bool(self, member: str, val: bool) -> void
+        self.set(member, ComVal.Bool(val))
+    end
+
+    def set_obj(self, member: str, val: ComObject) -> void
+        self.set(member, ComVal.Obj(val))
+    end
+
+    def call(self, member: str, args: list[ComVal] = []) -> ComVal
+        ah = _pack_args(args)
+        vh = np_com_invoke(self.handle, member, ah, _FLAG_METHOD_GET)
+        return _unbox_val(vh)
+    end
+
+    def try_call(self, member: str, args: list[ComVal] = []) -> Result[ComVal, str]
+        try
+            return Result[ComVal, str].Ok(self.call(member, args))
+        catch e
+            return Result[ComVal, str].Err(e)
+        end
+    end
+
+    def call_obj(self, member: str, args: list[ComVal] = []) -> ComObject
+        return as_obj(self.call(member, args))
+    end
+
+    def get_grid(self, member: str = "Value", args: list[ComVal] = []) -> list[list[str]]
+        ah = _pack_args(args)
+        tsv = np_com_get_grid_tsv(self.handle, member, ah)
+        if tsv == ""
+            return []
+        end
+        rows: list[list[str]] = []
+        for line in tsv.split("\n")
+            rows.append(line.split("\t"))
+        end
+        return rows
+    end
+
+    def set_grid(self, rows: list[list[str]], member: str = "Value") -> void
+        rc = len(rows)
+        if rc == 0
+            return
+        end
+        cc = len(rows[0])
+        ah = np_com_args_new()
+        for r in range(rc)
+            row = rows[r]
+            for c in range(cc)
+                cell = row[c] if c < len(row) else ""
+                np_com_args_push_str(ah, cell)
+            end
+        end
+        np_com_set_grid(self.handle, member, rc, cc, ah)
+    end
+
+    def items(self) -> list[ComVal]
+        lh = np_com_enum_items(self.handle)
+        n = np_com_list_len(lh)
+        out: list[ComVal] = []
+        for idx in range(n)
+            out.append(_unbox_val(np_com_list_at(lh, idx)))
+        end
+        return out
+    end
+
+    def close(self) -> void
+        np_com_close(self.handle)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        st = "open" if self.is_open() else "closed"
+        return f"ComObject({st})"
+    end
+end
+
+def is_available() -> bool
+    return np_com_is_available() != 0
+end
+
+def create(progid: str) -> ComObject
+    return ComObject(np_com_create(progid))
+end
+
+def get_active(progid: str) -> ComObject
+    return ComObject(np_com_get_active(progid))
+end
+
+def get_object(moniker: str) -> ComObject
+    return ComObject(np_com_get_object(moniker))
+end
+
+def try_create(progid: str) -> Result[ComObject, str]
+    try
+        return Result[ComObject, str].Ok(create(progid))
+    catch e
+        return Result[ComObject, str].Err(e)
+    end
+end
+
+def try_get_active(progid: str) -> Result[ComObject, str]
+    try
+        return Result[ComObject, str].Ok(get_active(progid))
+    catch e
+        return Result[ComObject, str].Err(e)
+    end
+end
+
+def try_get_object(moniker: str) -> Result[ComObject, str]
+    try
+        return Result[ComObject, str].Ok(get_object(moniker))
+    catch e
+        return Result[ComObject, str].Err(e)
+    end
+end
+
+def wmi_query(wql: str, namespace_moniker: str = "winmgmts:") -> list[ComObject]
+    out: list[ComObject] = []
+    with get_object(namespace_moniker) as svc
+        with svc.call_obj("ExecQuery", [ComVal.Str(wql)]) as rows
+            for item in rows.items()
+                match item
+                    case ComVal.Obj(ov)
+                        out.append(ov)
+                    case _
+                end
+            end
+        end
+    end
+    return out
+end
+
+def wmi_rows(wql: str, props: list[str], namespace_moniker: str = "winmgmts:") -> list[dict[str, str]]
+    out: list[dict[str, str]] = []
+    objs = wmi_query(wql, namespace_moniker)
+    for row in objs
+        with row
+            rec: dict[str, str] = {}
+            for p in props
+                rec[p] = row.get_str(p)
+            end
+            out.append(rec)
+        end
+    end
+    return out
+end

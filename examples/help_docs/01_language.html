@@ -8,7 +8,7 @@
   <p>
     NewPy uses clean, colon-free, <code>end</code>-delimited blocks with static type inference,
     null safety (<code>T?</code>), tagged <code>enum</code>s, exhaustive <code>match</code>,
-    <code>impl</code> blocks, traits, and monomorphized generics (including method-level generics).
+    <code>impl</code> blocks, traits, monomorphized generics (including qualified <code>mod.Class[T](...)</code> and method-level generics), and full operator/indexing dunders.
   </p>
 
   <h2 style="color: #1e3a8a;">Generics, <code>impl</code> &amp; <code>Result[T, E]</code></h2>
@@ -29,6 +29,7 @@ end</pre>
   <ul>
     <li><b>Optionals</b>: <code>T?</code>, <code>if x != None</code> flow narrowing, <code>if let</code> / <code>while let</code>, <code>?.</code>, <code>??</code>, and postfix <code>?</code>.</li>
     <li><b>Patterns</b>: enum payloads, tuple destructuring, OR-patterns (<code>1 | 2</code>), ranges (<code>0..10</code>, <code>90..=100</code>), guards (<code>if cond</code>), and expression arms (<code>case pat =&gt; val</code>).</li>
+    <li><b>Operator &amp; Index Dunders</b>: <code>__add__</code>, <code>__sub__</code>, <code>__mul__</code>, <code>__truediv__</code>, <code>__floordiv__</code>, <code>__mod__</code>, <code>__neg__</code>, <code>__eq__</code>/<code>__lt__</code>/<code>__le__</code>/<code>__gt__</code>/<code>__ge__</code>, and <code>__getitem__</code>/<code>__setitem__</code> (including <code>obj[i] += val</code>).</li>
     <li><b>Resource Safety</b>: <code>defer</code> and <code>with ... as ... end</code> context managers.</li>
   </ul>
 </body>

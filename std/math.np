@@ -132,3 +132,133 @@ def clamp(x, lo, hi)
     end
     return x
 end
+
+def lerp(a: float, b: float, t: float) -> float
+    return a + (b - a) * t
+end
+
+def gcd(a: int, b: int) -> int
+    x = -a if a < 0 else a
+    y = -b if b < 0 else b
+    while y != 0
+        r = x % y
+        x = y
+        y = r
+    end
+    return x
+end
+
+def lcm(a: int, b: int) -> int
+    if a == 0 or b == 0
+        return 0
+    end
+    g = gcd(a, b)
+    x = -a if a < 0 else a
+    y = -b if b < 0 else b
+    return (x // g) * y
+end
+
+def is_finite(x: float) -> bool
+    return not isnan(x) and not isinf(x)
+end
+
+def is_close(a: float, b: float, rel_tol: float = 0.000000001, abs_tol: float = 0.0) -> bool
+    if a == b
+        return True
+    end
+    if isinf(a) or isinf(b) or isnan(a) or isnan(b)
+        return False
+    end
+    diff = fabs(a - b)
+    ma = fabs(a)
+    mb = fabs(b)
+    mx = ma if ma > mb else mb
+    bound = rel_tol * mx
+    if abs_tol > bound
+        bound = abs_tol
+    end
+    return diff <= bound
+end
+
+def sign(x: float) -> int
+    if x > 0.0
+        return 1
+    end
+    if x < 0.0
+        return -1
+    end
+    return 0
+end
+
+def remap(x: float, in_lo: float, in_hi: float, out_lo: float, out_hi: float) -> float
+    span = in_hi - in_lo
+    if span == 0.0
+        return out_lo
+    end
+    t = (x - in_lo) / span
+    return out_lo + (out_hi - out_lo) * t
+end
+
+def factorial(n: int) -> int
+    if n < 0
+        raise f"ValueError: factorial not defined for negative integer {n}"
+    end
+    acc = 1
+    for i in range(2, n + 1)
+        acc = acc * i
+    end
+    return acc
+end
+
+def comb(n: int, k: int) -> int
+    if n < 0 or k < 0
+        raise "ValueError: comb arguments must be non-negative"
+    end
+    if k > n
+        return 0
+    end
+    kk = k if k <= n - k else (n - k)
+    res = 1
+    for i in range(1, kk + 1)
+        res = (res * (n - kk + i)) // i
+    end
+    return res
+end
+
+def mean(xs: list[float]) -> float
+    if len(xs) == 0
+        raise "ValueError: math.mean of empty list"
+    end
+    total = 0.0
+    for x in xs
+        total = total + x
+    end
+    return total / float(len(xs))
+end
+
+def median(xs: list[float]) -> float
+    n = len(xs)
+    if n == 0
+        raise "ValueError: math.median of empty list"
+    end
+    ys = sort(xs)
+    mid = n // 2
+    if n % 2 == 1
+        return ys[mid]
+    end
+    return (ys[mid - 1] + ys[mid]) / 2.0
+end
+
+def stdev(xs: list[float]) -> float
+    n = len(xs)
+    if n < 2
+        raise "ValueError: math.stdev requires at least 2 values"
+    end
+    m = mean(xs)
+    acc = 0.0
+    for x in xs
+        d = x - m
+        acc = acc + d * d
+    end
+    return sqrt(acc / float(n - 1))
+end

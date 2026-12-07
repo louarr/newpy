@@ -1,4 +1,5 @@
 # NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
+from err import Result
 
 extern
     def np_dt_now_ts() -> int
@@ -73,6 +74,82 @@ class DateTime
     def __str__(self) -> str
         return self.iso()
     end
+
+    def add_minutes(self, mins: int) -> DateTime
+        return self.add_seconds(mins * 60)
+    end
+
+    def add_hours(self, hours: int) -> DateTime
+        return self.add_seconds(hours * 3600)
+    end
+
+    def date_str(self) -> str
+        return f"{_pad4(self.year)}-{_pad2(self.month)}-{_pad2(self.day)}"
+    end
+
+    def time_str(self) -> str
+        return f"{_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)}"
+    end
+
+    def weekday_name(self) -> str
+        names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        if self.weekday >= 0 and self.weekday < len(names)
+            return names[self.weekday]
+        end
+        return "Unknown"
+    end
+
+    def is_weekend(self) -> bool
+        return self.weekday == 5 or self.weekday == 6
+    end
+
+    def compare(self, other: DateTime) -> int
+        a = self.timestamp()
+        b = other.timestamp()
+        if a < b
+            return -1
+        end
+        if a > b
+            return 1
+        end
+        return 0
+    end
+
+    def is_before(self, other: DateTime) -> bool
+        return self.timestamp() < other.timestamp()
+    end
+
+    def is_after(self, other: DateTime) -> bool
+        return self.timestamp() > other.timestamp()
+    end
+
+    def to_utc(self) -> DateTime
+        return from_timestamp(self.timestamp(), True)
+    end
+
+    def to_local(self) -> DateTime
+        return from_timestamp(self.timestamp(), False)
+    end
+
+    def __eq__(self, other: DateTime) -> bool
+        return self.timestamp() == other.timestamp() and self.is_utc == other.is_utc
+    end
+
+    def __lt__(self, other: DateTime) -> bool
+        return self.timestamp() < other.timestamp()
+    end
+
+    def __le__(self, other: DateTime) -> bool
+        return self.timestamp() <= other.timestamp()
+    end
+
+    def __gt__(self, other: DateTime) -> bool
+        return self.timestamp() > other.timestamp()
+    end
+
+    def __ge__(self, other: DateTime) -> bool
+        return self.timestamp() >= other.timestamp()
+    end
 end
 
 def from_timestamp(ts: int, utc: bool = True) -> DateTime
@@ -133,4 +210,29 @@ def parse_iso(s: str) -> DateTime
         sec = int(tp[2])
     end
     return of(int(dp[0]), int(dp[1]), int(dp[2]), int(tp[0]), int(tp[1]), sec, is_utc)
+end
+
+def try_parse_iso(s: str) -> Result[DateTime, str]
+    try
+        return Result[DateTime, str].Ok(parse_iso(s))
+    catch e
+        return Result[DateTime, str].Err(e)
+    end
+end
+
+def is_leap_year(year: int) -> bool
+    return (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+end
+
+def days_in_month(year: int, month: int) -> int
+    if month < 1 or month > 12
+        raise f"ValueError: invalid month {month}"
+    end
+    if month == 2
+        return 29 if is_leap_year(year) else 28
+    end
+    if month == 4 or month == 6 or month == 9 or month == 11
+        return 30
+    end
+    return 31
 end

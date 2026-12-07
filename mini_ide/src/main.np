@@ -22,7 +22,7 @@ import palettes
 import git
 import watch
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.9.2"
 
 st = state.IdeState()
 
@@ -247,6 +247,8 @@ def on_add_watch(_: int) -> void
     end
     if watch.add_watch(st.watch_exprs, st.watch_vals, expr)
         vars_tbl.add_row(["Watch", expr, "<pending>"])
+        st.dbg_var_row_refs.append(0)
+        st.dbg_var_row_names.append(expr)
         if st.dbg_proc != None and st.dbg_paused
             debug.send_eval(st, expr, st.dbg_active_frame_id, "watch")
         end
@@ -322,6 +324,8 @@ def clear_debug_ui() -> void
     eval_out_lbl.set_text("")
     dbg_tbl.clear()
     vars_tbl.clear()
+    st.dbg_var_row_refs = []
+    st.dbg_var_row_names = []
     st.dbg_frames = []
     st.dbg_var_reqs = []
 end
@@ -891,6 +895,8 @@ def on_poll_proc() -> void
                         elif cmd_name == "scopes"
                             if body != None
                                 vars_tbl.clear()
+    st.dbg_var_row_refs = []
+    st.dbg_var_row_names = []
                                 st.dbg_var_reqs = []
                                 eval_all_watches()
                                 scopes_v = json.get(body, "scopes")
@@ -931,7 +937,11 @@ def on_poll_proc() -> void
                                             vr = varr[vi]
                                             vname = json.get_str(vr, "name", "?")
                                             vval = json.get_str(vr, "value", "")
-                                            vars_tbl.add_row([scope_lbl, vname, vval])
+                                            vchild_ref = json.get_int(vr, "variablesReference", 0)
+                                            disp_name = ("+ " + vname) if vchild_ref > 0 else vname
+                                            vars_tbl.add_row([scope_lbl, disp_name, vval])
+                                            st.dbg_var_row_refs.append(vchild_ref)
+                                            st.dbg_var_row_names.append(vname)
                                             vi = vi + 1
                                         end
                                     end
@@ -949,9 +959,13 @@ def on_poll_proc() -> void
                                         break
                                     end
                                 end
+                                ev_ref = json.get_int(body, "variablesReference", 0)
+                                ev_disp = ("+ " + ev_expr) if ev_ref > 0 else ev_expr
                                 if ev_mode == "watch"
                                     watch.update_watch_value(st.watch_exprs, st.watch_vals, ev_expr, eval_res)
-                                    vars_tbl.add_row(["Watch", ev_expr, eval_res])
+                                    vars_tbl.add_row(["Watch", ev_disp, eval_res])
+                                    st.dbg_var_row_refs.append(ev_ref)
+                                    st.dbg_var_row_names.append(ev_expr)
                                 elif ev_mode == "hover"
                                     if eval_res != "" and eval_res != "<not available>"
                                         tidx = active_tab_index()
@@ -963,7 +977,9 @@ def on_poll_proc() -> void
                                     end
                                 else
                                     eval_out_lbl.set_text(f"{ev_expr} = {eval_res}")
-                                    vars_tbl.add_row(["Eval", ev_expr, eval_res])
+                                    vars_tbl.add_row(["Eval", ev_disp, eval_res])
+                                    st.dbg_var_row_refs.append(ev_ref)
+                                    st.dbg_var_row_names.append(ev_expr)
                                     dock.show_pane(PANE_VARS)
                                     sb.set_text(f"Eval | {ev_expr} = {eval_res}")
                                 end
@@ -3144,7 +3160,7 @@ def on_debug_start(_: int) -> void
         return
     end
     clear_debug_ui()
-    if debug.start_session(st, dbg_exe, run_cwd)
+    if debug.start_session(st, dbg_exe, run_cwd, st.dbg_stop_on_entry)
         sb.set_text("Debugging started")
         append_output("[Debug] Session started (waiting for breakpoint...)")
         dock.show_pane(PANE_DEBUG)
@@ -3264,6 +3280,7 @@ m_proj.item_icon("Clean", "clean", fn_ptr(on_clean))
 
 m_dbg = win.menu("Debug")
 m_dbg.item_icon("Start Debugging\tCtrl+F5", "debug", fn_ptr(on_debug_start))
+m_dbg.item_fn("Toggle Stop on Entry", fn() => toggle_stop_on_entry())
 m_dbg.item_icon("Toggle Breakpoint\tF9", "breakpoint", fn_ptr(on_toggle_breakpoint))
 m_dbg.item("Evaluate at Cursor", fn_ptr(on_eval_cursor))
 m_dbg.separator()
@@ -3893,6 +3910,31 @@ def on_vars_ctx_clear_eval(_: int) -> void
     end
 end
 
+def toggle_stop_on_entry() -> void
+    st.dbg_stop_on_entry = not st.dbg_stop_on_entry
+    lbl = "ON" if st.dbg_stop_on_entry else "OFF"
+    append_output(f"[Debug] Stop on Entry: {lbl}\n")
+end
+
+def on_vars_expand() -> void
+    row = vars_tbl.selected_row()
+    if row < 0 or row >= len(st.dbg_var_row_refs)
+        return
+    end
+    cref = st.dbg_var_row_refs[row]
+    if cref <= 0 or st.dbg_proc == None
+        return
+    end
+    cname = st.dbg_var_row_names[row]
+    st.dbg_var_row_refs[row] = 0
+    vseq = debug.send_req_seq(st, "variables", "{\"variablesReference\":" + f"{cref}" + "}")
+    if vseq > 0
+        st.dbg_var_reqs.append(state.VarRequest(vseq, cname))
+    end
+end
+
+vars_tbl.on_select(fn_ptr(on_vars_expand))
+vars_tbl.add_context_item("Expand Selected Variable", fn_ptr(on_vars_expand))
 vars_tbl.add_context_item("Refresh Variables", fn_ptr(on_vars_ctx_refresh))
 vars_tbl.add_context_item("Clear Eval", fn_ptr(on_vars_ctx_clear_eval))
 

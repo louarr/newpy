@@ -1,4 +1,6 @@
-# NewPy Standard Library: encoding (Base64, SHA-256, HMAC-SHA256, UUIDv4)
+# NewPy Standard Library: encoding (Base64, Base64URL, Hex, SHA-256, HMAC-SHA256, UUIDv4)
+import fs as _fs
+from err import Result
 
 extern
     def np_b64_encode_hex(hex_in: str) -> str
@@ -24,6 +26,35 @@ def base64_decode_str(s: str) -> str
     return base64_decode(s).to_str()
 end
 
+def base64url_encode(data: bytes) -> str
+    raw = base64_encode(data).replace("+", "-").replace("/", "_")
+    while raw.endswith("=")
+        raw = raw[:len(raw) - 1]
+    end
+    return raw
+end
+
+def base64url_decode(s: str) -> bytes
+    std = s.replace("-", "+").replace("_", "/")
+    rem = len(std) % 4
+    if rem == 2
+        std = std + "=="
+    elif rem == 3
+        std = std + "="
+    elif rem == 1
+        raise "ValueError: invalid base64url string length"
+    end
+    return base64_decode(std)
+end
+
+def base64url_encode_str(s: str) -> str
+    return base64url_encode(bytes(s))
+end
+
+def base64url_decode_str(s: str) -> str
+    return base64url_decode(s).to_str()
+end
+
 def sha256_hex(data: bytes) -> str
     return np_sha256_hex_in(data.to_hex())
 end
@@ -36,6 +67,10 @@ def sha256_str(s: str) -> str
     return sha256_hex(bytes(s))
 end
 
+def sha256_file(file_path: str) -> str
+    return sha256_hex(_fs.read_bytes(file_path))
+end
+
 def hmac_sha256_hex(key: bytes, msg: bytes) -> str
     return np_hmac_sha256_hex_in(key.to_hex(), msg.to_hex())
 end
@@ -44,6 +79,71 @@ def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
     return bytes_from_hex(hmac_sha256_hex(key, msg))
 end
 
+def hmac_sha256_str(key: str, msg: str) -> str
+    return hmac_sha256_hex(bytes(key), bytes(msg))
+end
+
+def constant_time_eq(a: str, b: str) -> bool
+    ba = bytes(a)
+    bb = bytes(b)
+    if len(ba) != len(bb)
+        return False
+    end
+    diff = 0
+    for i in range(len(ba))
+        diff = diff | (ba[i] ^ bb[i])
+    end
+    return diff == 0
+end
+
 def uuid4() -> str
     return np_uuid4()
+end
+
+def hex_encode(data: bytes) -> str
+    return data.to_hex()
+end
+
+def hex_decode(s: str) -> bytes
+    return bytes_from_hex(s)
+end
+
+def try_hex_decode(s: str) -> Result[bytes, str]
+    try
+        return Result[bytes, str].Ok(bytes_from_hex(s))
+    catch e
+        return Result[bytes, str].Err(e)
+    end
+end
+
+def try_base64_decode(s: str) -> Result[bytes, str]
+    try
+        return Result[bytes, str].Ok(base64_decode(s))
+    catch e
+        return Result[bytes, str].Err(e)
+    end
+end
+
+def try_base64_decode_str(s: str) -> Result[str, str]
+    try
+        return Result[str, str].Ok(base64_decode_str(s))
+    catch e
+        return Result[str, str].Err(e)
+    end
+end
+
+def try_base64url_decode(s: str) -> Result[bytes, str]
+    try
+        return Result[bytes, str].Ok(base64url_decode(s))
+    catch e
+        return Result[bytes, str].Err(e)
+    end
+end
+
+def try_base64url_decode_str(s: str) -> Result[str, str]
+    try
+        return Result[str, str].Ok(base64url_decode_str(s))
+    catch e
+        return Result[str, str].Err(e)
+    end
 end

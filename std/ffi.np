@@ -1,4 +1,5 @@
 # NewPy Standard Library: ffi (Raw pointers, typed buffers, C strings, and dynamic libs)
+from err import Result
 
 extern
     def np_ffi_alloc(nbytes: int) -> ptr
@@ -197,6 +198,92 @@ def dlclose(lib: ptr) -> void
     np_ffi_dlclose(lib)
 end
 
+def try_dlopen(path: str) -> Result[ptr, str]
+    h = np_ffi_dlopen(path)
+    if h == null_ptr()
+        return Result[ptr, str].Err(f"FfiError: failed to load library '{path}'")
+    end
+    return Result[ptr, str].Ok(h)
+end
+
+def try_dlsym(lib: ptr, name: str) -> Result[ptr, str]
+    s = np_ffi_dlsym(lib, name)
+    if s == null_ptr()
+        return Result[ptr, str].Err(f"FfiError: symbol '{name}' not found")
+    end
+    return Result[ptr, str].Ok(s)
+end
+
+class Library
+    handle: ptr
+    path: str
+    _closed: bool = False
+
+    def __init__(self, path: str)
+        h = np_ffi_dlopen(path)
+        if h == null_ptr()
+            raise f"FfiError: failed to load library '{path}'"
+        end
+        self.handle = h
+        self.path = path
+        self._closed = False
+    end
+
+    def is_open(self) -> bool
+        return not self._closed and self.handle != null_ptr()
+    end
+
+    def sym(self, name: str) -> ptr
+        if not self.is_open()
+            raise f"FfiError: library '{self.path}' is closed"
+        end
+        s = np_ffi_dlsym(self.handle, name)
+        if s == null_ptr()
+            raise f"FfiError: symbol '{name}' not found in '{self.path}'"
+        end
+        return s
+    end
+
+    def try_sym(self, name: str) -> Result[ptr, str]
+        try
+            return Result[ptr, str].Ok(self.sym(name))
+        catch e
+            return Result[ptr, str].Err(e)
+        end
+    end
+
+    def close(self) -> void
+        if not self._closed
+            self._closed = True
+            if self.handle != null_ptr()
+                np_ffi_dlclose(self.handle)
+                self.handle = null_ptr()
+            end
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        st = "open" if self.is_open() else "closed"
+        return f"Library('{self.path}', {st})"
+    end
+end
+
+def open_library(path: str) -> Library
+    return Library(path)
+end
+
+def try_open_library(path: str) -> Result[Library, str]
+    try
+        return Result[Library, str].Ok(Library(path))
+    catch e
+        return Result[Library, str].Err(e)
+    end
+end
+
 class Buffer
     _data: bytes
 
@@ -217,6 +304,28 @@ class Buffer
 
     def bytes(self) -> bytes
         return self._data
+    end
+
+    def zero(self) -> void
+        if len(self._data) > 0
+            np_ffi_zero(self._data.ptr(), len(self._data))
+        end
+    end
+
+    def slice(self, offset: int, length: int) -> bytes
+        if offset < 0 or length < 0 or offset + length > len(self._data)
+            raise f"IndexError: Buffer.slice({offset}, {length}) out of bounds for size {len(self._data)}"
+        end
+        return self._data[offset:offset + length]
+    end
+
+    def copy_from(self, data: bytes, offset: int = 0) -> void
+        if offset < 0 or offset + len(data) > len(self._data)
+            raise f"IndexError: Buffer.copy_from({len(data)} bytes at {offset}) exceeds size {len(self._data)}"
+        end
+        if len(data) > 0
+            np_ffi_copy(self.ptr(offset), data.ptr(), len(data))
+        end
     end
 
     def read_i8(self, offset: int = 0) -> int
@@ -313,6 +422,14 @@ class Buffer
 
     def write_cstr(self, text: str, offset: int = 0) -> void
         np_ffi_write_cstr(self.ptr(offset), text, len(self._data) - offset)
+    end
+
+    def as_bytes(self) -> bytes
+        return self._data
+    end
+
+    def __str__(self) -> str
+        return f"Buffer({len(self._data)} bytes)"
     end
 end
 

@@ -5912,6 +5912,850 @@ if (Test-MatchesFilter "m65_1_review_hardening") {
     }
 }
 
+# M66: Stdlib usability polish (impl Json/Toml, with guards, uniform try_* Results, Color/DateTime equality)
+Run-Inline "m66_stdlib_usability_polish" @"
+import json
+import toml
+import thread
+import datetime
+import encoding
+import image
+import pdf
+import ffi
+
+j = json.parse("{\"name\":\"newpy\",\"ver\":28,\"ok\":true}")
+assert(j.get_str("name") == "newpy")
+assert(j.get_int("ver") == 28)
+assert(j.get_bool("ok"))
+assert(not j.is_null())
+assert(len(j.stringify()) > 0)
+
+t = toml.parse("[pkg]\nname = \"demo\"\ncount = 3\n")
+assert(t.get_str("pkg.name") == "demo")
+assert(t.get_int("pkg.count") == 3)
+
+dt_ok = datetime.try_parse_iso("2026-12-07T10:00:00Z")
+assert(dt_ok.is_ok())
+assert(datetime.try_parse_iso("bad-date").is_err())
+assert(dt_ok.unwrap() == datetime.of(2026, 12, 7, 10, 0, 0, True))
+
+b64 = encoding.base64_encode_str("hello")
+assert(encoding.try_base64_decode_str(b64).unwrap() == "hello")
+hx = encoding.hex_encode(bytes("AB"))
+assert(encoding.try_hex_decode(hx).unwrap().to_str() == "AB")
+
+c1 = image.Color(10, 20, 30, 255)
+c2 = image.Color(10, 20, 30, 255)
+assert(c1 == c2)
+assert(str(c1) == "Color(10, 20, 30, 255)")
+assert(image.try_open("nonexistent_m66_img.png").is_err())
+assert(pdf.try_open("nonexistent_m66_doc.pdf").is_err())
+
+buf = ffi.from_bytes(bytes("hi"))
+assert(len(buf.as_bytes()) == 2)
+
+mu = thread.Mutex()
+with mu.guard() as _g
+    _ = 1
+end
+mu.with_lock(fn() => print("m66 ok"))
+mu.close()
+"@ "m66 ok"
+
+# M67: Closure-backed webview/ui/scintilla callbacks & CPython GC finalization + collection helpers
+Run-Inline "m67_closures_and_py_gc" @"
+import py
+import webview
+import ui
+import scintilla
+
+if py.is_available()
+    with py.eval("[10, 20, 30]") as lst
+        assert(len(lst.to_list()) == 3)
+        assert(lst.to_str_list()[0] == "10")
+    end
+    with py.eval("{'a': 1, 'b': 2}") as d
+        assert(len(d.keys()) == 2)
+        mp = d.to_dict()
+        assert(mp["a"].to_int() == 1)
+    end
+end
+
+if False
+    w = webview.Window("Demo")
+    echo_cb = fn(s: str) -> str
+        return "hi " + s
+    end
+    w.bind_fn("echo", echo_cb)
+    w.bind_void_fn("ping", fn() => print("pong"))
+
+    app = ui.App("UI Demo")
+    app.button_fn("Click", fn() => print("clicked"))
+    _sld = app.slider_fn(fn(v: str) => print(v), 0, 100, 50)
+
+    ed = scintilla.create(null_ptr(), 0, 0, 400, 300)
+    ed.on_change_fn(fn() => print("changed"))
+    ed.on_cursor_fn(fn(ln: int, col: int) => print(ln, col))
+    ed.on_gutter_click_fn(fn(ln: int) => print(ln))
+end
+print("m67 ok")
+"@ "m67 ok"
+
+# M68: Everyday stdlib ergonomics (path/os/math/csv/cli/random/re.sub_fn/http/soup)
+Run-Inline "m68_everyday_stdlib_ergonomics" @"
+import path
+import os
+import math
+import csv
+import cli
+import random
+import re
+import http
+import soup
+
+root, e = path.split_ext("demo/app.np")
+assert(root == "demo/app" and e == ".np")
+assert(path.with_ext("demo/app.np", "exe") == "demo/app.exe")
+assert(len(path.abspath("demo.np")) > 0)
+assert(len(path.relpath("a/b/c.txt", "a")) > 0)
+
+assert(os.getenv_or("NEWPY_DEFINITELY_MISSING_VAR", "fallback") == "fallback")
+assert(len(os.temp_dir()) > 0)
+
+assert(math.gcd(48, 18) == 6)
+assert(math.lcm(12, 18) == 36)
+assert(math.lerp(10.0, 20.0, 0.5) == 15.0)
+
+rows = [{"name": "Alice", "age": "30"}, {"name": "Bob", "age": "25"}]
+out_csv = csv.stringify_dicts(rows, ["name", "age"])
+assert("Alice,30" in out_csv)
+
+p = cli.CliParser()
+p.option("rate", "r", "1.5", "rate")
+p.option("count", "c", "4", "count")
+res = p.parse(["--rate", "2.5", "--count", "7"])
+assert(res.try_get_int("count").unwrap() == 7)
+assert(res.try_get_float("rate").unwrap() == 2.5)
+
+random.seed(42)
+assert(len(random.sample([1, 2, 3, 4, 5], 3)) == 3)
+assert(len(random.rand_hex(8)) == 16)
+
+double_num = fn(m: re.Match) -> str
+    return str(int(m.group(0)) * 2)
+end
+assert(re.sub_fn("[0-9]+", "a=3 b=10", double_num) == "a=6 b=20")
+m0 = re.search("[0-9]+", "x=42")
+if m0 != None
+    assert("42" in str(m0))
+end
+
+u = http.parse_url("https://example.com/a?x=1")
+assert(str(u) == "https://example.com/a?x=1")
+
+doc = soup.try_parse("<p>hi</p>").unwrap()
+assert("<p>hi</p>" in str(doc))
+print("m68 ok")
+"@ "m68 ok"
+
+# M69: DAP auto-compile .np + args array + stopOnEntry + VS Code debugger manifest
+if (Test-MatchesFilter "m69_dap_and_vscode_debugger") {
+    Write-Host -NoNewline "Test: m69_dap_and_vscode_debugger ..."
+    $pkgJson = Get-Content -Raw (Join-Path $Root "editors\vscode\package.json") | ConvertFrom-Json
+    $hasDbg = ($pkgJson.version -eq "0.7.0") -and ($pkgJson.contributes.debuggers.Count -ge 1) -and ($pkgJson.contributes.debuggers[0].type -eq "newpy")
+    $srcPath = Join-Path $TmpDir "m69_dap_demo.np"
+    Set-Content -LiteralPath $srcPath -Value "class Box`n    x: int`nend`ndef main() -> void`n    b = Box(42)`n    nums = [10, 20]`n    print(b.x, len(nums))`nend" -Encoding UTF8
+    $escSrc = $srcPath.Replace("\", "\\")
+    function Make-DapFrame($obj) {
+        $j = $obj | ConvertTo-Json -Compress -Depth 6
+        return "Content-Length: " + [System.Text.Encoding]::UTF8.GetByteCount($j) + "`r`n`r`n" + $j
+    }
+    $dapIn = (Make-DapFrame @{ seq = 1; type = "request"; command = "initialize"; arguments = @{ adapterID = "newpy" } }) +
+             (Make-DapFrame @{ seq = 2; type = "request"; command = "launch"; arguments = @{ program = $srcPath; args = @("a", "b"); stopOnEntry = $false } }) +
+             (Make-DapFrame @{ seq = 3; type = "request"; command = "configurationDone"; arguments = @{} }) +
+             (Make-DapFrame @{ seq = 4; type = "request"; command = "disconnect"; arguments = @{} })
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Compiler
+    $psi.Arguments = "dap"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Write($dapIn)
+    $proc.StandardInput.Close()
+    $dapOut = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit(15000) | Out-Null
+    $okDap = ($dapOut -match '"command":"launch","body":\{\}') -and ($dapOut -match '42 2')
+    if ($hasDbg -and $okDap) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M70: DAP conditional/hit-count/logpoint/exception capabilities & logpoint smoke
+if (Test-MatchesFilter "m70_dap_smart_breakpoints") {
+    Write-Host -NoNewline "Test: m70_dap_smart_breakpoints ..."
+    $srcPath = Join-Path $TmpDir "m70_bp_demo.np"
+    Set-Content -LiteralPath $srcPath -Value "def main() -> void`n    s = 0`n    for i in range(1, 5)`n        s = s + i`n    end`n    print(s)`nend" -Encoding UTF8
+    function Make-DapFrame70($obj) {
+        $j = $obj | ConvertTo-Json -Compress -Depth 6
+        return "Content-Length: " + [System.Text.Encoding]::UTF8.GetByteCount($j) + "`r`n`r`n" + $j
+    }
+    $dapIn = (Make-DapFrame70 @{ seq = 1; type = "request"; command = "initialize"; arguments = @{ adapterID = "newpy" } }) +
+             (Make-DapFrame70 @{ seq = 2; type = "request"; command = "launch"; arguments = @{ program = $srcPath; args = @() } }) +
+             (Make-DapFrame70 @{ seq = 3; type = "request"; command = "setBreakpoints"; arguments = @{ source = @{ path = $srcPath }; breakpoints = @(@{ line = 4; logMessage = "m70_log_hit" }) } }) +
+             (Make-DapFrame70 @{ seq = 4; type = "request"; command = "setExceptionBreakpoints"; arguments = @{ filters = @("raised") } }) +
+             (Make-DapFrame70 @{ seq = 5; type = "request"; command = "configurationDone"; arguments = @{} }) +
+             (Make-DapFrame70 @{ seq = 6; type = "request"; command = "disconnect"; arguments = @{} })
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Compiler
+    $psi.Arguments = "dap"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Write($dapIn)
+    $proc.StandardInput.Close()
+    $dapOut = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit(15000) | Out-Null
+    $okCaps = ($dapOut -match '"supportsConditionalBreakpoints":true') -and ($dapOut -match '"supportsLogPoints":true') -and ($dapOut -match '"filter":"raised"')
+    $okLog = ($dapOut -match 'm70_log_hit') -and ($dapOut -match '10')
+    if ($okCaps -and $okLog) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M71: std/tui GC-finalized Screen, table scrolling, Rect.centered/pad, wrap_text, modal, edit_line
+Run-Inline "m71_tui_hardening_and_widgets" @"
+import tui
+
+with tui.Screen(40, 12) as scr
+    r = scr.rect().centered(20, 6)
+    assert(r == tui.Rect(10, 3, 20, 6))
+    assert(str(r) == "Rect(10, 3, 20, 6)")
+    pr = r.pad(1, 2, 1, 2)
+    assert(pr.w == 16 and pr.h == 4)
+
+    rows = [["r0"], ["r1"], ["r2"], ["r3"], ["r4"], ["r5"], ["r6"]]
+    scr.table(0, 0, 20, 7, ["Item"], rows, selected=6, title="Scroll")
+    assert("r6" in scr.to_plain_text())
+
+    lines_drawn = scr.wrap_text(0, 7, 15, 4, "hello world from newpy tui")
+    assert(lines_drawn >= 2)
+
+    mr = scr.modal(24, 6, "Confirm", ["Are you sure?", "[OK] [Cancel]"])
+    assert(mr.w == 24 and mr.h == 6)
+    assert("Confirm" in scr.to_plain_text())
+
+    ev_a = tui.Event("key", "a", "", "", -1, -1)
+    assert("key='a'" in str(ev_a))
+    t1, c1, ch1 = tui.edit_line("hi", 2, ev_a)
+    assert(t1 == "hia" and c1 == 3 and ch1)
+    ev_bs = tui.Event("key", "backspace", "", "", -1, -1)
+    t2, c2, ch2 = tui.edit_line(t1, c1, ev_bs)
+    assert(t2 == "hi" and c2 == 2 and ch2)
+end
+print("m71 ok")
+"@ "m71 ok"
+
+# M72: std/tui flex split_cols/split_rows, hit-testing, custom table col_widths, log_view, Style/Theme, run_app
+Run-Inline "m72_tui_layouts_hit_themes_run_app" @"
+import tui
+
+with tui.Screen(60, 16) as scr
+    rows = scr.rect().split_rows([1, -1, 1])
+    assert(len(rows) == 3 and rows[0].h == 1 and rows[1].h == 14 and rows[2].h == 1)
+    cols = rows[1].split_cols([16, -1, 18])
+    assert(len(cols) == 3 and cols[0].w == 16 and cols[1].w == 26 and cols[2].w == 18)
+
+    th = tui.theme_nord()
+    st = tui.Style(th.accent, th.bg, bold=True)
+    scr.put_styled(0, 0, "Nord Header", st)
+
+    scr.table(cols[1].x, cols[1].y, cols[1].w, cols[1].h, ["ID", "Msg"], [["1", "alpha"], ["2", "beta"]], selected=1, col_widths=[6, -1])
+    scr.log_view(cols[2].x, cols[2].y, cols[2].w, cols[2].h, ["l1", "l2", "l3", "l4"], title="Logs")
+    plain = scr.to_plain_text()
+    assert("Nord Header" in plain and "alpha" in plain and "l4" in plain)
+
+    tlabels = ["Home", "Logs"]
+    assert(tui.tabs_hit(0, 0, 40, tlabels, 2, 0) == 0)
+    assert(tui.tabs_hit(0, 0, 40, tlabels, 9, 0) == 1)
+    assert(tui.list_hit(0, 0, 20, 6, 10, 5, 2, 1) == 2)
+    assert(tui.table_hit(0, 0, 20, 7, 10, 5, 2, 3) == 3)
+end
+if False
+    tui.run_app(fn(s: tui.Screen) => s.clear(), fn(ev: tui.Event) => not ev.is_key("q"), 30, 1, "Demo")
+end
+print("m72 ok")
+"@ "m72 ok"
+
+# M73: std/webview ergonomics, JSON RPC, event bus, window controls & owned dialogs
+Run-Inline "m73_webview_hardening_and_ergonomics" @"
+import webview
+import json
+
+if False
+    res = webview.try_new("M73 Demo", 800, 500)
+    if res.is_ok()
+        w = res.unwrap()
+        w.center()
+        w.set_min_size(400, 300)
+        w.set_dark_titlebar(True)
+        w.set_fullscreen(False)
+        w.init_js("window.__ready = true;")
+        w.load_file("index.html")
+        w.emit("ping", "hello")
+        w.emit_json("status", json.Json.Bool(True))
+        rpc = fn(arg: json.Json) -> json.Json
+            return arg
+        end
+        w.bind_json_fn("echo_json", rpc)
+        w.on_close_fn(fn() => True)
+        _p = w.open_file_dialog("Open", "All (*.*)|*.*")
+        _s = w.save_file_dialog("Save", "All (*.*)|*.*")
+        w.alert("Hi", "Body")
+        _ok = w.confirm("Sure?", "Quit?")
+        w.close()
+    end
+end
+print("m73 ok")
+"@ "m73 ok"
+
+# M74: Core stdlib polish (math, time, path, datetime, os, sys)
+Run-Inline "m74_core_stdlib_polish" @"
+import math
+import time
+import path
+import datetime
+import os
+import sys
+
+assert(math.is_finite(3.14))
+assert(not math.is_finite(math.INF))
+assert(not math.is_finite(math.NAN))
+assert(math.is_close(0.1 + 0.2, 0.3))
+assert(math.sign(-4.2) == -1 and math.sign(0.0) == 0 and math.sign(7.5) == 1)
+assert(math.is_close(math.remap(5.0, 0.0, 10.0, 0.0, 100.0), 50.0))
+assert(math.factorial(5) == 120 and math.comb(5, 2) == 10)
+assert(math.is_close(math.mean([2.0, 4.0, 6.0]), 4.0))
+assert(math.is_close(math.median([10.0, 2.0, 6.0]), 6.0))
+assert(math.is_close(math.median([1.0, 2.0, 3.0, 4.0]), 2.5))
+assert(math.is_close(math.stdev([2.0, 4.0, 6.0]), 2.0))
+
+sw = time.Stopwatch()
+_lap = sw.lap_ms()
+assert(len(str(sw)) > 0)
+dl = time.after_ms(500)
+assert(not dl.expired() and dl.remaining_ms() >= 0)
+assert(time.measure_ms(fn() => time.sleep_ms(1)) >= 0)
+assert(time.format_duration(500) == "500ms")
+assert(time.format_duration(65000) == "1m 05s")
+assert(time.format_duration(3661000) == "1h 01m 01s")
+
+d, f = path.split("a/b/c.txt")
+assert(d == "a/b" and f == "c.txt")
+assert(path.parent("a/b/c.txt") == "a/b")
+assert(path.to_posix("a\\b\\c.txt") == "a/b/c.txt")
+wn = path.with_name("a/b/old.txt", "new.md")
+assert(wn == "a/b/new.md" or wn == "a\\b\\new.md")
+assert(len(path.parts("a/b/c.txt")) == 3)
+cp = path.common_prefix(["src/a/x.np", "src/a/y.np"])
+assert(cp == "src/a" or cp == "src\\a")
+
+dt = datetime.of(2026, 2, 28, 23, 30, 0, True)
+dt2 = dt.add_minutes(45)
+assert(dt2.date_str() == "2026-03-01" and dt2.time_str() == "00:15:00")
+dt3 = dt.add_hours(2)
+assert(dt.is_before(dt3) and dt3.is_after(dt) and dt.compare(dt3) == -1 and dt.compare(dt) == 0)
+assert(dt.weekday_name() == "Saturday" and dt.is_weekend())
+assert(dt.to_utc().timestamp() == dt.to_local().timestamp())
+assert(datetime.is_leap_year(2024) and not datetime.is_leap_year(2026))
+assert(datetime.days_in_month(2024, 2) == 29 and datetime.days_in_month(2026, 2) == 28)
+
+os.setenv("NP_M74_INT", "42")
+os.setenv("NP_M74_BOOL", "true")
+assert(os.has_env("NP_M74_INT") and os.require_env("NP_M74_INT") == "42")
+assert(os.getenv_int("NP_M74_INT", 0) == 42 and os.getenv_int("NP_M74_MISSING", 99) == 99)
+assert(os.getenv_bool("NP_M74_BOOL", False) and not os.getenv_bool("NP_M74_MISSING", False))
+assert(os.is_windows() or os.is_linux() or os.is_macos())
+assert(os.try_capture("echo hello").is_ok())
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+assert(sys.is_windows() or sys.is_linux() or sys.is_macos())
+_pn = sys.prog_name()
+_ca = sys.cli_args()
+assert(sys.gc_live_objects() >= 0 and sys.gc_live_bytes() >= 0)
+print("m74 ok")
+"@ "m74 ok"
+
+# M75: Batch A stdlib polish (io, random, encoding, zip, subprocess)
+Run-Inline "m75_batch_a_stdlib_polish" @"
+import io
+import random
+import encoding
+import zip
+import subprocess
+import fs
+import os
+import path
+import sys
+
+# io
+_tty = io.is_tty()
+if False
+    _ls = io.read_lines()
+    _pd = io.prompt_default("Name", "anon")
+    _pi = io.prompt_int("Port", 8080)
+    _pf = io.prompt_float("Rate", 1.5)
+    _cf = io.confirm("Continue?", True)
+end
+
+# random
+random.seed(12345)
+rr = random.randrange(10, 20, 2)
+assert(rr >= 10 and rr < 20 and rr % 2 == 0)
+g = random.gauss(10.0, 2.0)
+assert(g > -100.0 and g < 100.0)
+cs = random.choices(["a", "b", "c"], 5)
+assert(len(cs) == 5)
+assert(random.weighted_choice(["low", "high"], [0.0, 10.0]) == "high")
+assert(len(random.rand_bytes(8)) == 8)
+assert(len(random.rand_str(12, "abc")) == 12)
+
+# encoding
+assert(encoding.hex_decode("6869").to_str() == "hi")
+b64u = encoding.base64url_encode_str("hello+world/test=")
+assert(not ("+" in b64u) and not ("/" in b64u) and not ("=" in b64u))
+assert(encoding.base64url_decode_str(b64u) == "hello+world/test=")
+assert(encoding.try_base64url_decode_str(b64u).unwrap() == "hello+world/test=")
+assert(encoding.hmac_sha256_str("key", "msg") == encoding.hmac_sha256_hex(bytes("key"), bytes("msg")))
+assert(encoding.constant_time_eq("secret", "secret"))
+assert(not encoding.constant_time_eq("secret", "secreX"))
+tmp_hash = path.join(os.temp_dir(), "np_m75_hash.txt")
+fs.write_text(tmp_hash, "abc")
+assert(encoding.sha256_file(tmp_hash) == encoding.sha256_str("abc"))
+fs.remove(tmp_hash)
+
+# zip
+zpath = path.join(os.temp_dir(), "np_m75_test.zip")
+ext_path = path.join(os.temp_dir(), "np_m75_extracted.txt")
+with zip.create(zpath) as zw
+    zw.add_text("hello.txt", "world")
+end
+with zip.open(zpath) as zr
+    assert(zr.has("hello.txt"))
+    assert("hello.txt" in str(zr.info("hello.txt")))
+    assert(zr.try_read_text("hello.txt").unwrap() == "world")
+    assert(zr.try_read_text("missing.txt").is_err())
+    zr.extract("hello.txt", ext_path)
+end
+assert(fs.read_text(ext_path) == "world")
+fs.remove(zpath)
+fs.remove(ext_path)
+
+# subprocess
+cp = subprocess.shell("echo line1")
+assert(cp.ok() and len(cp.lines()) == 1 and "CompletedProcess(" in str(cp))
+assert(subprocess.shell_output("echo hi") == "hi")
+assert(subprocess.try_shell("echo ok").is_ok())
+found_sh = subprocess.which("cmd") if sys.is_windows() else subprocess.which("sh")
+assert(found_sh != None)
+with subprocess.popen_shell("echo piped") as p
+    assert(p.read_all().strip() == "piped")
+end
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m75 ok")
+"@ "m75 ok"
+
+# M76: Batch B stdlib polish (thread, ffi, pdf)
+Run-Inline "m76_batch_b_stdlib_polish" @"
+import thread
+from thread import Channel, Shared
+import ffi
+import pdf
+import sys
+
+# thread
+wg = thread.WaitGroup()
+wg.add(2)
+counter = Shared[int](0)
+ch = Channel[int]()
+w1 = fn() -> void
+    counter.update(fn(x: int) => x + 10)
+    ch.send(1)
+    wg.done()
+end
+w2 = fn() -> void
+    counter.update(fn(x: int) => x + 15)
+    ch.send(2)
+    wg.done()
+end
+ts = thread.spawn_all([w1, w2])
+wg.wait()
+codes = thread.join_all(ts)
+assert(len(codes) == 2 and wg.pending() == 0)
+assert(counter.get() == 25)
+counter.set(7)
+assert(counter.get() == 7)
+drained = ch.drain()
+assert(len(drained) == 2 and ch.len() == 0)
+
+# ffi
+buf = ffi.buffer(16)
+buf.copy_from(b"hello", 0)
+assert(buf.slice(0, 5) == b"hello")
+assert("16 bytes" in str(buf))
+buf.zero()
+assert(buf.read_u8(0) == 0)
+assert(ffi.try_dlopen("nonexistent_lib_m76_xyz.dll").is_err())
+assert(ffi.try_open_library("nonexistent_lib_m76_xyz.dll").is_err())
+if sys.is_windows()
+    with ffi.open_library("kernel32.dll") as lib
+        assert(lib.is_open() and "open" in str(lib))
+        assert(lib.try_sym("GetCurrentProcessId").is_ok())
+        assert(lib.try_sym("NoSuchSymM76").is_err())
+    end
+end
+
+# pdf
+bm = pdf.Bookmark("Intro", 0, 1)
+assert("Intro" in str(bm))
+rc = pdf.TextRect(1.0, 2.0, 3.0, 4.0)
+assert("TextRect(" in str(rc))
+sm = pdf.SearchMatch(0, 5, 4, "test", [rc])
+assert("SearchMatch(" in str(sm))
+if False
+    with pdf.open("sample.pdf") as doc
+        _t = doc.title()
+        _a = doc.author()
+        _pts = doc.page_texts()
+        _ds = str(doc)
+        with doc.page(0) as p
+            _ps = str(p)
+        end
+    end
+end
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m76 ok")
+"@ "m76 ok"
+
+# M77: Batch C stdlib polish (ui, scintilla)
+Run-Inline "m77_batch_c_stdlib_polish" @"
+import ui
+import scintilla
+import sys
+
+# ui pure-data + compile-time API verification
+node = ui.TreeNode("root", "Project", [ui.TreeNode("a", "main.np")])
+assert("Project" in str(node) and "children=1" in str(node))
+
+if False
+    res = ui.try_app("M77 UI Demo", 800, 500)
+    if res.is_ok()
+        app = res.unwrap()
+        app.set_theme("light")
+        app.set_title("Updated")
+        app.set_size(900, 600)
+        app.set_min_size(400, 300)
+        app.center()
+        app.set_dark_titlebar(False)
+        app.set_fullscreen(False)
+        app.on_close_fn(fn() => True)
+        _inp = app.input_fn(fn(v: str) => app.toast(v), "Search...")
+        _chk = app.checkbox_fn("Enable", fn(b: bool) => app.toast("on" if b else "off"), True)
+        _sel = app.select_fn(["A", "B"], fn(v: str) => app.toast(v), "A")
+        _tbl = app.table_fn(["Name"], [["NewPy"]], fn(idx: int) => app.toast(str(idx)))
+        _tr = app.treeview_fn([node], fn(nid: str) => app.toast(nid))
+        _p = app.open_file_dialog()
+        _s = app.save_file_dialog()
+        app.alert("Info", "Ready")
+        _ok = app.confirm("Confirm", "Proceed?")
+        app.close()
+    end
+
+    sres = scintilla.try_create(null_ptr(), 0, 0, 400, 300)
+    if sres.is_ok()
+        ed = sres.unwrap()
+        _len = ed.length()
+        _ln = ed.get_line(1)
+        _pos = ed.find_text("main", 0)
+        _ro = ed.is_read_only()
+        _mod = ed.is_modified()
+        ed.set_save_point()
+        ed.clear_undo_buffer()
+        ed.set_line_numbers(True, 48)
+        ed.set_whitespace_visible(False)
+        ed.set_eol_visible(False)
+        _z = ed.zoom()
+        ed.goto_pos(0)
+        _cp = ed.cursor_pos()
+        _sel_s, _sel_e = ed.selection_range()
+        ed.set_selection(0, 4)
+        _st = ed.selected_text()
+        ed.replace_selection("hello")
+        _es = str(ed)
+    end
+end
+
+_avail = scintilla.is_available()
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m77 ok")
+"@ "m77 ok"
+
+# M78: Qualified generic instantiation & generic __init__ parameter annotations
+Run-Inline "m78_qualified_generics_and_init_tparams" @"
+import thread
+import err
+import random
+import sys
+
+# 1. Qualified generic class instantiation (explicit + inferred)
+ch = thread.Channel[int]()
+def push_it(c: thread.Channel[int], v: int) -> void
+    c.send(v)
+end
+push_it(ch, 42)
+assert(ch.try_recv() == 42)
+
+b1 = thread.Shared[int](10)
+assert(b1.get() == 10)
+b2 = thread.Shared("hello")
+assert(b2.get() == "hello")
+
+# 2. Qualified generic function call with explicit type args
+b3 = thread.shared[int](99)
+assert(b3.get() == 99)
+picked = random.choice[str](["only"])
+assert(picked == "only")
+
+# 3. Qualified generic enum construction
+ok_val: err.Result[int, str] = err.Result[int, str].Ok(7)
+assert(ok_val.unwrap() == 7)
+
+# 4. Local generic class with typed __init__(self, initial: T)
+class Pair[A, B]
+    first: A
+    second: B
+    def __init__(self, first: A, second: B)
+        self.first = first
+        self.second = second
+    end
+end
+p1 = Pair[int, str](1, "one")
+p2 = Pair(2, "two")
+assert(p1.first == 1 and p1.second == "one")
+assert(p2.first == 2 and p2.second == "two")
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m78 ok")
+"@ "m78 ok"
+
+# M79: Operator & indexing dunders (__sub__, __mul__, __truediv__, __floordiv__, __mod__, __neg__, __lt__/__le__/__gt__/__ge__, __getitem__/__setitem__)
+Run-Inline "m79_operator_and_index_dunders" @"
+import datetime
+import sys
+
+class Vec2
+    x: float
+    y: float
+
+    def __add__(self, o: Vec2) -> Vec2
+        return Vec2(self.x + o.x, self.y + o.y)
+    end
+
+    def __sub__(self, o: Vec2) -> Vec2
+        return Vec2(self.x - o.x, self.y - o.y)
+    end
+
+    def __mul__(self, s: float) -> Vec2
+        return Vec2(self.x * s, self.y * s)
+    end
+
+    def __truediv__(self, s: float) -> Vec2
+        return Vec2(self.x / s, self.y / s)
+    end
+
+    def __neg__(self) -> Vec2
+        return Vec2(-self.x, -self.y)
+    end
+
+    def __eq__(self, o: Vec2) -> bool
+        return self.x == o.x and self.y == o.y
+    end
+
+    def __lt__(self, o: Vec2) -> bool
+        return (self.x * self.x + self.y * self.y) < (o.x * o.x + o.y * o.y)
+    end
+
+    def __le__(self, o: Vec2) -> bool
+        return (self.x * self.x + self.y * self.y) <= (o.x * o.x + o.y * o.y)
+    end
+
+    def __gt__(self, o: Vec2) -> bool
+        return (self.x * self.x + self.y * self.y) > (o.x * o.x + o.y * o.y)
+    end
+
+    def __ge__(self, o: Vec2) -> bool
+        return (self.x * self.x + self.y * self.y) >= (o.x * o.x + o.y * o.y)
+    end
+
+    def __getitem__(self, i: int) -> float
+        return self.x if i == 0 else self.y
+    end
+
+    def __setitem__(self, i: int, v: float) -> void
+        if i == 0
+            self.x = v
+        else
+            self.y = v
+        end
+    end
+end
+
+class ModInt
+    v: int
+    def __floordiv__(self, d: int) -> int
+        return self.v // d
+    end
+    def __mod__(self, d: int) -> int
+        return self.v % d
+    end
+end
+
+a = Vec2(3.0, 4.0)
+b = Vec2(1.0, 2.0)
+assert((a + b) == Vec2(4.0, 6.0))
+assert((a - b) == Vec2(2.0, 2.0))
+assert((a * 2.0) == Vec2(6.0, 8.0))
+assert((a / 2.0) == Vec2(1.5, 2.0))
+assert((-a) == Vec2(-3.0, -4.0))
+assert(b < a and b <= a and a > b and a >= b and a <= a and a >= a)
+assert(a[0] == 3.0 and a[1] == 4.0)
+a[0] = 10.0
+a[1] += 5.0
+assert(a[0] == 10.0 and a[1] == 9.0)
+
+m = ModInt(17)
+assert((m // 5) == 3 and (m % 5) == 2)
+
+# Dogfooded DateTime comparison operators
+d1 = datetime.of(2026, 1, 1, 0, 0, 0, True)
+d2 = datetime.of(2026, 6, 1, 0, 0, 0, True)
+assert(d1 < d2 and d1 <= d2 and d2 > d1 and d2 >= d1 and d1 <= d1 and d1 >= d1)
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m79 ok")
+"@ "m79 ok"
+
+# M80: std/ndarray (N-D arrays, views, broadcasting, reductions & linear algebra)
+Run-Inline "m80_ndarray" @"
+import ndarray as np
+import math
+import sys
+
+# Constructors, shape, views
+a = np.arange(1.0, 7.0).reshape([2, 3])
+assert(a.ndim() == 2 and a.size() == 6 and a.shape() == [2, 3])
+assert(a.dtype() == "f64" and a.is_contiguous())
+assert(a.at(0, 0) == 1.0 and a.at(1, 2) == 6.0)
+
+at = a.transpose()
+assert(at.shape() == [3, 2] and at.at(2, 1) == 6.0 and not at.is_contiguous())
+assert(at.contiguous().is_contiguous())
+
+# Zero-copy row view mutation reflects in parent
+r0 = a.row(0)
+r0[1] = 20.0
+assert(a.at(0, 1) == 20.0)
+a.set_at(0, 1, 2.0)
+
+# Broadcasting + M79 operator & indexing dunders
+bias = np.from_list([10.0, 20.0, 30.0])
+s = a + bias
+assert(s.at(0, 0) == 11.0 and s.at(1, 2) == 36.0)
+assert((s - bias) == a)
+assert((-a).at(0, 0) == -1.0)
+
+v = np.from_list([1.0, 2.0, 3.0])
+v[0] += 4.0
+assert(v[0] == 5.0)
+assert(math.is_close(v.sum(), 10.0))
+assert(math.is_close(v.dot(np.ones([3])), 10.0))
+assert(v.argmax() == 0 and v.argmin() == 1)
+
+# Axis reductions
+col_sums = a.sum_axis(0)
+assert(col_sums.shape() == [3] and col_sums[0] == 5.0 and col_sums[2] == 9.0)
+
+# Ufuncs & clip
+cl = np.from_list([-2.0, 0.5, 5.0]).clip(0.0, 1.0)
+assert(cl[0] == 0.0 and cl[1] == 0.5 and cl[2] == 1.0)
+
+# Linear algebra: matmul, det, solve, inv
+A = np.from_2d([[3.0, 1.0], [1.0, 2.0]])
+b = np.from_list([9.0, 8.0])
+x = np.solve(A, b)
+assert(math.is_close(x[0], 2.0) and math.is_close(x[1], 3.0))
+assert(math.is_close(np.det(A), 5.0))
+id2 = A.matmul(np.inv(A))
+assert(math.is_close(id2.at(0, 0), 1.0) and math.is_close(id2.at(1, 1), 1.0))
+assert(math.is_close(id2.at(0, 1), 0.0, 0.000001, 0.000001))
+
+# u8 & f32 dtypes + bytes interop
+u = np.from_bytes(bytes_from_hex("01020304"), [2, 2], "u8")
+assert(u.dtype() == "u8" and u.nbytes() == 4 and u.at(1, 1) == 4.0)
+assert(u.to_bytes() == bytes_from_hex("01020304"))
+f32 = u.astype("f32")
+assert(f32.dtype() == "f32" and f32.nbytes() == 16)
+assert("NdArray(" in str(A))
+
+_hb = np.has_blas()
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m80 ok")
+"@ "m80 ok"
+
+# M82/M83: std/com (Windows IDispatch COM automation for Office & WMI)
+Run-Inline "m82_com_automation" @"
+import com
+import sys
+
+assert(com.s("hi").as_str() == "hi" and str(com.s("hi")) == "hi")
+assert(com.i(42).as_int() == 42)
+assert(com.f(1.5).as_float() == 1.5)
+assert(com.b(True).as_bool())
+assert(com.null_val().is_null() and not com.null_val().as_bool())
+
+if sys.is_windows()
+    assert(com.is_available())
+    rows = com.wmi_rows("SELECT Caption, Version FROM Win32_OperatingSystem", ["Caption", "Version"])
+    assert(len(rows) >= 1 and len(rows[0]["Caption"]) > 0)
+    assert(com.try_create("NoSuch.ProgID.M82").is_err())
+    assert(com.try_get_active("NoSuch.ProgID.M82").is_err())
+    with com.get_object("winmgmts:") as svc
+        assert(svc.try_get("NoSuchPropM83").is_err())
+        assert(svc.try_call("NoSuchMethodM83").is_err())
+    end
+else
+    assert(not com.is_available())
+end
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m82 ok")
+"@ "m82 ok"
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"

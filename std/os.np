@@ -1,3 +1,5 @@
+from err import Result
+import sys
 # NewPy Standard Library: os
 
 extern
@@ -64,4 +66,81 @@ def home_dir() -> str
         return h2
     end
     return ""
+end
+
+def getenv_or(name: str, default: str) -> str
+    v = getenv(name)
+    if v != None
+        return v
+    end
+    return default
+end
+
+def temp_dir() -> str
+    for k in ["TMPDIR", "TEMP", "TMP"]
+        v = getenv(k)
+        if v != None and len(v) > 0
+            return v
+        end
+    end
+    return "/tmp"
+end
+
+def has_env(name: str) -> bool
+    return np_os_has_env(name)
+end
+
+def require_env(name: str) -> str
+    v = getenv(name)
+    if v == None or len(v) == 0
+        raise f"KeyError: missing required environment variable '{name}'"
+    end
+    return v
+end
+
+def getenv_int(name: str, default: int = 0) -> int
+    v = getenv(name)
+    if v == None or v.strip() == ""
+        return default
+    end
+    try
+        return int(v.strip())
+    catch _e
+        return default
+    end
+end
+
+def getenv_bool(name: str, default: bool = False) -> bool
+    v = getenv(name)
+    if v == None or v.strip() == ""
+        return default
+    end
+    lo = v.strip().lower()
+    if lo == "1" or lo == "true" or lo == "yes" or lo == "on"
+        return True
+    end
+    if lo == "0" or lo == "false" or lo == "no" or lo == "off"
+        return False
+    end
+    return default
+end
+
+def is_windows() -> bool
+    return sys.platform() == "windows"
+end
+
+def is_linux() -> bool
+    return sys.platform() == "linux"
+end
+
+def is_macos() -> bool
+    return sys.platform() == "macos"
+end
+
+def try_capture(cmd: str) -> Result[tuple[int, str], str]
+    try
+        return Result[tuple[int, str], str].Ok(capture(cmd))
+    catch e
+        return Result[tuple[int, str], str].Err(e)
+    end
 end

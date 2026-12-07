@@ -38,3 +38,47 @@ end
 def gc_finalized_count() -> int
     return np_gc_finalized_count()
 end
+
+VERSION = "0.45.0"
+
+def version() -> str
+    return VERSION
+end
+
+def is_windows() -> bool
+    return platform() == "windows"
+end
+
+def is_linux() -> bool
+    return platform() == "linux"
+end
+
+def is_macos() -> bool
+    return platform() == "macos"
+end
+
+def prog_name() -> str
+    a = args()
+    if len(a) > 0
+        return a[0]
+    end
+    return exe_path()
+end
+
+def cli_args() -> list[str]
+    a = args()
+    if len(a) <= 1
+        return []
+    end
+    return a[1:]
+end
+
+def gc_live_objects() -> int
+    objs, _bytes = gc_stats()
+    return objs
+end
+
+def gc_live_bytes() -> int
+    _objs, b = gc_stats()
+    return b
+end

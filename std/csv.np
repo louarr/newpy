@@ -146,3 +146,23 @@ def try_load(path: str, delimiter: str = ",") -> Result[list[list[str]], str]
         return Result[list[list[str]], str].Err(e)
     end
 end
+
+def stringify_dicts(rows: list[dict[str, str]], headers: list[str], delimiter: str = ",") -> str
+    out_rows: list[list[str]] = [headers]
+    for row in rows
+        vals: list[str] = []
+        for h in headers
+            if h in row
+                vals.append(row[h])
+            else
+                vals.append("")
+            end
+        end
+        out_rows.append(vals)
+    end
+    return stringify(out_rows, delimiter)
+end
+
+def dump_dicts(path: str, rows: list[dict[str, str]], headers: list[str], delimiter: str = ",") -> void
+    fs.write_text(path, stringify_dicts(rows, headers, delimiter))
+end

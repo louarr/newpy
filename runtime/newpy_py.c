@@ -10,7 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef void (*NpGcFinalizer)(void* payload);
 extern void* np_alloc(int64_t bytes);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 extern void np_throw(const char* msg);
 
 static char* py_strdup_gc(const char* s) {
@@ -222,6 +225,33 @@ static void py_ensure_loaded(void) {
     }
 }
 
+typedef struct NpPyHandle {
+    PyObj* obj;
+} NpPyHandle;
+
+static void np_py_handle_finalize(void* ptr) {
+    NpPyHandle* h = (NpPyHandle*)ptr;
+    if (!h) return;
+    if (h->obj && g_py.loaded && g_py.dec_ref) {
+        PyObj* o = h->obj;
+        h->obj = NULL;
+        g_py.dec_ref(o);
+    }
+}
+
+static void* py_wrap(PyObj* obj) {
+    if (!obj) return NULL;
+    NpPyHandle* h = (NpPyHandle*)np_alloc_finalizable((int64_t)sizeof(NpPyHandle), np_py_handle_finalize);
+    h->obj = obj;
+    return h;
+}
+
+static PyObj* py_unwrap(void* ptr) {
+    if (!ptr) return NULL;
+    NpPyHandle* h = (NpPyHandle*)ptr;
+    return h->obj;
+}
+
 /* ---- Exported Runtime API ---- */
 int64_t np_py_is_available(void) {
     return py_try_load(NULL) ? 1 : 0;
@@ -251,75 +281,81 @@ void* np_py_eval(const char* expr) {
     PyObj* globals = g_py.mod_dict(main_mod);
     PyObj* res = g_py.run_str(expr ? expr : "None", 258 /* Py_eval_input */, globals, globals);
     if (!res) py_check_error("eval");
-    return res;
+    return py_wrap(res);
 }
 
 void* np_py_import(const char* mod_name) {
     py_ensure_loaded();
     PyObj* m = g_py.import_mod(mod_name ? mod_name : "");
     if (!m) py_check_error(mod_name ? mod_name : "import");
-    return m;
+    return py_wrap(m);
 }
 
-void* np_py_attr(void* obj, const char* name) {
+void* np_py_attr(void* obj_h, const char* name) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) np_throw("PyError: null Python object");
     PyObj* a = g_py.get_attr(obj, name ? name : "");
     if (!a) py_check_error(name ? name : "getattr");
-    return a;
+    return py_wrap(a);
 }
 
 void* np_py_tuple_new(int64_t n) {
     py_ensure_loaded();
-    return g_py.tuple_new((PySsize)n);
+    return py_wrap(g_py.tuple_new((PySsize)n));
 }
 
-void np_py_tuple_set(void* tup, int64_t idx, void* item) {
+void np_py_tuple_set(void* tup_h, int64_t idx, void* item_h) {
     py_ensure_loaded();
+    PyObj* tup = py_unwrap(tup_h);
+    PyObj* item = py_unwrap(item_h);
     if (!tup || !item) return;
     g_py.inc_ref(item); /* PyTuple_SetItem steals a reference */
     g_py.tuple_set(tup, (PySsize)idx, item);
 }
 
-void* np_py_call(void* callable, void* args_tuple) {
+void* np_py_call(void* callable_h, void* args_tuple_h) {
     py_ensure_loaded();
+    PyObj* callable = py_unwrap(callable_h);
+    PyObj* args_tuple = py_unwrap(args_tuple_h);
     if (!callable) np_throw("PyError: null callable");
     PyObj* r = g_py.call_obj(callable, args_tuple);
     if (!r) py_check_error("call");
-    return r;
+    return py_wrap(r);
 }
 
 void* np_py_from_str(const char* s) {
     py_ensure_loaded();
-    return g_py.uni_from_str(s ? s : "");
+    return py_wrap(g_py.uni_from_str(s ? s : ""));
 }
 
 void* np_py_from_int(int64_t v) {
     py_ensure_loaded();
-    return g_py.long_from_ll((long long)v);
+    return py_wrap(g_py.long_from_ll((long long)v));
 }
 
 void* np_py_from_float(double v) {
     py_ensure_loaded();
-    return g_py.float_from(v);
+    return py_wrap(g_py.float_from(v));
 }
 
 void* np_py_from_bool(int64_t v) {
     py_ensure_loaded();
-    return g_py.bool_from(v ? 1L : 0L);
+    return py_wrap(g_py.bool_from(v ? 1L : 0L));
 }
 
 void* np_py_none(void) {
     py_ensure_loaded();
     if (g_py.none_obj) {
         g_py.inc_ref(g_py.none_obj);
-        return g_py.none_obj;
+        return py_wrap(g_py.none_obj);
     }
     return np_py_eval("None");
 }
 
-char* np_py_to_str(void* obj) {
+char* np_py_to_str(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return py_strdup_gc("None");
     PyObj* s = g_py.obj_str(obj);
     if (!s) { py_check_error("str"); return py_strdup_gc(""); }
@@ -329,62 +365,74 @@ char* np_py_to_str(void* obj) {
     return out;
 }
 
-int64_t np_py_to_int(void* obj) {
+int64_t np_py_to_int(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return 0;
     long long v = g_py.long_as_ll(obj);
     py_check_error("to_int");
     return (int64_t)v;
 }
 
-double np_py_to_float(void* obj) {
+double np_py_to_float(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return 0.0;
     double v = g_py.float_as(obj);
     py_check_error("to_float");
     return v;
 }
 
-int64_t np_py_to_bool(void* obj) {
+int64_t np_py_to_bool(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return 0;
     return g_py.is_true(obj) ? 1 : 0;
 }
 
-int64_t np_py_is_none(void* obj) {
+int64_t np_py_is_none(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return 1;
     return (g_py.none_obj && obj == g_py.none_obj) ? 1 : 0;
 }
 
-int64_t np_py_len(void* obj) {
+int64_t np_py_len(void* obj_h) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) return 0;
     PySsize n = g_py.obj_len(obj);
     py_check_error("len");
     return (int64_t)n;
 }
 
-void* np_py_seq_get(void* obj, int64_t idx) {
+void* np_py_seq_get(void* obj_h, int64_t idx) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) np_throw("PyError: null sequence");
     PyObj* it = g_py.seq_get(obj, (PySsize)idx);
     if (!it) py_check_error("seq_get");
-    return it;
+    return py_wrap(it);
 }
 
-void* np_py_get_item_str(void* obj, const char* key) {
+void* np_py_get_item_str(void* obj_h, const char* key) {
     py_ensure_loaded();
+    PyObj* obj = py_unwrap(obj_h);
     if (!obj) np_throw("PyError: null object");
     PyObj* k = g_py.uni_from_str(key ? key : "");
     PyObj* v = g_py.get_item(obj, k);
     g_py.dec_ref(k);
     if (!v) py_check_error("get_item");
-    return v;
+    return py_wrap(v);
 }
 
-void np_py_decref(void* obj) {
-    if (g_py.loaded && obj && g_py.dec_ref) {
-        g_py.dec_ref(obj);
+void np_py_decref(void* obj_h) {
+    if (!obj_h) return;
+    NpPyHandle* h = (NpPyHandle*)obj_h;
+    np_gc_set_finalizer(h, NULL);
+    if (h->obj && g_py.loaded && g_py.dec_ref) {
+        PyObj* o = h->obj;
+        h->obj = NULL;
+        g_py.dec_ref(o);
     }
 }

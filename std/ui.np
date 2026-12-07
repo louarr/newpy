@@ -1,6 +1,7 @@
 # NewPy Standard Library: ui (Pure-NewPy Desktop Controls, TreeView & Table on std/webview)
 
 import webview
+from err import Result
 
 def _esc_html(s: str) -> str
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
@@ -154,6 +155,10 @@ class TreeNode
         self.children = children
         self.expanded = expanded
     end
+
+    def __str__(self) -> str
+        return f"TreeNode({self.id}: '{self.label}', children={len(self.children)})"
+    end
 end
 
 def _render_tree_nodes(tree_id: str, nodes: list[TreeNode], cb_name: str) -> str
@@ -203,17 +208,76 @@ class App
     win: webview.Window
     seq: int
     parts: list[str]
+    theme: str
 
     def __init__(self, title: str, width: int = 960, height: int = 620, debug: bool = False)
         self.win = webview.Window(title, width=width, height=height, debug=debug)
         self.win.bind("__ui_sync", fn_ptr(_on_ui_sync))
         self.seq = 0
         self.parts = []
+        self.theme = "dark"
     end
 
     def _next_id(self, prefix: str) -> str
         self.seq += 1
         return f"{prefix}_{self.seq}"
+    end
+
+    def set_theme(self, theme: str) -> void
+        self.theme = "light" if theme.lower() == "light" else "dark"
+        self.win.set_dark_titlebar(self.theme == "dark")
+    end
+
+    def set_title(self, title: str) -> void
+        self.win.set_title(title)
+    end
+
+    def set_size(self, width: int, height: int) -> void
+        self.win.set_size(width, height)
+    end
+
+    def set_min_size(self, width: int, height: int) -> void
+        self.win.set_min_size(width, height)
+    end
+
+    def center(self) -> void
+        self.win.center()
+    end
+
+    def set_dark_titlebar(self, dark: bool = True) -> void
+        self.win.set_dark_titlebar(dark)
+    end
+
+    def set_fullscreen(self, enabled: bool = True) -> void
+        self.win.set_fullscreen(enabled)
+    end
+
+    def on_close_fn(self, cb: () -> bool) -> void
+        self.win.on_close_fn(cb)
+    end
+
+    def close(self) -> void
+        self.win.close()
+    end
+
+    def alert(self, title: str, message: str) -> void
+        self.win.alert(title, message)
+    end
+
+    def confirm(self, title: str, message: str) -> bool
+        return self.win.confirm(title, message)
+    end
+
+    def open_file_dialog(self, title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
+        return self.win.open_file_dialog(title, filter)
+    end
+
+    def save_file_dialog(self, title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+        return self.win.save_file_dialog(title, filter)
+    end
+
+    def toast(self, message: str, duration_ms: int = 2500) -> void
+        self.win.eval_js(f"if (window.__np_toast) window.__np_toast('{_esc_js(message)}', {duration_ms});")
     end
 
     def begin_row(self) -> void
@@ -254,12 +318,35 @@ class App
         self.parts.append(f"<button class=\"np-btn\" onclick=\"window.{cb}('')\">{_esc_html(text)}</button>")
     end
 
+    def button_fn(self, text: str, on_click: () -> void) -> void
+        cb = self._next_id("btn")
+        self.win.bind_void_fn(cb, on_click)
+        self.parts.append(f"<button class=\"np-btn\" onclick=\"window.{cb}('')\">{_esc_html(text)}</button>")
+    end
+
     def input(self, placeholder: str = "", value: str = "") -> Input
         cid = self._next_id("inp")
         _ui_values[cid] = value
         self.parts.append(
             f"<input id=\"{cid}\" class=\"np-inp\" placeholder=\"{_esc_html(placeholder)}\" " +
             f"value=\"{_esc_html(value)}\" oninput=\"window.__ui_sync('{cid}|' + this.value)\" />"
+        )
+        return Input(self.win, cid)
+    end
+
+    def input_fn(self, on_change: (str) -> void, placeholder: str = "", value: str = "") -> Input
+        cid = self._next_id("inp")
+        _ui_values[cid] = value
+        cb = self._next_id("inp_cb")
+        wrapper = fn(v: str) -> str
+            _ui_values[cid] = v
+            on_change(v)
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        self.parts.append(
+            f"<input id=\"{cid}\" class=\"np-inp\" placeholder=\"{_esc_html(placeholder)}\" " +
+            f"value=\"{_esc_html(value)}\" oninput=\"window.__ui_sync('{cid}|' + this.value); window.{cb}(this.value)\" />"
         )
         return Input(self.win, cid)
     end
@@ -276,6 +363,29 @@ class App
         self.parts.append(
             f"<label class=\"np-chk\"><input id=\"{cid}\" type=\"checkbox\"{chk_attr} " +
             f"onchange=\"window.__ui_sync('{cid}|' + (this.checked ? '1' : '0'))\" /> {_esc_html(text)}</label>"
+        )
+        return Checkbox(self.win, cid)
+    end
+
+    def checkbox_fn(self, text: str, on_change: (bool) -> void, checked: bool = False) -> Checkbox
+        cid = self._next_id("chk")
+        chk_attr = ""
+        if checked
+            _ui_values[cid] = "1"
+            chk_attr = " checked"
+        else
+            _ui_values[cid] = "0"
+        end
+        cb = self._next_id("chk_cb")
+        wrapper = fn(v: str) -> str
+            _ui_values[cid] = v
+            on_change(v == "1")
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        self.parts.append(
+            f"<label class=\"np-chk\"><input id=\"{cid}\" type=\"checkbox\"{chk_attr} " +
+            f"onchange=\"const __v = this.checked ? '1' : '0'; window.__ui_sync('{cid}|' + __v); window.{cb}(__v)\" /> {_esc_html(text)}</label>"
         )
         return Checkbox(self.win, cid)
     end
@@ -297,6 +407,35 @@ class App
         end
         self.parts.append(
             f"<select id=\"{cid}\" class=\"np-sel\" onchange=\"window.__ui_sync('{cid}|' + this.value)\">" +
+            "".join(opts_html) + "</select>"
+        )
+        return Select(self.win, cid)
+    end
+
+    def select_fn(self, options: list[str], on_change: (str) -> void, selected: str = "") -> Select
+        cid = self._next_id("sel")
+        init_val = selected
+        if init_val == "" and len(options) > 0
+            init_val = options[0]
+        end
+        _ui_values[cid] = init_val
+        cb = self._next_id("sel_cb")
+        wrapper = fn(v: str) -> str
+            _ui_values[cid] = v
+            on_change(v)
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        opts_html: list[str] = []
+        for o in options
+            sel_attr = ""
+            if o == init_val
+                sel_attr = " selected"
+            end
+            opts_html.append(f"<option value=\"{_esc_html(o)}\"{sel_attr}>{_esc_html(o)}</option>")
+        end
+        self.parts.append(
+            f"<select id=\"{cid}\" class=\"np-sel\" onchange=\"window.__ui_sync('{cid}|' + this.value); window.{cb}(this.value)\">" +
             "".join(opts_html) + "</select>"
         )
         return Select(self.win, cid)
@@ -330,6 +469,22 @@ class App
         self.parts.append(
             f"<input id=\"{cid}\" class=\"np-sld\" type=\"range\" min=\"{min_val}\" max=\"{max_val}\" value=\"{value}\" " +
             f"oninput=\"window.__ui_sync('{cid}|' + this.value){extra}\" />"
+        )
+        return Input(self.win, cid)
+    end
+
+    def slider_fn(self, on_change: (str) -> void, min_val: int = 0, max_val: int = 100, value: int = 50) -> Input
+        cid = self._next_id("sld")
+        _ui_values[cid] = str(value)
+        cb = self._next_id("sld_cb")
+        wrapper = fn(v: str) -> str
+            on_change(v)
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        self.parts.append(
+            f"<input id=\"{cid}\" type=\"range\" class=\"np-sld\" min=\"{min_val}\" max=\"{max_val}\" value=\"{value}\" " +
+            f"oninput=\"window.__ui_sync('{cid}|' + this.value); window.{cb}(this.value)\" />"
         )
         return Input(self.win, cid)
     end
@@ -377,6 +532,31 @@ class App
         return t
     end
 
+    def table_fn(self, columns: list[str], rows: list[list[str]], on_select: (int) -> void) -> Table
+        cid = self._next_id("tbl")
+        cb = self._next_id("tbl_cb")
+        wrapper = fn(s: str) -> str
+            try
+                on_select(int(s))
+            catch _e
+            end
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        t = Table(self.win, cid, columns, rows, cb)
+        ths: list[str] = []
+        for i in range(len(columns))
+            ths.append(f"<th onclick=\"__np_tbl_sort('{cid}', {i})\">{_esc_html(columns[i])}</th>")
+        end
+        tb = t._render_tbody()
+        self.parts.append(
+            f"<div class=\"np-tbl-wrap\"><table id=\"{cid}\" class=\"np-tbl\">" +
+            "<thead><tr>" + "".join(ths) + "</tr></thead>" +
+            f"<tbody>{tb}</tbody></table></div>"
+        )
+        return t
+    end
+
     def treeview(self, nodes: list[TreeNode], on_select: ptr? = None) -> TreeView
         cid = self._next_id("tree")
         cb = ""
@@ -389,53 +569,77 @@ class App
         return TreeView(self.win, cid, cb)
     end
 
+    def treeview_fn(self, nodes: list[TreeNode], on_select: (str) -> void) -> TreeView
+        cid = self._next_id("tree")
+        cb = self._next_id("tree_cb")
+        wrapper = fn(node_id: str) -> str
+            on_select(node_id)
+            return ""
+        end
+        self.win.bind_fn(cb, wrapper)
+        inner = _render_tree_nodes(cid, nodes, cb)
+        self.parts.append(f"<div id=\"{cid}\" class=\"np-tree\">{inner}</div>")
+        return TreeView(self.win, cid, cb)
+    end
+
     def run(self) -> void
         body = "\n".join(self.parts)
+        body_cls = "light" if self.theme == "light" else "dark"
         html = f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
+  :root {{
+    --bg: #0f172a; --surface: #1e293b; --border: #334155; --hover: #263348;
+    --fg: #e2e8f0; --muted: #cbd5e1; --accent: #38bdf8; --accent-hover: #7dd3fc;
+    --accent-fg: #0f172a; --sel: #0284c7; --sel-fg: #ffffff;
+  }}
+  body.light {{
+    --bg: #f8fafc; --surface: #ffffff; --border: #cbd5e1; --hover: #e2e8f0;
+    --fg: #0f172a; --muted: #334155; --accent: #0284c7; --accent-hover: #0369a1;
+    --accent-fg: #ffffff; --sel: #0284c7; --sel-fg: #ffffff;
+  }}
   * {{ box-sizing: border-box; }}
   body {{
     margin: 0; padding: 18px; font-family: 'Segoe UI', system-ui, sans-serif;
-    background: #0f172a; color: #e2e8f0; font-size: 14px;
+    background: var(--bg); color: var(--fg); font-size: 14px;
   }}
-  .np-h {{ margin: 0 0 12px; font-size: 20px; color: #38bdf8; }}
-  .np-lbl {{ margin: 6px 0; color: #cbd5e1; }}
+  .np-h {{ margin: 0 0 12px; font-size: 20px; color: var(--accent); }}
+  .np-lbl {{ margin: 6px 0; color: var(--muted); }}
   .np-row {{ display: flex; gap: 14px; align-items: stretch; margin-bottom: 12px; }}
   .np-col {{ display: flex; flex-direction: column; gap: 8px; }}
   .np-btn {{
     padding: 8px 14px; border: none; border-radius: 8px; cursor: pointer;
-    background: #38bdf8; color: #0f172a; font-weight: 600; font-size: 13px;
+    background: var(--accent); color: var(--accent-fg); font-weight: 600; font-size: 13px;
   }}
-  .np-btn:hover {{ background: #7dd3fc; }}
+  .np-btn:hover {{ background: var(--accent-hover); }}
   .np-inp, .np-sel {{
-    padding: 8px 10px; border-radius: 8px; border: 1px solid #334155;
-    background: #1e293b; color: #f8fafc; font-size: 13px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--fg); font-size: 13px;
   }}
-  .np-chk {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #cbd5e1; }}
-  .np-prog {{ height: 10px; background: #1e293b; border-radius: 99px; overflow: hidden; border: 1px solid #334155; }}
-  .np-prog-bar {{ height: 100%; background: #38bdf8; transition: width 0.2s; }}
+  .np-chk {{ display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--muted); }}
+  .np-prog {{ height: 10px; background: var(--surface); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }}
+  .np-prog-bar {{ height: 100%; background: var(--accent); transition: width 0.2s; }}
   .np-ta {{
-    padding: 8px 10px; border-radius: 8px; border: 1px solid #334155;
-    background: #0f172a; color: #f8fafc; font-family: inherit; font-size: 13px; resize: vertical;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--fg); font-family: inherit; font-size: 13px; resize: vertical;
   }}
-  .np-sld {{ width: 100%; accent-color: #38bdf8; cursor: pointer; }}
+  .np-sld {{ width: 100%; accent-color: var(--accent); cursor: pointer; }}
   .np-badge {{
     display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: 12px;
-    font-weight: 600; background: #0284c7; color: #ffffff; align-self: flex-start;
+    font-weight: 600; background: var(--sel); color: var(--sel-fg); align-self: flex-start;
   }}
-  .np-hr {{ border: none; border-top: 1px solid #334155; margin: 8px 0; }}
+  .np-hr {{ border: none; border-top: 1px solid var(--border); margin: 8px 0; }}
   .np-card {{
-    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
     padding: 14px; display: flex; flex-direction: column; gap: 8px;
   }}
-  .np-card-title {{ font-size: 13px; font-weight: 700; color: #38bdf8; text-transform: uppercase; letter-spacing: 0.04em; }}
+  .np-card-title {{ font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; }}
 
   /* TreeView */
   .np-tree {{
-    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
     padding: 10px; overflow: auto; flex: 1;
   }}
   .np-tree-ul {{ list-style: none; margin: 0; padding-left: 16px; }}
@@ -444,32 +648,51 @@ class App
     display: flex; align-items: center; gap: 6px; padding: 5px 8px;
     border-radius: 6px; cursor: pointer; user-select: none;
   }}
-  .np-tree-item:hover {{ background: #334155; }}
-  .np-tree-item.selected {{ background: #0284c7; color: #ffffff; }}
+  .np-tree-item:hover {{ background: var(--hover); }}
+  .np-tree-item.selected {{ background: var(--sel); color: var(--sel-fg); }}
   .np-caret {{ width: 14px; text-align: center; color: #94a3b8; font-size: 12px; }}
   .np-caret-leaf {{ width: 14px; text-align: center; color: #475569; font-size: 12px; }}
   .np-tree-children.collapsed {{ display: none; }}
 
   /* Table */
   .np-tbl-wrap {{
-    background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
     overflow: auto; flex: 1;
   }}
   .np-tbl {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
   .np-tbl th {{
-    text-align: left; padding: 10px 12px; background: #0f172a; color: #38bdf8;
-    border-bottom: 1px solid #334155; cursor: pointer; user-select: none;
+    text-align: left; padding: 10px 12px; background: var(--bg); color: var(--accent);
+    border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
   }}
-  .np-tbl th:hover {{ background: #1e293b; }}
-  .np-tbl td {{ padding: 8px 12px; border-bottom: 1px solid #263348; }}
+  .np-tbl th:hover {{ background: var(--surface); }}
+  .np-tbl td {{ padding: 8px 12px; border-bottom: 1px solid var(--border); }}
   .np-tbl tbody tr {{ cursor: pointer; }}
-  .np-tbl tbody tr:hover {{ background: #263348; }}
-  .np-tbl tbody tr.selected {{ background: #0284c7; color: #ffffff; }}
+  .np-tbl tbody tr:hover {{ background: var(--hover); }}
+  .np-tbl tbody tr.selected {{ background: var(--sel); color: var(--sel-fg); }}
+
+  /* Toast */
+  #__np_toast {{
+    position: fixed; right: 18px; bottom: 18px; z-index: 9999;
+    background: var(--surface); color: var(--fg); border: 1px solid var(--accent);
+    padding: 10px 16px; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,0.35);
+    opacity: 0; pointer-events: none; transition: opacity 0.2s; font-size: 13px;
+  }}
+  #__np_toast.show {{ opacity: 1; }}
 </style>
 </head>
-<body>
+<body class="{body_cls}">
 {body}
+<div id="__np_toast"></div>
 <script>
+  let __np_toast_timer = null;
+  window.__np_toast = function(msg, ms) {{
+    const el = document.getElementById('__np_toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    if (__np_toast_timer) clearTimeout(__np_toast_timer);
+    __np_toast_timer = setTimeout(() => el.classList.remove('show'), ms || 2500);
+  }};
   function __np_tree_tog(ev, el) {{
     ev.stopPropagation();
     const li = el.closest('li');
@@ -511,5 +734,13 @@ class App
 </html>"""
         self.win.set_html(html)
         self.win.run()
+    end
+end
+
+def try_app(title: str, width: int = 960, height: int = 620, debug: bool = False) -> Result[App, str]
+    try
+        return Result[App, str].Ok(App(title, width=width, height=height, debug=debug))
+    catch e
+        return Result[App, str].Err(e)
     end
 end

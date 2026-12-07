@@ -1,3 +1,4 @@
+import os
 # NewPy Standard Library: path (pure path string manipulation)
 import sys
 
@@ -181,4 +182,133 @@ def join_all(parts: list[str]) -> str
         i = i + 1
     end
     return acc
+end
+
+def abspath(p: str) -> str
+    if is_abs(p)
+        return normalize(p)
+    end
+    return normalize(join(os.getcwd(), p))
+end
+
+def split_ext(p: str) -> tuple[str, str]
+    e = ext(p)
+    if e == ""
+        return (p, "")
+    end
+    return (p[:len(p) - len(e)], e)
+end
+
+def with_ext(p: str, new_ext: str) -> str
+    root, _old = split_ext(p)
+    if new_ext == ""
+        return root
+    end
+    if not new_ext.startswith(".")
+        return root + "." + new_ext
+    end
+    return root + new_ext
+end
+
+def expand_user(p: str) -> str
+    if p == "~"
+        return os.home_dir()
+    end
+    if p.startswith("~/") or p.startswith("~\\")
+        h = os.home_dir()
+        if h != ""
+            return join(h, p[2:])
+        end
+    end
+    return p
+end
+
+def relpath(p: str, base: str = "") -> str
+    ap = abspath(p).replace("\\", "/")
+    ab = abspath(base if base != "" else os.getcwd()).replace("\\", "/")
+    a_parts = [s for s in ap.split("/") if s != ""]
+    b_parts = [s for s in ab.split("/") if s != ""]
+    common = 0
+    lim = len(a_parts) if len(a_parts) < len(b_parts) else len(b_parts)
+    while common < lim and a_parts[common] == b_parts[common]
+        common += 1
+    end
+    out: list[str] = []
+    i = common
+    while i < len(b_parts)
+        out.append("..")
+        i += 1
+    end
+    j = common
+    while j < len(a_parts)
+        out.append(a_parts[j])
+        j += 1
+    end
+    if len(out) == 0
+        return "."
+    end
+    return SEP.join(out)
+end
+
+def split(p: str) -> tuple[str, str]
+    return (dirname(p), basename(p))
+end
+
+def parent(p: str) -> str
+    return dirname(p)
+end
+
+def to_posix(p: str) -> str
+    return p.replace("\\", "/")
+end
+
+def with_name(p: str, new_name: str) -> str
+    trimmed = _strip_trailing_seps(p)
+    idx = _rfind_sep(trimmed)
+    if idx < 0
+        return new_name
+    end
+    return trimmed[:idx + 1] + new_name
+end
+
+def parts(p: str) -> list[str]
+    s = normalize(p).replace("\\", "/")
+    out: list[str] = []
+    if s.startswith("/")
+        out.append("/")
+        s = s[1:]
+    end
+    for seg in s.split("/")
+        if seg != ""
+            out.append(seg)
+        end
+    end
+    return out
+end
+
+def common_prefix(paths: list[str]) -> str
+    if len(paths) == 0
+        return ""
+    end
+    first = parts(paths[0])
+    common_len = len(first)
+    for i in range(1, len(paths))
+        cur = parts(paths[i])
+        lim = common_len if common_len < len(cur) else len(cur)
+        k = 0
+        while k < lim and first[k] == cur[k]
+            k += 1
+        end
+        common_len = k
+    end
+    if common_len == 0
+        return ""
+    end
+    if first[0] == "/"
+        if common_len == 1
+            return "/"
+        end
+        return "/" + SEP.join(first[1:common_len])
+    end
+    return SEP.join(first[:common_len])
 end

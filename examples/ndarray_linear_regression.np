@@ -1,0 +1,30 @@
+# NewPy Example: Linear Regression via Normal Equations using std/ndarray
+import ndarray as np
+
+def main()
+    # Synthetic data: y = 2.5 * x + 1.0 (with slight noise)
+    xs = np.from_list([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    ys = np.from_list([3.6, 5.9, 8.6, 11.1, 13.4, 16.0])
+    n = xs.size()
+
+    # Design matrix X = [x, 1]
+    X = np.ones([n, 2])
+    for i in range(n)
+        X.set_at(i, 0, xs[i])
+    end
+
+    # Normal equations: (X^T X) w = X^T y
+    Xt = X.transpose()
+    XtX = Xt.matmul(X)
+    Xty = Xt.matmul(ys.reshape([n, 1])).flatten()
+    w = np.solve(XtX, Xty)
+
+    slope = w[0]
+    intercept = w[1]
+    preds = xs.scale(slope).add_scalar(intercept)
+    residuals = ys - preds
+    mse = residuals.pow(2.0).mean()
+
+    print(f"Fitted model: y = {slope} * x + {intercept}")
+    print(f"MSE: {mse}")
+end

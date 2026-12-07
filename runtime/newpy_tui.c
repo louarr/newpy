@@ -21,7 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef void (*NpGcFinalizer)(void* payload);
 extern void* np_alloc(int64_t bytes);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 
 static char* tui_strndup_gc(const char* s, size_t n) {
     char* out = (char*)np_alloc((int64_t)(n + 1));
@@ -394,8 +397,17 @@ static uint32_t tui_first_cp(const char* ch, int* out_w) {
     return cp;
 }
 
+static void tui_buf_finalize(void* hb) {
+    TuiBuf* b = (TuiBuf*)hb;
+    if (!b) return;
+    if (b->back) { free(b->back); b->back = NULL; }
+    if (b->front) { free(b->front); b->front = NULL; }
+    b->w = 0;
+    b->h = 0;
+}
+
 void* np_tui_buf_new(int64_t w, int64_t h) {
-    TuiBuf* b = (TuiBuf*)calloc(1, sizeof(TuiBuf));
+    TuiBuf* b = (TuiBuf*)np_alloc_finalizable((int64_t)sizeof(TuiBuf), tui_buf_finalize);
     if (!b) return NULL;
     tui_buf_alloc(b, (int)w, (int)h);
     b->cur_x = -1;
@@ -406,9 +418,8 @@ void* np_tui_buf_new(int64_t w, int64_t h) {
 void np_tui_buf_free(void* hb) {
     TuiBuf* b = (TuiBuf*)hb;
     if (!b) return;
-    free(b->back);
-    free(b->front);
-    free(b);
+    np_gc_set_finalizer(b, NULL);
+    tui_buf_finalize(b);
 }
 
 void np_tui_buf_resize(void* hb, int64_t w, int64_t h) {
@@ -428,7 +439,7 @@ void np_tui_buf_invalidate(void* hb) {
 
 void np_tui_buf_clear(void* hb, const char* style) {
     TuiBuf* b = (TuiBuf*)hb;
-    if (!b) return;
+    if (!b || !b->back) return;
     uint16_t st = tui_style_id(style);
     size_t n = (size_t)b->w * (size_t)b->h;
     for (size_t i = 0; i < n; ++i) {
@@ -648,7 +659,7 @@ static void tui_render_into(TuiBuf* b, TuiSb* sb) {
 
 void np_tui_buf_render(void* hb) {
     TuiBuf* b = (TuiBuf*)hb;
-    if (!b) return;
+    if (!b || !b->back || !b->front) return;
     TuiSb sb = { NULL, 0, 0 };
     tui_render_into(b, &sb);
     if (sb.p) tui_out(sb.p, sb.n);
@@ -657,7 +668,7 @@ void np_tui_buf_render(void* hb) {
 
 char* np_tui_buf_render_str(void* hb) {
     TuiBuf* b = (TuiBuf*)hb;
-    if (!b) return tui_strdup_gc("");
+    if (!b || !b->back || !b->front) return tui_strdup_gc("");
     TuiSb sb = { NULL, 0, 0 };
     tui_render_into(b, &sb);
     char* out = tui_strndup_gc(sb.p ? sb.p : "", sb.n);
@@ -830,14 +841,14 @@ char* np_tui_poll_key(int64_t timeout_ms) {
         return tui_strdup_gc("");
     }
     DWORD wait_ms = (timeout_ms < 0) ? INFINITE : (DWORD)timeout_ms;
-    DWORD start_tick = GetTickCount();
+    ULONGLONG start_tick = GetTickCount64();
 
     for (;;) {
         DWORD rem = wait_ms;
         if (wait_ms != INFINITE) {
-            DWORD elapsed = GetTickCount() - start_tick;
-            if (elapsed >= wait_ms) return tui_strdup_gc("");
-            rem = wait_ms - elapsed;
+            ULONGLONG elapsed = GetTickCount64() - start_tick;
+            if (elapsed >= (ULONGLONG)wait_ms) return tui_strdup_gc("");
+            rem = (DWORD)((ULONGLONG)wait_ms - elapsed);
         }
         if (WaitForSingleObject(hin, rem) != WAIT_OBJECT_0) return tui_strdup_gc("");
 
@@ -1047,6 +1058,16 @@ char* np_tui_poll_key(int64_t timeout_ms) {
     if (c == 27) {
         int c1 = tui_read_byte(15);
         if (c1 < 0) return tui_strdup_gc("esc");
+        if (c1 == 'O') {
+            int c2 = tui_read_byte(15);
+            if (c2 == 'P') return tui_strdup_gc("f1");
+            if (c2 == 'Q') return tui_strdup_gc("f2");
+            if (c2 == 'R') return tui_strdup_gc("f3");
+            if (c2 == 'S') return tui_strdup_gc("f4");
+            if (c2 == 'H') return tui_strdup_gc("home");
+            if (c2 == 'F') return tui_strdup_gc("end");
+            return tui_strdup_gc("esc");
+        }
         if (c1 == '[') {
             char seq[40]; int n = 0;
             while (n < 38) {
@@ -1061,7 +1082,10 @@ char* np_tui_poll_key(int64_t timeout_ms) {
                     if (b & 64) return tui_mouse_ret("wheel", (b & 1) ? "down" : "up", x, y);
                     int bi = b & 3;
                     const char* bn = (bi == 0) ? "left" : (bi == 1) ? "middle" : (bi == 2) ? "right" : "none";
-                    if (b & 32) return (bi == 3) ? tui_strdup_gc("") : tui_mouse_ret("drag", bn, x, y);
+                    if (b & 32) {
+                        if (bi == 3) return (g_mouse_mode >= 2) ? tui_mouse_ret("move", "none", x, y) : tui_strdup_gc("");
+                        return tui_mouse_ret("drag", bn, x, y);
+                    }
                     return tui_mouse_ret(seq[n - 1] == 'm' ? "up" : "down", bn, x, y);
                 }
             }
@@ -1070,6 +1094,29 @@ char* np_tui_poll_key(int64_t timeout_ms) {
                 if (seq[0] == 'B') return tui_strdup_gc("down");
                 if (seq[0] == 'C') return tui_strdup_gc("right");
                 if (seq[0] == 'D') return tui_strdup_gc("left");
+                if (seq[0] == 'H') return tui_strdup_gc("home");
+                if (seq[0] == 'F') return tui_strdup_gc("end");
+                if (seq[0] == 'Z') return tui_strdup_gc("shift+tab");
+            } else if (n >= 2 && seq[n - 1] == '~') {
+                int code = atoi(seq);
+                if (code == 1 || code == 7) return tui_strdup_gc("home");
+                if (code == 2) return tui_strdup_gc("insert");
+                if (code == 3) return tui_strdup_gc("delete");
+                if (code == 4 || code == 8) return tui_strdup_gc("end");
+                if (code == 5) return tui_strdup_gc("pgup");
+                if (code == 6) return tui_strdup_gc("pgdn");
+                if (code == 11) return tui_strdup_gc("f1");
+                if (code == 12) return tui_strdup_gc("f2");
+                if (code == 13) return tui_strdup_gc("f3");
+                if (code == 14) return tui_strdup_gc("f4");
+                if (code == 15) return tui_strdup_gc("f5");
+                if (code == 17) return tui_strdup_gc("f6");
+                if (code == 18) return tui_strdup_gc("f7");
+                if (code == 19) return tui_strdup_gc("f8");
+                if (code == 20) return tui_strdup_gc("f9");
+                if (code == 21) return tui_strdup_gc("f10");
+                if (code == 23) return tui_strdup_gc("f11");
+                if (code == 24) return tui_strdup_gc("f12");
             }
         }
         return tui_strdup_gc("esc");
@@ -1081,7 +1128,16 @@ char* np_tui_poll_key(int64_t timeout_ms) {
         char cbuf[12]; snprintf(cbuf, sizeof(cbuf), "ctrl+%c", (char)('a' + c - 1));
         return tui_strdup_gc(cbuf);
     }
-    char out[2] = { (char)c, '\0' };
+    char out[5] = { (char)c, '\0', '\0', '\0', '\0' };
+    int extra = 0;
+    if ((c & 0xE0) == 0xC0) extra = 1;
+    else if ((c & 0xF0) == 0xE0) extra = 2;
+    else if ((c & 0xF8) == 0xF0) extra = 3;
+    for (int i = 1; i <= extra; ++i) {
+        int b = tui_read_byte(15);
+        if (b < 0) break;
+        out[i] = (char)b;
+    }
     return tui_strdup_gc(out);
 }
 #endif

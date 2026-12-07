@@ -144,7 +144,7 @@ img.close()
 | `newpyc install [folder] [--dir <path>]` | Build release binary and install to PATH bin dir |
 | `newpyc test [folder] [filter] [--parallel|-j N] [--list]` | Run (optionally in isolated parallel workers) or list project tests |
 | `newpyc clean [folder] [--all]` | Remove `target/` (and `.newpy/` dep cache with `--all`) |
-| `newpyc lsp` / `newpyc dap` | Start built-in native LSP or DAP server over stdio |
+| `newpyc lsp` / `newpyc dap` | Native LSP or DAP debugger (auto-compiles `.np`, powers VS Code `F5` & Mini-IDE) |
 | `newpyc fmt app.np` | Format NewPy source code in place |
 | `newpyc doc <module>` | Print stdlib module documentation |
 | `newpyc repl` | Start interactive REPL |
@@ -152,5 +152,21 @@ img.close()
 | `newpyc check [file\|folder]` | Type-check a file or `newpy.toml` project + tests |
 | `newpyc run --watch app.np` | Re-run automatically when `.np` files change |
 | `newpyc --check --json app.np` | Machine-readable diagnostics |
+
+## 9. Idiomatic Stdlib Patterns (`impl Json`/`Toml`, `with`, `try_*`)
+
+```ruby
+import json
+import thread
+import datetime
+
+cfg = json.try_parse("{\"port\": 8080, \"host\": \"127.0.0.1\"}").unwrap()
+print(cfg.get_str("host"), cfg.get_int("port"))
+
+mu = thread.Mutex()
+with mu.guard() as _
+    print(datetime.try_parse_iso("2026-12-07T10:00:00Z").unwrap())
+end
+```
 
 See [STDLIB.md](STDLIB.md) for the full standard library API reference and [GUI_LAYOUTS.md](GUI_LAYOUTS.md) for the `std/gui` layout guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`).
