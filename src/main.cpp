@@ -1,8 +1,8 @@
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
 #include "codegen.hpp"
@@ -55,7 +55,7 @@ static void print_usage() {
         << "  newpyc init [dir] [--cli|--gui|--lib]  Initialize newpy.toml in the current or given dir\n"
         << "  newpyc add <name> --path <dir> | --git <url> [--tag <ref>]  Add/fetch a dependency\n"
         << "  newpyc remove <name>               Remove a dependency from newpy.toml\n"
-        << "  newpyc deps [folder] [--fetch]     List or fetch project dependencies & search paths\n"
+        << "  newpyc deps [folder] [--fetch]     List, fetch, or update project dependencies & search paths\n"
         << "  newpyc build [folder] [--release]  Build the project defined by newpy.toml\n"
         << "  newpyc install [folder] [--dir p]  Build release binary and install to PATH bin dir\n"
         << "  newpyc run [file.np] [-- args...]  Build & run the project, or a single .np file\n"
@@ -156,10 +156,59 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
     std::string line;
     std::string section;
     fs::path manifest_dir = path.parent_path();
+    auto strip_toml_comment = [](const std::string& s) -> std::string {
+        char quote = 0;
+        bool esc = false;
+        for (size_t i = 0; i < s.size(); ++i) {
+            char c = s[i];
+            if (quote != 0) {
+                if (quote == '"' && esc) { esc = false; continue; }
+                if (quote == '"' && c == '\\') { esc = true; continue; }
+                if (c == quote) quote = 0;
+            } else {
+                if (c == '"' || c == '\'') quote = c;
+                else if (c == '#') return s.substr(0, i);
+            }
+        }
+        return s;
+    };
+    auto parse_inline_table = [](const std::string& s) -> std::unordered_map<std::string, std::string> {
+        std::unordered_map<std::string, std::string> kv;
+        size_t i = 0, n = s.size();
+        while (i < n && s[i] != '{') ++i;
+        if (i >= n) return kv;
+        ++i;
+        while (i < n) {
+            while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == ',')) ++i;
+            if (i >= n || s[i] == '}') break;
+            size_t ks = i;
+            while (i < n && s[i] != '=' && s[i] != ',' && s[i] != '}') ++i;
+            std::string fk = trim_str(s.substr(ks, i - ks));
+            if (i >= n || s[i] != '=') break;
+            ++i;
+            while (i < n && (s[i] == ' ' || s[i] == '\t')) ++i;
+            std::string fv;
+            if (i < n && (s[i] == '"' || s[i] == '\'')) {
+                char q = s[i++];
+                bool esc = false;
+                while (i < n) {
+                    char c = s[i++];
+                    if (q == '"' && esc) { fv.push_back(c); esc = false; continue; }
+                    if (q == '"' && c == '\\') { esc = true; continue; }
+                    if (c == q) break;
+                    fv.push_back(c);
+                }
+            } else {
+                size_t vs = i;
+                while (i < n && s[i] != ',' && s[i] != '}') ++i;
+                fv = trim_str(s.substr(vs, i - vs));
+            }
+            if (!fk.empty()) kv[fk] = fv;
+        }
+        return kv;
+    };
     while (std::getline(in, line)) {
-        auto hash = line.find('#');
-        if (hash != std::string::npos) line = line.substr(0, hash);
-        line = trim_str(line);
+        line = trim_str(strip_toml_comment(line));
         if (line.empty()) continue;
         if (line.front() == '[' && line.back() == ']') {
             section = trim_str(line.substr(1, line.size() - 2));
@@ -171,22 +220,13 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         std::string raw_val = trim_str(line.substr(eq + 1));
         std::string val = unquote_toml_str(raw_val);
         if (section == "dependencies") {
-            auto extract_inline_field = [&](const std::string& field) -> std::string {
-                auto ppos = raw_val.find(field);
-                if (ppos == std::string::npos) return "";
-                auto peq = raw_val.find('=', ppos + field.size());
-                if (peq == std::string::npos) return "";
-                std::string rest = trim_str(raw_val.substr(peq + 1));
-                auto end_brace = rest.find_first_of(",}");
-                if (end_brace != std::string::npos) rest = rest.substr(0, end_brace);
-                return unquote_toml_str(rest);
-            };
             DepSpec ds;
             ds.name = key;
             if (!raw_val.empty() && raw_val.front() == '{') {
-                ds.path = extract_inline_field("path");
-                ds.git_url = extract_inline_field("git");
-                ds.git_tag = extract_inline_field("tag");
+                auto tbl = parse_inline_table(raw_val);
+                if (tbl.count("path")) ds.path = tbl["path"];
+                if (tbl.count("git")) ds.git_url = tbl["git"];
+                if (tbl.count("tag")) ds.git_tag = tbl["tag"];
             } else {
                 ds.path = val;
             }
@@ -761,7 +801,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.27.0)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.27.1)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -1193,7 +1233,29 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         return 0;
     }
 
+    auto is_valid_dep_name = [](const std::string& name) -> bool {
+        if (name.empty() || name == "." || name == "..") return false;
+        for (char c : name) {
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        return true;
+    };
+
     auto fetch_git_dep = [&](const std::string& name, const std::string& url, const std::string& tag) -> bool {
+        if (!is_valid_dep_name(name)) {
+            std::cerr << "error: invalid dependency name '" << name << "'\n";
+            return false;
+        }
+        if (url.empty() || url[0] == '-') {
+            std::cerr << "error: invalid git URL '" << url << "'\n";
+            return false;
+        }
+        if (!tag.empty() && tag[0] == '-') {
+            std::cerr << "error: invalid git tag/ref '" << tag << "'\n";
+            return false;
+        }
         fs::path deps_root = fs::current_path() / ".newpy" / "deps";
         std::error_code ec;
         fs::create_directories(deps_root, ec);
@@ -1201,8 +1263,17 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         if (fs::exists(dest, ec)) {
             std::vector<std::string> gargs = {"-C", dest.string(), "fetch", "--depth", "1", "origin"};
             if (!tag.empty()) gargs.push_back(tag);
-            (void)newpy::run_executable(fs::path("git"), gargs);
-            std::cout << "Cached git dependency '" << name << "' at " << dest.string() << "\n";
+            int frc = newpy::run_executable(fs::path("git"), gargs);
+            if (frc != 0) {
+                std::cerr << "error: git fetch failed for '" << name << "' (" << url << ")\n";
+                return false;
+            }
+            int crc = newpy::run_executable(fs::path("git"), {"-C", dest.string(), "checkout", "--force", "FETCH_HEAD"});
+            if (crc != 0) {
+                std::cerr << "error: git checkout failed for '" << name << "' (" << (tag.empty() ? "HEAD" : tag) << ")\n";
+                return false;
+            }
+            std::cout << "Updated git dependency '" << name << "' at " << dest.string() << "\n";
             return true;
         }
         std::vector<std::string> gargs = {"clone", "--depth", "1"};
@@ -1210,6 +1281,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             gargs.push_back("--branch");
             gargs.push_back(tag);
         }
+        gargs.push_back("--");
         gargs.push_back(url);
         gargs.push_back(dest.string());
         int grc = newpy::run_executable(fs::path("git"), gargs);
@@ -1245,6 +1317,25 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             std::cerr << (cmd == "add"
                 ? "error: usage: newpyc add <name> --path <dir> | --git <url> [--tag <ref>]\n"
                 : "error: usage: newpyc remove <name>\n");
+            return 1;
+        }
+        if (!is_valid_dep_name(dep_name)) {
+            std::cerr << "error: invalid dependency name '" << dep_name << "' (use letters, digits, '.', '_', '-')\n";
+            return 1;
+        }
+        auto has_bad_toml_chars = [](const std::string& s) {
+            return s.find('"') != std::string::npos || s.find('\n') != std::string::npos || s.find('\r') != std::string::npos;
+        };
+        if (cmd == "add" && (has_bad_toml_chars(dep_path) || has_bad_toml_chars(dep_git) || has_bad_toml_chars(dep_tag))) {
+            std::cerr << "error: dependency path/url/tag must not contain quotes or newlines\n";
+            return 1;
+        }
+        if (cmd == "add" && !dep_git.empty() && dep_git[0] == '-') {
+            std::cerr << "error: invalid git URL '" << dep_git << "'\n";
+            return 1;
+        }
+        if (cmd == "add" && !dep_tag.empty() && dep_tag[0] == '-') {
+            std::cerr << "error: invalid git tag/ref '" << dep_tag << "'\n";
             return 1;
         }
         std::ifstream in(manifest_path);
@@ -1326,6 +1417,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         for (int k = sub_arg_start; k < argc; ++k) {
             if (std::string(argv[k]) == "--fetch") do_fetch = true;
         }
+        bool fetch_failed = false;
         std::cout << pm.name << " v" << pm.version << " (" << pm.kind << ", entry=" << pm.entry << ")\n";
         if (pm.dependencies.empty()) {
             std::cout << "  Dependencies: (none)\n";
@@ -1335,8 +1427,10 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                 std::error_code ec;
                 if (!d.git_url.empty()) {
                     fs::path dp = fs::current_path() / ".newpy" / "deps" / d.name;
-                    if (do_fetch && !fs::exists(dp, ec)) {
-                        (void)fetch_git_dep(d.name, d.git_url, d.git_tag);
+                    if (do_fetch) {
+                        if (!fetch_git_dep(d.name, d.git_url, d.git_tag)) {
+                            fetch_failed = true;
+                        }
                     }
                     bool ok = fs::exists(dp, ec);
                     std::cout << "    " << (ok ? "[OK]     " : "[UNFETCHED]") << " " << d.name
@@ -1357,7 +1451,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             std::cout << "  Link libs:\n";
             for (const auto& lib : pm.link_libs) std::cout << "    -l " << lib << "\n";
         }
-        return 0;
+        return fetch_failed ? 1 : 0;
     }
 
     if (cmd == "install") {
@@ -1533,11 +1627,11 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             else if (a == "--list") list_only = true;
             else if (a == "--parallel") {
                 unsigned hc = std::thread::hardware_concurrency();
-                jobs = static_cast<int>(hc > 0 ? (hc < 4u ? hc : 4u) : 2u);
+                jobs = static_cast<int>(hc > 0 ? std::min<unsigned>(hc, 4u) : 2u);
             } else if (a == "-j" && k + 1 < argc) {
-                jobs = (std::max)(1, std::atoi(argv[++k]));
+                jobs = std::max(1, std::atoi(argv[++k]));
             } else if (a.rfind("-j", 0) == 0 && a.size() > 2) {
-                jobs = (std::max)(1, std::atoi(a.substr(2).c_str()));
+                jobs = std::max(1, std::atoi(a.substr(2).c_str()));
             }
             else if (a == "-O0") eff_opt = 0;
             else if (a == "-O1") eff_opt = 1;
@@ -1570,6 +1664,9 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         fs::path target_tests = fs::current_path() / "target" / "tests";
         fs::create_directories(target_tests);
 
+        int n_workers = std::min<int>(jobs, static_cast<int>(test_files.size()));
+        bool capture_per_test = (n_workers > 1);
+
         auto worker = [&]() {
             while (true) {
                 if (stop_flag.load()) break;
@@ -1577,10 +1674,15 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                 if (idx >= test_files.size()) break;
                 const fs::path& tf = test_files[idx];
                 std::string stem = tf.stem().string();
+                fs::path test_out_dir = capture_per_test ? (target_tests / stem) : target_tests;
+                if (capture_per_test) {
+                    std::error_code ec;
+                    fs::create_directories(test_out_dir, ec);
+                }
 #ifdef _WIN32
-                fs::path out_exe = target_tests / (stem + ".exe");
+                fs::path out_exe = test_out_dir / (stem + ".exe");
 #else
-                fs::path out_exe = target_tests / stem;
+                fs::path out_exe = test_out_dir / stem;
 #endif
                 std::vector<std::string> test_args = {
                     tf.string(), "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string(), "--run"
@@ -1588,22 +1690,28 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                 for (const auto& d : pm.include_dirs) { test_args.push_back("-I"); test_args.push_back(d); }
                 for (const auto& d : pm.link_dirs) { test_args.push_back("-L"); test_args.push_back(d); }
                 for (const auto& l : pm.link_libs) { test_args.push_back("-l"); test_args.push_back(l); }
-                int rc = newpy::run_executable(fs::path(self_exe), test_args);
+                std::string captured;
+                int rc = capture_per_test
+                    ? newpy::run_executable_capture(fs::path(self_exe), test_args, captured)
+                    : newpy::run_executable(fs::path(self_exe), test_args);
                 {
                     std::lock_guard<std::mutex> lk(io_mtx);
                     if (rc == 0) {
                         std::cout << "[PASS] " << tf.filename().string() << "\n" << std::flush;
                         passed.fetch_add(1);
                     } else {
-                        std::cout << "[FAIL] " << tf.filename().string() << "\n" << std::flush;
+                        std::cout << "[FAIL] " << tf.filename().string() << "\n";
+                        if (capture_per_test && !captured.empty()) {
+                            std::cout << captured;
+                            if (captured.back() != '\n') std::cout << "\n";
+                        }
+                        std::cout << std::flush;
                         failed.fetch_add(1);
                         if (fail_fast) stop_flag.store(true);
                     }
                 }
             }
         };
-
-        int n_workers = (std::min)(jobs, static_cast<int>(test_files.size()));
         if (n_workers <= 1) {
             worker();
         } else {
@@ -1668,7 +1776,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.27.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.27.1 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

@@ -2418,9 +2418,11 @@ int run_lsp_server(const std::string& self_exe) {
             } else {
                 auto lines = split_lines(it->second);
                 struct FoldItem { int start_line; int end_line; const char* kind; };
+                struct OpenBlock { int line; bool is_trait; };
                 std::vector<FoldItem> folds;
-                std::vector<int> block_stack;
+                std::vector<OpenBlock> block_stack;
                 int comment_start = -1;
+                char triple_quote = 0; // '"' or '\'' when inside a multiline string
                 auto is_word_prefix = [](const std::string& t, const char* kw) {
                     size_t n = std::strlen(kw);
                     if (t.size() < n || t.compare(0, n, kw) != 0) return false;
@@ -2428,8 +2430,44 @@ int run_lsp_server(const std::string& self_exe) {
                     char c = t[n];
                     return c == ' ' || c == '\t' || c == '(' || c == '[' || c == '"';
                 };
+                auto update_triple_quote = [](const std::string& line, char& tq) {
+                    size_t i = 0, n = line.size();
+                    while (i < n) {
+                        if (tq != 0) {
+                            if (line[i] == '\\' && i + 1 < n) { i += 2; continue; }
+                            if (i + 2 < n && line[i] == tq && line[i + 1] == tq && line[i + 2] == tq) {
+                                tq = 0;
+                                i += 3;
+                                continue;
+                            }
+                            ++i;
+                        } else {
+                            if (line[i] == '#') break;
+                            if (i + 2 < n && ((line[i] == '"' && line[i + 1] == '"' && line[i + 2] == '"') ||
+                                              (line[i] == '\'' && line[i + 1] == '\'' && line[i + 2] == '\''))) {
+                                tq = line[i];
+                                i += 3;
+                                continue;
+                            }
+                            if (line[i] == '"' || line[i] == '\'') {
+                                char q = line[i++];
+                                while (i < n) {
+                                    if (line[i] == '\\' && i + 1 < n) { i += 2; continue; }
+                                    if (line[i] == q) { ++i; break; }
+                                    ++i;
+                                }
+                                continue;
+                            }
+                            ++i;
+                        }
+                    }
+                };
                 for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
                     const std::string& raw = lines[static_cast<size_t>(ln)];
+                    if (triple_quote != 0) {
+                        update_triple_quote(raw, triple_quote);
+                        continue;
+                    }
                     size_t s = 0;
                     while (s < raw.size() && (raw[s] == ' ' || raw[s] == '\t')) ++s;
                     std::string t = raw.substr(s);
@@ -2442,29 +2480,33 @@ int run_lsp_server(const std::string& self_exe) {
                         comment_start = -1;
                     }
                     if (t.empty()) continue;
+                    bool in_trait = !block_stack.empty() && block_stack.back().is_trait;
                     if (t == "end" || t.rfind("end ", 0) == 0 || t.rfind("end#", 0) == 0) {
                         if (!block_stack.empty()) {
-                            int st = block_stack.back();
+                            int st = block_stack.back().line;
                             block_stack.pop_back();
                             if (ln > st) folds.push_back({st, ln, "region"});
                         }
+                        update_triple_quote(raw, triple_quote);
                         continue;
                     }
+                    bool is_trait_kw = is_word_prefix(t, "trait");
+                    bool is_def_kw = is_word_prefix(t, "def");
                     bool opens =
-                        is_word_prefix(t, "def") || is_word_prefix(t, "class") ||
+                        (is_def_kw && !in_trait) || is_word_prefix(t, "class") ||
                         is_word_prefix(t, "struct") || is_word_prefix(t, "enum") ||
-                        is_word_prefix(t, "trait") || is_word_prefix(t, "impl") ||
+                        is_trait_kw || is_word_prefix(t, "impl") ||
                         is_word_prefix(t, "match") || is_word_prefix(t, "if") ||
                         is_word_prefix(t, "while") || is_word_prefix(t, "for") ||
                         is_word_prefix(t, "try") || is_word_prefix(t, "with") ||
                         (is_word_prefix(t, "extern") && t.find(" def ") == std::string::npos) ||
                         (is_word_prefix(t, "export") && t.find(" def ") != std::string::npos);
                     if (opens) {
-                        if (t.size() >= 4 && t.compare(t.size() - 4, 4, " end") == 0) {
-                            continue;
+                        if (!(t.size() >= 4 && t.compare(t.size() - 4, 4, " end") == 0)) {
+                            block_stack.push_back({ln, is_trait_kw});
                         }
-                        block_stack.push_back(ln);
                     }
+                    update_triple_quote(raw, triple_quote);
                 }
                 if (comment_start >= 0 && static_cast<int>(lines.size()) - 1 > comment_start) {
                     folds.push_back({comment_start, static_cast<int>(lines.size()) - 1, "comment"});

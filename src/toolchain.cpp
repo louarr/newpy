@@ -7,6 +7,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
@@ -73,8 +76,10 @@ static int run_process(const fs::path& exe, const std::vector<std::string>& args
     std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
     mutable_cmd.push_back('\0');
 
+    std::string exe_str = exe.string();
+    const char* app_name = exe.has_parent_path() ? exe_str.c_str() : nullptr;
     BOOL ok = CreateProcessA(
-        exe.string().c_str(),
+        app_name,
         mutable_cmd.data(),
         nullptr,
         nullptr,
@@ -126,8 +131,10 @@ static std::string run_process_capture(const fs::path& exe, const std::vector<st
     std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
     mutable_cmd.push_back('\0');
 
+    std::string exe_str = exe.string();
+    const char* app_name = exe.has_parent_path() ? exe_str.c_str() : nullptr;
     BOOL ok = CreateProcessA(
-        exe.string().c_str(),
+        app_name,
         mutable_cmd.data(),
         nullptr,
         nullptr,
@@ -158,6 +165,68 @@ static std::string run_process_capture(const fs::path& exe, const std::vector<st
         output.pop_back();
     }
     return output;
+}
+
+static int run_process_capture_rc(const fs::path& exe, const std::vector<std::string>& args, std::string& output) {
+    output.clear();
+    std::string cmdline = quote_arg(exe.string());
+    for (const auto& a : args) {
+        cmdline += " ";
+        cmdline += quote_arg(a);
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return 1;
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = write_pipe;
+    si.hStdError = write_pipe;
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back('\0');
+
+    std::string exe_str = exe.string();
+    const char* app_name = exe.has_parent_path() ? exe_str.c_str() : nullptr;
+    BOOL ok = CreateProcessA(
+        app_name,
+        mutable_cmd.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi
+    );
+    CloseHandle(write_pipe);
+
+    DWORD exit_code = 1;
+    if (ok) {
+        char buf[1024];
+        DWORD bytes_read = 0;
+        while (ReadFile(read_pipe, buf, sizeof(buf), &bytes_read, nullptr) && bytes_read > 0) {
+            output.append(buf, bytes_read);
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    } else {
+        DWORD err = GetLastError();
+        output = "error: failed to launch '" + exe.string() + "' (Win32 error " + std::to_string(err) + ")\n";
+    }
+    CloseHandle(read_pipe);
+    return static_cast<int>(exit_code);
 }
 
 static fs::path get_self_dir() {
@@ -211,6 +280,46 @@ static int run_process(const fs::path& exe, const std::vector<std::string>& args
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }
+    return 1;
+}
+
+static int run_process_capture_rc(const fs::path& exe, const std::vector<std::string>& args, std::string& output) {
+    output.clear();
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 1;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        output = "error: fork() failed launching '" + exe.string() + "'\n";
+        return 1;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        std::vector<char*> argv_exec;
+        std::string exe_str = exe.string();
+        argv_exec.push_back(const_cast<char*>(exe_str.c_str()));
+        for (const auto& a : args) {
+            argv_exec.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv_exec.push_back(nullptr);
+        execvp(exe_str.c_str(), argv_exec.data());
+        _exit(127);
+    }
+    close(pipefd[1]);
+    char buf[1024];
+    ssize_t n = 0;
+    while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
+        output.append(buf, static_cast<size_t>(n));
+    }
+    close(pipefd[0]);
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return 1;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
     return 1;
 }
 
@@ -565,6 +674,10 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
 
 int run_executable(const fs::path& exe_path, const std::vector<std::string>& args) {
     return run_process(exe_path, args, false);
+}
+
+int run_executable_capture(const fs::path& exe_path, const std::vector<std::string>& args, std::string& captured_output) {
+    return run_process_capture_rc(exe_path, args, captured_output);
 }
 
 } // namespace newpy

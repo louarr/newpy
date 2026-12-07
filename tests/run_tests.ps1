@@ -5885,6 +5885,33 @@ if (Test-MatchesFilter "m65_git_deps_and_parallel_test_runner") {
     }
 }
 
+# M65.1: TOML inline-table URL safety, dep name validation & parallel test isolation
+if (Test-MatchesFilter "m65_1_review_hardening") {
+    Write-Host -NoNewline "Test: m65_1_review_hardening ..."
+    $pRoot = Join-Path $TmpDir "m65_1_proj"
+    if (Test-Path $pRoot) { Remove-Item -Recurse -Force $pRoot }
+    & $Compiler new $pRoot --cli | Out-Null
+    Push-Location $pRoot
+    # URL containing 'path' and 'tag' substrings must still parse as git dep
+    & $Compiler add pathutils --git https://example.com/org/path-tag-utils.git --tag v2.1.0 --no-fetch | Out-Null
+    $okUrlAdd = ($LASTEXITCODE -eq 0)
+    $depsOut = (& $Compiler deps 2>&1) -join "`n"
+    $okUrlParse = ($LASTEXITCODE -eq 0) -and ($depsOut -match "git:https://example.com/org/path-tag-utils.git@v2.1.0")
+    # Invalid dep names & flag-like git URLs must be rejected
+    & $Compiler add "../evil" --path ../foo 2>&1 | Out-Null
+    $okRejectName = ($LASTEXITCODE -ne 0)
+    & $Compiler add badflag --git --upload-pack=evil --no-fetch 2>&1 | Out-Null
+    $okRejectFlag = ($LASTEXITCODE -ne 0)
+    Pop-Location
+    if ($okUrlAdd -and $okUrlParse -and $okRejectName -and $okRejectFlag) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"

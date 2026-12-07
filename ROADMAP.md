@@ -212,6 +212,7 @@ Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-
 | **M63** | `newpyc 0.26.0` | Project & Dependency CLI (`newpyc new <name> [--cli\|--gui\|--lib]`, `newpyc add`/`remove`/`deps`, `newpyc install [--dir]`, `build --release` with `--no-trace`, `kind = "lib"` shared builds, and `test --list`) | `[x]` Completed |
 | **M64** | `mini_ide 0.9.0` | Mini-IDE Modularization & M60–M63 Dogfooding (Extracted `outline.np` with `impl`/`type`/`const` symbols, `tabs.np`, `project_wizard.np`, template-based New Project wizard dialog via `newpyc new` + `button_fn`, adopted `on_close_confirm_fn`, `on_drop_files_fn`, `or`-chain narrowing, and headless `m64_modules_test.np`) | `[x]` Completed |
 | **M65** | `newpyc 0.27.0` | Git Dependencies & Parallel Test Runner (`newpyc add <name> --git <url> [--tag <ref>]`, `.newpy/deps/` cache + `deps --fetch`, `clean --all`, and multi-threaded `newpyc test --parallel` / `-j N`) | `[x]` Completed |
+| **M65.1** | `newpyc 0.27.1` | Runtime, CLI & LSP Hardening (Deferred GC finalizers fixing POSIX self-deadlock + locked shutdown/counter, WinHTTP C4996 cleanup, quote-aware TOML inline-table parser, git dep checkout/error/name hardening + Windows `PATH` lookup, isolated/captured `test --parallel`, and LSP `foldingRange` `trait`/multiline-string fix) | `[x]` Completed |
 
 ### Usability Audit Notes (M51–M53)
 - **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:

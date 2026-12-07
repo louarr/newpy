@@ -185,14 +185,21 @@ static int gc_set_contains(uintptr_t ptr) {
     }
 }
 
-static void np_free_tracked(void* ptr) {
-    if (!ptr) return;
-    NpAllocHeader* h = (NpAllocHeader*)((char*)ptr - sizeof(NpAllocHeader));
-    if (h->magic != NP_GC_MAGIC) return;
+typedef struct NpDeferredFin {
+    NpGcFinalizer fin;
+    void* payload;
+    NpAllocHeader* header;
+} NpDeferredFin;
 
+static void np_gc_lock(void);
+static void np_gc_unlock(void);
+
+static NpGcFinalizer np_unlink_tracked_locked(NpAllocHeader* h, void* ptr) {
     if (h->prev) h->prev->next = h->next;
     else g_gc_head = h->next;
     if (h->next) h->next->prev = h->prev;
+    h->prev = NULL;
+    h->next = NULL;
 
     gc_set_remove((uintptr_t)ptr);
     if (g_gc_live_objects > 0) g_gc_live_objects--;
@@ -201,6 +208,15 @@ static void np_free_tracked(void* ptr) {
 
     NpGcFinalizer fin = h->finalizer;
     h->finalizer = NULL;
+    return fin;
+}
+
+static void np_free_tracked(void* ptr) {
+    if (!ptr) return;
+    NpAllocHeader* h = (NpAllocHeader*)((char*)ptr - sizeof(NpAllocHeader));
+    if (h->magic != NP_GC_MAGIC) return;
+
+    NpGcFinalizer fin = np_unlink_tracked_locked(h, ptr);
     if (fin) {
         g_gc_finalized_count++;
         fin(ptr);
@@ -211,20 +227,8 @@ static void np_free_tracked(void* ptr) {
 }
 
 static void np_gc_shutdown(void) {
+    np_gc_lock();
     NpAllocHeader* cur = g_gc_head;
-    while (cur) {
-        NpAllocHeader* next = cur->next;
-        NpGcFinalizer fin = cur->finalizer;
-        cur->finalizer = NULL;
-        if (fin) {
-            void* payload = (void*)((char*)cur + sizeof(NpAllocHeader));
-            g_gc_finalized_count++;
-            fin(payload);
-        }
-        cur->magic = 0;
-        free(cur);
-        cur = next;
-    }
     g_gc_head = NULL;
     g_gc_live_objects = 0;
     g_gc_live_bytes = 0;
@@ -237,6 +241,23 @@ static void np_gc_shutdown(void) {
     g_gc_roots = NULL;
     g_gc_roots_len = 0;
     g_gc_roots_cap = 0;
+    np_gc_unlock();
+
+    while (cur) {
+        NpAllocHeader* next = cur->next;
+        NpGcFinalizer fin = cur->finalizer;
+        cur->finalizer = NULL;
+        if (fin) {
+            void* payload = (void*)((char*)cur + sizeof(NpAllocHeader));
+            np_gc_lock();
+            g_gc_finalized_count++;
+            np_gc_unlock();
+            fin(payload);
+        }
+        cur->magic = 0;
+        free(cur);
+        cur = next;
+    }
 }
 
 typedef struct NpTryNode {
@@ -563,14 +584,41 @@ static int64_t np_gc_collect_locked(void) {
     }
     free(wl.items);
 
-    // 4. Sweep unmarked allocations
+    // 4. Sweep unmarked allocations (defer finalizers until lock & STW are released)
     int64_t freed = 0;
+    NpDeferredFin* deferred = NULL;
+    size_t deferred_len = 0;
+    size_t deferred_cap = 0;
     NpAllocHeader* cur = g_gc_head;
     while (cur) {
         NpAllocHeader* next = cur->next;
         if (!cur->marked) {
             void* payload = (void*)((char*)cur + sizeof(NpAllocHeader));
-            np_free_tracked(payload);
+            NpGcFinalizer fin = np_unlink_tracked_locked(cur, payload);
+            if (fin) {
+                g_gc_finalized_count++;
+                if (deferred_len >= deferred_cap) {
+                    size_t nc = (deferred_cap == 0) ? 16 : (deferred_cap * 2);
+                    NpDeferredFin* nd = (NpDeferredFin*)realloc(deferred, nc * sizeof(NpDeferredFin));
+                    if (nd) {
+                        deferred = nd;
+                        deferred_cap = nc;
+                    }
+                }
+                if (deferred && deferred_len < deferred_cap) {
+                    deferred[deferred_len].fin = fin;
+                    deferred[deferred_len].payload = payload;
+                    deferred[deferred_len].header = cur;
+                    deferred_len++;
+                } else {
+                    fin(payload);
+                    cur->magic = 0;
+                    free(cur);
+                }
+            } else {
+                cur->magic = 0;
+                free(cur);
+            }
             freed++;
         } else {
             cur->marked = 0;
@@ -585,6 +633,19 @@ static int64_t np_gc_collect_locked(void) {
         g_gc_stw_requested = 0;
         np_gc_cv_broadcast();
     }
+
+    if (deferred_len > 0) {
+        np_gc_unlock();
+        for (size_t i = 0; i < deferred_len; ++i) {
+            deferred[i].fin(deferred[i].payload);
+            deferred[i].header->magic = 0;
+            free(deferred[i].header);
+        }
+        free(deferred);
+        np_gc_lock();
+    } else if (deferred) {
+        free(deferred);
+    }
     return freed;
 }
 
@@ -597,7 +658,10 @@ int64_t np_gc_live_bytes(void) {
 }
 
 int64_t np_gc_finalized_count(void) {
-    return g_gc_finalized_count;
+    np_gc_lock();
+    int64_t n = g_gc_finalized_count;
+    np_gc_unlock();
+    return n;
 }
 
 void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer) {

@@ -62,7 +62,7 @@ target_include_directories(newpyc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 if(MSVC)
     target_compile_options(newpyc PRIVATE /W4 /EHsc /permissive- /Zc:__cplusplus /utf-8)
-    target_compile_definitions(newpyc PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(newpyc PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 else()
     target_compile_options(newpyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()

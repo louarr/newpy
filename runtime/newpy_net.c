@@ -1020,14 +1020,20 @@ void* np_http_request(
         goto done;
     }
 
+    size_t fp_len = 0;
     if (path_buf[0] == L'\0') {
-        wcscpy(full_path, L"/");
+        full_path[0] = L'/';
+        fp_len = 1;
     } else {
-        wcscpy(full_path, path_buf);
+        fp_len = wcslen(path_buf);
+        memcpy(full_path, path_buf, fp_len * sizeof(wchar_t));
     }
     if (extra_buf[0] != L'\0') {
-        wcscat(full_path, extra_buf);
+        size_t ex_len = wcslen(extra_buf);
+        memcpy(full_path + fp_len, extra_buf, ex_len * sizeof(wchar_t));
+        fp_len += ex_len;
     }
+    full_path[fp_len] = L'\0';
 
 #ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

@@ -27,6 +27,7 @@
 
 ## Build & Verification
 - Build with MSVC + Ninja (`vcvars64.bat` + `cmake --build build`) and verify with `pwsh -File tests\run_tests.ps1`.
+- **Update documentation on every build:** Whenever adding or changing features, CLI flags, runtime behavior, or stdlib APIs, update all related docs in the same build (`src/main.cpp` `print_usage()`/`--help`, `README.md`, `ROADMAP.md`, `docs/QUICKSTART.md`, `docs/LANGUAGE.md`, `docs/STDLIB.md`, `examples/help_docs/*.html`, and `editors/vscode/README.md` as applicable).
 
 ## Directory Structure
 - `src/` — C++20 compiler (`newpyc`): lexer, parser, AST, module loader, typechecker, LLVM IR codegen, toolchain, and CLI (`main.cpp`).
@@ -48,6 +49,7 @@
 ## Runtime & Toolchain Conventions
 - **Keep `/MD` CRT:** Do not switch to `/MT` — `/MD` is required for safe heap/CRT sharing across `--shared` DLLs and C FFI.
 - **Dynamic native deps & POSIX stubs:** Optional native libs (`sqlite3`, `pdfium`, `python3`, `WebView2`) are loaded dynamically; Win32-only runtime files (`runtime/newpy_htmllite.c`, etc.) must keep matching `#else` POSIX stubs so Linux CI stays green.
+- **Windows `NOMINMAX`:** Watch out for `<windows.h>` `min`/`max` macro collisions with `std::min`/`std::max` on MSVC (error `C2589`). Always keep `NOMINMAX` in `CMakeLists.txt` (`target_compile_definitions`) and guard every `#include <windows.h>` in C++ files with `#ifndef NOMINMAX` / `#define NOMINMAX` / `#endif`.
 - **MSVC environment:** Always load `vcvars64.bat` before running `cmake --build build`.
 
 ## Language & Testing Conventions

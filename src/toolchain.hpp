@@ -42,5 +42,6 @@ std::filesystem::path get_executable_dir();
 ToolchainPaths discover_toolchain(bool verbose);
 int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc);
 int run_executable(const std::filesystem::path& exe_path, const std::vector<std::string>& args = {});
+int run_executable_capture(const std::filesystem::path& exe_path, const std::vector<std::string>& args, std::string& captured_output);
 
 } // namespace newpy
