@@ -1,0 +1,82 @@
+# Headless unit tests for M64 Mini-IDE extracted modules (outline, tabs, project_wizard, dialogs)
+import outline
+import project_wizard
+import dialogs
+import tabs
+
+def test_outline_extraction() -> void
+    src = """# sample
+const MAX = 10
+type StrMap = dict[str, str]
+enum Shape
+    Circle(float)
+end
+impl Shape
+    def area(self) -> float
+        return 0.0
+    end
+end
+export def add(a: int, b: int) -> int
+    return a + b
+end
+"""
+    entries = outline.extract_outline(src)
+    assert(len(entries) == 6)
+    assert(outline.find_line(entries, "L2: const MAX = 10") == 2)
+    assert(outline.find_line(entries, "L3: type StrMap = dict[str, str]") == 3)
+    assert(outline.find_line(entries, "L7: impl Shape") == 7)
+    assert(outline.find_line(entries, "L12: export def add(a: int, b: int) -> int") == 12)
+    assert(outline.find_line(entries, "missing") == -1)
+end
+
+def test_tabs_formatting() -> void
+    assert(tabs.format_tab_title("", False) == "Untitled.np")
+    assert(tabs.format_tab_title("", True) == "Untitled.np *")
+    assert(tabs.format_tab_title("C:\\proj\\src\\main.np", False) == "main.np")
+    assert(tabs.format_tab_title("C:\\proj\\src\\main.np", True) == "main.np *")
+end
+
+def test_project_wizard() -> void
+    assert(project_wizard.normalize_kind("CLI App (--cli)") == "cli")
+    assert(project_wizard.normalize_kind("Win32 GUI (--gui)") == "gui")
+    assert(project_wizard.normalize_kind("Shared Library (--lib)") == "lib")
+    assert(project_wizard.validate_project_name("my_app") == "")
+    assert(project_wizard.validate_project_name("") != "")
+    assert(project_wizard.validate_project_name("bad name") != "")
+    assert(project_wizard.validate_project_name("a/b") != "")
+
+    args = project_wizard.build_new_args("/work", "demo", "Win32 GUI (--gui)")
+    assert(len(args) == 3)
+    assert(args[0] == "new")
+    assert(args[2] == "--gui")
+    assert(project_wizard.entry_file_for_kind("/work/demo", "lib").endswith("lib.np"))
+    assert(project_wizard.entry_file_for_kind("/work/demo", "cli").endswith("main.np"))
+end
+
+def test_new_project_dialog_layout() -> void
+    box = dialogs.build_new_project_layout(
+        null_ptr(), null_ptr(),
+        null_ptr(), null_ptr(), null_ptr(),
+        null_ptr(), null_ptr(),
+        null_ptr(), null_ptr()
+    )
+    box.apply(0, 0, 444, 172, apply_bounds=False)
+    if let rn = box.rect_of("name_inp")
+        assert(rn.w > 200)
+    else
+        assert(False)
+    end
+    if let rok = box.rect_of("ok")
+        assert(rok.w == 90)
+    else
+        assert(False)
+    end
+end
+
+def main() -> void
+    test_outline_extraction()
+    test_tabs_formatting()
+    test_project_wizard()
+    test_new_project_dialog_layout()
+    print("m64_modules_test passed")
+end

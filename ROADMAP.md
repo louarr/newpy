@@ -174,7 +174,7 @@ Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-
 
 ---
 
-## Recent Milestones (M32–M62)
+## Recent Milestones (M32–M65)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -209,6 +209,9 @@ Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-
 | **M60** | `newpyc 0.23.0` / `mini_ide 0.8.3` / `vscode 0.5.0` | Ecosystem & Usability Polish (Explicit method type args `obj.m[T]()`, `std/gui` owner-recycled closure pools + cancelable `on_close_confirm_fn` + unlimited resize + `on_drop_files_fn`, `newpyc doc` class/struct fields + `docs/LANGUAGE.md` + Help Viewer refresh, expanded `try_*` stdlib coverage, VS Code Outline/CallHierarchy/`prepareRename`/`didClose` & Mini-IDE `didClose`/`prepareRename`, C11 string hardening) | `[x]` Completed |
 | **M61** | `newpyc 0.24.0` | Automatic Native Handle Finalizers (`NpAllocHeader` finalizer hooks in `runtime/newpy_rt.c`, `sys.gc_finalized_count()`, automatic GC/exit cleanup & safe double-close for `std/image`, `std/db`, `std/net`, `std/pdf`, and `std/zip`) | `[x]` Completed |
 | **M62** | `newpyc 0.25.0` / `vscode 0.6.0` | Everyday Language & LSP Polish (Short-circuit `or`-chain optional narrowing `x == None or x.foo()`, `Result.inspect()`/`inspect_err()`, scope-aware LSP `textDocument/documentHighlight` & `textDocument/foldingRange` + VS Code wiring) | `[x]` Completed |
+| **M63** | `newpyc 0.26.0` | Project & Dependency CLI (`newpyc new <name> [--cli\|--gui\|--lib]`, `newpyc add`/`remove`/`deps`, `newpyc install [--dir]`, `build --release` with `--no-trace`, `kind = "lib"` shared builds, and `test --list`) | `[x]` Completed |
+| **M64** | `mini_ide 0.9.0` | Mini-IDE Modularization & M60–M63 Dogfooding (Extracted `outline.np` with `impl`/`type`/`const` symbols, `tabs.np`, `project_wizard.np`, template-based New Project wizard dialog via `newpyc new` + `button_fn`, adopted `on_close_confirm_fn`, `on_drop_files_fn`, `or`-chain narrowing, and headless `m64_modules_test.np`) | `[x]` Completed |
+| **M65** | `newpyc 0.27.0` | Git Dependencies & Parallel Test Runner (`newpyc add <name> --git <url> [--tag <ref>]`, `.newpy/deps/` cache + `deps --fetch`, `clean --all`, and multi-threaded `newpyc test --parallel` / `-j N`) | `[x]` Completed |
 
 ### Usability Audit Notes (M51–M53)
 - **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:

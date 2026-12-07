@@ -1,0 +1,42 @@
+# NewPy Mini-IDE: New Project Wizard Helpers (backed by `newpyc new`)
+import path
+
+def normalize_kind(label: str) -> str
+    low = label.strip().lower()
+    if low.startswith("gui") or low == "--gui" or low.find("gui") >= 0
+        return "gui"
+    end
+    if low.startswith("lib") or low == "--lib" or low.find("lib") >= 0 or low.find("dll") >= 0
+        return "lib"
+    end
+    return "cli"
+end
+
+def validate_project_name(name: str) -> str
+    s = name.strip()
+    if s == ""
+        return "Project name cannot be empty"
+    end
+    if s.find("/") >= 0 or s.find("\\") >= 0 or s.find("..") >= 0 or s.find(" ") >= 0
+        return "Project name must not contain spaces or path separators"
+    end
+    return ""
+end
+
+def target_project_dir(parent_dir: str, name: str) -> str
+    return path.join(parent_dir.strip(), name.strip())
+end
+
+def build_new_args(parent_dir: str, name: str, kind_label: str) -> list[str]
+    kind = normalize_kind(kind_label)
+    dest = target_project_dir(parent_dir, name)
+    return ["new", dest, f"--{kind}"]
+end
+
+def entry_file_for_kind(project_dir: str, kind_label: str) -> str
+    kind = normalize_kind(kind_label)
+    if kind == "lib"
+        return path.join(project_dir, path.join("src", "lib.np"))
+    end
+    return path.join(project_dir, path.join("src", "main.np"))
+end

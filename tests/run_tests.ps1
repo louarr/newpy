@@ -5828,8 +5828,65 @@ end
     "True True False -1 5 7 bad ok:7,err:bad"
 )
 
+# M63: Project & Dependency CLI (new, add, deps, remove, test --list, install)
+if (Test-MatchesFilter "m63_project_cli_new_add_deps_remove_install") {
+    Write-Host -NoNewline "Test: m63_project_cli_new_add_deps_remove_install ..."
+    $pRoot = Join-Path $TmpDir "m63_proj_test"
+    if (Test-Path $pRoot) { Remove-Item -Recurse -Force $pRoot }
+    $depDir = Join-Path $TmpDir "m63_dep_mod"
+    New-Item -ItemType Directory -Force -Path $depDir | Out-Null
+    $binDir = Join-Path $TmpDir "m63_bin"
+    & $Compiler new $pRoot --cli | Out-Null
+    $okNew = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $pRoot "newpy.toml")) -and (Test-Path (Join-Path $pRoot "src\main.np"))
+    Push-Location $pRoot
+    & $Compiler add mydep --path $depDir | Out-Null
+    $okAdd = ($LASTEXITCODE -eq 0)
+    $depsOut = (& $Compiler deps 2>&1) -join "`n"
+    $okDeps = ($LASTEXITCODE -eq 0) -and ($depsOut -match "mydep")
+    $listOut = (& $Compiler test --list 2>&1) -join "`n"
+    $okList = ($LASTEXITCODE -eq 0) -and ($listOut -match "basic_test.np")
+    & $Compiler remove mydep | Out-Null
+    $okRem = ($LASTEXITCODE -eq 0)
+    & $Compiler install --dir $binDir | Out-Null
+    $okInst = ($LASTEXITCODE -eq 0) -and (Test-Path (Join-Path $binDir "m63_proj_test.exe"))
+    Pop-Location
+    if ($okNew -and $okAdd -and $okDeps -and $okList -and $okRem -and $okInst) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M65: Git dependency manifest/clean --all & parallel project test runner
+if (Test-MatchesFilter "m65_git_deps_and_parallel_test_runner") {
+    Write-Host -NoNewline "Test: m65_git_deps_and_parallel_test_runner ..."
+    $pRoot = Join-Path $TmpDir "m65_proj"
+    if (Test-Path $pRoot) { Remove-Item -Recurse -Force $pRoot }
+    & $Compiler new $pRoot --cli | Out-Null
+    Set-Content -LiteralPath (Join-Path $pRoot "tests\second_test.np") -Value "assert(3 * 3 == 9)`nprint(`"second ok`")" -Encoding UTF8
+    Push-Location $pRoot
+    & $Compiler add fakegit --git https://example.com/fake.git --tag v1.0.0 --no-fetch | Out-Null
+    $okAdd = ($LASTEXITCODE -eq 0)
+    $depsOut = (& $Compiler deps 2>&1) -join "`n"
+    $okDeps = ($LASTEXITCODE -eq 0) -and ($depsOut -match "git:https://example.com/fake.git@v1.0.0")
+    $testOut = (& $Compiler test --parallel 2>&1) -join "`n"
+    $okPar = ($LASTEXITCODE -eq 0) -and ($testOut -match "2 passed, 0 failed")
+    & $Compiler clean --all | Out-Null
+    $okClean = ($LASTEXITCODE -eq 0) -and (-not (Test-Path (Join-Path $pRoot "target")))
+    Pop-Location
+    if ($okAdd -and $okDeps -and $okPar -and $okClean) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
-foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np")) {
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."

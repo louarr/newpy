@@ -696,10 +696,7 @@ end
 
 def notify_close(fpath: str) -> void
     p = _client.proc
-    if p == None
-        return
-    end
-    if p.poll() != None
+    if p == None or p.poll() != None
         return
     end
     uri = _path_to_uri(fpath)

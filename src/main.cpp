@@ -1,5 +1,8 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 #include "codegen.hpp"
@@ -12,6 +15,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <atomic>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <filesystem>
@@ -46,11 +51,16 @@ static void print_usage() {
         << "Usage:\n"
         << "  newpyc <input.np> [options]        Compile a single NewPy file\n"
         << "  newpyc -e \"<code>\" [-- args...]    Compile and run an inline NewPy snippet\n"
-        << "  newpyc init [dir] [--force]        Scaffold a new project (newpy.toml, src/main.np, tests/)\n"
-        << "  newpyc build [options]             Build the project defined by newpy.toml\n"
+        << "  newpyc new <name> [--cli|--gui|--lib]  Create a new project folder from a template\n"
+        << "  newpyc init [dir] [--cli|--gui|--lib]  Initialize newpy.toml in the current or given dir\n"
+        << "  newpyc add <name> --path <dir> | --git <url> [--tag <ref>]  Add/fetch a dependency\n"
+        << "  newpyc remove <name>               Remove a dependency from newpy.toml\n"
+        << "  newpyc deps [folder] [--fetch]     List or fetch project dependencies & search paths\n"
+        << "  newpyc build [folder] [--release]  Build the project defined by newpy.toml\n"
+        << "  newpyc install [folder] [--dir p]  Build release binary and install to PATH bin dir\n"
         << "  newpyc run [file.np] [-- args...]  Build & run the project, or a single .np file\n"
-        << "  newpyc test [filter] [options]     Discover and run tests/*_test.np (default -O0)\n"
-        << "  newpyc clean                       Remove the project target/ directory\n"
+        << "  newpyc test [filter] [--parallel|-j N] [--list]  Discover/list/run tests/*_test.np\n"
+        << "  newpyc clean [folder] [--all]      Remove target/ (and .newpy/ cache with --all)\n"
         << "  newpyc doc [module]                List stdlib modules or show a module's public API\n"
         << "  newpyc doctor                      Check compiler, stdlib, runtime, and linker toolchain\n"
         << "  newpyc check [file|folder]         Type-check a file or project (newpy.toml + tests)\n"
@@ -118,9 +128,18 @@ static std::vector<std::string> parse_toml_str_list(const std::string& s) {
     return out;
 }
 
+struct DepSpec {
+    std::string name;
+    std::string path;
+    std::string git_url;
+    std::string git_tag;
+};
+
 struct ProjectManifest {
     std::string name = "app";
+    std::string version = "0.1.0";
     std::string entry = "src/main.np";
+    std::string kind = "cli";
     std::string subsystem = "console";
     int opt = 2;
     bool debug = false;
@@ -128,6 +147,7 @@ struct ProjectManifest {
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
     std::vector<std::string> flags;
+    std::vector<DepSpec> dependencies;
 };
 
 static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
@@ -151,24 +171,34 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         std::string raw_val = trim_str(line.substr(eq + 1));
         std::string val = unquote_toml_str(raw_val);
         if (section == "dependencies") {
-            std::string dep_path_str;
+            auto extract_inline_field = [&](const std::string& field) -> std::string {
+                auto ppos = raw_val.find(field);
+                if (ppos == std::string::npos) return "";
+                auto peq = raw_val.find('=', ppos + field.size());
+                if (peq == std::string::npos) return "";
+                std::string rest = trim_str(raw_val.substr(peq + 1));
+                auto end_brace = rest.find_first_of(",}");
+                if (end_brace != std::string::npos) rest = rest.substr(0, end_brace);
+                return unquote_toml_str(rest);
+            };
+            DepSpec ds;
+            ds.name = key;
             if (!raw_val.empty() && raw_val.front() == '{') {
-                auto ppos = raw_val.find("path");
-                if (ppos != std::string::npos) {
-                    auto peq = raw_val.find('=', ppos);
-                    if (peq != std::string::npos) {
-                        std::string rest = trim_str(raw_val.substr(peq + 1));
-                        auto end_brace = rest.find_first_of(",}");
-                        if (end_brace != std::string::npos) rest = rest.substr(0, end_brace);
-                        dep_path_str = unquote_toml_str(rest);
-                    }
-                }
+                ds.path = extract_inline_field("path");
+                ds.git_url = extract_inline_field("git");
+                ds.git_tag = extract_inline_field("tag");
             } else {
-                dep_path_str = val;
+                ds.path = val;
             }
-            if (!dep_path_str.empty()) {
-                fs::path dp = fs::path(dep_path_str);
+            fs::path dp;
+            if (!ds.path.empty()) {
+                dp = fs::path(ds.path);
                 if (dp.is_relative() && !manifest_dir.empty()) dp = manifest_dir / dp;
+            } else if (!ds.git_url.empty()) {
+                dp = (manifest_dir.empty() ? fs::current_path() : manifest_dir) / ".newpy" / "deps" / key;
+            }
+            if (!dp.empty()) {
+                out.dependencies.push_back(ds);
                 fs::path dp_src = dp / "src";
                 if (fs::exists(dp_src) && fs::is_directory(dp_src)) {
                     out.include_dirs.push_back(dp_src.string());
@@ -183,7 +213,9 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
             continue;
         }
         if (key == "name" && !val.empty()) out.name = val;
+        else if (key == "version" && !val.empty()) out.version = val;
         else if (key == "entry" && !val.empty()) out.entry = val;
+        else if (key == "kind" && !val.empty()) out.kind = val;
         else if (key == "subsystem" && !val.empty()) out.subsystem = val;
         else if (key == "opt" && !val.empty()) out.opt = std::atoi(val.c_str());
         else if (key == "debug") out.debug = (val == "true" || val == "1");
@@ -729,7 +761,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.25.0)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.27.0)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -974,13 +1006,29 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         return newpy::run_dap_server(self_exe);
     }
 
-    if (cmd == "init") {
+    if (cmd == "init" || cmd == "new") {
         fs::path root = fs::current_path();
         bool force = false;
+        std::string kind = "cli";
+        bool got_dir = false;
         for (int k = 2; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--force" || a == "-f") force = true;
-            else if (a[0] != '-') root = fs::path(a);
+            else if (a == "--gui") kind = "gui";
+            else if (a == "--lib") kind = "lib";
+            else if (a == "--cli") kind = "cli";
+            else if (!a.empty() && a[0] != '-') {
+                root = fs::path(a);
+                got_dir = true;
+            }
+        }
+        if (cmd == "new" && !got_dir) {
+            std::cerr << "error: usage: newpyc new <name> [--cli | --gui | --lib] [--force]\n";
+            return 1;
+        }
+        if (cmd == "new" && !force && fs::exists(root / "newpy.toml")) {
+            std::cerr << "error: '" << (root / "newpy.toml").string() << "' already exists (use --force to overwrite)\n";
+            return 1;
         }
         std::string proj_name = root.filename().string();
         if (proj_name.empty()) proj_name = "newpy_app";
@@ -996,26 +1044,60 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             f << content;
         };
 
-        write_if_missing(root / "newpy.toml",
+        std::string entry_file = (kind == "lib") ? "src/lib.np" : "src/main.np";
+        std::string toml =
             "[package]\n"
             "name = \"" + proj_name + "\"\n"
             "version = \"0.1.0\"\n"
-            "entry = \"src/main.np\"\n"
-            "opt = 2\n");
+            "entry = \"" + entry_file + "\"\n"
+            "kind = \"" + kind + "\"\n";
+        if (kind == "gui") toml += "subsystem = \"windows\"\n";
+        toml += "opt = 2\n";
+        write_if_missing(root / "newpy.toml", toml);
+        write_if_missing(root / ".gitignore", "target/\n.newpy/\n*.obj\n*.ll\n*.pdb\n*.ilk\n");
 
-        write_if_missing(root / "src" / "main.np",
-            "# " + proj_name + " entry point\n\n"
-            "def greet(who: str) -> str\n"
-            "    return f\"Hello from {who}!\"\n"
-            "end\n\n"
-            "print(greet(\"" + proj_name + "\"))\n");
+        if (kind == "gui") {
+            write_if_missing(root / "src" / "main.np",
+                "# " + proj_name + " Win32 GUI entry point\n"
+                "import gui\n\n"
+                "def main() -> void\n"
+                "    win = gui.Window(\"" + proj_name + "\", 420, 220)\n"
+                "    win.center_on_screen()\n"
+                "    clicks = [0]\n"
+                "    lbl = win.label(\"Welcome to " + proj_name + "\", 0, 0, 320, 28)\n"
+                "    on_click = fn() -> void\n"
+                "        clicks[0] = clicks[0] + 1\n"
+                "        lbl.set_text(f\"Clicked {clicks[0]} times\")\n"
+                "    end\n"
+                "    btn = win.button_fn(\"Click Me\", 0, 0, 120, 34, on_click)\n"
+                "    box = gui.VBox(padding=20, gap=12, justify=\"center\")\n"
+                "    box.add(lbl.hwnd(), height=28)\n"
+                "    box.add(btn.hwnd(), width=140, height=34, align=\"start\")\n"
+                "    win.set_vbox(box)\n"
+                "    win.run()\n"
+                "end\n");
+        } else if (kind == "lib") {
+            write_if_missing(root / "src" / "lib.np",
+                "# " + proj_name + " shared library entry point\n\n"
+                "export def add(a: int, b: int) -> int\n"
+                "    return a + b\n"
+                "end\n");
+        } else {
+            write_if_missing(root / "src" / "main.np",
+                "# " + proj_name + " entry point\n\n"
+                "def greet(who: str) -> str\n"
+                "    return f\"Hello from {who}!\"\n"
+                "end\n\n"
+                "print(greet(\"" + proj_name + "\"))\n");
+        }
 
         write_if_missing(root / "tests" / "basic_test.np",
             "# Basic unit test\n"
             "assert(2 + 2 == 4)\n"
             "print(\"basic_test ok\")\n");
 
-        std::cout << "Initialized NewPy project '" << proj_name << "' in " << root.string() << "\n";
+        std::cout << (cmd == "new" ? "Created" : "Initialized") << " NewPy " << kind
+                  << " project '" << proj_name << "' in " << root.string() << "\n";
         return 0;
     }
 
@@ -1053,7 +1135,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     }
 
     int sub_arg_start = 2;
-    if ((cmd == "build" || cmd == "run" || cmd == "clean" || cmd == "test") && argc >= 3) {
+    if ((cmd == "build" || cmd == "run" || cmd == "clean" || cmd == "test" || cmd == "deps" || cmd == "install") && argc >= 3) {
         std::string cand = argv[2];
         if (!cand.empty() && cand[0] != '-' && cand != "--") {
             std::error_code ec;
@@ -1076,6 +1158,11 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     }
 
     if (cmd == "clean") {
+        bool clean_all = false;
+        for (int k = sub_arg_start; k < argc; ++k) {
+            if (std::string(argv[k]) == "--all") clean_all = true;
+        }
+        bool removed_any = false;
         fs::path target_dir = fs::current_path() / "target";
         if (fs::exists(target_dir)) {
             std::error_code ec;
@@ -1085,8 +1172,148 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                 return 1;
             }
             std::cout << "Removed " << target_dir.string() << "\n";
+            removed_any = true;
+        }
+        if (clean_all) {
+            fs::path cache_dir = fs::current_path() / ".newpy";
+            if (fs::exists(cache_dir)) {
+                std::error_code ec;
+                fs::remove_all(cache_dir, ec);
+                if (ec) {
+                    std::cerr << "error: failed to remove .newpy/: " << ec.message() << "\n";
+                    return 1;
+                }
+                std::cout << "Removed " << cache_dir.string() << "\n";
+                removed_any = true;
+            }
+        }
+        if (!removed_any) {
+            std::cout << "Nothing to clean.\n";
+        }
+        return 0;
+    }
+
+    auto fetch_git_dep = [&](const std::string& name, const std::string& url, const std::string& tag) -> bool {
+        fs::path deps_root = fs::current_path() / ".newpy" / "deps";
+        std::error_code ec;
+        fs::create_directories(deps_root, ec);
+        fs::path dest = deps_root / name;
+        if (fs::exists(dest, ec)) {
+            std::vector<std::string> gargs = {"-C", dest.string(), "fetch", "--depth", "1", "origin"};
+            if (!tag.empty()) gargs.push_back(tag);
+            (void)newpy::run_executable(fs::path("git"), gargs);
+            std::cout << "Cached git dependency '" << name << "' at " << dest.string() << "\n";
+            return true;
+        }
+        std::vector<std::string> gargs = {"clone", "--depth", "1"};
+        if (!tag.empty()) {
+            gargs.push_back("--branch");
+            gargs.push_back(tag);
+        }
+        gargs.push_back(url);
+        gargs.push_back(dest.string());
+        int grc = newpy::run_executable(fs::path("git"), gargs);
+        if (grc != 0) {
+            std::cerr << "error: git clone failed for '" << name << "' (" << url << ")\n";
+            return false;
+        }
+        return true;
+    };
+
+    if (cmd == "add" || cmd == "remove") {
+        std::string dep_name;
+        std::string dep_path;
+        std::string dep_git;
+        std::string dep_tag;
+        bool no_fetch = false;
+        for (int k = 2; k < argc; ++k) {
+            std::string a = argv[k];
+            if (a == "--path" && k + 1 < argc) {
+                dep_path = argv[++k];
+            } else if (a == "--git" && k + 1 < argc) {
+                dep_git = argv[++k];
+            } else if (a == "--tag" && k + 1 < argc) {
+                dep_tag = argv[++k];
+            } else if (a == "--no-fetch") {
+                no_fetch = true;
+            } else if (!a.empty() && a[0] != '-') {
+                if (dep_name.empty()) dep_name = a;
+                else if (dep_path.empty() && dep_git.empty()) dep_path = a;
+            }
+        }
+        if (dep_name.empty() || (cmd == "add" && dep_path.empty() && dep_git.empty())) {
+            std::cerr << (cmd == "add"
+                ? "error: usage: newpyc add <name> --path <dir> | --git <url> [--tag <ref>]\n"
+                : "error: usage: newpyc remove <name>\n");
+            return 1;
+        }
+        std::ifstream in(manifest_path);
+        std::vector<std::string> lines;
+        std::string ln;
+        while (std::getline(in, ln)) lines.push_back(ln);
+        in.close();
+
+        bool in_deps = false;
+        int deps_header_idx = -1;
+        int deps_insert_idx = -1;
+        int existing_idx = -1;
+        for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+            std::string t = trim_str(lines[static_cast<size_t>(i)]);
+            if (!t.empty() && t.front() == '[' && t.back() == ']') {
+                if (in_deps && deps_insert_idx < 0) deps_insert_idx = i;
+                std::string sec = trim_str(t.substr(1, t.size() - 2));
+                in_deps = (sec == "dependencies");
+                if (in_deps) deps_header_idx = i;
+                continue;
+            }
+            if (in_deps) {
+                auto eq = t.find('=');
+                if (eq != std::string::npos) {
+                    std::string k = trim_str(t.substr(0, eq));
+                    if (k == dep_name) existing_idx = i;
+                }
+            }
+        }
+        if (cmd == "remove") {
+            if (existing_idx < 0) {
+                std::cerr << "error: dependency '" << dep_name << "' not found in newpy.toml\n";
+                return 1;
+            }
+            lines.erase(lines.begin() + existing_idx);
+            std::ofstream out(manifest_path);
+            for (const auto& l : lines) out << l << "\n";
+            std::cout << "Removed dependency '" << dep_name << "' from newpy.toml\n";
+            return 0;
+        }
+        std::string entry_line;
+        std::string target_desc;
+        if (!dep_git.empty()) {
+            entry_line = dep_name + " = { git = \"" + dep_git + "\"";
+            if (!dep_tag.empty()) entry_line += ", tag = \"" + dep_tag + "\"";
+            entry_line += " }";
+            target_desc = dep_git + (dep_tag.empty() ? "" : ("@" + dep_tag));
         } else {
-            std::cout << "Nothing to clean (target/ does not exist).\n";
+            std::string norm_path = dep_path;
+            for (char& ch : norm_path) if (ch == '\\') ch = '/';
+            entry_line = dep_name + " = { path = \"" + norm_path + "\" }";
+            target_desc = norm_path;
+        }
+        if (existing_idx >= 0) {
+            lines[static_cast<size_t>(existing_idx)] = entry_line;
+        } else if (deps_header_idx >= 0) {
+            int pos = (deps_insert_idx >= 0) ? deps_insert_idx : static_cast<int>(lines.size());
+            lines.insert(lines.begin() + pos, entry_line);
+        } else {
+            if (!lines.empty() && !lines.back().empty()) lines.push_back("");
+            lines.push_back("[dependencies]");
+            lines.push_back(entry_line);
+        }
+        std::ofstream out(manifest_path);
+        for (const auto& l : lines) out << l << "\n";
+        std::cout << (existing_idx >= 0 ? "Updated" : "Added") << " dependency '" << dep_name
+                  << "' -> " << target_desc << "\n";
+        if (!dep_git.empty() && !no_fetch) {
+            if (!fetch_git_dep(dep_name, dep_git, dep_tag)) return 1;
         }
         return 0;
     }
@@ -1094,13 +1321,101 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     ProjectManifest pm;
     load_project_manifest(manifest_path, pm);
 
+    if (cmd == "deps") {
+        bool do_fetch = false;
+        for (int k = sub_arg_start; k < argc; ++k) {
+            if (std::string(argv[k]) == "--fetch") do_fetch = true;
+        }
+        std::cout << pm.name << " v" << pm.version << " (" << pm.kind << ", entry=" << pm.entry << ")\n";
+        if (pm.dependencies.empty()) {
+            std::cout << "  Dependencies: (none)\n";
+        } else {
+            std::cout << "  Dependencies:\n";
+            for (const auto& d : pm.dependencies) {
+                std::error_code ec;
+                if (!d.git_url.empty()) {
+                    fs::path dp = fs::current_path() / ".newpy" / "deps" / d.name;
+                    if (do_fetch && !fs::exists(dp, ec)) {
+                        (void)fetch_git_dep(d.name, d.git_url, d.git_tag);
+                    }
+                    bool ok = fs::exists(dp, ec);
+                    std::cout << "    " << (ok ? "[OK]     " : "[UNFETCHED]") << " " << d.name
+                              << " -> git:" << d.git_url << (d.git_tag.empty() ? "" : ("@" + d.git_tag)) << "\n";
+                } else {
+                    fs::path dp(d.path);
+                    if (dp.is_relative()) dp = fs::current_path() / dp;
+                    bool ok = fs::exists(dp, ec);
+                    std::cout << "    " << (ok ? "[OK]     " : "[MISSING]") << " " << d.name << " -> " << d.path << "\n";
+                }
+            }
+        }
+        if (!pm.include_dirs.empty()) {
+            std::cout << "  Include dirs:\n";
+            for (const auto& inc : pm.include_dirs) std::cout << "    -I " << inc << "\n";
+        }
+        if (!pm.link_libs.empty()) {
+            std::cout << "  Link libs:\n";
+            for (const auto& lib : pm.link_libs) std::cout << "    -l " << lib << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "install") {
+        fs::path bin_dir;
+        bool force = false;
+        for (int k = sub_arg_start; k < argc; ++k) {
+            std::string a = argv[k];
+            if (a == "--force" || a == "-f") force = true;
+            else if (a == "--dir" && k + 1 < argc) bin_dir = fs::path(argv[++k]);
+        }
+        if (bin_dir.empty()) {
+#ifdef _WIN32
+            const char* local_app = std::getenv("LOCALAPPDATA");
+            bin_dir = local_app ? (fs::path(local_app) / "newpy" / "bin") : (fs::current_path() / "bin");
+#else
+            const char* home = std::getenv("HOME");
+            bin_dir = home ? (fs::path(home) / ".local" / "bin") : (fs::current_path() / "bin");
+#endif
+        }
+        std::vector<std::string> bargs = {"build", "--release"};
+        if (force) bargs.push_back("--force");
+        int rc = newpy::run_executable(fs::path(self_exe), bargs);
+        if (rc != 0) return 1;
+        fs::path target_dir = fs::current_path() / "target";
+#ifdef _WIN32
+        std::string ext = (pm.kind == "lib") ? ".dll" : ".exe";
+#else
+        std::string ext = (pm.kind == "lib") ? ".so" : "";
+#endif
+        fs::path src_bin = target_dir / (pm.name + ext);
+        if (!fs::exists(src_bin)) {
+            std::cerr << "error: built binary not found at " << src_bin.string() << "\n";
+            return 1;
+        }
+        std::error_code ec;
+        fs::create_directories(bin_dir, ec);
+        fs::path dst_bin = bin_dir / src_bin.filename();
+        fs::copy_file(src_bin, dst_bin, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::cerr << "error: failed to install to " << dst_bin.string() << ": " << ec.message() << "\n";
+            return 1;
+        }
+        for (const auto& entry : fs::directory_iterator(target_dir, ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".dll" && entry.path() != src_bin) {
+                fs::copy_file(entry.path(), bin_dir / entry.path().filename(), fs::copy_options::overwrite_existing, ec);
+            }
+        }
+        std::cout << "Installed " << dst_bin.string() << "\n";
+        return 0;
+    }
+
     if (cmd == "build" || cmd == "run") {
         fs::path target_dir = fs::current_path() / "target";
         fs::create_directories(target_dir);
 #ifdef _WIN32
-        fs::path out_exe = target_dir / (pm.name + ".exe");
+        fs::path out_exe = target_dir / (pm.name + ((pm.kind == "lib") ? ".dll" : ".exe"));
 #else
-        fs::path out_exe = target_dir / pm.name;
+        fs::path out_exe = target_dir / (pm.name + ((pm.kind == "lib") ? ".so" : ""));
 #endif
         int eff_opt = pm.opt;
         bool eff_debug = pm.debug;
@@ -1114,7 +1429,8 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             else if (a == "-O0") { eff_opt = 0; force_rebuild = true; }
             else if (a == "-O1") { eff_opt = 1; force_rebuild = true; }
             else if (a == "-O2") { eff_opt = 2; force_rebuild = true; }
-            else if (a == "-O3" || a == "--release") { eff_opt = 3; force_rebuild = true; }
+            else if (a == "-O3") { eff_opt = 3; force_rebuild = true; }
+            else if (a == "--release") { eff_opt = 2; eff_debug = false; extra_flags.push_back("--no-trace"); force_rebuild = true; }
             else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; force_rebuild = true; }
             else if (a == "-v" || a == "--verbose" || a == "--keep-ll" || a == "--keep-obj") {
                 extra_flags.push_back(a);
@@ -1181,7 +1497,8 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         for (const auto& l : pm.link_libs) { build_args.push_back("-l"); build_args.push_back(l); }
         for (const auto& fl : pm.flags) build_args.push_back(fl);
         if (eff_debug) build_args.push_back("-g");
-        if (pm.subsystem == "windows" || pm.subsystem == "gui") build_args.push_back("--windows");
+        if (pm.kind == "lib") { build_args.push_back("--shared"); build_args.push_back("--emit-stub"); }
+        if (pm.kind == "gui" || pm.subsystem == "windows" || pm.subsystem == "gui") build_args.push_back("--windows");
         for (const auto& ef : extra_flags) build_args.push_back(ef);
         if (cmd == "run") {
             build_args.push_back("--run");
@@ -1208,9 +1525,20 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         std::string filter;
         int eff_opt = 0;
         bool fail_fast = false;
+        bool list_only = false;
+        int jobs = 1;
         for (int k = sub_arg_start; k < argc; ++k) {
             std::string a = argv[k];
             if (a == "--fail-fast") fail_fast = true;
+            else if (a == "--list") list_only = true;
+            else if (a == "--parallel") {
+                unsigned hc = std::thread::hardware_concurrency();
+                jobs = static_cast<int>(hc > 0 ? (hc < 4u ? hc : 4u) : 2u);
+            } else if (a == "-j" && k + 1 < argc) {
+                jobs = (std::max)(1, std::atoi(argv[++k]));
+            } else if (a.rfind("-j", 0) == 0 && a.size() > 2) {
+                jobs = (std::max)(1, std::atoi(a.substr(2).c_str()));
+            }
             else if (a == "-O0") eff_opt = 0;
             else if (a == "-O1") eff_opt = 1;
             else if (a == "-O2") eff_opt = 2;
@@ -1228,34 +1556,64 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             }
         }
         std::sort(test_files.begin(), test_files.end());
-        int passed = 0, failed = 0;
+        if (list_only) {
+            for (const auto& tf : test_files) {
+                std::cout << tf.filename().string() << "\n";
+            }
+            return 0;
+        }
+        std::atomic<int> passed{0};
+        std::atomic<int> failed{0};
+        std::atomic<bool> stop_flag{false};
+        std::atomic<size_t> next_idx{0};
+        std::mutex io_mtx;
         fs::path target_tests = fs::current_path() / "target" / "tests";
         fs::create_directories(target_tests);
-        for (const auto& tf : test_files) {
-            std::string stem = tf.stem().string();
+
+        auto worker = [&]() {
+            while (true) {
+                if (stop_flag.load()) break;
+                size_t idx = next_idx.fetch_add(1);
+                if (idx >= test_files.size()) break;
+                const fs::path& tf = test_files[idx];
+                std::string stem = tf.stem().string();
 #ifdef _WIN32
-            fs::path out_exe = target_tests / (stem + ".exe");
+                fs::path out_exe = target_tests / (stem + ".exe");
 #else
-            fs::path out_exe = target_tests / stem;
+                fs::path out_exe = target_tests / stem;
 #endif
-            std::vector<std::string> test_args = {
-                tf.string(), "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string(), "--run"
-            };
-            for (const auto& d : pm.include_dirs) { test_args.push_back("-I"); test_args.push_back(d); }
-            for (const auto& d : pm.link_dirs) { test_args.push_back("-L"); test_args.push_back(d); }
-            for (const auto& l : pm.link_libs) { test_args.push_back("-l"); test_args.push_back(l); }
-            int rc = newpy::run_executable(fs::path(self_exe), test_args);
-            if (rc == 0) {
-                std::cout << "[PASS] " << tf.filename().string() << "\n";
-                passed++;
-            } else {
-                std::cout << "[FAIL] " << tf.filename().string() << "\n";
-                failed++;
-                if (fail_fast) break;
+                std::vector<std::string> test_args = {
+                    tf.string(), "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string(), "--run"
+                };
+                for (const auto& d : pm.include_dirs) { test_args.push_back("-I"); test_args.push_back(d); }
+                for (const auto& d : pm.link_dirs) { test_args.push_back("-L"); test_args.push_back(d); }
+                for (const auto& l : pm.link_libs) { test_args.push_back("-l"); test_args.push_back(l); }
+                int rc = newpy::run_executable(fs::path(self_exe), test_args);
+                {
+                    std::lock_guard<std::mutex> lk(io_mtx);
+                    if (rc == 0) {
+                        std::cout << "[PASS] " << tf.filename().string() << "\n" << std::flush;
+                        passed.fetch_add(1);
+                    } else {
+                        std::cout << "[FAIL] " << tf.filename().string() << "\n" << std::flush;
+                        failed.fetch_add(1);
+                        if (fail_fast) stop_flag.store(true);
+                    }
+                }
             }
+        };
+
+        int n_workers = (std::min)(jobs, static_cast<int>(test_files.size()));
+        if (n_workers <= 1) {
+            worker();
+        } else {
+            std::vector<std::thread> pool;
+            pool.reserve(static_cast<size_t>(n_workers));
+            for (int w = 0; w < n_workers; ++w) pool.emplace_back(worker);
+            for (auto& th : pool) th.join();
         }
-        std::cout << "Test summary: " << passed << " passed, " << failed << " failed\n";
-        return failed == 0 ? 0 : 1;
+        std::cout << "Test summary: " << passed.load() << " passed, " << failed.load() << " failed\n";
+        return failed.load() == 0 ? 0 : 1;
     }
     return 1;
 }
@@ -1269,7 +1627,9 @@ int main(int argc, char** argv) {
     }
 
     std::string first_arg = argv[1];
-    if (first_arg == "init" || first_arg == "build" || first_arg == "run" ||
+    if (first_arg == "init" || first_arg == "new" || first_arg == "add" ||
+        first_arg == "remove" || first_arg == "deps" || first_arg == "install" ||
+        first_arg == "build" || first_arg == "run" ||
         first_arg == "test" || first_arg == "clean" || first_arg == "doc" ||
         first_arg == "fmt" || first_arg == "repl" || first_arg == "lsp" || first_arg == "dap" ||
         first_arg == "doctor" || first_arg == "check") {
@@ -1308,7 +1668,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.25.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.27.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

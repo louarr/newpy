@@ -79,8 +79,13 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 .\build\newpyc.exe run examples\hello.np
 
 # Project workflow (newpy.toml)
-.\build\newpyc.exe init my_app
-.\build\newpyc.exe build
+.\build\newpyc.exe new my_app --gui
+.\build\newpyc.exe add geom --path ..\geom
+.\build\newpyc.exe add utils --git https://github.com/user/utils.git --tag v0.1.0
+.\build\newpyc.exe deps --fetch
+.\build\newpyc.exe build --release
+.\build\newpyc.exe test --parallel
+.\build\newpyc.exe install
 .\build\newpyc.exe check
 .\build\newpyc.exe run -- arg1 arg2
 .\build\newpyc.exe run --watch src\main.np

@@ -1,0 +1,57 @@
+# NewPy Mini-IDE: Tab Title & Lookup Helpers
+import path
+import state
+
+def format_tab_title(fpath: str, dirty: bool) -> str
+    name = "Untitled.np"
+    if fpath != ""
+        name = path.basename(fpath)
+    end
+    if dirty
+        return name + " *"
+    end
+    return name
+end
+
+def find_tab_by_pane(tabs: list[state.EditorTab], pane_idx: int) -> int
+    i = 0
+    while i < len(tabs)
+        if tabs[i].is_open and tabs[i].pane == pane_idx
+            return i
+        end
+        i = i + 1
+    end
+    return -1
+end
+
+def find_open_tab_by_path(tabs: list[state.EditorTab], fpath: str) -> int
+    target = fpath.lower()
+    i = 0
+    while i < len(tabs)
+        if tabs[i].is_open and tabs[i].path.lower() == target
+            return i
+        end
+        i = i + 1
+    end
+    return -1
+end
+
+def count_open_tabs(tabs: list[state.EditorTab]) -> int
+    n = 0
+    for t in tabs
+        if t.is_open
+            n = n + 1
+        end
+    end
+    return n
+end
+
+def count_dirty_tabs(tabs: list[state.EditorTab]) -> int
+    n = 0
+    for t in tabs
+        if t.is_open and t.dirty
+            n = n + 1
+        end
+    end
+    return n
+end

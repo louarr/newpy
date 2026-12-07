@@ -137,9 +137,13 @@ img.close()
 | Command | Description |
 | :--- | :--- |
 | `newpyc run app.np` | Compile and run a file (incremental cache) |
-| `newpyc build [folder] [--force]` | Build project defined in `newpy.toml` (current dir or `[folder]`) |
-| `newpyc test [folder] [filter]` | Run project tests |
-| `newpyc clean [folder]` | Remove `target/` build directory |
+| `newpyc new <name> [--cli\|--gui\|--lib]` | Create a new project from a CLI, Win32 GUI, or DLL template |
+| `newpyc add <name> --path <dir>` / `--git <url>` | Add local path or git (`--tag`) dependency to `newpy.toml` |
+| `newpyc remove` / `deps [--fetch]` | Remove a dependency or list/fetch resolved dependencies |
+| `newpyc build [folder] [--release] [--force]` | Build project defined in `newpy.toml` (`--release` uses `-O2 --no-trace`) |
+| `newpyc install [folder] [--dir <path>]` | Build release binary and install to PATH bin dir |
+| `newpyc test [folder] [filter] [--parallel] [--list]` | Run (optionally in parallel) or list project tests |
+| `newpyc clean [folder] [--all]` | Remove `target/` (and `.newpy/` dep cache with `--all`) |
 | `newpyc lsp` / `newpyc dap` | Start built-in native LSP or DAP server over stdio |
 | `newpyc fmt app.np` | Format NewPy source code in place |
 | `newpyc doc <module>` | Print stdlib module documentation |

@@ -1,0 +1,26 @@
+# NewPy Mini-IDE: Document Symbol Outline Extraction
+import state
+
+def extract_outline(src: str) -> list[state.OutlineEntry]
+    out: list[state.OutlineEntry] = []
+    lines = src.split("\n")
+    ln = 1
+    for raw_line in lines
+        s = raw_line.strip()
+        if s.startswith("def ") or s.startswith("class ") or s.startswith("enum ") or s.startswith("struct ") or s.startswith("trait ") or s.startswith("impl ") or s.startswith("type ") or s.startswith("const ") or s.startswith("export def ")
+            lbl = f"L{ln}: {s}"
+            out.append(state.OutlineEntry(lbl, ln))
+        end
+        ln = ln + 1
+    end
+    return out
+end
+
+def find_line(entries: list[state.OutlineEntry], label: str) -> int
+    for item in entries
+        if item.label == label
+            return item.line
+        end
+    end
+    return -1
+end

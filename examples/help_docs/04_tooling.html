@@ -1,7 +1,7 @@
 <html>
 <head>
   <title>4. CLI &amp; Editor Tooling</title>
-  <meta name="keywords" content="cli, newpyc, doctor, check, watch, fmt, doc, repl, lsp, dap, vscode, mini_ide" />
+  <meta name="keywords" content="cli, newpyc, new, init, add, remove, deps, install, doctor, check, watch, fmt, doc, repl, lsp, dap, vscode, mini_ide" />
 </head>
 <body>
   <h1 style="color: #0f172a;">4. CLI &amp; Editor Tooling</h1>
@@ -19,14 +19,19 @@
       </tr>
     </thead>
     <tbody>
-      <tr><td><code>newpyc init &lt;name&gt;</code></td><td>Scaffold a new <code>newpy.toml</code> project</td></tr>
+      <tr><td><code>newpyc new &lt;name&gt; [--cli|--gui|--lib]</code></td><td>Create a new project folder from a CLI, Win32 GUI, or DLL template</td></tr>
+      <tr><td><code>newpyc init [dir] [--cli|--gui|--lib]</code></td><td>Initialize <code>newpy.toml</code> in an existing directory</td></tr>
+      <tr><td><code>newpyc add &lt;name&gt; --path &lt;dir&gt;</code> / <code>--git &lt;url&gt;</code></td><td>Add local path or git (<code>--tag</code>) dependency to <code>[dependencies]</code></td></tr>
+      <tr><td><code>newpyc remove &lt;name&gt;</code> / <code>deps [--fetch]</code></td><td>Remove a dependency or inspect/fetch resolved dependencies</td></tr>
+      <tr><td><code>newpyc build [folder] [--release]</code></td><td>Build project (<code>--release</code> compiles with <code>-O2 --no-trace</code>)</td></tr>
+      <tr><td><code>newpyc install [folder] [--dir p]</code></td><td>Build release binary and install to PATH bin directory</td></tr>
       <tr><td><code>newpyc run [--watch] [file]</code></td><td>Compile and run (with optional live watch reload)</td></tr>
       <tr><td><code>newpyc check [file|folder]</code></td><td>Fast type-check without linking</td></tr>
-      <tr><td><code>newpyc build / test / clean</code></td><td>Build, run <code>tests/*_test.np</code>, or clean <code>target/</code></td></tr>
-      <tr><td><code>newpyc fmt &lt;file&gt;</code></td><td>Format NewPy source code</td></tr>
-      <tr><td><code>newpyc doc [module]</code></td><td>Inspect stdlib APIs (classes, fields, functions)</td></tr>
-      <tr><td><code>newpyc doctor / repl</code></td><td>Verify toolchain or launch interactive REPL</td></tr>
-      <tr><td><code>newpyc lsp / dap</code></td><td>Native Language Server &amp; Debug Adapter over stdio</td></tr>
+      <tr><td><code>newpyc test [filter] [--parallel] [--list]</code></td><td>Discover, list, or run <code>tests/*_test.np</code> (optionally in parallel)</td></tr>
+      <tr><td><code>newpyc clean [folder] [--all]</code></td><td>Remove <code>target/</code> (and <code>.newpy/</code> dep cache with <code>--all</code>)</td></tr>
+      <tr><td><code>newpyc fmt &lt;file&gt;</code> / <code>doc [mod]</code></td><td>Format source code or inspect stdlib APIs (classes, fields, functions)</td></tr>
+      <tr><td><code>newpyc doctor</code> / <code>repl</code></td><td>Verify toolchain or launch interactive REPL</td></tr>
+      <tr><td><code>newpyc lsp</code> / <code>dap</code></td><td>Native Language Server &amp; Debug Adapter over stdio</td></tr>
     </tbody>
   </table>
 </body>

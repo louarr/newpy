@@ -56,3 +56,35 @@ def build_dual_picker_layout(inp_h: ptr, btn1_h: ptr, btn2_h: ptr, tbl_h: ptr, b
     root.add(tbl_h, weight=1, tag="table")
     return root
 end
+
+def build_new_project_layout(
+    name_lbl_h: ptr, name_inp_h: ptr,
+    dir_lbl_h: ptr, dir_inp_h: ptr, browse_h: ptr,
+    kind_lbl_h: ptr, kind_sel_h: ptr,
+    ok_h: ptr, cancel_h: ptr
+) -> gui.VBox
+    row_name = gui.HBox(padding=0, gap=8)
+    row_name.add(name_lbl_h, width=82, height=22, align="center", tag="name_lbl")
+    row_name.add(name_inp_h, weight=1, height=26, align="center", tag="name_inp")
+
+    row_dir = gui.HBox(padding=0, gap=8)
+    row_dir.add(dir_lbl_h, width=82, height=22, align="center", tag="dir_lbl")
+    row_dir.add(dir_inp_h, weight=1, height=26, align="center", tag="dir_inp")
+    row_dir.add(browse_h, width=78, height=26, align="center", tag="browse")
+
+    row_kind = gui.HBox(padding=0, gap=8)
+    row_kind.add(kind_lbl_h, width=82, height=22, align="center", tag="kind_lbl")
+    row_kind.add(kind_sel_h, weight=1, height=26, align="center", tag="kind_sel")
+
+    row_btn = gui.HBox(padding=0, gap=8)
+    row_btn.add_spacer(weight=1)
+    row_btn.add(ok_h, width=90, height=28, tag="ok")
+    row_btn.add(cancel_h, width=84, height=28, tag="cancel")
+
+    root = gui.VBox(padding=12, gap=10)
+    root.add_hbox(row_name, height=28)
+    root.add_hbox(row_dir, height=28)
+    root.add_hbox(row_kind, height=28)
+    root.add_hbox(row_btn, height=28)
+    return root
+end

@@ -7,6 +7,9 @@ import subprocess
 import config
 import diagnostics
 import dialogs
+import outline
+import tabs
+import project_wizard
 import state
 import runner
 import explorer
@@ -19,7 +22,7 @@ import palettes
 import git
 import watch
 
-APP_VERSION = "0.8.3"
+APP_VERSION = "0.9.0"
 
 st = state.IdeState()
 
@@ -167,30 +170,21 @@ def refresh_outline() -> void
         return
     end
     src = st.tabs[idx].editor.text()
-    lines = src.split("\n")
     root = tv_sym.add_root("Symbols", ICO_FOLDER)
-    ln = 1
-    for raw_line in lines
-        s = raw_line.strip()
-        if s.startswith("def ") or s.startswith("class ") or s.startswith("enum ") or s.startswith("struct ") or s.startswith("trait ") or s.startswith("export def ")
-            lbl = f"L{ln}: {s}"
-            tv_sym.add_child(root, lbl, ICO_FILE)
-            st.outline.append(state.OutlineEntry(lbl, ln))
-        end
-        ln = ln + 1
+    st.outline = outline.extract_outline(src)
+    for item in st.outline
+        tv_sym.add_child(root, item.label, ICO_FILE)
     end
     tv_sym.expand(root)
 end
 
 def on_outline_select(label: str) -> void
-    for item in st.outline
-        if item.label == label
-            idx = active_tab_index()
-            if idx >= 0 and idx < len(st.tabs)
-                st.tabs[idx].editor.goto_line(item.line, 1)
-                st.tabs[idx].editor.focus()
-            end
-            return
+    ln = outline.find_line(st.outline, label)
+    if ln > 0
+        idx = active_tab_index()
+        if idx >= 0 and idx < len(st.tabs)
+            st.tabs[idx].editor.goto_line(ln, 1)
+            st.tabs[idx].editor.focus()
         end
     end
 end
@@ -1354,19 +1348,66 @@ def _rd_cb(i: int) -> ptr
 end
 
 def on_new_project(_: int) -> void
-    d = gui.open_folder_dialog("Select Folder for New Project") ?? ""
-    if d == ""
-        return
+    dlg = win.dialog("New NewPy Project", 460, 210, resizable=False)
+    dialogs.center_dialog(win, dlg, 460, 210)
+    dlg.set_theme(st.theme)
+    name_lbl = dlg.label("Name:", 0, 0, 82, 22)
+    name_inp = dlg.input("my_app", 0, 0, 320, 26)
+    dir_lbl = dlg.label("Folder:", 0, 0, 82, 22)
+    dir_inp = dlg.input(st.workspace, 0, 0, 240, 26)
+    on_browse = fn() -> void
+        picked = gui.open_folder_dialog("Select Parent Folder") ?? ""
+        if picked != ""
+            dir_inp.set_value(picked)
+        end
     end
-    run_compiler(["init", d], d, f"newpyc init {d}")
-    st.workspace = d
-    sync_terminal_cwd(d)
-    save_ide_config()
-    refresh_explorer()
-    main_np = path.join(d, "src\\main.np")
-    if fs.exists(main_np)
-        open_file_path(main_np)
+    browse_btn = dlg.button_fn("Browse...", 0, 0, 78, 26, on_browse)
+    kind_lbl = dlg.label("Template:", 0, 0, 82, 22)
+    kind_sel = dlg.select(["CLI App (--cli)", "Win32 GUI (--gui)", "Shared Library (--lib)"], 0, 0, 320, 26)
+    on_cancel = fn() -> void
+        dlg.close()
     end
+    on_create = fn() -> void
+        pname = name_inp.value().strip()
+        err = project_wizard.validate_project_name(pname)
+        if err != ""
+            gui.alert("New Project", err)
+            return
+        end
+        pdir = dir_inp.value().strip()
+        if pdir == ""
+            gui.alert("New Project", "Select a parent folder first.")
+            return
+        end
+        klabel = kind_sel.value()
+        dest = project_wizard.target_project_dir(pdir, pname)
+        args = project_wizard.build_new_args(pdir, pname, klabel)
+        dlg.close()
+        run_compiler(args, pdir, f"newpyc new {dest}")
+        if fs.is_dir(dest)
+            st.workspace = dest
+            sync_terminal_cwd(dest)
+            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, dest)
+            save_ide_config()
+            rebuild_recent_menus()
+            refresh_explorer()
+            entry_np = project_wizard.entry_file_for_kind(dest, klabel)
+            if fs.exists(entry_np)
+                open_file_path(entry_np)
+            end
+        end
+    end
+    ok_btn = dlg.button_fn("Create", 0, 0, 90, 28, on_create)
+    cancel_btn = dlg.button_fn("Cancel", 0, 0, 84, 28, on_cancel)
+    dialogs.build_new_project_layout(
+        name_lbl.handle, name_inp.handle,
+        dir_lbl.handle, dir_inp.handle, browse_btn.handle,
+        kind_lbl.handle, kind_sel.handle,
+        ok_btn.handle, cancel_btn.handle
+    ).apply(0, 0, 444, 172)
+    dlg.show()
+    name_inp.focus()
+    name_inp.select_all()
 end
 
 def on_save(_: int) -> void
@@ -3377,7 +3418,7 @@ def on_window_close() -> int
     return 1
 end
 
-win.on_close(fn_ptr(on_window_close))
+win.on_close_confirm_fn(fn() -> bool => on_window_close() == 1)
 
 def on_tab_changed(_: int) -> void
     refresh_outline()
@@ -3405,7 +3446,7 @@ def on_drop_files(paths_nl: str) -> void
 end
 
 dock.on_tab_change(fn_ptr(on_tab_changed))
-win.on_drop_files(fn_ptr(on_drop_files))
+win.on_drop_files_fn(fn(paths_nl: str) -> void => on_drop_files(paths_nl))
 
 if st.settings.win_x >= 0 and st.settings.win_y >= 0
     win.set_bounds(st.settings.win_x, st.settings.win_y, st.settings.win_w, st.settings.win_h)
@@ -3413,14 +3454,7 @@ end
 
 # Context Menus for Tab Headers, TreeViews, and Tables
 def _tab_idx_for_pane(pane_idx: int) -> int
-    i = 0
-    while i < len(st.tabs)
-        if st.tabs[i].is_open and st.tabs[i].pane == pane_idx
-            return i
-        end
-        i = i + 1
-    end
-    return -1
+    return tabs.find_tab_by_pane(st.tabs, pane_idx)
 end
 
 def on_tab_ctx_save(pane_idx: int) -> void
