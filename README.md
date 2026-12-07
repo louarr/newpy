@@ -163,3 +163,12 @@ pwsh -File tests\run_tests.ps1 -Filter match
 - [GUI Layouts Guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`)](docs/GUI_LAYOUTS.md)
 - [Standard Library Reference](docs/STDLIB.md)
 - [Project Roadmap](ROADMAP.md)
+
+## Portable Windows Distribution (Unzip-and-Go)
+Build a zero-prerequisite Windows zip (bundled `llvm-mingw` UCRT + `lld` + `libnewpy_rt.a` + `std/` + `install.cmd`/`uninstall.ps1`):
+
+```powershell
+pwsh -File scripts\package_portable.ps1 -LlvmMingwDir C:\tools\llvm-mingw
+```
+
+Teammates unzip `dist\newpy-<ver>-win64-portable.zip` and double-click `install.cmd` — no Visual Studio Build Tools or LLVM install required.

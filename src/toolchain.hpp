@@ -11,6 +11,7 @@ struct BuildOptions {
     std::filesystem::path output_exe_path;
     std::filesystem::path output_ll_path;
     int opt_level = 2;          // 0, 1, 2, 3
+    std::string opt_flag;       // optional override: "s" (-Os) or "z" (-Oz)
     bool emit_ll_only = false;
     bool keep_ll = false;
     bool keep_obj = false;
@@ -29,6 +30,12 @@ struct BuildOptions {
 };
 
 struct ToolchainPaths {
+    bool use_portable_mingw = false;
+    bool use_llc = false;
+    std::filesystem::path portable_root;
+    std::filesystem::path mingw_lib_dir;
+    std::filesystem::path llc_exe;
+    std::filesystem::path lld_exe;
     std::filesystem::path clang_exe;
     std::filesystem::path msvc_link_exe;
     std::filesystem::path msvc_lib_dir;

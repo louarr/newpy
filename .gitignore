@@ -1,5 +1,8 @@
 # Build output & compiled artifacts
 build/
+build_mingw/
+dist/
+toolchain/
 *.exe
 *.obj
 *.lib

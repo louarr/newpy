@@ -380,6 +380,42 @@ ToolchainPaths discover_toolchain(bool verbose) {
     ToolchainPaths tc;
 
 #ifdef _WIN32
+    // 0. Check for bundled portable MinGW-UCRT toolchain (<exe_dir>\toolchain\)
+    {
+        fs::path self_dir = get_self_dir();
+        fs::path pt_root = self_dir / "toolchain";
+        fs::path pt_rt = pt_root / "lib" / "libnewpy_rt.a";
+        fs::path pt_syslib = pt_root / "x86_64-w64-mingw32" / "lib";
+        if (!fs::exists(pt_syslib)) pt_syslib = pt_root / "mingw-lib";
+        fs::path pt_clang = pt_root / "bin" / "clang.exe";
+        fs::path pt_llc = pt_root / "bin" / "llc.exe";
+        fs::path pt_lld = pt_root / "bin" / "ld.lld.exe";
+        if (!fs::exists(pt_lld)) pt_lld = pt_root / "bin" / "lld.exe";
+
+        bool has_backend = fs::exists(pt_clang) || fs::exists(pt_llc);
+        if (fs::exists(pt_rt) && fs::exists(pt_syslib) && has_backend && fs::exists(pt_lld)) {
+            tc.use_portable_mingw = true;
+            tc.portable_root = pt_root;
+            tc.mingw_lib_dir = pt_syslib;
+            tc.runtime_lib = pt_rt;
+            tc.lld_exe = pt_lld;
+            if (fs::exists(pt_clang)) {
+                tc.clang_exe = pt_clang;
+                tc.use_llc = false;
+            } else {
+                tc.llc_exe = pt_llc;
+                tc.use_llc = true;
+            }
+            if (verbose) {
+                std::cout << "[toolchain] mode    : portable MinGW-UCRT\n";
+                std::cout << "[toolchain] root    : " << tc.portable_root.string() << "\n";
+                std::cout << "[toolchain] backend : " << (tc.use_llc ? tc.llc_exe.string() : tc.clang_exe.string()) << "\n";
+                std::cout << "[toolchain] linker  : " << tc.lld_exe.string() << "\n";
+                std::cout << "[toolchain] runtime : " << tc.runtime_lib.string() << "\n";
+            }
+            return tc;
+        }
+    }
     // 1. Locate clang.exe (used to lower LLVM IR .ll -> x64 COFF .obj)
     tc.clang_exe = find_in_path("clang.exe");
     if (tc.clang_exe.empty()) {
@@ -519,14 +555,168 @@ ToolchainPaths discover_toolchain(bool verbose) {
 
 int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
     std::string target = opts.target_triple.empty() ? default_host_target_triple() : opts.target_triple;
+    std::string opt_str = opts.opt_flag.empty() ? std::to_string(opts.opt_level) : opts.opt_flag;
+    bool opt_size = (opts.opt_flag == "s" || opts.opt_flag == "z");
     fs::path obj_path = opts.output_exe_path;
 #ifdef _WIN32
+    if (tc.use_portable_mingw) {
+        std::string gnu_target = opts.target_triple.empty() ? "x86_64-w64-windows-gnu" : opts.target_triple;
+        obj_path.replace_extension(".o");
+
+        // Step 1: Lower .ll -> COFF .o via bundled clang.exe or llc.exe
+        int rc = 0;
+        if (tc.use_llc) {
+            std::vector<std::string> llc_args = {
+                "-filetype=obj",
+                "-O" + std::to_string(opts.opt_level),
+                "-mtriple=" + gnu_target,
+                opts.output_ll_path.string(),
+                "-o",
+                obj_path.string()
+            };
+            rc = run_process(tc.llc_exe, llc_args, opts.verbose);
+            if (rc != 0) {
+                std::cerr << "error: LLVM IR lowering failed (llc exit code " << rc << ")\n";
+                return rc;
+            }
+        } else {
+            std::vector<std::string> clang_args = {
+                "-c",
+                "-O" + opt_str,
+                "--target=" + gnu_target,
+                "-Wno-override-module",
+            };
+            if (opt_size) {
+                clang_args.push_back("-ffunction-sections");
+                clang_args.push_back("-fdata-sections");
+            }
+            clang_args.push_back(opts.output_ll_path.string());
+            clang_args.push_back("-o");
+            clang_args.push_back(obj_path.string());
+            rc = run_process(tc.clang_exe, clang_args, opts.verbose);
+            if (rc != 0) {
+                std::cerr << "error: LLVM IR lowering failed (clang exit code " << rc << ")\n";
+                return rc;
+            }
+        }
+
+        // Step 2: Link .o + libnewpy_rt.a -> native Windows .exe or .dll via bundled lld / clang
+        if (!tc.use_llc && !tc.clang_exe.empty()) {
+            std::vector<std::string> link_args = {
+                "--target=" + gnu_target,
+                "--sysroot=" + tc.portable_root.string(),
+                "--rtlib=compiler-rt",
+                "--unwindlib=none",
+                "-fuse-ld=lld",
+                "-L" + tc.mingw_lib_dir.string(),
+                obj_path.string(),
+                tc.runtime_lib.string(),
+                "-o",
+                opts.output_exe_path.string()
+            };
+            if (opts.shared_lib) {
+                fs::path implib_path = opts.output_exe_path;
+                implib_path.replace_extension(".lib");
+                link_args.push_back("-shared");
+                link_args.push_back("-Wl,--out-implib," + implib_path.string());
+            } else if (opts.windows_subsystem) {
+                link_args.push_back("-mwindows");
+            }
+            if (opts.debug_info) {
+                fs::path pdb_path = opts.output_exe_path;
+                pdb_path.replace_extension(".pdb");
+                link_args.push_back("-Wl,--pdb=" + pdb_path.string());
+            } else if (opt_size) {
+                link_args.push_back("-Wl,--gc-sections");
+                link_args.push_back("-Wl,-s");
+            }
+            for (const auto& dir : opts.link_lib_dirs) {
+                if (!dir.empty()) link_args.push_back("-L" + dir);
+            }
+            for (const auto& raw_lib : opts.link_libs) {
+                fs::path lp(raw_lib);
+                bool has_dir = lp.has_parent_path() || raw_lib.find('/') != std::string::npos || raw_lib.find('\\') != std::string::npos;
+                if (!lp.has_extension() && !has_dir) link_args.push_back("-l" + raw_lib);
+                else link_args.push_back(raw_lib);
+            }
+            const char* sys_libs[] = {
+                "-lkernel32", "-lws2_32", "-lwinhttp", "-lole32", "-loleaut32",
+                "-luser32", "-lgdi32", "-lcomctl32", "-lcomdlg32", "-lshell32",
+                "-ldwmapi", "-lshlwapi", "-luuid", "-ladvapi32"
+            };
+            for (const char* sl : sys_libs) link_args.push_back(sl);
+            rc = run_process(tc.clang_exe, link_args, opts.verbose);
+        } else {
+            std::vector<std::string> lld_args = {
+                "-m", "i386pep",
+                "--subsystem", opts.windows_subsystem ? "windows" : "console",
+                "-L" + tc.mingw_lib_dir.string(),
+                "-o", opts.output_exe_path.string()
+            };
+            if (opts.shared_lib) {
+                fs::path implib_path = opts.output_exe_path;
+                implib_path.replace_extension(".lib");
+                lld_args.push_back("--shared");
+                lld_args.push_back("--out-implib=" + implib_path.string());
+                lld_args.push_back((tc.mingw_lib_dir / "dllcrt2.o").string());
+            } else {
+                lld_args.push_back((tc.mingw_lib_dir / "crt2.o").string());
+            }
+            if (fs::exists(tc.mingw_lib_dir / "crtbegin.o")) {
+                lld_args.push_back((tc.mingw_lib_dir / "crtbegin.o").string());
+            }
+            lld_args.push_back(obj_path.string());
+            lld_args.push_back(tc.runtime_lib.string());
+            for (const auto& dir : opts.link_lib_dirs) {
+                if (!dir.empty()) lld_args.push_back("-L" + dir);
+            }
+            for (const auto& raw_lib : opts.link_libs) {
+                fs::path lp(raw_lib);
+                bool has_dir = lp.has_parent_path() || raw_lib.find('/') != std::string::npos || raw_lib.find('\\') != std::string::npos;
+                if (!lp.has_extension() && !has_dir) lld_args.push_back("-l" + raw_lib);
+                else lld_args.push_back(raw_lib);
+            }
+            lld_args.push_back("--start-group");
+            const char* core_libs[] = {
+                "-lmingw32", "-lmingwex", "-lmoldname", "-lucrt",
+                "-lkernel32", "-lws2_32", "-lwinhttp", "-lole32", "-loleaut32",
+                "-luser32", "-lgdi32", "-lcomctl32", "-lcomdlg32", "-lshell32",
+                "-ldwmapi", "-lshlwapi", "-luuid", "-ladvapi32"
+            };
+            for (const char* sl : core_libs) lld_args.push_back(sl);
+            if (fs::exists(tc.mingw_lib_dir / "libclang_rt.builtins-x86_64.a")) {
+                lld_args.push_back("-lclang_rt.builtins-x86_64");
+            }
+            lld_args.push_back("--end-group");
+            if (fs::exists(tc.mingw_lib_dir / "crtend.o")) {
+                lld_args.push_back((tc.mingw_lib_dir / "crtend.o").string());
+            }
+            if (opts.debug_info) {
+                fs::path pdb_path = opts.output_exe_path;
+                pdb_path.replace_extension(".pdb");
+                lld_args.push_back("--pdb=" + pdb_path.string());
+            } else if (opt_size) {
+                lld_args.push_back("--gc-sections");
+                lld_args.push_back("-s");
+            }
+            rc = run_process(tc.lld_exe, lld_args, opts.verbose);
+        }
+        if (rc != 0) {
+            std::cerr << "error: portable MinGW linker failed (exit code " << rc << ")\n";
+            return rc;
+        }
+        if (!opts.keep_obj) {
+            std::error_code ec;
+            fs::remove(obj_path, ec);
+        }
+        return 0;
+    }
     obj_path.replace_extension(".obj");
 
     // Step 1: Compile LLVM IR (.ll) -> COFF object file (.obj)
     std::vector<std::string> clang_args = {
         "-c",
-        "-O" + std::to_string(opts.opt_level),
+        "-O" + opt_str,
         "--target=" + target,
         "-Wno-override-module",
         opts.output_ll_path.string(),
@@ -581,6 +771,9 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
         pdb_path.replace_extension(".pdb");
         link_args.push_back("/DEBUG");
         link_args.push_back("/PDB:" + pdb_path.string());
+    } else if (opt_size) {
+        link_args.push_back("/OPT:REF");
+        link_args.push_back("/OPT:ICF");
     }
     for (const auto& dir : opts.link_lib_dirs) {
         if (!dir.empty()) {
@@ -608,10 +801,14 @@ int compile_ll_to_exe(const BuildOptions& opts, const ToolchainPaths& tc) {
     // Step 1: Compile LLVM IR (.ll) -> ELF/Mach-O object file (.o)
     std::vector<std::string> clang_args = {
         "-c",
-        "-O" + std::to_string(opts.opt_level),
+        "-O" + opt_str,
         "--target=" + target,
         "-Wno-override-module",
     };
+    if (opt_size) {
+        clang_args.push_back("-ffunction-sections");
+        clang_args.push_back("-fdata-sections");
+    }
     if (opts.shared_lib) {
         clang_args.push_back("-fPIC");
     }

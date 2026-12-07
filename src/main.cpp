@@ -90,7 +90,7 @@ static void print_usage() {
         << "  --trace-lines      Force exact per-line tracebacks even at -O2/-O3\n"
         << "  -g, --debug        Emit LLVM debug info (!dbg) and PDB/DWARF debug symbols\n"
         << "  --target <triple>  Override LLVM target triple (default: host target)\n"
-        << "  -O0/-O1/-O2/-O3    Set LLVM optimization level (default: -O2, or -O0 with -g)\n"
+        << "  -O0/-O1/-O2/-O3/-Os/-Oz  Set LLVM optimization level (-Os/-Oz optimize for size + strip)\n"
         << "  -r, --run          Run the compiled executable immediately after building\n"
         << "  -- <args...>       Pass remaining arguments to the program when using --run\n"
         << "  -V, --version      Show compiler version\n"
@@ -801,7 +801,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.45.0)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.46.1)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -821,6 +821,13 @@ static int run_doctor_command(const std::string& self_exe) {
 
     try {
         newpy::ToolchainPaths tc = newpy::discover_toolchain(false);
+        if (tc.use_portable_mingw) {
+            std::cout << "  [OK]      mode:   portable MinGW-UCRT (" << tc.portable_root.string() << ")\n";
+            std::cout << "  [OK]      backend:" << (tc.use_llc ? (" " + tc.llc_exe.string()) : (" " + tc.clang_exe.string())) << "\n";
+            std::cout << "  [OK]      linker: " << tc.lld_exe.string() << "\n";
+            std::cout << "  [OK]      rtlib:  " << tc.runtime_lib.string() << "\n";
+            std::cout << "  [OK]      syslib: " << tc.mingw_lib_dir.string() << "\n";
+        } else {
         if (!tc.clang_exe.empty() && fs::exists(tc.clang_exe, ec)) {
             std::cout << "  [OK]      clang:  " << tc.clang_exe.string() << "\n";
         } else {
@@ -859,6 +866,7 @@ static int run_doctor_command(const std::string& self_exe) {
             missing++;
         }
 #endif
+        }
     } catch (const std::exception& e) {
         std::cout << "  [MISSING] toolchain: " << e.what() << "\n";
         missing++;
@@ -1512,6 +1520,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
         fs::path out_exe = target_dir / (pm.name + ((pm.kind == "lib") ? ".so" : ""));
 #endif
         int eff_opt = pm.opt;
+        std::string eff_opt_flag;
         bool eff_debug = pm.debug;
         if (eff_debug && pm.opt == 2) eff_opt = 0;
         bool force_rebuild = false;
@@ -1523,7 +1532,9 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             else if (a == "-O0") { eff_opt = 0; force_rebuild = true; }
             else if (a == "-O1") { eff_opt = 1; force_rebuild = true; }
             else if (a == "-O2") { eff_opt = 2; force_rebuild = true; }
-            else if (a == "-O3") { eff_opt = 3; force_rebuild = true; }
+            else if (a == "-O3") { eff_opt = 3; eff_opt_flag.clear(); force_rebuild = true; }
+            else if (a == "-Os") { eff_opt = 2; eff_opt_flag = "s"; force_rebuild = true; }
+            else if (a == "-Oz") { eff_opt = 2; eff_opt_flag = "z"; force_rebuild = true; }
             else if (a == "--release") { eff_opt = 2; eff_debug = false; extra_flags.push_back("--no-trace"); force_rebuild = true; }
             else if (a == "-g" || a == "--debug") { eff_debug = true; eff_opt = 0; force_rebuild = true; }
             else if (a == "-v" || a == "--verbose" || a == "--keep-ll" || a == "--keep-obj") {
@@ -1584,7 +1595,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             }
         }
         std::vector<std::string> build_args = {
-            pm.entry, "-I", "src", "-O" + std::to_string(eff_opt), "-o", out_exe.string()
+            pm.entry, "-I", "src", "-O" + (eff_opt_flag.empty() ? std::to_string(eff_opt) : eff_opt_flag), "-o", out_exe.string()
         };
         for (const auto& d : pm.include_dirs) { build_args.push_back("-I"); build_args.push_back(d); }
         for (const auto& d : pm.link_dirs) { build_args.push_back("-L"); build_args.push_back(d); }
@@ -1776,7 +1787,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.45.0 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.46.1 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
@@ -1861,6 +1872,15 @@ int main(int argc, char** argv) {
             opt_specified = true;
         } else if (arg == "-O3") {
             opts.opt_level = 3;
+            opts.opt_flag.clear();
+            opt_specified = true;
+        } else if (arg == "-Os") {
+            opts.opt_level = 2;
+            opts.opt_flag = "s";
+            opt_specified = true;
+        } else if (arg == "-Oz") {
+            opts.opt_level = 2;
+            opts.opt_flag = "z";
             opt_specified = true;
         } else if (arg == "-o") {
             if (i + 1 >= argc) {
