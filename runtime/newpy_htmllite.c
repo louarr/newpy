@@ -14,6 +14,7 @@
 
 extern void* np_alloc(int64_t bytes);
 
+#ifdef _WIN32
 static char* hl_strdup_gc(const char* s) {
     if (!s) s = "";
     size_t n = strlen(s);
@@ -22,8 +23,6 @@ static char* hl_strdup_gc(const char* s) {
     out[n] = '\0';
     return out;
 }
-
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #pragma comment(lib, "user32.lib")
@@ -509,7 +508,7 @@ static void hl_css_add_rule(HlCssSheet* sh, const char* sel, size_t sel_len, con
 
 static void hl_css_parse(HlCssSheet* sh, const char* css, size_t len) {
     if (!sh || !css || len == 0) return;
-    /* Strip /* ... *\/ comments into a clean buffer */
+    /* Strip CSS block comments into a clean buffer */
     char* clean = (char*)malloc(len + 1);
     size_t ci = 0;
     for (size_t i = 0; i < len; ) {
@@ -1026,8 +1025,7 @@ static HFONT hl_get_font(NpHtmlLite* hl, const HlStyle* st) {
             hl->font_cache_count++;
         }
         HlFontCacheEntry* e = &hl->font_cache[slot];
-        strncpy(e->family, fam, sizeof(e->family) - 1);
-        e->family[sizeof(e->family) - 1] = '\0';
+        snprintf(e->family, sizeof(e->family), "%s", fam);
         e->size = eff_size;
         e->bold = st->bold;
         e->italic = st->italic;

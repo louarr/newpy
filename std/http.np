@@ -920,3 +920,27 @@ def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) 
         return Result[Response, str].Err(e)
     end
 end
+
+def try_post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(post(url, body, headers, timeout_ms))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_post_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(post_json(url, data, headers, timeout_ms))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[json.Json, str]
+    try
+        return Result[json.Json, str].Ok(get_json(url, headers, timeout_ms))
+    catch e
+        return Result[json.Json, str].Err(e)
+    end
+end

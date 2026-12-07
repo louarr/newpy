@@ -808,11 +808,11 @@ int64_t np_tui_rows(void) {
 
 static char* tui_key_ret(const char* name, DWORD ctrl, int with_shift) {
     char buf[64];
-    buf[0] = '\0';
-    if (ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) strcat(buf, "ctrl+");
-    if (ctrl & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) strcat(buf, "alt+");
-    if (with_shift && (ctrl & SHIFT_PRESSED)) strcat(buf, "shift+");
-    strncat(buf, name, sizeof(buf) - strlen(buf) - 1);
+    snprintf(buf, sizeof(buf), "%s%s%s%s",
+        (ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) ? "ctrl+" : "",
+        (ctrl & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) ? "alt+" : "",
+        (with_shift && (ctrl & SHIFT_PRESSED)) ? "shift+" : "",
+        name ? name : "");
     return tui_strdup_gc(buf);
 }
 

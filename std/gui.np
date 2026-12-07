@@ -43,6 +43,14 @@ extern
     def np_gui_dialog_show(dlg: ptr) -> void
     def np_gui_dialog_show_modal(dlg: ptr) -> int
     def np_gui_dialog_end_modal(dlg: ptr, result: int) -> void
+    def np_gui_set_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_closure_token(id: int) -> ptr
+    def np_gui_set_close_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_close_closure_token(id: int) -> ptr
+    def np_gui_set_resize_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_resize_closure_token(id: int) -> ptr
+    def np_gui_set_str_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_str_closure_token(id: int) -> ptr
 
     def np_gui_label(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_button(win: ptr, text: str, x: int, y: int, w: int, h: int, on_click: ptr) -> ptr
@@ -649,7 +657,26 @@ class TreeView
     end
 end
 
+def _gui_noop() -> void
+    pass
+end
+
+def _gui_noop_close() -> bool
+    return True
+end
+
+def _gui_noop_resize(w: int, h: int) -> void
+    pass
+end
+
+def _gui_noop_str(s: str) -> void
+    pass
+end
+
 _gui_fn_cbs: list[() -> void] = []
+_gui_fn_owners: list[ptr] = []
+_gui_fn_free: list[int] = []
+_gui_fn_init: bool = False
 
 def _gui_fn_run(idx: int) -> void
     if idx >= 0 and idx < len(_gui_fn_cbs)
@@ -658,397 +685,129 @@ def _gui_fn_run(idx: int) -> void
     end
 end
 
-def _gui_tramp_0() -> void
-    _gui_fn_run(0)
-end
-def _gui_tramp_1() -> void
-    _gui_fn_run(1)
-end
-def _gui_tramp_2() -> void
-    _gui_fn_run(2)
-end
-def _gui_tramp_3() -> void
-    _gui_fn_run(3)
-end
-def _gui_tramp_4() -> void
-    _gui_fn_run(4)
-end
-def _gui_tramp_5() -> void
-    _gui_fn_run(5)
-end
-def _gui_tramp_6() -> void
-    _gui_fn_run(6)
-end
-def _gui_tramp_7() -> void
-    _gui_fn_run(7)
-end
-def _gui_tramp_8() -> void
-    _gui_fn_run(8)
-end
-def _gui_tramp_9() -> void
-    _gui_fn_run(9)
-end
-def _gui_tramp_10() -> void
-    _gui_fn_run(10)
-end
-def _gui_tramp_11() -> void
-    _gui_fn_run(11)
-end
-def _gui_tramp_12() -> void
-    _gui_fn_run(12)
-end
-def _gui_tramp_13() -> void
-    _gui_fn_run(13)
-end
-def _gui_tramp_14() -> void
-    _gui_fn_run(14)
-end
-def _gui_tramp_15() -> void
-    _gui_fn_run(15)
-end
-def _gui_tramp_16() -> void
-    _gui_fn_run(16)
-end
-def _gui_tramp_17() -> void
-    _gui_fn_run(17)
-end
-def _gui_tramp_18() -> void
-    _gui_fn_run(18)
-end
-def _gui_tramp_19() -> void
-    _gui_fn_run(19)
-end
-def _gui_tramp_20() -> void
-    _gui_fn_run(20)
-end
-def _gui_tramp_21() -> void
-    _gui_fn_run(21)
-end
-def _gui_tramp_22() -> void
-    _gui_fn_run(22)
-end
-def _gui_tramp_23() -> void
-    _gui_fn_run(23)
-end
-def _gui_tramp_24() -> void
-    _gui_fn_run(24)
-end
-def _gui_tramp_25() -> void
-    _gui_fn_run(25)
-end
-def _gui_tramp_26() -> void
-    _gui_fn_run(26)
-end
-def _gui_tramp_27() -> void
-    _gui_fn_run(27)
-end
-def _gui_tramp_28() -> void
-    _gui_fn_run(28)
-end
-def _gui_tramp_29() -> void
-    _gui_fn_run(29)
-end
-def _gui_tramp_30() -> void
-    _gui_fn_run(30)
-end
-def _gui_tramp_31() -> void
-    _gui_fn_run(31)
-end
-def _gui_tramp_32() -> void
-    _gui_fn_run(32)
-end
-def _gui_tramp_33() -> void
-    _gui_fn_run(33)
-end
-def _gui_tramp_34() -> void
-    _gui_fn_run(34)
-end
-def _gui_tramp_35() -> void
-    _gui_fn_run(35)
-end
-def _gui_tramp_36() -> void
-    _gui_fn_run(36)
-end
-def _gui_tramp_37() -> void
-    _gui_fn_run(37)
-end
-def _gui_tramp_38() -> void
-    _gui_fn_run(38)
-end
-def _gui_tramp_39() -> void
-    _gui_fn_run(39)
-end
-def _gui_tramp_40() -> void
-    _gui_fn_run(40)
-end
-def _gui_tramp_41() -> void
-    _gui_fn_run(41)
-end
-def _gui_tramp_42() -> void
-    _gui_fn_run(42)
-end
-def _gui_tramp_43() -> void
-    _gui_fn_run(43)
-end
-def _gui_tramp_44() -> void
-    _gui_fn_run(44)
-end
-def _gui_tramp_45() -> void
-    _gui_fn_run(45)
-end
-def _gui_tramp_46() -> void
-    _gui_fn_run(46)
-end
-def _gui_tramp_47() -> void
-    _gui_fn_run(47)
-end
-def _gui_tramp_48() -> void
-    _gui_fn_run(48)
-end
-def _gui_tramp_49() -> void
-    _gui_fn_run(49)
-end
-def _gui_tramp_50() -> void
-    _gui_fn_run(50)
-end
-def _gui_tramp_51() -> void
-    _gui_fn_run(51)
-end
-def _gui_tramp_52() -> void
-    _gui_fn_run(52)
-end
-def _gui_tramp_53() -> void
-    _gui_fn_run(53)
-end
-def _gui_tramp_54() -> void
-    _gui_fn_run(54)
-end
-def _gui_tramp_55() -> void
-    _gui_fn_run(55)
-end
-def _gui_tramp_56() -> void
-    _gui_fn_run(56)
-end
-def _gui_tramp_57() -> void
-    _gui_fn_run(57)
-end
-def _gui_tramp_58() -> void
-    _gui_fn_run(58)
-end
-def _gui_tramp_59() -> void
-    _gui_fn_run(59)
-end
-def _gui_tramp_60() -> void
-    _gui_fn_run(60)
-end
-def _gui_tramp_61() -> void
-    _gui_fn_run(61)
-end
-def _gui_tramp_62() -> void
-    _gui_fn_run(62)
-end
-def _gui_tramp_63() -> void
-    _gui_fn_run(63)
+def _gui_register_fn_owned(owner: ptr, cb: () -> void) -> ptr
+    global _gui_fn_init
+    if not _gui_fn_init
+        np_gui_set_closure_dispatcher(fn_ptr(_gui_fn_run))
+        _gui_fn_init = True
+    end
+    if len(_gui_fn_free) > 0
+        idx = _gui_fn_free.pop()
+        _gui_fn_cbs[idx] = cb
+        _gui_fn_owners[idx] = owner
+        return np_gui_make_closure_token(idx)
+    end
+    idx = len(_gui_fn_cbs)
+    _gui_fn_cbs.append(cb)
+    _gui_fn_owners.append(owner)
+    return np_gui_make_closure_token(idx)
 end
 
 def _gui_register_fn(cb: () -> void) -> ptr
-    idx = len(_gui_fn_cbs)
-    if idx >= 64
-        raise "GuiError: maximum of 64 closure callbacks exceeded; use fn_ptr() for additional callbacks"
-    end
-    _gui_fn_cbs.append(cb)
-    if idx == 0
-        return fn_ptr(_gui_tramp_0)
-    elif idx == 1
-        return fn_ptr(_gui_tramp_1)
-    elif idx == 2
-        return fn_ptr(_gui_tramp_2)
-    elif idx == 3
-        return fn_ptr(_gui_tramp_3)
-    elif idx == 4
-        return fn_ptr(_gui_tramp_4)
-    elif idx == 5
-        return fn_ptr(_gui_tramp_5)
-    elif idx == 6
-        return fn_ptr(_gui_tramp_6)
-    elif idx == 7
-        return fn_ptr(_gui_tramp_7)
-    elif idx == 8
-        return fn_ptr(_gui_tramp_8)
-    elif idx == 9
-        return fn_ptr(_gui_tramp_9)
-    elif idx == 10
-        return fn_ptr(_gui_tramp_10)
-    elif idx == 11
-        return fn_ptr(_gui_tramp_11)
-    elif idx == 12
-        return fn_ptr(_gui_tramp_12)
-    elif idx == 13
-        return fn_ptr(_gui_tramp_13)
-    elif idx == 14
-        return fn_ptr(_gui_tramp_14)
-    elif idx == 15
-        return fn_ptr(_gui_tramp_15)
-    elif idx == 16
-        return fn_ptr(_gui_tramp_16)
-    elif idx == 17
-        return fn_ptr(_gui_tramp_17)
-    elif idx == 18
-        return fn_ptr(_gui_tramp_18)
-    elif idx == 19
-        return fn_ptr(_gui_tramp_19)
-    elif idx == 20
-        return fn_ptr(_gui_tramp_20)
-    elif idx == 21
-        return fn_ptr(_gui_tramp_21)
-    elif idx == 22
-        return fn_ptr(_gui_tramp_22)
-    elif idx == 23
-        return fn_ptr(_gui_tramp_23)
-    elif idx == 24
-        return fn_ptr(_gui_tramp_24)
-    elif idx == 25
-        return fn_ptr(_gui_tramp_25)
-    elif idx == 26
-        return fn_ptr(_gui_tramp_26)
-    elif idx == 27
-        return fn_ptr(_gui_tramp_27)
-    elif idx == 28
-        return fn_ptr(_gui_tramp_28)
-    elif idx == 29
-        return fn_ptr(_gui_tramp_29)
-    elif idx == 30
-        return fn_ptr(_gui_tramp_30)
-    elif idx == 31
-        return fn_ptr(_gui_tramp_31)
-    elif idx == 32
-        return fn_ptr(_gui_tramp_32)
-    elif idx == 33
-        return fn_ptr(_gui_tramp_33)
-    elif idx == 34
-        return fn_ptr(_gui_tramp_34)
-    elif idx == 35
-        return fn_ptr(_gui_tramp_35)
-    elif idx == 36
-        return fn_ptr(_gui_tramp_36)
-    elif idx == 37
-        return fn_ptr(_gui_tramp_37)
-    elif idx == 38
-        return fn_ptr(_gui_tramp_38)
-    elif idx == 39
-        return fn_ptr(_gui_tramp_39)
-    elif idx == 40
-        return fn_ptr(_gui_tramp_40)
-    elif idx == 41
-        return fn_ptr(_gui_tramp_41)
-    elif idx == 42
-        return fn_ptr(_gui_tramp_42)
-    elif idx == 43
-        return fn_ptr(_gui_tramp_43)
-    elif idx == 44
-        return fn_ptr(_gui_tramp_44)
-    elif idx == 45
-        return fn_ptr(_gui_tramp_45)
-    elif idx == 46
-        return fn_ptr(_gui_tramp_46)
-    elif idx == 47
-        return fn_ptr(_gui_tramp_47)
-    elif idx == 48
-        return fn_ptr(_gui_tramp_48)
-    elif idx == 49
-        return fn_ptr(_gui_tramp_49)
-    elif idx == 50
-        return fn_ptr(_gui_tramp_50)
-    elif idx == 51
-        return fn_ptr(_gui_tramp_51)
-    elif idx == 52
-        return fn_ptr(_gui_tramp_52)
-    elif idx == 53
-        return fn_ptr(_gui_tramp_53)
-    elif idx == 54
-        return fn_ptr(_gui_tramp_54)
-    elif idx == 55
-        return fn_ptr(_gui_tramp_55)
-    elif idx == 56
-        return fn_ptr(_gui_tramp_56)
-    elif idx == 57
-        return fn_ptr(_gui_tramp_57)
-    elif idx == 58
-        return fn_ptr(_gui_tramp_58)
-    elif idx == 59
-        return fn_ptr(_gui_tramp_59)
-    elif idx == 60
-        return fn_ptr(_gui_tramp_60)
-    elif idx == 61
-        return fn_ptr(_gui_tramp_61)
-    elif idx == 62
-        return fn_ptr(_gui_tramp_62)
-    elif idx == 63
-        return fn_ptr(_gui_tramp_63)
-    end
-    return fn_ptr(_noop_click)
+    return _gui_register_fn_owned(null_ptr(), cb)
 end
 
+_gui_close_cbs: list[() -> bool] = []
+_gui_close_owners: list[ptr] = []
+_gui_close_free: list[int] = []
+_gui_close_init: bool = False
+
+def _gui_close_run(idx: int) -> int
+    if idx >= 0 and idx < len(_gui_close_cbs)
+        f = _gui_close_cbs[idx]
+        if f()
+            return 1
+        end
+        return 0
+    end
+    return 1
+end
+
+def _gui_register_close_fn(owner: ptr, cb: () -> bool) -> ptr
+    global _gui_close_init
+    if not _gui_close_init
+        np_gui_set_close_closure_dispatcher(fn_ptr(_gui_close_run))
+        _gui_close_init = True
+    end
+    i = 0
+    while i < len(_gui_close_owners)
+        if owner != null_ptr() and _gui_close_owners[i] == owner
+            _gui_close_cbs[i] = cb
+            return np_gui_make_close_closure_token(i)
+        end
+        i += 1
+    end
+    if len(_gui_close_free) > 0
+        idx = _gui_close_free.pop()
+        _gui_close_cbs[idx] = cb
+        _gui_close_owners[idx] = owner
+        return np_gui_make_close_closure_token(idx)
+    end
+    idx = len(_gui_close_cbs)
+    _gui_close_cbs.append(cb)
+    _gui_close_owners.append(owner)
+    return np_gui_make_close_closure_token(idx)
+end
+
+_gui_str_cbs: list[(str) -> void] = []
+_gui_str_owners: list[ptr] = []
+_gui_str_free: list[int] = []
+_gui_str_init: bool = False
+
+def _gui_str_run(idx: int, s: str) -> void
+    if idx >= 0 and idx < len(_gui_str_cbs)
+        f = _gui_str_cbs[idx]
+        f(s)
+    end
+end
+
+def _gui_register_str_fn(owner: ptr, cb: (str) -> void) -> ptr
+    global _gui_str_init
+    if not _gui_str_init
+        np_gui_set_str_closure_dispatcher(fn_ptr(_gui_str_run))
+        _gui_str_init = True
+    end
+    if len(_gui_str_free) > 0
+        idx = _gui_str_free.pop()
+        _gui_str_cbs[idx] = cb
+        _gui_str_owners[idx] = owner
+        return np_gui_make_str_closure_token(idx)
+    end
+    idx = len(_gui_str_cbs)
+    _gui_str_cbs.append(cb)
+    _gui_str_owners.append(owner)
+    return np_gui_make_str_closure_token(idx)
+end
 
 _gui_resize_cbs: list[(int, int) -> void] = []
 _gui_resize_owners: list[ptr] = []
+_gui_resize_init: bool = False
 
-def _gui_rtramp_0(w: int, h: int) -> void
-    _gui_resize_cbs[0](w, h)
-end
-def _gui_rtramp_1(w: int, h: int) -> void
-    _gui_resize_cbs[1](w, h)
-end
-def _gui_rtramp_2(w: int, h: int) -> void
-    _gui_resize_cbs[2](w, h)
-end
-def _gui_rtramp_3(w: int, h: int) -> void
-    _gui_resize_cbs[3](w, h)
-end
-def _gui_rtramp_4(w: int, h: int) -> void
-    _gui_resize_cbs[4](w, h)
-end
-def _gui_rtramp_5(w: int, h: int) -> void
-    _gui_resize_cbs[5](w, h)
-end
-def _gui_rtramp_6(w: int, h: int) -> void
-    _gui_resize_cbs[6](w, h)
-end
-def _gui_rtramp_7(w: int, h: int) -> void
-    _gui_resize_cbs[7](w, h)
-end
-
-def _gui_rtramp_ptr(idx: int) -> ptr
-    if idx == 0
-        return fn_ptr(_gui_rtramp_0)
-    elif idx == 1
-        return fn_ptr(_gui_rtramp_1)
-    elif idx == 2
-        return fn_ptr(_gui_rtramp_2)
-    elif idx == 3
-        return fn_ptr(_gui_rtramp_3)
-    elif idx == 4
-        return fn_ptr(_gui_rtramp_4)
-    elif idx == 5
-        return fn_ptr(_gui_rtramp_5)
-    elif idx == 6
-        return fn_ptr(_gui_rtramp_6)
+def _gui_resize_run(idx: int, w: int, h: int) -> void
+    if idx >= 0 and idx < len(_gui_resize_cbs)
+        f = _gui_resize_cbs[idx]
+        f(w, h)
     end
-    return fn_ptr(_gui_rtramp_7)
 end
 
 def _gui_register_resize_fn(owner: ptr, cb: (int, int) -> void) -> ptr
+    global _gui_resize_init
+    if not _gui_resize_init
+        np_gui_set_resize_closure_dispatcher(fn_ptr(_gui_resize_run))
+        _gui_resize_init = True
+    end
     i = 0
     free_idx = -1
     while i < len(_gui_resize_owners)
         own = _gui_resize_owners[i]
         if own != null_ptr() and own != owner and np_gui_window_is_alive(own) == 0
             _gui_resize_owners[i] = null_ptr()
+            _gui_resize_cbs[i] = _gui_noop_resize
             own = null_ptr()
         end
         if own == owner and owner != null_ptr()
             _gui_resize_cbs[i] = cb
-            return _gui_rtramp_ptr(i)
+            return np_gui_make_resize_closure_token(i)
         end
         if free_idx < 0 and own == null_ptr()
             free_idx = i
@@ -1058,15 +817,12 @@ def _gui_register_resize_fn(owner: ptr, cb: (int, int) -> void) -> ptr
     if free_idx >= 0
         _gui_resize_owners[free_idx] = owner
         _gui_resize_cbs[free_idx] = cb
-        return _gui_rtramp_ptr(free_idx)
+        return np_gui_make_resize_closure_token(free_idx)
     end
     idx = len(_gui_resize_cbs)
-    if idx >= 8
-        raise "GuiError: maximum of 8 active window resize callbacks exceeded; call win.clear_resize() when closing dialogs"
-    end
     _gui_resize_owners.append(owner)
     _gui_resize_cbs.append(cb)
-    return _gui_rtramp_ptr(idx)
+    return np_gui_make_resize_closure_token(idx)
 end
 
 def _gui_release_resize_fn(owner: ptr) -> void
@@ -1077,8 +833,42 @@ def _gui_release_resize_fn(owner: ptr) -> void
     while i < len(_gui_resize_owners)
         if _gui_resize_owners[i] == owner
             _gui_resize_owners[i] = null_ptr()
+            _gui_resize_cbs[i] = _gui_noop_resize
         end
         i += 1
+    end
+end
+
+def _gui_release_owner_fns(owner: ptr) -> void
+    if owner == null_ptr()
+        return
+    end
+    i = 0
+    while i < len(_gui_fn_owners)
+        if _gui_fn_owners[i] == owner
+            _gui_fn_owners[i] = null_ptr()
+            _gui_fn_cbs[i] = _gui_noop
+            _gui_fn_free.append(i)
+        end
+        i += 1
+    end
+    j = 0
+    while j < len(_gui_close_owners)
+        if _gui_close_owners[j] == owner
+            _gui_close_owners[j] = null_ptr()
+            _gui_close_cbs[j] = _gui_noop_close
+            _gui_close_free.append(j)
+        end
+        j += 1
+    end
+    k = 0
+    while k < len(_gui_str_owners)
+        if _gui_str_owners[k] == owner
+            _gui_str_owners[k] = null_ptr()
+            _gui_str_cbs[k] = _gui_noop_str
+            _gui_str_free.append(k)
+        end
+        k += 1
     end
 end
 
@@ -3070,7 +2860,7 @@ class Window
     end
 
     def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
-        return Button(np_gui_button(self.handle, text, x, y, w, h, _gui_register_fn(on_click)))
+        return Button(np_gui_button(self.handle, text, x, y, w, h, _gui_register_fn_owned(self.handle, on_click)))
     end
 
     def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
@@ -3102,7 +2892,7 @@ class Window
     end
 
     def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
-        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn(on_change)))
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn_owned(self.handle, on_change)))
     end
 
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
@@ -3211,7 +3001,7 @@ class Window
     end
 
     def set_timer_fn(self, interval_ms: int, cb: () -> void) -> int
-        return np_gui_window_set_timer(self.handle, interval_ms, _gui_register_fn(cb))
+        return np_gui_window_set_timer(self.handle, interval_ms, _gui_register_fn_owned(self.handle, cb))
     end
 
     def kill_timer(self, timer_id: int) -> void
@@ -3247,7 +3037,11 @@ class Window
     end
 
     def on_close_fn(self, cb: () -> void) -> void
-        np_gui_window_on_close(self.handle, _gui_register_fn(cb))
+        np_gui_window_on_close(self.handle, _gui_register_fn_owned(self.handle, cb))
+    end
+
+    def on_close_confirm_fn(self, cb: () -> bool) -> void
+        np_gui_window_on_close(self.handle, _gui_register_close_fn(self.handle, cb))
     end
 
     def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
@@ -3256,6 +3050,10 @@ class Window
 
     def on_drop_files(self, cb: ptr) -> void
         np_gui_window_on_drop_files(self.handle, cb)
+    end
+
+    def on_drop_files_fn(self, cb: (str) -> void) -> void
+        np_gui_window_on_drop_files(self.handle, _gui_register_str_fn(self.handle, cb))
     end
 
     def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
@@ -3297,8 +3095,13 @@ class Window
         np_gui_dialog_end_modal(self.handle, result)
     end
 
-    def close(self) -> void
+    def release_callbacks(self) -> void
         self.clear_resize()
+        _gui_release_owner_fns(self.handle)
+    end
+
+    def close(self) -> void
+        self.release_callbacks()
         np_gui_window_close(self.handle)
     end
 

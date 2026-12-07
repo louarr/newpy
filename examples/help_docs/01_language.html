@@ -1,52 +1,35 @@
 <html>
 <head>
-  <title>1. Language Reference</title>
-  <meta name="keywords" content="syntax, end block, types, optionals, generics, enums, match, comprehensions, ternary" />
+  <title>1. Language Essentials</title>
+  <meta name="keywords" content="language, syntax, types, match, enum, impl, generics, result, optional, closures" />
 </head>
 <body>
-  <h1 style="color: #0f172a;">1. Language Reference</h1>
+  <h1 style="color: #0f172a;">1. NewPy Language Essentials</h1>
   <p>
-    NewPy combines Python's readability with compile-time static typing and explicit <code>end</code> block
-    delimiters — no colons required and no whitespace fragility.
+    NewPy uses clean, colon-free, <code>end</code>-delimited blocks with static type inference,
+    null safety (<code>T?</code>), tagged <code>enum</code>s, exhaustive <code>match</code>,
+    <code>impl</code> blocks, traits, and monomorphized generics (including method-level generics).
   </p>
 
-  <h2 style="color: #1e3a8a;">Functions &amp; Static Inference</h2>
-  <p>
-    Parameters and return types can be explicitly annotated or monomorphically inferred at call sites.
-    Keyword arguments and default parameter values are supported everywhere.
-  </p>
-  <pre>def clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float
-    return lo if x &lt; lo else (hi if x &gt; hi else x)
+  <h2 style="color: #1e3a8a;">Generics, <code>impl</code> &amp; <code>Result[T, E]</code></h2>
+  <pre style="background-color: #f1f5f9; padding: 10px; border: 1px solid #cbd5e1;">import fs
+import json
+
+summary = fs.try_read_text("config.json")
+    .and_then(fn(s) => json.try_parse(s))
+    .map(fn(j) => json.stringify(j))
+
+if summary.is_ok()
+    print(summary.unwrap())
+else
+    print("Fallback:", summary.unwrap_or("{}"))
 end</pre>
 
-  <h2 style="color: #1e3a8a;">Optionals &amp; Null-Coalescing</h2>
-  <p>
-    Nullable values use <code>T?</code>. Testing <code>x != None</code> narrows <code>x</code> automatically,
-    including inside compound <code>and</code> conditions. Use <code>??</code> for concise fallbacks:
-  </p>
-  <pre>def display_name(nick: str?) -> str
-    return nick ?? "Anonymous"
-end</pre>
-
-  <h2 style="color: #1e3a8a;">Enums, Pattern Matching &amp; Generics</h2>
-  <p>
-    Tagged unions (<code>enum</code>) support exhaustive <code>match</code>/<code>case</code> checking, and
-    <code>def</code> / <code>class</code> / <code>enum</code> support monomorphized generics:
-  </p>
-  <pre>enum Result[T, E]
-    Ok(T)
-    Err(E)
-end</pre>
-
-  <h2 style="color: #1e3a8a;">Comprehensions &amp; Multiline Strings</h2>
+  <h2 style="color: #1e3a8a;">Exhaustive <code>match</code> &amp; Optionals</h2>
   <ul>
-    <li>List comprehensions: <code>[x * x for x in range(10) if x % 2 == 0]</code></li>
-    <li>Dict comprehensions: <code>{k: len(k) for k in words}</code></li>
-    <li>Raw, formatted, and triple-quoted strings: <code>r"C:\path"</code>, <code>f"{val}"</code>, <code>"""..."""</code></li>
+    <li><b>Optionals</b>: <code>T?</code>, <code>if x != None</code> flow narrowing, <code>if let</code> / <code>while let</code>, <code>?.</code>, <code>??</code>, and postfix <code>?</code>.</li>
+    <li><b>Patterns</b>: enum payloads, tuple destructuring, OR-patterns (<code>1 | 2</code>), ranges (<code>0..10</code>, <code>90..=100</code>), guards (<code>if cond</code>), and expression arms (<code>case pat =&gt; val</code>).</li>
+    <li><b>Resource Safety</b>: <code>defer</code> and <code>with ... as ... end</code> context managers.</li>
   </ul>
-
-  <p style="margin-top: 14px;">
-    <a href="index.html">&lt;- Home</a> &nbsp;|&nbsp; <a href="02_stdlib.html">Next: Standard Library -&gt;</a>
-  </p>
 </body>
 </html>

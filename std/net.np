@@ -25,6 +25,8 @@ extern
     def np_net_peer_addr(fd: int) -> str
     def np_net_peer_port(fd: int) -> int
     def np_net_close(fd: int) -> void
+    def np_net_guard_new(fd: int) -> ptr
+    def np_net_guard_close(h: ptr) -> void
     def np_net_udp_bind(host: str, port: int) -> int
     def np_net_udp_open() -> int
     def np_net_udp_send_to(fd: int, src: ptr, nbytes: int, host: str, port: int) -> int
@@ -40,6 +42,7 @@ end
 
 class TcpStream
     _fd: int
+    _guard: ptr
 
     def fd(self) -> int
         return self._fd
@@ -193,7 +196,7 @@ class TcpStream
 
     def close(self) -> void
         if self._fd >= 0
-            np_net_close(self._fd)
+            np_net_guard_close(self._guard)
             self._fd = -1
         end
     end
@@ -201,6 +204,7 @@ end
 
 class TcpListener
     _fd: int
+    _guard: ptr
 
     def fd(self) -> int
         return self._fd
@@ -208,7 +212,7 @@ class TcpListener
 
     def accept(self) -> TcpStream
         client_fd = np_net_tcp_accept(self._fd)
-        return TcpStream(client_fd)
+        return TcpStream(client_fd, np_net_guard_new(client_fd))
     end
 
     def accept_timeout(self, timeout_ms: int) -> TcpStream?
@@ -216,7 +220,7 @@ class TcpListener
         if client_fd < 0
             return None
         end
-        return TcpStream(client_fd)
+        return TcpStream(client_fd, np_net_guard_new(client_fd))
     end
 
     def wait_readable(self, timeout_ms: int = 0) -> bool
@@ -245,7 +249,7 @@ class TcpListener
 
     def close(self) -> void
         if self._fd >= 0
-            np_net_close(self._fd)
+            np_net_guard_close(self._guard)
             self._fd = -1
         end
     end
@@ -253,6 +257,7 @@ end
 
 class UdpSocket
     _fd: int
+    _guard: ptr
 
     def fd(self) -> int
         return self._fd
@@ -316,7 +321,7 @@ class UdpSocket
 
     def close(self) -> void
         if self._fd >= 0
-            np_net_close(self._fd)
+            np_net_guard_close(self._guard)
             self._fd = -1
         end
     end
@@ -324,22 +329,22 @@ end
 
 def tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> TcpStream
     fd = np_net_tcp_connect(host, port, timeout_ms)
-    return TcpStream(fd)
+    return TcpStream(fd, np_net_guard_new(fd))
 end
 
 def tcp_listen(host: str, port: int, backlog: int = 128) -> TcpListener
     fd = np_net_tcp_listen(host, port, backlog)
-    return TcpListener(fd)
+    return TcpListener(fd, np_net_guard_new(fd))
 end
 
 def udp_bind(host: str, port: int) -> UdpSocket
     fd = np_net_udp_bind(host, port)
-    return UdpSocket(fd)
+    return UdpSocket(fd, np_net_guard_new(fd))
 end
 
 def udp_open() -> UdpSocket
     fd = np_net_udp_open()
-    return UdpSocket(fd)
+    return UdpSocket(fd, np_net_guard_new(fd))
 end
 
 def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]

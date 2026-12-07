@@ -54,37 +54,37 @@ impl Result[T, E]
         end
     end
 
-    def map(self, f: (T) -> T) -> Result[T, E]
+    def map[U](self, f: (T) -> U) -> Result[U, E]
         match self
             case Result.Ok(v)
-                return Result[T, E].Ok(f(v))
+                return Result[U, E].Ok(f(v))
             case Result.Err(e)
-                return Result[T, E].Err(e)
+                return Result[U, E].Err(e)
         end
     end
 
-    def map_err(self, f: (E) -> E) -> Result[T, E]
+    def map_err[F](self, f: (E) -> F) -> Result[T, F]
         match self
             case Result.Ok(v)
-                return Result[T, E].Ok(v)
+                return Result[T, F].Ok(v)
             case Result.Err(e)
-                return Result[T, E].Err(f(e))
+                return Result[T, F].Err(f(e))
         end
     end
 
-    def and_then(self, f: (T) -> Result[T, E]) -> Result[T, E]
+    def and_then[U](self, f: (T) -> Result[U, E]) -> Result[U, E]
         match self
             case Result.Ok(v)
                 return f(v)
             case Result.Err(e)
-                return Result[T, E].Err(e)
+                return Result[U, E].Err(e)
         end
     end
 
-    def or_else(self, f: (E) -> Result[T, E]) -> Result[T, E]
+    def or_else[F](self, f: (E) -> Result[T, F]) -> Result[T, F]
         match self
             case Result.Ok(v)
-                return Result[T, E].Ok(v)
+                return Result[T, F].Ok(v)
             case Result.Err(e)
                 return f(e)
         end
@@ -115,6 +115,26 @@ impl Result[T, E]
             case Result.Err(e)
                 return f(e)
         end
+    end
+
+    def inspect(self, f: (T) -> void) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                f(v)
+            case Result.Err(_)
+                pass
+        end
+        return self
+    end
+
+    def inspect_err(self, f: (E) -> void) -> Result[T, E]
+        match self
+            case Result.Ok(_)
+                pass
+            case Result.Err(e)
+                f(e)
+        end
+        return self
     end
 end
 

@@ -1,6 +1,7 @@
 # NewPy Standard Library: zip (Zero-Dependency Native PKZIP + RFC 1951 DEFLATE)
 import fs
 import path
+from err import Result
 
 extern
     def np_zip_crc32(data: ptr, nbytes: int) -> int
@@ -194,4 +195,12 @@ def list_names(zip_path: str) -> list[str]
     out = zr.names()
     zr.close()
     return out
+end
+
+def try_open(zip_path: str) -> Result[ZipReader, str]
+    try
+        return Result[ZipReader, str].Ok(open(zip_path))
+    catch e
+        return Result[ZipReader, str].Err(e)
+    end
 end

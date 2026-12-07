@@ -35,6 +35,7 @@ static char* ce_strdup_gc(const char* s) {
     return out;
 }
 
+#ifdef _WIN32
 static char* ce_strdup_c(const char* s) {
     if (!s) s = "";
     size_t n = strlen(s);
@@ -42,8 +43,6 @@ static char* ce_strdup_c(const char* s) {
     if (out) { memcpy(out, s, n); out[n] = '\0'; }
     return out;
 }
-
-#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -51,6 +50,7 @@ static char* ce_strdup_c(const char* s) {
 #pragma comment(lib, "gdi32.lib")
 
 extern void* np_gui_panel_hwnd(void* ph);
+extern void np_gui_invoke_void_cb(void* cb);
 
 static wchar_t* ce_u8_to_w(const char* s, int len_bytes, int* out_wlen) {
     if (!s) s = "";
@@ -703,7 +703,7 @@ static void ce_notify_cursor(CeEditor* ed) {
 
 static void ce_notify_change(CeEditor* ed) {
     if (!ed->suppress_callbacks && ed->on_change) {
-        ed->on_change();
+        np_gui_invoke_void_cb((void*)ed->on_change);
     }
 }
 
@@ -2091,7 +2091,7 @@ void* np_gui_codeedit_new(void* win_or_panel, int64_t x, int64_t y, int64_t w, i
     HWND parent = (HWND)np_gui_panel_hwnd(win_or_panel);
     CeEditor* ed = (CeEditor*)calloc(1, sizeof(CeEditor));
     ed->parent_hwnd = parent;
-    strcpy(ed->font_family, "Consolas");
+    snprintf(ed->font_family, sizeof(ed->font_family), "%s", "Consolas");
     ed->font_size = 11;
     ed->tab_size = 4;
     ed->show_line_numbers = 1;
@@ -2163,8 +2163,7 @@ void np_gui_codeedit_set_custom_keywords(void* p, const char* kw_pipe, const cha
     free(ed->custom_types);
     ed->custom_kw = ce_strdup_c(kw_pipe ? kw_pipe : "");
     ed->custom_types = ce_strdup_c(types_pipe ? types_pipe : "");
-    strncpy(ed->custom_comment, line_comment ? line_comment : "#", sizeof(ed->custom_comment) - 1);
-    ed->custom_comment[sizeof(ed->custom_comment) - 1] = '\0';
+    snprintf(ed->custom_comment, sizeof(ed->custom_comment), "%s", line_comment ? line_comment : "#");
     ed->language = LANG_CUSTOM;
     ce_relex_all(ed);
     InvalidateRect(ed->hwnd, NULL, FALSE);
@@ -2207,8 +2206,7 @@ void np_gui_codeedit_set_font(void* p, const char* family, int64_t size) {
     CeEditor* ed = (CeEditor*)p;
     if (!ed) return;
     if (family && *family) {
-        strncpy(ed->font_family, family, sizeof(ed->font_family) - 1);
-        ed->font_family[sizeof(ed->font_family) - 1] = '\0';
+        snprintf(ed->font_family, sizeof(ed->font_family), "%s", family);
     }
     if (size >= 6 && size <= 48) ed->font_size = (int)size;
     ce_update_metrics(ed);

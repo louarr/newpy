@@ -31,7 +31,7 @@ def is_available() -> bool
 end
 
 def init(dll_path: str = "") -> void
-    ignored = np_py_init(dll_path)
+    _ignored = np_py_init(dll_path)
 end
 
 def exec(code: str) -> void

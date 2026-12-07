@@ -210,7 +210,8 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
         return te_.resolve(callee_ty->return_type);
     };
 
-    auto check_decl_args = [&](const FuncDecl& decl, int owner_mod, bool has_self_prepended, TypePtr self_ty) {
+    auto check_decl_args = [&](const FuncDecl& decl, int owner_mod, bool has_self_prepended, TypePtr self_ty,
+                               const std::unordered_map<std::string, TypePtr>* explicit_tp = nullptr) {
         if (!call.kwargs.empty()) {
             std::vector<std::string> pnames;
             std::vector<bool> hdef;
@@ -229,6 +230,13 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             }
         }
         for (const auto& tp : decl.type_params) {
+            if (explicit_tp) {
+                auto eit = explicit_tp->find(tp);
+                if (eit != explicit_tp->end()) {
+                    active_type_params_[tp] = eit->second;
+                    continue;
+                }
+            }
             active_type_params_[tp] = te_.fresh_var();
         }
         std::vector<TypePtr> arg_types;
@@ -238,9 +246,12 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             TypePtr exp_ty = nullptr;
             if (pidx < decl.params.size() && decl.params[pidx].type_annot.has_value()) {
                 ModGuard guard(cur_mod_, owner_mod);
+                bool prev_allow = allow_unresolved_generic_;
+                allow_unresolved_generic_ = !decl.type_params.empty();
                 exp_ty = decl.is_export
                     ? resolve_ffi_annot(*decl.params[pidx].type_annot, false).second
                     : resolve_annot(*decl.params[pidx].type_annot);
+                allow_unresolved_generic_ = prev_allow;
             }
             if (!call.args[i]) {
                 // Defaulted gap from keyword argument reordering
@@ -465,7 +476,7 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
                 return te_.t_set(te_.resolve(elem_ty));
             }
             throw CompileError(loc, "set has no method '" + mem->member + "'" +
-                suggest_closest(mem->member, {"add", "remove", "discard", "clear", "len", "copy"}));
+                suggest_closest(mem->member, {"add", "remove", "discard", "clear", "len", "copy", "to_list", "union", "intersection", "difference"}));
         }
 
         if (obj_ty->kind == TypeKind::Dict) {
@@ -507,8 +518,20 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             if (smit != struct_methods_[obj_ty->struct_name].end()) {
                 const FuncDecl* mdecl = smit->second;
                 int owner_m = struct_owner_mod_[obj_ty->struct_name];
-                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
-                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                std::unordered_map<std::string, TypePtr> explicit_tp;
+                if (!call.type_args.empty()) {
+                    if (call.type_args.size() != mdecl->type_params.size()) {
+                        throw CompileError(loc, "method '" + mem->member + "' expects " +
+                            std::to_string(mdecl->type_params.size()) + " type argument(s), got " +
+                            std::to_string(call.type_args.size()));
+                    }
+                    for (size_t i = 0; i < mdecl->type_params.size(); ++i) {
+                        explicit_tp[mdecl->type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
+                    }
+                }
+                const auto* tp_ptr = explicit_tp.empty() ? nullptr : &explicit_tp;
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty, tp_ptr);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true, tp_ptr);
                 call.is_method_call = true;
                 call.resolved_callee_symbol = sig.symbol;
                 return wrap_opt_call(sig.return_type);
@@ -521,8 +544,20 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             if (emit != enum_methods_[obj_ty->enum_name].end()) {
                 const FuncDecl* mdecl = emit->second;
                 int owner_m = enum_owner_mod_[obj_ty->enum_name];
-                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
-                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                std::unordered_map<std::string, TypePtr> explicit_tp;
+                if (!call.type_args.empty()) {
+                    if (call.type_args.size() != mdecl->type_params.size()) {
+                        throw CompileError(loc, "method '" + mem->member + "' expects " +
+                            std::to_string(mdecl->type_params.size()) + " type argument(s), got " +
+                            std::to_string(call.type_args.size()));
+                    }
+                    for (size_t i = 0; i < mdecl->type_params.size(); ++i) {
+                        explicit_tp[mdecl->type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
+                    }
+                }
+                const auto* tp_ptr = explicit_tp.empty() ? nullptr : &explicit_tp;
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty, tp_ptr);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true, tp_ptr);
                 call.is_method_call = true;
                 call.resolved_callee_symbol = sig.symbol;
                 return wrap_opt_call(sig.return_type);
@@ -538,8 +573,20 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             if (mit != class_methods_[obj_ty->class_name].end()) {
                 const FuncDecl* mdecl = mit->second;
                 int owner_m = class_owner_mod_[obj_ty->class_name];
-                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty);
-                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true);
+                std::unordered_map<std::string, TypePtr> explicit_tp;
+                if (!call.type_args.empty()) {
+                    if (call.type_args.size() != mdecl->type_params.size()) {
+                        throw CompileError(loc, "method '" + mem->member + "' expects " +
+                            std::to_string(mdecl->type_params.size()) + " type argument(s), got " +
+                            std::to_string(call.type_args.size()));
+                    }
+                    for (size_t i = 0; i < mdecl->type_params.size(); ++i) {
+                        explicit_tp[mdecl->type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
+                    }
+                }
+                const auto* tp_ptr = explicit_tp.empty() ? nullptr : &explicit_tp;
+                std::vector<TypePtr> arg_types = check_decl_args(*mdecl, owner_m, true, obj_ty, tp_ptr);
+                FuncSig sig = instantiate_function(*mdecl, owner_m, arg_types, loc, &call.args, true, tp_ptr);
                 call.is_method_call = true;
                 call.resolved_callee_symbol = sig.symbol;
                 return wrap_opt_call(sig.return_type);
@@ -585,6 +632,8 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
     // 2. Local / captured / global variable holding a first-class function
     VarLookupResult vres = lookup_var_recursive(name, scope);
     if (vres.type) {
+        scope.used_vars.insert(name);
+        if (!vres.local_name.empty()) scope.used_vars.insert(vres.local_name);
         var->resolved_global_symbol = vres.global_sym;
         var->resolved_local_name = vres.local_name;
         var->unwrap_optional = vres.unwrap_optional;
@@ -719,10 +768,8 @@ TypePtr TypeChecker::check_call(CallExpr& call, const SourceLoc& loc, Scope& sco
             for (size_t i = 0; i < fd.type_params.size(); ++i) {
                 explicit_tp[fd.type_params[i]] = te_.resolve(resolve_annot(call.type_args[i]));
             }
-            TypeParamGuard tp_guard(active_type_params_);
-            active_type_params_ = explicit_tp;
-            std::vector<TypePtr> arg_types = check_decl_args(fd, cur_mod_, false, nullptr);
-            FuncSig sig = instantiate_function(fd, cur_mod_, arg_types, loc, &call.args, false);
+            std::vector<TypePtr> arg_types = check_decl_args(fd, cur_mod_, false, nullptr, &explicit_tp);
+            FuncSig sig = instantiate_function(fd, cur_mod_, arg_types, loc, &call.args, false, &explicit_tp);
             call.resolved_callee_symbol = sig.symbol;
             return te_.resolve(sig.return_type);
         }

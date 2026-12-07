@@ -71,7 +71,23 @@ with db.open(":memory:") as conn
 end
 ```
 
-## 5. Native Win32 Desktop GUI (`std/gui`)
+## 5. Error Handling Pipelines (`std/err` `Result[T, E]`)
+
+```python
+import fs
+import json
+
+# Chain fallible operations across types with polymorphic and_then / map:
+summary = fs.try_read_text("config.json").and_then(fn(s) => json.try_parse(s)).map(fn(j) => json.stringify(j))
+
+if summary.is_ok()
+    print("Loaded:", summary.unwrap())
+else
+    print("Fallback:", summary.unwrap_or("{}"))
+end
+```
+
+## 6. Native Win32 Desktop GUI (`std/gui`)
 
 ```python
 import gui
@@ -95,13 +111,15 @@ win.set_vbox(layout)
 win.run()
 ```
 
+`*_fn` callbacks (`button_fn`, `slider_fn`, `item_fn`, `set_timer_fn`, `on_close_fn`, `on_submit_fn`, `on_change_fn`) are backed by an unlimited C-dispatched closure pool—no manual `fn_ptr()` boilerplate required.
+
 Build as a console-free Windows GUI executable:
 
 ```powershell
 newpyc counter.np --windows -o counter.exe
 ```
 
-## 6. Image Processing (`std/image`)
+## 7. Image Processing (`std/image`)
 
 ```python
 import image
@@ -114,7 +132,7 @@ img.save("demo.png")
 img.close()
 ```
 
-## 7. Useful CLI Commands
+## 8. Useful CLI Commands
 
 | Command | Description |
 | :--- | :--- |

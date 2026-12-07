@@ -1,4 +1,5 @@
 # NewPy Standard Library: cli (Command-Line Flag & Option Parser)
+from err import Result
 
 class CliResult
     flags: dict[str, bool]
@@ -203,6 +204,14 @@ class CliParser
         end
         return CliResult(flags, opts, pos, sub_name, sub_res)
     end
+    def try_parse(self, argv: list[str]) -> Result[CliResult, str]
+        try
+            return Result[CliResult, str].Ok(self.parse(argv))
+        catch e
+            return Result[CliResult, str].Err(e)
+        end
+    end
+
 
     def usage(self, prog: str = "app") -> str
         header = f"Usage: {prog} [OPTIONS] <COMMAND> [ARGS...]" if len(self.sub_names) > 0 else f"Usage: {prog} [OPTIONS] [ARGS...]"

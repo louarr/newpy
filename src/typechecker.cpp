@@ -87,6 +87,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             std::vector<TypePtr> targs;
             targs.reserve(annot.type_args.size());
             for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            if (allow_unresolved_generic_) {
+                for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+            }
             std::string key = instantiate_generic_class(mit->second, annot.name, targs, annot.loc);
             return wrap_opt(te_.t_class(key));
         }
@@ -101,6 +104,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             std::vector<TypePtr> targs;
             targs.reserve(annot.type_args.size());
             for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            if (allow_unresolved_generic_) {
+                for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+            }
             std::string key = instantiate_generic_enum(mit->second, annot.name, targs, annot.loc);
             return wrap_opt(te_.t_enum(key));
         }
@@ -212,6 +218,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         std::vector<TypePtr> targs;
         targs.reserve(annot.type_args.size());
         for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+        if (allow_unresolved_generic_) {
+            for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+        }
         std::string key = instantiate_generic_class(cur_mod_, annot.name, targs, annot.loc);
         return wrap_opt(te_.t_class(key));
     }
@@ -231,6 +240,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             std::vector<TypePtr> targs;
             targs.reserve(annot.type_args.size());
             for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            if (allow_unresolved_generic_) {
+                for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+            }
             std::string key = instantiate_generic_class(tid, orig, targs, annot.loc);
             return wrap_opt(te_.t_class(key));
         }
@@ -245,6 +257,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
             std::vector<TypePtr> targs;
             targs.reserve(annot.type_args.size());
             for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+            if (allow_unresolved_generic_) {
+                for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+            }
             std::string key = instantiate_generic_enum(tid, orig, targs, annot.loc);
             return wrap_opt(te_.t_enum(key));
         }
@@ -265,6 +280,9 @@ TypePtr TypeChecker::resolve_annot(const TypeAnnot& annot) {
         std::vector<TypePtr> targs;
         targs.reserve(annot.type_args.size());
         for (const auto& ta : annot.type_args) targs.push_back(te_.resolve(resolve_annot(ta)));
+        if (allow_unresolved_generic_) {
+            for (const auto& ta : targs) if (te_.contains_typevar(ta)) return wrap_opt(te_.fresh_var());
+        }
         std::string key = instantiate_generic_enum(cur_mod_, annot.name, targs, annot.loc);
         return wrap_opt(te_.t_enum(key));
     }
@@ -666,6 +684,20 @@ void TypeChecker::extract_all_non_null_checks(const Expr& cond, std::vector<std:
     }
 }
 
+void TypeChecker::extract_all_null_checks(const Expr& cond, std::vector<std::string>& out) const {
+    if (auto* b = std::get_if<BinaryExpr>(&cond.node)) {
+        if (b->op == BinOp::Or) {
+            extract_all_null_checks(*b->lhs, out);
+            extract_all_null_checks(*b->rhs, out);
+            return;
+        }
+    }
+    auto single = extract_null_check(cond);
+    if (!single.first.empty() && !single.second) {
+        out.push_back(single.first);
+    }
+}
+
 void TypeChecker::reorder_kwargs(
     CallExpr& call,
     const std::vector<std::string>& param_names,
@@ -934,6 +966,9 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     struct_methods_.clear();
     enum_methods_.clear();
     owned_impl_methods_.clear();
+    class_type_bindings_.clear();
+    class_generic_origin_.clear();
+    enum_generic_origin_.clear();
     typed_funcs_.clear();
     resolving_aliases_.clear();
     lambda_counter_ = 0;
@@ -951,6 +986,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         ms.id = m;
         ms.name = lm.name;
         ms.sym_prefix = (m == entry_id) ? "" : ("m" + std::to_string(m) + "_");
+        ms.is_stdlib = lm.is_stdlib;
         ms.global_scope.is_global = true;
 
         for (const auto& stmt : lm.ast.statements) {
@@ -1686,13 +1722,17 @@ std::string TypeChecker::instantiate_generic_class(
 
     TypeParamGuard tpguard(active_type_params_);
     std::unordered_map<std::string, TypePtr> bindings;
+    std::vector<TypePtr> resolved_args;
+    resolved_args.reserve(gcls->type_params.size());
     for (size_t i = 0; i < gcls->type_params.size(); ++i) {
         TypePtr resolved = te_.resolve(type_args[i]);
         active_type_params_[gcls->type_params[i]] = resolved;
         bindings[gcls->type_params[i]] = resolved;
+        resolved_args.push_back(resolved);
     }
     check_trait_bounds(owner_mod, gcls->type_bounds, bindings, loc);
     class_type_bindings_[mangled] = bindings;
+    class_generic_origin_[mangled] = GenericOrigin{owner_mod, name, std::move(resolved_args)};
 
     auto cloned_cls = std::make_unique<ClassDecl>();
     cloned_cls->loc = gcls->loc;
@@ -1773,10 +1813,13 @@ std::string TypeChecker::instantiate_generic_enum(
 
     TypeParamGuard tpguard(active_type_params_);
     std::unordered_map<std::string, TypePtr> bindings;
+    std::vector<TypePtr> resolved_args;
+    resolved_args.reserve(gen->type_params.size());
     for (size_t i = 0; i < gen->type_params.size(); ++i) {
         TypePtr resolved = te_.resolve(type_args[i]);
         active_type_params_[gen->type_params[i]] = resolved;
         bindings[gen->type_params[i]] = resolved;
+        resolved_args.push_back(resolved);
     }
     auto iit = ms.generic_enum_impls.find(name);
     if (iit != ms.generic_enum_impls.end()) {
@@ -1787,6 +1830,7 @@ std::string TypeChecker::instantiate_generic_enum(
         }
     }
     class_type_bindings_[mangled] = bindings;
+    enum_generic_origin_[mangled] = GenericOrigin{owner_mod, name, std::move(resolved_args)};
 
     TypedEnum ten;
     ten.name = mangled;
@@ -2009,13 +2053,111 @@ std::string TypeChecker::resolve_generic_enum_match(
     return "";
 }
 
+void TypeChecker::bind_type_params_from_actual(const TypeAnnot& annot, TypePtr actual, const SourceLoc& loc) {
+    actual = te_.resolve(actual);
+    if (!actual || actual->kind == TypeKind::TypeVar) return;
+    if (annot.is_optional) {
+        if (actual->kind == TypeKind::Optional && actual->elem) {
+            TypeAnnot inner = annot;
+            inner.is_optional = false;
+            bind_type_params_from_actual(inner, actual->elem, loc);
+        }
+        return;
+    }
+    if (annot.is_func) {
+        if (actual->kind == TypeKind::Func && annot.param_annots.size() == actual->param_types.size()) {
+            for (size_t i = 0; i < annot.param_annots.size(); ++i) {
+                bind_type_params_from_actual(annot.param_annots[i], actual->param_types[i], loc);
+            }
+            if (annot.return_annot && actual->return_type) {
+                bind_type_params_from_actual(*annot.return_annot, actual->return_type, loc);
+            }
+        }
+        return;
+    }
+    if (annot.module_qualifier.empty()) {
+        auto tpit = active_type_params_.find(annot.name);
+        if (tpit != active_type_params_.end()) {
+            te_.unify(tpit->second, actual, loc, "generic type parameter '" + annot.name + "'");
+            return;
+        }
+        if (annot.name == "list" && actual->kind == TypeKind::List && annot.type_args.size() == 1 && actual->elem) {
+            bind_type_params_from_actual(annot.type_args[0], actual->elem, loc);
+            return;
+        }
+        if (annot.name == "set" && actual->kind == TypeKind::Set && annot.type_args.size() == 1 && actual->elem) {
+            bind_type_params_from_actual(annot.type_args[0], actual->elem, loc);
+            return;
+        }
+        if (annot.name == "dict" && actual->kind == TypeKind::Dict && annot.type_args.size() == 2 && actual->key_type && actual->val_type) {
+            bind_type_params_from_actual(annot.type_args[0], actual->key_type, loc);
+            bind_type_params_from_actual(annot.type_args[1], actual->val_type, loc);
+            return;
+        }
+        if (annot.name == "tuple" && actual->kind == TypeKind::Tuple && annot.type_args.size() == actual->tuple_elems.size()) {
+            for (size_t i = 0; i < annot.type_args.size(); ++i) {
+                bind_type_params_from_actual(annot.type_args[i], actual->tuple_elems[i], loc);
+            }
+            return;
+        }
+    }
+    if (actual->kind == TypeKind::Enum && !annot.type_args.empty()) {
+        auto oit = enum_generic_origin_.find(actual->enum_name);
+        if (oit != enum_generic_origin_.end() && oit->second.type_args.size() == annot.type_args.size()) {
+            const auto& cur = mod_states_[cur_mod_];
+            int expect_mod = cur_mod_;
+            std::string expect_name = annot.name;
+            if (!annot.module_qualifier.empty()) {
+                auto mit = cur.module_aliases.find(annot.module_qualifier);
+                if (mit != cur.module_aliases.end()) expect_mod = mit->second;
+            } else {
+                auto imp = cur.imported_symbols.find(annot.name);
+                if (imp != cur.imported_symbols.end()) {
+                    expect_mod = imp->second.first;
+                    expect_name = imp->second.second;
+                }
+            }
+            if (oit->second.owner_mod == expect_mod && oit->second.base_name == expect_name) {
+                for (size_t i = 0; i < annot.type_args.size(); ++i) {
+                    bind_type_params_from_actual(annot.type_args[i], oit->second.type_args[i], loc);
+                }
+            }
+        }
+        return;
+    }
+    if (actual->kind == TypeKind::Class && !annot.type_args.empty()) {
+        auto oit = class_generic_origin_.find(actual->class_name);
+        if (oit != class_generic_origin_.end() && oit->second.type_args.size() == annot.type_args.size()) {
+            const auto& cur = mod_states_[cur_mod_];
+            int expect_mod = cur_mod_;
+            std::string expect_name = annot.name;
+            if (!annot.module_qualifier.empty()) {
+                auto mit = cur.module_aliases.find(annot.module_qualifier);
+                if (mit != cur.module_aliases.end()) expect_mod = mit->second;
+            } else {
+                auto imp = cur.imported_symbols.find(annot.name);
+                if (imp != cur.imported_symbols.end()) {
+                    expect_mod = imp->second.first;
+                    expect_name = imp->second.second;
+                }
+            }
+            if (oit->second.owner_mod == expect_mod && oit->second.base_name == expect_name) {
+                for (size_t i = 0; i < annot.type_args.size(); ++i) {
+                    bind_type_params_from_actual(annot.type_args[i], oit->second.type_args[i], loc);
+                }
+            }
+        }
+    }
+}
+
 TypeChecker::FuncSig TypeChecker::instantiate_function(
     const FuncDecl& decl,
     int owner_mod,
     const std::vector<TypePtr>& arg_types,
     const SourceLoc& call_loc,
     std::vector<ExprPtr>* call_args,
-    bool has_self_prepended
+    bool has_self_prepended,
+    const std::unordered_map<std::string, TypePtr>* explicit_type_args
 ) {
     ModGuard guard(cur_mod_, owner_mod);
     TypeParamGuard tpguard(active_type_params_);
@@ -2026,6 +2168,13 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
         }
     }
     for (const auto& tp : decl.type_params) {
+        if (explicit_type_args) {
+            auto eit = explicit_type_args->find(tp);
+            if (eit != explicit_type_args->end()) {
+                active_type_params_[tp] = eit->second;
+                continue;
+            }
+        }
         active_type_params_[tp] = te_.fresh_var();
     }
     const auto& ms = mod_states_[owner_mod];
@@ -2044,6 +2193,9 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     for (size_t i = 0; i < decl.params.size(); ++i) {
         TypePtr actual = te_.resolve(arg_types[i]);
         if (decl.params[i].type_annot.has_value()) {
+            if (!decl.type_params.empty() && !decl.is_export) {
+                bind_type_params_from_actual(*decl.params[i].type_annot, actual, call_loc);
+            }
             TypePtr expected = decl.is_export
                 ? resolve_ffi_annot(*decl.params[i].type_annot, false).second
                 : resolve_annot(*decl.params[i].type_annot);
@@ -2101,6 +2253,18 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     for (const auto& pt : concrete_params) {
         sym << "__" << te_.mangle(pt);
     }
+    if (!decl.type_params.empty()) {
+        sym << "__tp";
+        for (const auto& tp : decl.type_params) {
+            auto tpit = active_type_params_.find(tp);
+            if (tpit != active_type_params_.end()) {
+                TypePtr rtp = te_.resolve(tpit->second);
+                if (!te_.contains_typevar(rtp)) {
+                    sym << "_" << te_.mangle(rtp);
+                }
+            }
+        }
+    }
     std::string symbol = sym.str();
 
     auto it = instantiated_sigs_.find(symbol);
@@ -2149,10 +2313,13 @@ TypeChecker::FuncSig TypeChecker::instantiate_function(
     instantiated_sigs_[symbol].return_type = final_ret;
 
     std::vector<TypedVar> locals;
+    bool emit_unused_local = !ms.is_stdlib || ms.sym_prefix.empty();
     for (const auto& vname : fn_scope.var_order) {
-        if (!vname.empty() && vname[0] != '_' && vname != "self" &&
+        if (emit_unused_local && !vname.empty() && vname[0] != '_' && vname != "self" &&
             !fn_scope.used_vars.count(vname) && !fn_scope.captured_vars.count(vname)) {
-            warnings_.emplace_back(decl.loc, "unused local variable '" + vname + "' in function '" + decl.name + "'");
+            auto lit = fn_scope.var_locs.find(vname);
+            const SourceLoc& wloc = (lit != fn_scope.var_locs.end()) ? lit->second : decl.loc;
+            warnings_.emplace_back(wloc, "unused local variable '" + vname + "' in function '" + decl.name + "'");
         }
         locals.push_back(TypedVar{vname, te_.resolve(fn_scope.vars[vname]), ""});
     }

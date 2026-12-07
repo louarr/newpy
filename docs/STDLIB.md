@@ -6,6 +6,11 @@
 # NewPy Standard Library: cli (Command-Line Flag & Option Parser)
 
 class CliResult
+  flags: dict[str, bool]
+  options: dict[str, str]
+  positionals: list[str]
+  sub_name: str
+  sub_result: CliResult?
   def __init__(self, flags: dict[str, bool], options: dict[str, str], positionals: list[str], sub_name: str = "", sub_result: CliResult? = None)
   def has(self, name: str) -> bool
   def get(self, name: str, default_val: str = "") -> str
@@ -16,11 +21,20 @@ class CliResult
   def sub_args(self) -> list[str]
 
 class CliParser
+  flag_names: list[str]
+  opt_names: list[str]
+  opt_defaults: dict[str, str]
+  short_map: dict[str, str]
+  help_map: dict[str, str]
+  sub_names: list[str]
+  sub_parsers: dict[str, CliParser]
+  sub_helps: dict[str, str]
   def __init__(self)
   def subcommand(self, name: str, sub: CliParser, help: str = "") -> void
   def flag(self, name: str, short: str = "", help: str = "") -> void
   def option(self, name: str, short: str = "", default_val: str = "", help: str = "") -> void
   def parse(self, argv: list[str]) -> CliResult
+  def try_parse(self, argv: list[str]) -> Result[CliResult, str]
   def usage(self, prog: str = "app") -> str
 ```
 
@@ -33,6 +47,8 @@ def parse_dicts(text: str, delimiter: str = ",") -> list[dict[str, str]]
 def stringify(rows: list[list[str]], delimiter: str = ",") -> str
 def load(path: str, delimiter: str = ",") -> list[list[str]]
 def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
+def try_parse(text: str, delimiter: str = ",") -> Result[list[list[str]], str]
+def try_load(path: str, delimiter: str = ",") -> Result[list[list[str]], str]
 ```
 
 ## `std/datetime`
@@ -41,6 +57,15 @@ def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
 # NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
 
 class DateTime
+  year: int
+  month: int
+  day: int
+  hour: int
+  minute: int
+  second: int
+  weekday: int
+  yearday: int
+  is_utc: bool
   def timestamp(self) -> int
   def iso(self) -> str
   def format(self, fmt: str) -> str
@@ -73,6 +98,8 @@ def Str(v: str) -> Value
 def Bytes(v: bytes) -> Value
 
 class Row
+  columns: list[str]
+  values: list[Value]
   def at(self, idx: int) -> Value
   def get(self, col: str) -> Value
   def is_null(self, col: str) -> bool
@@ -83,11 +110,14 @@ class Row
   def as_dict(self) -> dict[str, Value]
 
 class Connection
+  path: str
   def is_open(self) -> bool
   def close(self) -> void
   def __exit__(self) -> void
   def execute(self, sql: str, params: list[Value]? = None) -> int
   def query(self, sql: str, params: list[Value]? = None) -> list[Row]
+  def try_execute(self, sql: str, params: list[Value]? = None) -> Result[int, str]
+  def try_query(self, sql: str, params: list[Value]? = None) -> Result[list[Row], str]
   def query_one(self, sql: str, params: list[Value]? = None) -> Row?
   def begin(self) -> void
   def commit(self) -> void
@@ -133,15 +163,19 @@ impl Result[T, E]
   def unwrap_or(self, default_val: T) -> T
   def expect(self, msg: str) -> T
   def unwrap_err(self) -> E
-  def map(self, f: (T) -> T) -> Result[T, E]
-  def map_err(self, f: (E) -> E) -> Result[T, E]
-  def and_then(self, f: (T) -> Result[T, E]) -> Result[T, E]
-  def or_else(self, f: (E) -> Result[T, E]) -> Result[T, E]
+  def map[U](self, f: (T) -> U) -> Result[U, E]
+  def map_err[F](self, f: (E) -> F) -> Result[T, F]
+  def and_then[U](self, f: (T) -> Result[U, E]) -> Result[U, E]
+  def or_else[F](self, f: (E) -> Result[T, F]) -> Result[T, F]
   def ok(self) -> T?
   def err(self) -> E?
   def unwrap_or_else(self, f: (E) -> T) -> T
+  def inspect(self, f: (T) -> void) -> Result[T, E]
+  def inspect_err(self, f: (E) -> void) -> Result[T, E]
 
 class Error
+  kind: str
+  message: str
   def __str__(self) -> str
   def is_kind(self, expected: str) -> bool
 def parse(raw: str) -> Error
@@ -286,16 +320,20 @@ def stock_icon(name: str) -> ptr
 def action_bitmap(name: str) -> ptr
 
 class ImageList
+  handle: ptr
   def __init__(self, size: int = 16)
   def add_icon(self, icon: ptr) -> int
   def add_bitmap(self, bmp: ptr) -> int
 
 class Toolbar
+  win_handle: ptr
+  handle: ptr
   def set_image_list(self, il: ImageList) -> void
   def add_button(self, text: str, icon_idx: int = -1, on_click: ptr = fn_ptr(_noop_click)) -> void
   def add_separator(self) -> void
 
 class StatusBar
+  handle: ptr
   def set_text(self, text: str, part: int = 0) -> void
   def set_parts(self, p0: int, p1: int, p2: int) -> void
 def set_clipboard(text: str) -> void
@@ -310,6 +348,7 @@ def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.
 def open_folder_dialog(title: str = "Select Folder") -> str?
 
 class Button
+  handle: ptr
   def hwnd(self) -> ptr
   def set_text(self, text: str) -> void
   def text(self) -> str
@@ -319,6 +358,7 @@ class Button
   def focus(self) -> void
 
 class Label
+  handle: ptr
   def hwnd(self) -> ptr
   def set_text(self, text: str) -> void
   def text(self) -> str
@@ -327,6 +367,7 @@ class Label
   def set_bounds(self, x: int, y: int, w: int, h: int) -> void
 
 class Input
+  handle: ptr
   def hwnd(self) -> ptr
   def value(self) -> str
   def set_value(self, text: str) -> void
@@ -344,16 +385,21 @@ class Input
   def scroll_to_end(self) -> void
 
 class Checkbox
+  handle: ptr
   def is_checked(self) -> bool
   def set_checked(self, checked: bool) -> void
 
 class Progress
+  handle: ptr
   def set_value(self, pct: int) -> void
 
 class Slider
+  handle: ptr
   def value(self) -> int
 
 class Table
+  win_handle: ptr
+  handle: ptr
   def add_row(self, cells: list[str]) -> void
   def clear(self) -> void
   def selected_row(self) -> int
@@ -363,6 +409,8 @@ class Table
   def on_select(self, cb: ptr) -> void
 
 class TreeView
+  win_handle: ptr
+  handle: ptr
   def set_image_list(self, il: ImageList) -> void
   def add_root(self, text: str, icon_idx: int = -1) -> ptr
   def add_child(self, parent: ptr, text: str, icon_idx: int = -1) -> ptr
@@ -373,6 +421,8 @@ class TreeView
   def add_context_separator(self) -> void
 
 class Menu
+  win_handle: ptr
+  handle: ptr
   def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
   def item_icon(self, label: str, icon: str, on_click: ptr = fn_ptr(_noop_click)) -> void
   def item_fn(self, label: str, on_click: () -> void) -> void
@@ -382,22 +432,64 @@ class Menu
   def popup(self, x: int = -1, y: int = -1) -> void
 
 class VStack
+  x: int
+  y: int
+  gap: int
   def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
   def next_y(self, height: int) -> int
 
 class HStack
+  x: int
+  y: int
+  gap: int
   def __init__(self, x: int = 16, y: int = 16, gap: int = 8)
   def next_x(self, width: int) -> int
 
 class LayoutRect
+  x: int
+  y: int
+  w: int
+  h: int
   def __init__(self, x: int = 0, y: int = 0, w: int = 0, h: int = 0)
   def __str__(self) -> str
   def __eq__(self, other: LayoutRect) -> bool
 
 class _LayoutItem
+  kind: int
+  ctrl: ptr
+  tag: str
+  fixed: int
+  weight: int
+  min_size: int
+  max_size: int
+  cross_size: int
+  align: str
+  halign: str
+  valign: str
+  margin_l: int
+  margin_t: int
+  margin_r: int
+  margin_b: int
+  visible: bool
+  vbox_child: VBox?
+  hbox_child: HBox?
+  grid_child: GridLayout?
+  row: int
+  col: int
+  row_span: int
+  col_span: int
+  rect: LayoutRect
   def __init__(self, kind: int, ctrl: ptr, tag: str, fixed: int, weight: int, min_size: int, max_size: int, cross_size: int, align: str, margin: int = 0)
 
 class VBox
+  pad_l: int
+  pad_t: int
+  pad_r: int
+  pad_b: int
+  gap: int
+  justify: str
+  align_items: str
+  items: list[_LayoutItem]
   def __init__(self, padding: int = 12, gap: int = 8, justify: str = "start", align_items: str = "stretch")
   def set_padding(self, left: int, top: int, right: int, bottom: int) -> VBox
   def set_gap(self, gap: int) -> VBox
@@ -413,6 +505,14 @@ class VBox
   def rect_of(self, tag: str) -> LayoutRect?
 
 class HBox
+  pad_l: int
+  pad_t: int
+  pad_r: int
+  pad_b: int
+  gap: int
+  justify: str
+  align_items: str
+  items: list[_LayoutItem]
   def __init__(self, padding: int = 0, gap: int = 8, justify: str = "start", align_items: str = "stretch")
   def set_padding(self, left: int, top: int, right: int, bottom: int) -> HBox
   def set_gap(self, gap: int) -> HBox
@@ -428,6 +528,23 @@ class HBox
   def rect_of(self, tag: str) -> LayoutRect?
 
 class GridLayout
+  rows: int
+  cols: int
+  pad_l: int
+  pad_t: int
+  pad_r: int
+  pad_b: int
+  hgap: int
+  vgap: int
+  row_fixed: list[int]
+  row_weights: list[int]
+  row_mins: list[int]
+  row_maxs: list[int]
+  col_fixed: list[int]
+  col_weights: list[int]
+  col_mins: list[int]
+  col_maxs: list[int]
+  items: list[_LayoutItem]
   def __init__(self, rows: int, cols: int, padding: int = 12, hgap: int = 8, vgap: int = 8)
   def set_padding(self, left: int, top: int, right: int, bottom: int) -> GridLayout
   def set_gaps(self, hgap: int, vgap: int) -> GridLayout
@@ -447,6 +564,7 @@ class GridLayout
   def rect_of(self, tag: str) -> LayoutRect?
 
 class PropertyGrid
+  handle: ptr
   def add_category(self, name: str) -> void
   def add_text(self, key: str, value: str = "") -> void
   def add_choice(self, key: str, options: list[str], selected: str = "") -> void
@@ -458,6 +576,7 @@ class PropertyGrid
   def hwnd(self) -> ptr
 
 class HtmlLite
+  handle: ptr
   def set_html(self, html: str) -> void
   def set_css(self, css: str) -> void
   def set_bg(self, r: int, g: int, b: int) -> void
@@ -481,6 +600,7 @@ def rgba(r: int, g: int, b: int, a: int = 255) -> int
 def rgb(r: int, g: int, b: int) -> int
 
 class Canvas
+  handle: ptr
   def hwnd(self) -> ptr
   def invalidate(self) -> void
   def width(self) -> int
@@ -541,6 +661,8 @@ def def_subclass_proc(hwnd: ptr, msg: int, wp: int, lp: int) -> int
 def remove_subclass(hwnd: ptr, subclass_id: int = 1) -> void
 
 class CustomControl
+  win_handle: ptr
+  handle: ptr
   def hwnd(self) -> ptr
   def id(self) -> int
   def send_message(self, msg: int, wp: int = 0, lp: int = 0) -> int
@@ -563,6 +685,7 @@ class CustomControl
   def kill_timer(self, timer_id: int) -> void
 
 class CodeEditor
+  handle: ptr
   def hwnd(self) -> ptr
   def set_text(self, text: str) -> void
   def text(self) -> str
@@ -614,6 +737,7 @@ class CodeEditor
   def invalidate(self) -> void
 
 class Panel
+  handle: ptr
   def hwnd(self) -> ptr
   def set_visible(self, visible: bool) -> void
   def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
@@ -643,6 +767,7 @@ class Panel
   def fill_below(self, ctrl_handle: ptr, top_px: int) -> void
 
 class Splitter
+  handle: ptr
   def left(self) -> Panel
   def right(self) -> Panel
   def top(self) -> Panel
@@ -650,10 +775,12 @@ class Splitter
   def hwnd(self) -> ptr
 
 class Tabs
+  handle: ptr
   def page(self, idx: int) -> Panel
   def hwnd(self) -> ptr
 
 class DockHost
+  handle: ptr
   def add_pane(self, title: str, side: str = "left", size: int = 220) -> Panel
   def add_tab_pane(self, target_idx: int, title: str) -> Panel
   def tabify(self, pane_idx: int, target_idx: int) -> void
@@ -673,6 +800,7 @@ class DockHost
   def hwnd(self) -> ptr
 
 class Window
+  handle: ptr
   def __init__(self, title: str, width: int = 760, height: int = 480, _handle: ptr = None)
   def hwnd(self) -> ptr
   def set_title(self, title: str) -> void
@@ -729,8 +857,10 @@ class Window
   def set_dark_titlebar(self, enabled: bool = True) -> void
   def on_close(self, cb: ptr) -> void
   def on_close_fn(self, cb: () -> void) -> void
+  def on_close_confirm_fn(self, cb: () -> bool) -> void
   def set_tooltip(self, ctrl_hwnd: ptr, text: str) -> void
   def on_drop_files(self, cb: ptr) -> void
+  def on_drop_files_fn(self, cb: (str) -> void) -> void
   def add_shortcut(self, vk: int, cb: ptr, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
   def popup_menu(self) -> Menu
   def completion_popup(self, items: list[str], x: int, y: int, on_pick: ptr) -> void
@@ -740,6 +870,7 @@ class Window
   def is_alive(self) -> bool
   def show_modal(self) -> int
   def end_modal(self, result: int = 0) -> void
+  def release_callbacks(self) -> void
   def close(self) -> void
   def on_command(self, ctrl_hwnd: ptr, code: int, cb: ptr) -> void
   def set_theme(self, name: str) -> void
@@ -753,6 +884,11 @@ class Window
 def status_text(code: int) -> str
 
 class Response
+  status: int
+  headers: dict[str, str]
+  content: bytes
+  body: str
+  ok: bool
   def text(self) -> str
   def reason(self) -> str
   def header(self, name: str, default: str = "") -> str
@@ -770,6 +906,12 @@ def parse_query(qs: str) -> dict[str, str]
 def append_query(url: str, params: dict[str, str]) -> str
 
 class Url
+  scheme: str
+  host: str
+  port: int
+  path: str
+  query: str
+  fragment: str
   def query_params(self) -> dict[str, str]
   def to_str(self) -> str
 def parse_url(url: str) -> Url
@@ -792,12 +934,20 @@ def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000)
 def download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 
 class FormFile
+  field: str
+  filename: str
+  content: bytes
+  content_type: str
 def form_file(field: str, filename: str, content: bytes, content_type: str = "application/octet-stream") -> FormFile
 def form_file_path(field: str, path: str, content_type: str = "application/octet-stream") -> FormFile
 def build_multipart(
 def post_multipart(
 
 class Client
+  base_url: str
+  headers: dict[str, str]
+  cookies: dict[str, str]
+  timeout_ms: int
   def set_header(self, name: str, value: str) -> void
   def set_bearer(self, token: str) -> void
   def set_basic_auth(self, user: str, password: str) -> void
@@ -822,11 +972,22 @@ class Client
 def client(base_url: str = "", timeout_ms: int = 30000) -> Client
 
 class ServerRequest
+  method: str
+  path: str
+  raw_path: str
+  query: str
+  version: str
+  headers: dict[str, str]
+  content: bytes
+  body: str
   def header(self, name: str, default: str = "") -> str
   def query_params(self) -> dict[str, str]
   def json(self) -> json.Json
 
 class ServerResponse
+  status: int
+  headers: dict[str, str]
+  content: bytes
   def set_header(self, name: str, value: str) -> void
   def to_bytes(self) -> bytes
 def text_response(body: str, status: int = 200) -> ServerResponse
@@ -837,6 +998,9 @@ def redirect_response(location: str, status: int = 302) -> ServerResponse
 def read_request(conn: net.TcpStream) -> ServerRequest
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
 def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_post_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[json.Json, str]
 ```
 
 ## `std/image`
@@ -847,9 +1011,14 @@ def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) 
 # POSIX:   BMP codec fallback
 
 class Color
+  r: int
+  g: int
+  b: int
+  a: int
   def __init__(self, r: int, g: int, b: int, a: int = 255)
 
 class Image
+  handle: ptr
   def is_valid(self) -> bool
   def width(self) -> int
   def height(self) -> int
@@ -914,6 +1083,9 @@ enum Json
   Object(dict[str, Json])
 
 class _JsonParser
+  src: str
+  n: int
+  pos: int
   def __init__(self, src: str)
   def skip_ws(self) -> void
   def expect_word(self, word: str) -> void
@@ -1084,12 +1256,26 @@ def is_available() -> bool
 def load_library(path: str) -> bool
 
 class Bookmark
+  title: str
+  page: int
+  depth: int
 
 class TextRect
+  left: float
+  top: float
+  right: float
+  bottom: float
 
 class SearchMatch
+  page: int
+  index: int
+  length: int
+  snippet: str
+  rects: list[TextRect]
 
 class Page
+  handle: ptr
+  index: int
   def width(self) -> float
   def height(self) -> float
   def char_count(self) -> int
@@ -1103,6 +1289,7 @@ class Page
   def close(self) -> void
 
 class Document
+  handle: ptr
   def page_count(self) -> int
   def meta(self, tag: str) -> str
   def metadata(self) -> dict[str, str]
@@ -1131,6 +1318,7 @@ def from_bool(v: bool) -> PyObj
 def none() -> PyObj
 
 class PyObj
+  handle: ptr
   def attr(self, name: str) -> PyObj
   def call(self, args: list[PyObj] = []) -> PyObj
   def call_method(self, name: str, args: list[PyObj] = []) -> PyObj
@@ -1172,6 +1360,8 @@ class Match
   def span(self, idx: int = 0) -> tuple[int, int]
 
 class Regex
+  pattern: str
+  flags: int
   def match_start(self, text: str, pos: int = 0) -> Match?
   def full_match(self, text: str) -> Match?
   def search(self, text: str, pos: int = 0) -> Match?
@@ -1186,6 +1376,7 @@ def find_all(pattern: str, text: str, flags: int = 0) -> list[Match]
 def sub(pattern: str, repl: str, text: str, count: int = 0, flags: int = 0) -> str
 def split(pattern: str, text: str, maxsplit: int = 0, flags: int = 0) -> list[str]
 def escape(text: str) -> str
+def try_compile(pattern: str, flags: int = 0) -> Result[Regex, str]
 ```
 
 ## `std/scintilla`
@@ -1201,6 +1392,7 @@ def is_available() -> bool
 def dll_path() -> str
 
 class ScintillaEditor
+  handle: ptr
   def is_valid(self) -> bool
   def hwnd(self) -> ptr
   def send(self, msg: int, wp: int = 0, lp: int = 0) -> int
@@ -1241,6 +1433,10 @@ def unescape(s: str) -> str
 def escape(s: str) -> str
 
 class Element
+  tag: str
+  text_val: str
+  attrs: dict[str, str]
+  children: list[Element]
   def __init__(self, tag: str, text_val: str = "")
   def attr(self, name: str, default_val: str = "") -> str
   def has_attr(self, name: str) -> bool
@@ -1269,6 +1465,9 @@ def parse(html: str) -> Element
 # NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
 
 class CompletedProcess
+  returncode: int
+  stdout: str
+  stderr: str
   def ok(self) -> bool
   def output(self) -> str
   def check(self) -> CompletedProcess
@@ -1277,6 +1476,7 @@ def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_m
 def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
 
 class Popen
+  handle: ptr
   def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "")
   def pid(self) -> int
   def poll(self) -> int?
@@ -1286,6 +1486,7 @@ class Popen
   def read_available(self) -> str
   def __exit__(self) -> void
 def popen_shell(command: str, cwd: str = "") -> Popen
+def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
 ```
 
 ## `std/sys`
@@ -1299,6 +1500,7 @@ def arch() -> str
 def exe_path() -> str
 def gc_collect() -> int
 def gc_stats() -> tuple[int, int]
+def gc_finalized_count() -> int
 ```
 
 ## `std/thread`
@@ -1307,6 +1509,7 @@ def gc_stats() -> tuple[int, int]
 # NewPy Standard Library: thread (OS Threads, Mutex, IntChannel, StrChannel)
 
 class Thread
+  handle: ptr
   def join(self) -> int
 def spawn(func: ptr, arg: int = 0) -> Thread
 def current_id() -> int
@@ -1314,12 +1517,14 @@ def cpu_count() -> int
 def sleep_ms(ms: int) -> void
 
 class Mutex
+  handle: ptr
   def __init__(self)
   def lock(self) -> void
   def unlock(self) -> void
   def close(self) -> void
 
 class IntChannel
+  handle: ptr
   def __init__(self)
   def send(self, val: int) -> void
   def recv(self) -> int
@@ -1329,6 +1534,7 @@ class IntChannel
   def free(self) -> void
 
 class StrChannel
+  handle: ptr
   def __init__(self)
   def send(self, val: str) -> void
   def recv(self) -> str
@@ -1338,6 +1544,9 @@ class StrChannel
   def free(self) -> void
 
 class Channel[T]
+  mu: Mutex
+  items: list[T]
+  closed: bool
   def __init__(self)
   def send(self, val: T) -> void
   def try_recv(self) -> T?
@@ -1359,6 +1568,7 @@ def sleep(secs: float) -> void
 def now_s() -> float
 
 class Stopwatch
+  start_ms: int
   def __init__(self)
   def elapsed_ms(self) -> int
   def elapsed_s(self) -> float
@@ -1379,6 +1589,10 @@ enum Toml
   Table(dict[str, Toml])
 
 class _TomlParser
+  src: str
+  n: int
+  pos: int
+  line: int
   def __init__(self, src: str)
   def skip_hspace(self) -> void
   def skip_ws_and_comments(self) -> void
@@ -1432,6 +1646,12 @@ def str_fit(s: str, max_w: int, ellipsis: bool = True) -> str
 def str_pad(s: str, w: int, align: str = "left") -> str
 
 class Event
+  kind: str    # "none", "key", "mouse", "resize"
+  key: str     # key name when kind == "key"
+  action: str  # "down", "up", "drag", "move", "wheel", "dblclick"
+  button: str  # "left", "right", "middle", "up", "down", "none"
+  x: int
+  y: int
   def __init__(self, kind: str, key: str, action: str, button: str, x: int, y: int)
   def is_key(self, name: str = "") -> bool
   def is_mouse(self, action: str = "") -> bool
@@ -1440,6 +1660,10 @@ class Event
 def poll_event(timeout_ms: int = 50) -> Event
 
 class Rect
+  x: int
+  y: int
+  w: int
+  h: int
   def __init__(self, x: int, y: int, w: int, h: int)
   def contains(self, px: int, py: int) -> bool
   def inset(self, pad: int = 1) -> Rect
@@ -1447,6 +1671,9 @@ class Rect
   def split_v(self, top_h: int) -> tuple[Rect, Rect]
 
 class Screen
+  handle: ptr
+  width: int
+  height: int
   def __init__(self, width: int = 0, height: int = 0)
   def rect(self) -> Rect
   def resize(self, width: int, height: int) -> void
@@ -1481,35 +1708,60 @@ class Screen
 # NewPy Standard Library: ui (Pure-NewPy Desktop Controls, TreeView & Table on std/webview)
 
 class Label
+  win: webview.Window
+  id: str
   def set_text(self, text: str) -> void
 
 class Input
+  win: webview.Window
+  id: str
   def value(self) -> str
   def set_value(self, val: str) -> void
 
 class Checkbox
+  win: webview.Window
+  id: str
   def is_checked(self) -> bool
   def set_checked(self, checked: bool) -> void
 
 class Select
+  win: webview.Window
+  id: str
   def value(self) -> str
   def set_value(self, val: str) -> void
 
 class Progress
+  win: webview.Window
+  id: str
   def set_value(self, pct: int) -> void
 
 class Table
+  win: webview.Window
+  id: str
+  columns: list[str]
+  rows: list[list[str]]
+  cb_name: str
   def set_rows(self, rows: list[list[str]]) -> void
   def add_row(self, row: list[str]) -> void
   def clear(self) -> void
 
 class TreeNode
+  id: str
+  label: str
+  children: list[TreeNode]
+  expanded: bool
   def __init__(self, id: str, label: str, children: list[TreeNode] = [], expanded: bool = True)
 
 class TreeView
+  win: webview.Window
+  id: str
+  cb_name: str
   def set_nodes(self, nodes: list[TreeNode]) -> void
 
 class App
+  win: webview.Window
+  seq: int
+  parts: list[str]
   def __init__(self, title: str, width: int = 960, height: int = 620, debug: bool = False)
   def begin_row(self) -> void
   def end_row(self) -> void
@@ -1544,6 +1796,7 @@ def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.
 def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
 
 class Window
+  handle: ptr
   def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
   def set_title(self, title: str) -> void
   def set_size(self, width: int, height: int) -> void
@@ -1562,10 +1815,16 @@ class Window
 def crc32(data: bytes) -> int
 
 class ZipInfo
+  name: str
+  size: int
+  compressed_size: int
+  method: int
+  crc32: int
   def __init__(self, name: str, size: int, compressed_size: int, method: int, crc32: int)
   def is_dir(self) -> bool
 
 class ZipWriter
+  handle: ptr
   def __init__(self, zip_path: str)
   def add_bytes(self, arc_name: str, data: bytes, compress: bool = True) -> void
   def add_text(self, arc_name: str, text: str, compress: bool = True) -> void
@@ -1574,6 +1833,7 @@ class ZipWriter
   def close(self) -> void
 
 class ZipReader
+  handle: ptr
   def __init__(self, zip_path: str)
   def count(self) -> int
   def names(self) -> list[str]
@@ -1588,5 +1848,6 @@ def open(zip_path: str) -> ZipReader
 def zip_dir(src_dir: str, out_zip: str, compress: bool = True) -> void
 def unzip(zip_path: str, dest_dir: str) -> void
 def list_names(zip_path: str) -> list[str]
+def try_open(zip_path: str) -> Result[ZipReader, str]
 ```
 

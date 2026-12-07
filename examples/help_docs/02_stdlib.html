@@ -1,48 +1,22 @@
 <html>
 <head>
   <title>2. Standard Library</title>
-  <meta name="keywords" content="stdlib, fs, path, json, toml, csv, http, db, sqlite, re, regex, thread, subprocess, soup, py, python" />
+  <meta name="keywords" content="stdlib, fs, json, toml, csv, http, db, re, zip, pdf, image, thread, subprocess, err, try" />
 </head>
 <body>
-  <h1 style="color: #0f172a;">2. Standard Library Reference</h1>
+  <h1 style="color: #0f172a;">2. Standard Library (32 Built-in Modules)</h1>
   <p>
-    NewPy ships with a batteries-included standard library with zero external build dependencies.
-    Optional engines like SQLite3, Edge WebView2, GDI+, CPython, and Scintilla load dynamically at runtime.
+    Run <code>newpyc doc</code> to list all 32 modules or <code>newpyc doc &lt;module&gt;</code> to inspect any module's
+    public classes, fields, structs, enums, and functions.
   </p>
 
-  <h2 style="color: #1e3a8a;">Core Modules</h2>
-  <table style="border: 1px solid #94a3b8;">
-    <thead>
-      <tr>
-        <th style="background-color: #1e293b; color: #ffffff;">Module</th>
-        <th style="background-color: #1e293b; color: #ffffff;">Highlights</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr><td><b>fs / path / os</b></td><td>File I/O, binary bytes, directory listing, env vars, cross-platform paths</td></tr>
-      <tr style="background-color: #f8fafc;"><td><b>json / toml / csv</b></td><td>RFC 8259 JSON, TOML v1.0, RFC 4180 CSV parsers and serializers</td></tr>
-      <tr><td><b>net / http</b></td><td>TCP/UDP sockets, DNS lookup, HTTP/1.1 client with headers &amp; JSON</td></tr>
-      <tr style="background-color: #f8fafc;"><td><b>db</b></td><td>Dynamic <code>sqlite3.dll</code> wrapper with parameterized queries</td></tr>
-      <tr><td><b>re</b></td><td>Pure-NewPy regular expression engine (match, search, findall, sub)</td></tr>
-      <tr style="background-color: #f8fafc;"><td><b>datetime / encoding / cli</b></td><td>Dates/timestamps, Base64, SHA-256, HMAC, UUIDv4, CLI argument parser</td></tr>
-      <tr><td><b>thread</b></td><td>OS threads, Mutex, typed channels, thread-safe mark-and-sweep GC</td></tr>
-      <tr style="background-color: #f8fafc;"><td><b>subprocess</b></td><td><code>run()</code>, <code>shell()</code>, and async <code>Popen</code> with pipe capture</td></tr>
-      <tr><td><b>soup</b></td><td>BeautifulSoup4-style HTML/XML DOM parser &amp; CSS selector engine</td></tr>
-      <tr style="background-color: #f8fafc;"><td><b>py</b></td><td>Dynamic CPython bridge for importing Python packages directly</td></tr>
-    </tbody>
-  </table>
-
-  <h2 style="color: #1e3a8a;">Example: Subprocess + Soup</h2>
-  <pre>import soup
-doc = soup.parse("&lt;ul&gt;&lt;li class='item'&gt;Alpha&lt;/li&gt;&lt;li class='item'&gt;Beta&lt;/li&gt;&lt;/ul&gt;")
-for el in doc.select("li.item")
-    print(el.text())
-end</pre>
-
-  <p style="margin-top: 14px;">
-    <a href="01_language.html">&lt;- Prev: Language</a> &nbsp;|&nbsp;
-    <a href="index.html">Home</a> &nbsp;|&nbsp;
-    <a href="03_gui.html">Next: Native Win32 GUI -&gt;</a>
-  </p>
+  <h2 style="color: #1e3a8a;">Core Categories</h2>
+  <ul>
+    <li><b>System &amp; Files</b>: <code>sys</code>, <code>os</code>, <code>path</code>, <code>fs</code>, <code>io</code>, <code>cli</code>, <code>subprocess</code>, <code>zip</code>.</li>
+    <li><b>Data &amp; Formats</b>: <code>json</code>, <code>toml</code>, <code>csv</code>, <code>re</code>, <code>soup</code>, <code>encoding</code>, <code>datetime</code>, <code>db</code> (SQLite3).</li>
+    <li><b>Networking &amp; Concurrency</b>: <code>net</code>, <code>http</code> (WinHTTP TLS), <code>thread</code> (<code>spawn_fn</code>, <code>Mutex</code>, <code>Channel[T]</code>).</li>
+    <li><b>Desktop &amp; Media</b>: <code>gui</code>, <code>webview</code>, <code>ui</code>, <code>tui</code>, <code>scintilla</code>, <code>image</code> (WIC RGBA), <code>pdf</code> (PDFium), <code>ffi</code>, <code>py</code>.</li>
+    <li><b>Result Pipelines (<code>std/err</code>)</b>: <code>try_*</code> helpers across <code>fs</code>, <code>json</code>, <code>toml</code>, <code>csv</code>, <code>re</code>, <code>http</code>, <code>db</code>, <code>cli</code>, <code>subprocess</code>, and <code>zip</code>.</li>
+  </ul>
 </body>
 </html>

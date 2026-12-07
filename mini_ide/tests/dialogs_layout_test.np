@@ -1,4 +1,3 @@
-import gui
 import dialogs
 
 # 1. Centering helper

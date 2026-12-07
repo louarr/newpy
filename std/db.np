@@ -196,7 +196,7 @@ class Connection
         stmt = np_db_prepare(self._handle, sql)
         try
             _bind_params(self._handle, stmt, params)
-            ignored = np_db_step(self._handle, stmt)
+            _ignored = np_db_step(self._handle, stmt)
         catch err
             np_db_finalize(self._handle, stmt)
             raise err
@@ -229,6 +229,22 @@ class Connection
         end
         np_db_finalize(self._handle, stmt)
         return rows
+    end
+
+    def try_execute(self, sql: str, params: list[Value]? = None) -> Result[int, str]
+        try
+            return Result[int, str].Ok(self.execute(sql, params))
+        catch e
+            return Result[int, str].Err(e)
+        end
+    end
+
+    def try_query(self, sql: str, params: list[Value]? = None) -> Result[list[Row], str]
+        try
+            return Result[list[Row], str].Ok(self.query(sql, params))
+        catch e
+            return Result[list[Row], str].Err(e)
+        end
     end
 
     def query_one(self, sql: str, params: list[Value]? = None) -> Row?

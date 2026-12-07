@@ -72,16 +72,18 @@ function Run-NewPyFile($npFile, $name, $expectedLines, $expectedExit = 0) {
 
 function Run-Inline($name, $code, $expectedLines, $expectedExit = 0) {
     if (-not (Test-MatchesFilter $name)) { return }
-    $file = Join-Path $TmpDir "$name.np"
-    Set-Content -Path $file -Value $code -Encoding UTF8
+    $safeName = ($name -replace '[^A-Za-z0-9_.-]', '_')
+    $file = Join-Path $TmpDir "$safeName.np"
+    Set-Content -LiteralPath $file -Value $code -Encoding UTF8
     Run-NewPyFile $file $name $expectedLines $expectedExit
 }
 
 function Expect-CompileError($name, $code, $expectedSubstring) {
     if (-not (Test-MatchesFilter $name)) { return }
-    $file = Join-Path $TmpDir "err_$name.np"
-    $exe = Join-Path $TmpDir "err_$name.exe"
-    Set-Content -Path $file -Value $code -Encoding UTF8
+    $safeName = ($name -replace '[^A-Za-z0-9_.-]', '_')
+    $file = Join-Path $TmpDir "err_$safeName.np"
+    $exe = Join-Path $TmpDir "err_$safeName.exe"
+    Set-Content -LiteralPath $file -Value $code -Encoding UTF8
     $errOut = & $Compiler $file -o $exe 2>&1 | Out-String
     $ec = $LASTEXITCODE
     if ($ec -eq 0) {
@@ -5680,6 +5682,150 @@ def main() -> int
 end
 '@ @(
     "hello 1.2.3"
+)
+
+Run-Inline "Method-level generics & polymorphic Result combinators" @'
+from err import Result
+import json
+
+class Box[T]
+    val: T
+
+    def map[U](self, f: (T) -> U) -> Box[U]
+        return Box(f(self.val))
+    end
+end
+
+def main() -> void
+    r1: Result[int, str] = Result[int, str].Ok(42)
+    r2: Result[str, str] = r1.map(fn(x) => f"v={x}")
+    e1: Result[int, str] = Result[int, str].Err("boom")
+    e2: Result[int, int] = e1.map_err(fn(msg) => len(msg))
+    p1: Result[str, str] = Result[str, str].Ok("{\"k\": 9}").and_then(fn(s) => json.try_parse(s)).map(fn(j) => json.stringify(j))
+    rec: Result[int, int] = e1.or_else(fn(msg) => Result[int, int].Err(len(msg) * 10))
+    b2: Box[str] = Box(7).map(fn(n) => str(n * 2))
+    print(r2.unwrap(), e2.unwrap_err(), p1.is_ok(), rec.unwrap_err(), b2.val)
+end
+'@ @(
+    "v=42 4 True 40 14"
+)
+
+# M60: Explicit method type arguments & expanded try_* stdlib coverage
+Run-Inline "m60_explicit_method_type_args_and_try_stdlib" @'
+import csv
+import re
+import cli
+import db
+from err import Result
+
+class Box[T]
+    val: T
+
+    def map[U](self, f: (T) -> U) -> Box[U]
+        return Box(f(self.val))
+    end
+end
+
+def main() -> void
+    r1: Result[int, str] = Result[int, str].Ok(21)
+    r2: Result[str, str] = r1.map[str](fn(x) => f"n={x * 2}")
+    b2: Box[str] = Box(9).map[str](fn(n) => f"b={n}")
+    c_ok = csv.try_parse("a,b\n1,2\n")
+    re_ok = re.try_compile("[0-9]+")
+    re_bad = re.try_compile("[unclosed")
+    p = cli.CliParser()
+    p.flag("verbose", "v", "Verbose")
+    cli_ok = p.try_parse(["-v", "file.np"])
+    conn = db.try_open(":memory:").unwrap()
+    ex = conn.try_execute("CREATE TABLE t (x INT)")
+    ins = conn.try_execute("INSERT INTO t VALUES (7)")
+    qr = conn.try_query("SELECT x FROM t")
+    conn.close()
+    print(r2.unwrap(), b2.val, c_ok.is_ok(), re_ok.is_ok(), re_bad.is_err(), cli_ok.is_ok(), ex.is_ok(), ins.is_ok(), len(qr.unwrap()))
+end
+'@ @(
+    "n=42 b=9 True True True True True True 1"
+)
+
+# M60: newpyc doc emits class/struct fields
+if (Test-MatchesFilter "M60 newpyc doc class fields") {
+    Write-Host -NoNewline "Test: M60 newpyc doc class fields ..."
+    $docOut = (& $Compiler doc http 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $docOut -match "status: int" -and $docOut -match "body: str" -and $docOut -match "try_post") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M61: Automatic native handle finalizers & safe double-close
+Run-Inline "m61_gc_finalizers_and_safe_double_close" @'
+import sys
+import image
+import db
+import net
+
+def alloc_and_drop() -> void
+    img = image.new(16, 16, 10, 20, 30, 255)
+    _ = img.width()
+    conn = db.open(":memory:")
+    conn.execute("CREATE TABLE t (x INT)")
+    ln = net.tcp_listen("127.0.0.1", 0)
+    _ = ln.local_port()
+end
+
+def main() -> void
+    before = sys.gc_finalized_count()
+    alloc_and_drop()
+    # Scrub stack and trigger GC collection
+    tmp = [0, 0, 0, 0, 0, 0, 0, 0]
+    _ = len(tmp)
+    sys.gc_collect()
+    after = sys.gc_finalized_count()
+    # Verify explicit double-close is completely safe (disarms finalizer, no double-free)
+    img2 = image.new(8, 8, 0, 0, 0, 255)
+    img2.close()
+    img2.close()
+    c2 = db.open(":memory:")
+    c2.close()
+    c2.close()
+    ln2 = net.tcp_listen("127.0.0.1", 0)
+    ln2.close()
+    ln2.close()
+    print(after > before, True)
+end
+'@ @(
+    "True True"
+)
+
+# M62: Short-circuit or-chain optional narrowing & Result.inspect / inspect_err
+Run-Inline "m62_or_narrowing_and_result_inspect" @'
+from err import Result
+
+def check_str(s: str?) -> bool
+    if s == None or len(s) == 0
+        return True
+    end
+    return False
+end
+
+def check_pair(a: str?, b: str?) -> int
+    if a == None or b == None or len(a) + len(b) == 0
+        return -1
+    end
+    return len(a) + len(b)
+end
+
+def main() -> void
+    seen: list[str] = []
+    r1 = Result[int, str].Ok(7).inspect(fn(v) => seen.append(f"ok:{v}")).inspect_err(fn(e) => seen.append(f"err:{e}"))
+    r2 = Result[int, str].Err("bad").inspect(fn(v) => seen.append(f"ok:{v}")).inspect_err(fn(e) => seen.append(f"err:{e}"))
+    print(check_str(None), check_str(""), check_str("hi"), check_pair(None, "x"), check_pair("ab", "cde"), r1.unwrap(), r2.unwrap_err(), ",".join(seen))
+end
+'@ @(
+    "True True False -1 5 7 bad ok:7,err:bad"
 )
 
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)

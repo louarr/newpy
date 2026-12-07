@@ -538,7 +538,7 @@ def parse(html: str) -> Element
                     while k >= 1
                         if stack[k].tag == tag
                             while len(stack) > k
-                                ignored_pop = stack.pop()
+                                _ignored_pop = stack.pop()
                             end
                             break
                         end

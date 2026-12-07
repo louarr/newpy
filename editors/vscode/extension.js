@@ -6,7 +6,7 @@ const os = require('os');
 
 const STDLIB_MODULES = [
   'cli', 'csv', 'datetime', 'db', 'encoding', 'err', 'ffi', 'fs', 'gui', 'http',
-  'io', 'json', 'math', 'net', 'os', 'path', 'pdf', 'py', 'random', 're',
+  'image', 'io', 'json', 'math', 'net', 'os', 'path', 'pdf', 'py', 'random', 're',
   'scintilla', 'soup', 'subprocess', 'sys', 'thread', 'time', 'toml',
   'tui', 'ui', 'webview', 'zip'
 ];
@@ -218,6 +218,13 @@ function activate(context) {
       if (doc.languageId === 'newpy' && lspClient.syncDocument(doc)) {
         lspClient.sendNotification('textDocument/didSave', { textDocument: { uri: doc.uri.toString() } });
       }
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.languageId === 'newpy' && lspClient && lspClient.ready) {
+        const uri = doc.uri.toString();
+        lspClient.openedDocs.delete(uri);
+        lspClient.sendNotification('textDocument/didClose', { textDocument: { uri } });
+      }
     })
   );
 
@@ -300,7 +307,135 @@ function activate(context) {
         });
       }
     }),
+    vscode.languages.registerDocumentSymbolProvider('newpy', {
+      async provideDocumentSymbols(doc) {
+        if (!lspClient.syncDocument(doc)) return [];
+        const res = await lspClient.sendRequest('textDocument/documentSymbol', {
+          textDocument: { uri: doc.uri.toString() }
+        });
+        if (!Array.isArray(res)) return [];
+        const mapKind = (k) => {
+          if (k === 5) return vscode.SymbolKind.Class;
+          if (k === 6) return vscode.SymbolKind.Method;
+          if (k === 8) return vscode.SymbolKind.Field;
+          if (k === 10) return vscode.SymbolKind.Enum;
+          if (k === 11) return vscode.SymbolKind.Interface;
+          if (k === 12) return vscode.SymbolKind.Function;
+          if (k === 13) return vscode.SymbolKind.Variable;
+          if (k === 14) return vscode.SymbolKind.Constant;
+          if (k === 23) return vscode.SymbolKind.Struct;
+          return vscode.SymbolKind.Function;
+        };
+        const toSym = (s) => {
+          const r = s.range || (s.location && s.location.range) || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          const sr = s.selectionRange || r;
+          const range = new vscode.Range(new vscode.Position(r.start.line, r.start.character), new vscode.Position(r.end.line, r.end.character));
+          const selRange = new vscode.Range(new vscode.Position(sr.start.line, sr.start.character), new vscode.Position(sr.end.line, sr.end.character));
+          const ds = new vscode.DocumentSymbol(s.name || '', s.detail || '', mapKind(s.kind), range, selRange);
+          if (Array.isArray(s.children)) ds.children = s.children.map(toSym);
+          return ds;
+        };
+        return res.map(toSym);
+      }
+    }),
+    vscode.languages.registerCallHierarchyProvider('newpy', {
+      async prepareCallHierarchy(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/prepareCallHierarchy', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!Array.isArray(res) || res.length === 0) return null;
+        return res.map((it) => {
+          const r = it.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          const sr = it.selectionRange || r;
+          return new vscode.CallHierarchyItem(
+            it.kind === 6 ? vscode.SymbolKind.Method : vscode.SymbolKind.Function,
+            it.name || '',
+            it.detail || '',
+            vscode.Uri.parse(it.uri || doc.uri.toString()),
+            new vscode.Range(new vscode.Position(r.start.line, r.start.character), new vscode.Position(r.end.line, r.end.character)),
+            new vscode.Range(new vscode.Position(sr.start.line, sr.start.character), new vscode.Position(sr.end.line, sr.end.character))
+          );
+        });
+      },
+      async provideCallHierarchyIncomingCalls(item) {
+        const res = await lspClient.sendRequest('callHierarchy/incomingCalls', {
+          item: {
+            name: item.name,
+            kind: item.kind === vscode.SymbolKind.Method ? 6 : 12,
+            uri: item.uri.toString(),
+            range: { start: { line: item.range.start.line, character: item.range.start.character }, end: { line: item.range.end.line, character: item.range.end.character } },
+            selectionRange: { start: { line: item.selectionRange.start.line, character: item.selectionRange.start.character }, end: { line: item.selectionRange.end.line, character: item.selectionRange.end.character } }
+          }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((c) => {
+          const it = c.from;
+          const r = it.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          const sr = it.selectionRange || r;
+          const fromItem = new vscode.CallHierarchyItem(
+            it.kind === 6 ? vscode.SymbolKind.Method : vscode.SymbolKind.Function,
+            it.name || '',
+            it.detail || '',
+            vscode.Uri.parse(it.uri),
+            new vscode.Range(new vscode.Position(r.start.line, r.start.character), new vscode.Position(r.end.line, r.end.character)),
+            new vscode.Range(new vscode.Position(sr.start.line, sr.start.character), new vscode.Position(sr.end.line, sr.end.character))
+          );
+          const ranges = (c.fromRanges || []).map((fr) =>
+            new vscode.Range(new vscode.Position(fr.start.line, fr.start.character), new vscode.Position(fr.end.line, fr.end.character))
+          );
+          return new vscode.CallHierarchyIncomingCall(fromItem, ranges);
+        });
+      },
+      async provideCallHierarchyOutgoingCalls(item) {
+        const res = await lspClient.sendRequest('callHierarchy/outgoingCalls', {
+          item: {
+            name: item.name,
+            kind: item.kind === vscode.SymbolKind.Method ? 6 : 12,
+            uri: item.uri.toString(),
+            range: { start: { line: item.range.start.line, character: item.range.start.character }, end: { line: item.range.end.line, character: item.range.end.character } },
+            selectionRange: { start: { line: item.selectionRange.start.line, character: item.selectionRange.start.character }, end: { line: item.selectionRange.end.line, character: item.selectionRange.end.character } }
+          }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((c) => {
+          const it = c.to;
+          const r = it.range || { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+          const sr = it.selectionRange || r;
+          const toItem = new vscode.CallHierarchyItem(
+            it.kind === 6 ? vscode.SymbolKind.Method : vscode.SymbolKind.Function,
+            it.name || '',
+            it.detail || '',
+            vscode.Uri.parse(it.uri),
+            new vscode.Range(new vscode.Position(r.start.line, r.start.character), new vscode.Position(r.end.line, r.end.character)),
+            new vscode.Range(new vscode.Position(sr.start.line, sr.start.character), new vscode.Position(sr.end.line, sr.end.character))
+          );
+          const ranges = (c.fromRanges || []).map((fr) =>
+            new vscode.Range(new vscode.Position(fr.start.line, fr.start.character), new vscode.Position(fr.end.line, fr.end.character))
+          );
+          return new vscode.CallHierarchyOutgoingCall(toItem, ranges);
+        });
+      }
+    }),
     vscode.languages.registerRenameProvider('newpy', {
+      async prepareRename(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return null;
+        const res = await lspClient.sendRequest('textDocument/prepareRename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!res || !res.range) {
+          throw new Error('Cannot rename this symbol');
+        }
+        return {
+          range: new vscode.Range(
+            new vscode.Position(res.range.start.line, res.range.start.character),
+            new vscode.Position(res.range.end.line, res.range.end.character)
+          ),
+          placeholder: res.placeholder || ''
+        };
+      },
       async provideRenameEdits(doc, pos, newName) {
         if (!lspClient.syncDocument(doc)) return null;
         const res = await lspClient.sendRequest('textDocument/rename', {
@@ -354,6 +489,37 @@ function activate(context) {
           }
           return act;
         });
+      }
+    }),
+    vscode.languages.registerDocumentHighlightProvider('newpy', {
+      async provideDocumentHighlights(doc, pos) {
+        if (!lspClient.syncDocument(doc)) return [];
+        const res = await lspClient.sendRequest('textDocument/documentHighlight', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((h) => new vscode.DocumentHighlight(
+          new vscode.Range(
+            new vscode.Position(h.range.start.line, h.range.start.character),
+            new vscode.Position(h.range.end.line, h.range.end.character)
+          ),
+          vscode.DocumentHighlightKind.Text
+        ));
+      }
+    }),
+    vscode.languages.registerFoldingRangeProvider('newpy', {
+      async provideFoldingRanges(doc) {
+        if (!lspClient.syncDocument(doc)) return [];
+        const res = await lspClient.sendRequest('textDocument/foldingRange', {
+          textDocument: { uri: doc.uri.toString() }
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((f) => new vscode.FoldingRange(
+          f.startLine,
+          f.endLine,
+          f.kind === 'comment' ? vscode.FoldingRangeKind.Comment : vscode.FoldingRangeKind.Region
+        ));
       }
     }),
     vscode.languages.registerReferenceProvider('newpy', {

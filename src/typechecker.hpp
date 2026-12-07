@@ -162,6 +162,7 @@ private:
         std::unordered_map<std::string, std::pair<std::string, TypePtr>> var_aliases; // match bind name -> {unique local slot, T}
         std::unordered_set<std::string> declared_globals; // names declared with 'global x' in this function
         std::unordered_set<std::string> used_vars;        // locals/params read at least once
+        std::unordered_map<std::string, SourceLoc> var_locs; // declaration location for locals
         std::unordered_set<std::string> const_vars;       // immutable const bindings
         TypePtr return_type;                              // enclosing function/lambda return type (null at top-level)
     };
@@ -177,6 +178,7 @@ private:
         int id = 0;
         std::string name;
         std::string sym_prefix; // "" for entry module, "m<id>_" for imported modules
+        bool is_stdlib = false;
         std::unordered_map<std::string, const FuncDecl*> func_decls;
         std::unordered_map<std::string, const ClassDecl*> class_decls;
         std::unordered_map<std::string, const ClassDecl*> generic_classes;
@@ -208,7 +210,15 @@ private:
     // Resolve syntactic TypeAnnot to TypePtr in current module
     std::unordered_map<std::string, TypePtr> active_type_params_;
     std::unordered_set<std::string> resolving_aliases_;
+    struct GenericOrigin {
+        int owner_mod = 0;
+        std::string base_name;
+        std::vector<TypePtr> type_args;
+    };
     std::unordered_map<std::string, std::unordered_map<std::string, TypePtr>> class_type_bindings_;
+    std::unordered_map<std::string, GenericOrigin> class_generic_origin_;
+    std::unordered_map<std::string, GenericOrigin> enum_generic_origin_;
+    bool allow_unresolved_generic_ = false;
     std::vector<std::unique_ptr<ClassDecl>> instantiated_generic_classes_;
     std::string instantiate_generic_class(
         int owner_mod,
@@ -252,6 +262,7 @@ private:
     static bool expr_to_type_annot(const Expr& e, TypeAnnot& out);
 
     TypePtr resolve_annot(const TypeAnnot& annot);
+    void bind_type_params_from_actual(const TypeAnnot& annot, TypePtr actual, const SourceLoc& loc);
     std::pair<FfiTypeSpec, TypePtr> resolve_ffi_annot(const TypeAnnot& annot, bool is_return);
     void resolve_struct_type_by_key(
         const std::string& skey,
@@ -269,7 +280,8 @@ private:
         const std::vector<TypePtr>& arg_types,
         const SourceLoc& call_loc,
         std::vector<ExprPtr>* call_args = nullptr,
-        bool has_self_prepended = false
+        bool has_self_prepended = false,
+        const std::unordered_map<std::string, TypePtr>* explicit_type_args = nullptr
     );
 
     bool is_fully_annotated(const FuncDecl& decl) const;
@@ -300,6 +312,7 @@ private:
                         const std::vector<bool>& has_default, const std::string& callee_desc,
                         const SourceLoc& loc);
     void extract_all_non_null_checks(const Expr& cond, std::vector<std::string>& out) const;
+    void extract_all_null_checks(const Expr& cond, std::vector<std::string>& out) const;
     void bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceLoc& loc, Scope& scope);
 
     // First-class function & closure helpers

@@ -15,6 +15,9 @@
 #include <string.h>
 
 extern void* np_alloc(int64_t bytes);
+typedef void (*NpGcFinalizer)(void* payload);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 extern void np_throw(const char* msg);
 
 static char* zip_strdup_gc(const char* s) {
@@ -185,7 +188,7 @@ static int zip_inflate(const uint8_t* src, size_t src_len, uint8_t* dst, size_t 
             uint16_t blen  = (uint16_t)(r.src[r.pos] | (r.src[r.pos + 1] << 8));
             uint16_t nlen  = (uint16_t)(r.src[r.pos + 2] | (r.src[r.pos + 3] << 8));
             r.pos += 4;
-            if ((uint16_t)(blen ^ 0xFFFFu) != nlen) return 0;
+            if (((unsigned)blen + (unsigned)nlen) != 0xFFFFu) return 0;
             if (r.pos + blen > r.len || op + blen > dst_cap) return 0;
             memcpy(dst + op, r.src + r.pos, blen);
             r.pos += blen;
@@ -465,11 +468,13 @@ typedef struct {
     int closed;
 } NpZipWriter;
 
+void np_zip_writer_close(void* h);
+
 void* np_zip_writer_open(const char* path) {
     if (!path || !*path) np_throw("ZipError: empty output path");
     FILE* fp = fopen(path, "wb");
     if (!fp) np_throw("ZipError: failed to create zip file");
-    NpZipWriter* zw = (NpZipWriter*)calloc(1, sizeof(NpZipWriter));
+    NpZipWriter* zw = (NpZipWriter*)np_alloc_finalizable((int64_t)sizeof(NpZipWriter), np_zip_writer_close);
     zw->fp = fp;
     return zw;
 }
@@ -536,6 +541,7 @@ void np_zip_writer_add(void* h, const char* arc_name, const void* data, int64_t 
 void np_zip_writer_close(void* h) {
     NpZipWriter* zw = (NpZipWriter*)h;
     if (!zw || zw->closed) return;
+    np_gc_set_finalizer(zw, NULL);
     zw->closed = 1;
     if (zw->fp) {
         uint32_t cd_offset = (uint32_t)ftell(zw->fp);
@@ -577,7 +583,9 @@ void np_zip_writer_close(void* h) {
     }
     for (int i = 0; i < zw->count; ++i) free(zw->entries[i].name);
     free(zw->entries);
-    free(zw);
+    zw->entries = NULL;
+    zw->count = 0;
+    zw->cap = 0;
 }
 
 /* =========================================================================
@@ -589,6 +597,8 @@ typedef struct {
     int count;
     int closed;
 } NpZipReader;
+
+void np_zip_reader_close(void* h);
 
 void* np_zip_reader_open(const char* path) {
     if (!path || !*path) np_throw("ZipError: empty zip path");
@@ -627,7 +637,7 @@ void* np_zip_reader_open(const char* path) {
         free(cd); fclose(fp); np_throw("ZipError: failed to read central directory");
     }
 
-    NpZipReader* zr = (NpZipReader*)calloc(1, sizeof(NpZipReader));
+    NpZipReader* zr = (NpZipReader*)np_alloc_finalizable((int64_t)sizeof(NpZipReader), np_zip_reader_close);
     zr->fp = fp;
     zr->entries = (NpZipEntry*)calloc(total_entries > 0 ? total_entries : 1, sizeof(NpZipEntry));
     size_t pos = 0;
@@ -744,9 +754,11 @@ void np_zip_reader_read_into(void* h, int64_t idx, void* dst, int64_t dst_len) {
 void np_zip_reader_close(void* h) {
     NpZipReader* zr = (NpZipReader*)h;
     if (!zr || zr->closed) return;
+    np_gc_set_finalizer(zr, NULL);
     zr->closed = 1;
     if (zr->fp) { fclose(zr->fp); zr->fp = NULL; }
     for (int i = 0; i < zr->count; ++i) free(zr->entries[i].name);
     free(zr->entries);
-    free(zr);
+    zr->entries = NULL;
+    zr->count = 0;
 }

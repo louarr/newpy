@@ -1,6 +1,7 @@
 # NewPy Standard Library: subprocess (Process Execution, Pipe Capture & Popen)
 
 import sys as _sys
+from err import Result
 
 extern
     def np_subproc_run_cmd(cmdline: str, cwd: str, input_text: str, timeout_ms: int) -> ptr
@@ -128,4 +129,12 @@ end
 def popen_shell(command: str, cwd: str = "") -> Popen
     prefix = "cmd.exe /c " if _sys.platform() == "windows" else "/bin/sh -c "
     return Popen([], cwd=cwd, raw_cmd=prefix + command)
+end
+
+def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
+    try
+        return Result[CompletedProcess, str].Ok(run(args, cwd, input_text, timeout_ms))
+    catch e
+        return Result[CompletedProcess, str].Err(e)
+    end
 end

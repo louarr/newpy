@@ -595,6 +595,33 @@ int64_t np_net_peer_port(int64_t fd) {
     return port;
 }
 
+typedef struct NpNetGuard {
+    int64_t fd;
+} NpNetGuard;
+
+void np_net_close(int64_t fd);
+
+static void np_net_guard_finalize(void* h) {
+    NpNetGuard* g = (NpNetGuard*)h;
+    if (!g || g->fd < 0) return;
+    int64_t fd = g->fd;
+    g->fd = -1;
+    np_net_close(fd);
+}
+
+void* np_net_guard_new(int64_t fd) {
+    NpNetGuard* g = (NpNetGuard*)np_alloc_finalizable((int64_t)sizeof(NpNetGuard), np_net_guard_finalize);
+    g->fd = fd;
+    return g;
+}
+
+void np_net_guard_close(void* h) {
+    NpNetGuard* g = (NpNetGuard*)h;
+    if (!g) return;
+    np_gc_set_finalizer(g, NULL);
+    np_net_guard_finalize(g);
+}
+
 void np_net_close(int64_t fd) {
     if (fd < 0) return;
     np_net_ensure_init();
@@ -1264,11 +1291,7 @@ void* np_http_request(
 
     size_t hdr_cap = strlen(method) + strlen(path_str) + strlen(host) +
                      (headers_crlf ? strlen(headers_crlf) : 0) + 256;
-    char* req_hdr = (char*)malloc(hdr_cap);
-    if (!req_hdr) {
-        free(alloc_path);
-        np_throw("HttpError: out of memory building request");
-    }
+    char* req_hdr = (char*)np_alloc((int64_t)hdr_cap);
 
     int pos = snprintf(req_hdr, hdr_cap, "%s %s HTTP/1.1\r\n", method, path_str);
     if (!headers_crlf || !np_strcasestr_header(headers_crlf, "host:")) {
@@ -1298,7 +1321,6 @@ void* np_http_request(
     int64_t fd = np_net_tcp_connect(host, port, timeout_ms);
     if (timeout_ms > 0) np_net_set_timeout(fd, timeout_ms);
     np_net_tcp_send_all(fd, req_hdr, (int64_t)pos);
-    free(req_hdr);
     if (body_len > 0 && body) {
         np_net_tcp_send_all(fd, body, body_len);
     }

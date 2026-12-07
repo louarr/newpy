@@ -193,8 +193,7 @@ static int sci_try_load_path(const char* path) {
     free(w);
     if (m) {
         g_sci_dll = m;
-        strncpy(g_sci_dll_path, path, sizeof(g_sci_dll_path) - 1);
-        g_sci_dll_path[sizeof(g_sci_dll_path) - 1] = '\0';
+        snprintf(g_sci_dll_path, sizeof(g_sci_dll_path), "%s", path);
         return 1;
     }
     return 0;
@@ -254,8 +253,7 @@ static COLORREF sci_rgb(uint32_t hex) {
 
 static void sci_apply_theme(SciEditor* ed, const char* name) {
     if (!name) name = "dark";
-    strncpy(ed->theme, name, sizeof(ed->theme) - 1);
-    ed->theme[sizeof(ed->theme) - 1] = '\0';
+    snprintf(ed->theme, sizeof(ed->theme), "%s", name);
 
     COLORREF bg, fg, gbg, gfg, act, sel, caret;
     COLORREF tok[12];
@@ -415,7 +413,7 @@ void* np_sci_new(void* win_or_panel, int64_t x, int64_t y, int64_t w, int64_t h)
     ed->fn  = (SciDirectFn)SendMessageW(hwnd, SCI_GETDIRECTFUNCTION, 0, 0);
     ed->ptr = (intptr_t)SendMessageW(hwnd, SCI_GETDIRECTPOINTER, 0, 0);
     ed->language = np_codeedit_parse_lang("newpy");
-    strcpy(ed->font_family, "Consolas");
+    snprintf(ed->font_family, sizeof(ed->font_family), "%s", "Consolas");
     ed->font_size = 11;
 
     sci_call(ed, SCI_SETCODEPAGE, SC_CP_UTF8, 0);
@@ -514,8 +512,7 @@ void np_sci_set_font(void* p, const char* family, int64_t size) {
     SciEditor* ed = (SciEditor*)p;
     if (!ed) return;
     if (family && *family) {
-        strncpy(ed->font_family, family, sizeof(ed->font_family) - 1);
-        ed->font_family[sizeof(ed->font_family) - 1] = '\0';
+        snprintf(ed->font_family, sizeof(ed->font_family), "%s", family);
     }
     if (size >= 6 && size <= 48) ed->font_size = (int)size;
     sci_apply_theme(ed, ed->theme);

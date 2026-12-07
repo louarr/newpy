@@ -129,6 +129,7 @@ void TypeChecker::check_stmt(
                     }
                     scope.vars[var->name] = var_ty;
                     scope.var_order.push_back(var->name);
+                    scope.var_locs[var->name] = stmt.loc;
                     if (n.is_const) {
                         scope.const_vars.insert(var->name);
                     }
@@ -536,6 +537,7 @@ void TypeChecker::check_stmt(
                 if (it == scope.vars.end()) {
                     scope.vars[vname] = vty;
                     scope.var_order.push_back(vname);
+                    scope.var_locs[vname] = stmt.loc;
                     return vty;
                 }
                 te_.unify(it->second, vty, stmt.loc, "for-loop variable '" + vname + "'");
@@ -924,6 +926,7 @@ void TypeChecker::check_stmt(
             if (it == scope.vars.end()) {
                 scope.vars[n.var_name] = ety;
                 scope.var_order.push_back(n.var_name);
+                scope.var_locs[n.var_name] = stmt.loc;
             } else {
                 te_.unify(it->second, ety, stmt.loc, "'with' binding '" + n.var_name + "'");
             }
@@ -970,6 +973,7 @@ void TypeChecker::bind_assign_target(Expr& target, TypePtr rhs_ty, const SourceL
         if (it == scope.vars.end()) {
             scope.vars[var->name] = rhs_ty;
             scope.var_order.push_back(var->name);
+            scope.var_locs[var->name] = loc;
             target.inferred_type = rhs_ty;
         } else {
             te_.unify(it->second, rhs_ty, loc, "unpacking assignment to '" + var->name + "'");

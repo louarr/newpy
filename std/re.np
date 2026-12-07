@@ -1,4 +1,5 @@
 # NewPy Standard Library: re (Regular Expressions)
+from err import Result
 
 extern
     def np_re_compile(pattern: str, flags: int) -> ptr
@@ -247,4 +248,12 @@ end
 
 def escape(text: str) -> str
     return np_re_escape(text)
+end
+
+def try_compile(pattern: str, flags: int = 0) -> Result[Regex, str]
+    try
+        return Result[Regex, str].Ok(compile(pattern, flags))
+    catch e
+        return Result[Regex, str].Err(e)
+    end
 end

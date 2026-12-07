@@ -65,7 +65,7 @@ static LRESULT CALLBACK np_gui_pg_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                             size_t len = strlen(pg->items[i].key) + strlen(val) + 2;
                             char* msg_str = (char*)np_alloc((int64_t)len);
                             snprintf(msg_str, len, "%s=%s", pg->items[i].key, val);
-                            pg->on_change(msg_str);
+                            np_gui_invoke_str_cb((void*)pg->on_change, msg_str);
                             return 0;
                         }
                     }

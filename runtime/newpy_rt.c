@@ -17,6 +17,11 @@
 #include <math.h>
 #include <stdbool.h>
 #include <limits.h>
+#ifdef _MSC_VER
+#define NP_NORETURN __declspec(noreturn)
+#else
+#define NP_NORETURN _Noreturn
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -51,17 +56,22 @@
 #define NP_GC_MAGIC 0x4E504743u
 #define NP_GC_INIT_THRESHOLD (4u * 1024u * 1024u)
 
+typedef void (*NpGcFinalizer)(void* payload);
+
 typedef struct NpAllocHeader {
     struct NpAllocHeader* next;
     struct NpAllocHeader* prev;
     size_t size;
     uint32_t marked;
     uint32_t magic;
+    NpGcFinalizer finalizer;
+    uintptr_t _pad;
 } NpAllocHeader;
 
 static NpAllocHeader* g_gc_head = NULL;
 static int64_t g_gc_live_objects = 0;
 static int64_t g_gc_live_bytes = 0;
+static int64_t g_gc_finalized_count = 0;
 static size_t g_gc_threshold = NP_GC_INIT_THRESHOLD;
 static int g_gc_in_progress = 0;
 static void* g_gc_stack_base = NULL;
@@ -189,6 +199,13 @@ static void np_free_tracked(void* ptr) {
     if (g_gc_live_bytes >= (int64_t)h->size) g_gc_live_bytes -= (int64_t)h->size;
     else g_gc_live_bytes = 0;
 
+    NpGcFinalizer fin = h->finalizer;
+    h->finalizer = NULL;
+    if (fin) {
+        g_gc_finalized_count++;
+        fin(ptr);
+    }
+
     h->magic = 0;
     free(h);
 }
@@ -197,6 +214,13 @@ static void np_gc_shutdown(void) {
     NpAllocHeader* cur = g_gc_head;
     while (cur) {
         NpAllocHeader* next = cur->next;
+        NpGcFinalizer fin = cur->finalizer;
+        cur->finalizer = NULL;
+        if (fin) {
+            void* payload = (void*)((char*)cur + sizeof(NpAllocHeader));
+            g_gc_finalized_count++;
+            fin(payload);
+        }
         cur->magic = 0;
         free(cur);
         cur = next;
@@ -481,7 +505,7 @@ static int64_t np_gc_collect_locked(void) {
     if (g_gc_in_progress || g_gc_stw_requested || !g_gc_stack_base) return 0;
 
     NpGcThread* self = g_tl_gc_thread;
-    int need_stw = 0;
+    volatile int need_stw = 0;
     for (NpGcThread* t = g_gc_threads; t; t = t->next) {
         if (t != self) { need_stw = 1; break; }
     }
@@ -572,6 +596,32 @@ int64_t np_gc_live_bytes(void) {
     return g_gc_live_bytes;
 }
 
+int64_t np_gc_finalized_count(void) {
+    return g_gc_finalized_count;
+}
+
+void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer) {
+    if (!payload) return;
+    np_gc_lock();
+    if (gc_set_contains((uintptr_t)payload)) {
+        NpAllocHeader* h = (NpAllocHeader*)((char*)payload - sizeof(NpAllocHeader));
+        if (h->magic == NP_GC_MAGIC) {
+            h->finalizer = finalizer;
+        }
+    }
+    np_gc_unlock();
+}
+
+void* np_alloc(int64_t bytes);
+
+void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer) {
+    void* p = np_alloc(bytes);
+    if (p && finalizer) {
+        np_gc_set_finalizer(p, finalizer);
+    }
+    return p;
+}
+
 int64_t np_gc_collect(void) {
     np_gc_lock();
     if (g_gc_stw_requested && g_tl_gc_thread) {
@@ -655,7 +705,7 @@ void np_try_pop(void) {
     free(node);
 }
 
-void np_throw(const char* msg) {
+NP_NORETURN void np_throw(const char* msg) {
     snprintf(g_last_error_buf, sizeof(g_last_error_buf), "%s", msg ? msg : "RuntimeError");
     if (g_try_top) {
         NpTryNode* node = g_try_top;
@@ -683,7 +733,7 @@ void np_throw(const char* msg) {
     exit(1);
 }
 
-void np_throwf(const char* fmt, ...) {
+NP_NORETURN void np_throwf(const char* fmt, ...) {
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -922,8 +972,9 @@ char* np_format_str(const char* s, const char* spec) {
 char* np_int_to_str(int64_t v) {
     char buf[64];
     snprintf(buf, sizeof(buf), "%lld", (long long)v);
-    char* out = (char*)np_alloc((int64_t)(strlen(buf) + 1));
-    strcpy(out, buf);
+    size_t len = strlen(buf);
+    char* out = (char*)np_alloc((int64_t)(len + 1));
+    memcpy(out, buf, len + 1);
     return out;
 }
 
@@ -931,18 +982,21 @@ char* np_float_to_str(double v) {
     char buf[64];
     snprintf(buf, sizeof(buf), "%.15g", v);
     /* Ensure floats look like floats if exact integer value? Keep Python-ish clean formatting */
-    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v)) {
-        strcat(buf, ".0");
+    size_t blen = strlen(buf);
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v) && blen + 2 < sizeof(buf)) {
+        memcpy(buf + blen, ".0", 3);
+        blen += 2;
     }
-    char* out = (char*)np_alloc((int64_t)(strlen(buf) + 1));
-    strcpy(out, buf);
+    char* out = (char*)np_alloc((int64_t)(blen + 1));
+    memcpy(out, buf, blen + 1);
     return out;
 }
 
 char* np_bool_to_str(bool v) {
     const char* src = v ? "True" : "False";
-    char* out = (char*)np_alloc((int64_t)(strlen(src) + 1));
-    strcpy(out, src);
+    size_t slen = strlen(src);
+    char* out = (char*)np_alloc((int64_t)(slen + 1));
+    memcpy(out, src, slen + 1);
     return out;
 }
 
@@ -973,8 +1027,9 @@ void np_print_int(int64_t v) {
 void np_print_float(double v) {
     char buf[64];
     snprintf(buf, sizeof(buf), "%.15g", v);
-    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v)) {
-        strcat(buf, ".0");
+    size_t blen = strlen(buf);
+    if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E') && isfinite(v) && blen + 2 < sizeof(buf)) {
+        memcpy(buf + blen, ".0", 3);
     }
     fputs(buf, stdout);
 }

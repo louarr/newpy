@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -1165,7 +1166,7 @@ static std::vector<size_t> lsp_find_call_cols(const std::string& line, const std
     return cols;
 }
 
-static std::vector<size_t> lsp_find_ident_cols(const std::string& line, const std::string& name) {
+static std::vector<size_t> lsp_find_ident_cols(const std::string& line, const std::string& name, bool skip_dot_member = false) {
     std::vector<size_t> cols;
     if (name.empty()) return cols;
     bool in_str = false;
@@ -1184,12 +1185,236 @@ static std::vector<size_t> lsp_find_ident_cols(const std::string& line, const st
             bool left_ok = (i == 0 || !lsp_is_ident_ch(line[i - 1]));
             bool right_ok = (i + m == n || !lsp_is_ident_ch(line[i + m]));
             if (left_ok && right_ok) {
+                if (skip_dot_member && i > 0 && line[i - 1] == '.') {
+                    i += m - 1;
+                    continue;
+                }
                 cols.push_back(i);
                 i += m - 1;
             }
         }
     }
     return cols;
+}
+
+static bool lsp_is_keyword(const std::string& w) {
+    static const std::unordered_set<std::string> kws = {
+        "if", "elif", "else", "while", "for", "in", "def", "class", "struct",
+        "enum", "trait", "impl", "type", "const", "return", "break", "continue",
+        "end", "and", "or", "not", "is", "None", "True", "False", "import",
+        "from", "as", "match", "case", "try", "catch", "raise", "defer",
+        "with", "global", "extern", "export", "fn", "lambda", "let", "self"
+    };
+    return kws.count(w) > 0;
+}
+
+static std::string lsp_word_range_at(const std::string& text, int line0, int col0,
+                                     size_t& out_start, size_t& out_end) {
+    out_start = out_end = 0;
+    auto lines = split_lines(text);
+    if (line0 < 0 || line0 >= static_cast<int>(lines.size())) return "";
+    const std::string& line = lines[static_cast<size_t>(line0)];
+    if (line.empty()) return "";
+    size_t c = static_cast<size_t>(std::clamp(col0, 0, static_cast<int>(line.size())));
+    if (c == line.size() && c > 0) --c;
+    if (!lsp_is_ident_ch(line[c])) {
+        if (c > 0 && lsp_is_ident_ch(line[c - 1])) --c;
+        else return "";
+    }
+    size_t s = c, e = c + 1;
+    while (s > 0 && lsp_is_ident_ch(line[s - 1])) --s;
+    while (e < line.size() && lsp_is_ident_ch(line[e])) ++e;
+    out_start = s;
+    out_end = e;
+    return line.substr(s, e - s);
+}
+
+static std::string lsp_strip_line_comment(const std::string& line) {
+    bool in_str = false;
+    char q = '\0';
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (in_str) {
+            if (c == '\\' && i + 1 < line.size()) { ++i; continue; }
+            if (c == q) in_str = false;
+            continue;
+        }
+        if (c == '"' || c == '\'') { in_str = true; q = c; continue; }
+        if (c == '#') return line.substr(0, i);
+    }
+    return line;
+}
+
+static bool lsp_starts_kw(const std::string& s, const char* kw) {
+    size_t klen = std::strlen(kw);
+    if (s.size() < klen || s.compare(0, klen, kw) != 0) return false;
+    return s.size() == klen || !lsp_is_ident_ch(s[klen]);
+}
+
+static bool lsp_find_enclosing_fn_range(const std::vector<std::string>& lines, int line0,
+                                        int& out_start, int& out_end) {
+    struct BlockFrame { bool is_def; int start_line; };
+    std::vector<BlockFrame> stack;
+    std::vector<std::pair<int, int>> fn_ranges;
+    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+        std::string code = lsp_strip_line_comment(lines[static_cast<size_t>(i)]);
+        size_t p = 0;
+        while (p < code.size() && (code[p] == ' ' || code[p] == '\t')) ++p;
+        size_t e = code.size();
+        while (e > p && (code[e - 1] == ' ' || code[e - 1] == '\t' || code[e - 1] == '\r')) --e;
+        std::string t = code.substr(p, e - p);
+        if (t.empty()) continue;
+
+        if (lsp_starts_kw(t, "end")) {
+            if (!stack.empty()) {
+                auto fr = stack.back();
+                stack.pop_back();
+                if (fr.is_def) fn_ranges.emplace_back(fr.start_line, i);
+            }
+            continue;
+        }
+        // Track block-opening statements (skip single-line extern/export/trait declarations)
+        if (lsp_starts_kw(t, "def") || lsp_starts_kw(t, "export")) {
+            bool is_def_line = lsp_starts_kw(t, "def") || (t.find(" def ") != std::string::npos);
+            if (is_def_line) {
+                // Inside trait/extern block, bodyless def does not open a block
+                bool in_bodyless = false;
+                if (!stack.empty()) {
+                    const std::string& parent_line = lines[static_cast<size_t>(stack.back().start_line)];
+                    size_t pp = 0;
+                    while (pp < parent_line.size() && (parent_line[pp] == ' ' || parent_line[pp] == '\t')) ++pp;
+                    std::string pt = parent_line.substr(pp);
+                    if (lsp_starts_kw(pt, "trait") || lsp_starts_kw(pt, "extern")) in_bodyless = true;
+                }
+                if (!in_bodyless) stack.push_back({true, i});
+            }
+        } else if (lsp_starts_kw(t, "if") || lsp_starts_kw(t, "while") || lsp_starts_kw(t, "for") ||
+                   lsp_starts_kw(t, "match") || lsp_starts_kw(t, "try") || lsp_starts_kw(t, "with") ||
+                   lsp_starts_kw(t, "class") || lsp_starts_kw(t, "struct") || lsp_starts_kw(t, "enum") ||
+                   lsp_starts_kw(t, "trait") || lsp_starts_kw(t, "impl")) {
+            stack.push_back({false, i});
+        } else if (lsp_starts_kw(t, "extern")) {
+            // Only `extern "..."` block without `def` opens a block
+            if (t.find(" def ") == std::string::npos) {
+                stack.push_back({false, i});
+            }
+        }
+    }
+    // Any unclosed def (e.g. while user is typing) extends to end of file
+    for (const auto& fr : stack) {
+        if (fr.is_def) fn_ranges.emplace_back(fr.start_line, static_cast<int>(lines.size()) - 1);
+    }
+
+    int best_s = -1, best_e = -1;
+    for (const auto& r : fn_ranges) {
+        if (line0 >= r.first && line0 <= r.second) {
+            if (best_s < 0 || (r.second - r.first) < (best_e - best_s)) {
+                best_s = r.first;
+                best_e = r.second;
+            }
+        }
+    }
+    if (best_s >= 0) {
+        out_start = best_s;
+        out_end = best_e;
+        return true;
+    }
+    return false;
+}
+
+static bool lsp_is_local_in_fn(const std::string& text, const std::vector<std::string>& lines,
+                               int fn_start, int fn_end, const std::string& name) {
+    // 1. If declared `global <name>` inside the function, it is NOT a local
+    for (int ln = fn_start + 1; ln <= fn_end && ln < static_cast<int>(lines.size()); ++ln) {
+        std::string code = lsp_strip_line_comment(lines[static_cast<size_t>(ln)]);
+        size_t p = 0;
+        while (p < code.size() && (code[p] == ' ' || code[p] == '\t')) ++p;
+        std::string t = code.substr(p);
+        if (lsp_starts_kw(t, "global")) {
+            if (!lsp_find_ident_cols(t.substr(6), name).empty()) return false;
+        }
+    }
+    // 2. Check function parameters
+    for (const auto& pm : extract_enclosing_params(text, fn_start)) {
+        if (pm.name == name) return true;
+    }
+    // 3. Check local bindings inside function body
+    for (int ln = fn_start + 1; ln <= fn_end && ln < static_cast<int>(lines.size()); ++ln) {
+        std::string code = lsp_strip_line_comment(lines[static_cast<size_t>(ln)]);
+        size_t p = 0;
+        while (p < code.size() && (code[p] == ' ' || code[p] == '\t')) ++p;
+        std::string t = code.substr(p);
+        if (t.empty()) continue;
+        // for x in ... / for k, v in ...
+        if (lsp_starts_kw(t, "for")) {
+            size_t in_pos = t.find(" in ");
+            if (in_pos != std::string::npos && !lsp_find_ident_cols(t.substr(3, in_pos - 3), name).empty()) {
+                return true;
+            }
+            continue;
+        }
+        // catch err
+        if (lsp_starts_kw(t, "catch")) {
+            if (!lsp_find_ident_cols(t.substr(5), name).empty()) return true;
+            continue;
+        }
+        // with expr as name
+        if (lsp_starts_kw(t, "with")) {
+            size_t as_pos = t.rfind(" as ");
+            if (as_pos != std::string::npos && !lsp_find_ident_cols(t.substr(as_pos + 4), name).empty()) {
+                return true;
+            }
+            continue;
+        }
+        // if let name = ... / while let name = ...
+        if (lsp_starts_kw(t, "if") || lsp_starts_kw(t, "while")) {
+            size_t let_pos = t.find(" let ");
+            if (let_pos != std::string::npos) {
+                size_t eq_pos = t.find('=', let_pos + 5);
+                if (eq_pos != std::string::npos && !lsp_find_ident_cols(t.substr(let_pos + 5, eq_pos - (let_pos + 5)), name).empty()) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        // Assignment: [const] name [: Type] = ... or a, name = ...
+        std::string lhs_scan = t;
+        if (lsp_starts_kw(lhs_scan, "const")) {
+            lhs_scan = lhs_scan.substr(5);
+            size_t q = 0;
+            while (q < lhs_scan.size() && (lhs_scan[q] == ' ' || lhs_scan[q] == '\t')) ++q;
+            lhs_scan = lhs_scan.substr(q);
+        }
+        // Find top-level single '=' (not ==, !=, <=, >=, =>)
+        int depth = 0;
+        size_t eq_pos = std::string::npos;
+        for (size_t i = 0; i < lhs_scan.size(); ++i) {
+            char c = lhs_scan[i];
+            if (c == '(' || c == '[' || c == '{') ++depth;
+            else if ((c == ')' || c == ']' || c == '}') && depth > 0) --depth;
+            else if (depth == 0 && c == '=') {
+                char prev = (i > 0) ? lhs_scan[i - 1] : '\0';
+                char next = (i + 1 < lhs_scan.size()) ? lhs_scan[i + 1] : '\0';
+                if (prev != '!' && prev != '<' && prev != '>' && prev != '=' && next != '=' && next != '>') {
+                    eq_pos = i;
+                    break;
+                }
+            }
+        }
+        if (eq_pos != std::string::npos) {
+            std::string lhs = lhs_scan.substr(0, eq_pos);
+            // Strip optional `: Type` annotation on single-var assignment
+            size_t colon = lhs.find(':');
+            if (colon != std::string::npos && lhs.find(',') == std::string::npos) {
+                lhs = lhs.substr(0, colon);
+            }
+            // Skip attribute/index assignments like obj.x = 1 or arr[i] = 1
+            if (lhs.find('.') == std::string::npos && lhs.find('[') == std::string::npos) {
+                if (!lsp_find_ident_cols(lhs, name).empty()) return true;
+            }
+        }
+    }
+    return false;
 }
 
 static std::string lsp_path_to_uri(const fs::path& p) {
@@ -1438,16 +1663,18 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"hoverProvider\":true,"
                 "\"definitionProvider\":true,"
                 "\"referencesProvider\":true,"
+                "\"documentHighlightProvider\":true,"
+                "\"foldingRangeProvider\":true,"
                 "\"documentFormattingProvider\":true,"
                 "\"inlayHintProvider\":true,"
                 "\"documentSymbolProvider\":true,"
                 "\"workspaceSymbolProvider\":true,"
                 "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                 "\"callHierarchyProvider\":true,"
-                "\"renameProvider\":true,"
+                "\"renameProvider\":{\"prepareProvider\":true},"
                 "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.16.1\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.25.0\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;
@@ -1477,6 +1704,14 @@ int run_lsp_server(const std::string& self_exe) {
                 if (it != docs.end()) {
                     publish_diagnostics(uri, it->second, self_exe);
                 }
+            }
+        } else if (method == "textDocument/didClose") {
+            std::string uri;
+            if (extract_json_string(msg, "uri", uri)) {
+                docs.erase(uri);
+                send_lsp_message(
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"" +
+                    json_escape(uri) + "\",\"diagnostics\":[]}}");
             }
         } else if (method == "textDocument/hover" && has_id) {
             std::string uri;
@@ -1966,6 +2201,27 @@ int run_lsp_server(const std::string& self_exe) {
             }
             oss << "]}";
             send_lsp_message(oss.str());
+        } else if (method == "textDocument/prepareRename" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            auto it = docs.find(uri);
+            size_t ws_col = 0, we_col = 0;
+            std::string word = (it != docs.end()) ? lsp_word_range_at(it->second, line0, col0, ws_col, we_col) : "";
+            if (word.empty() || lsp_is_keyword(word)) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":null}");
+            } else {
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id
+                    << ",\"result\":{\"range\":{\"start\":{\"line\":" << line0
+                    << ",\"character\":" << ws_col
+                    << "},\"end\":{\"line\":" << line0
+                    << ",\"character\":" << we_col
+                    << "}},\"placeholder\":\"" << json_escape(word) << "\"}}";
+                send_lsp_message(oss.str());
+            }
         } else if (method == "textDocument/rename" && has_id) {
             std::string uri, new_name;
             int line0 = 0, col0 = 0;
@@ -1978,18 +2234,35 @@ int run_lsp_server(const std::string& self_exe) {
             if (it != docs.end()) {
                 old_name = word_at(it->second, line0, col0);
             }
-            if (old_name.empty() || new_name.empty() || old_name == new_name) {
+            if (old_name.empty() || new_name.empty() || old_name == new_name || lsp_is_keyword(old_name)) {
                 send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":{\"changes\":{}}}");
             } else {
-                auto ws = lsp_collect_ws_docs(uri, docs);
+                bool is_local_scope = false;
+                int fn_s = 0, fn_e = 0;
+                if (it != docs.end()) {
+                    std::string dot_recv = find_dot_receiver(it->second, line0, col0);
+                    auto cur_lines = split_lines(it->second);
+                    if (dot_recv.empty() && lsp_find_enclosing_fn_range(cur_lines, line0, fn_s, fn_e) &&
+                        lsp_is_local_in_fn(it->second, cur_lines, fn_s, fn_e, old_name)) {
+                        is_local_scope = true;
+                    }
+                }
+                std::vector<std::pair<std::string, std::string>> target_docs;
+                if (is_local_scope && it != docs.end()) {
+                    target_docs.emplace_back(uri, it->second);
+                } else {
+                    target_docs = lsp_collect_ws_docs(uri, docs);
+                }
                 std::ostringstream oss;
                 oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":{\"changes\":{";
                 bool first_doc = true;
-                for (const auto& doc : ws) {
+                for (const auto& doc : target_docs) {
                     auto lines = split_lines(doc.second);
+                    int ln_lo = is_local_scope ? std::max(0, fn_s) : 0;
+                    int ln_hi = is_local_scope ? std::min(static_cast<int>(lines.size()) - 1, fn_e) : (static_cast<int>(lines.size()) - 1);
                     std::vector<std::pair<int, size_t>> edits;
-                    for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
-                        for (size_t col : lsp_find_ident_cols(lines[static_cast<size_t>(ln)], old_name)) {
+                    for (int ln = ln_lo; ln <= ln_hi; ++ln) {
+                        for (size_t col : lsp_find_ident_cols(lines[static_cast<size_t>(ln)], old_name, is_local_scope)) {
                             edits.emplace_back(ln, col);
                         }
                     }
@@ -2099,6 +2372,114 @@ int run_lsp_server(const std::string& self_exe) {
                     inlay_hints_enabled = ih_val;
                 }
             }
+        } else if (method == "textDocument/documentHighlight" && has_id) {
+            std::string uri;
+            int line0 = 0, col0 = 0;
+            extract_json_string(msg, "uri", uri);
+            extract_json_int(msg, "line", line0);
+            extract_json_int(msg, "character", col0);
+            auto it = docs.find(uri);
+            std::string name = (it != docs.end()) ? word_at(it->second, line0, col0) : "";
+            if (name.empty() || it == docs.end()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                auto lines = split_lines(it->second);
+                bool is_local_scope = false;
+                int fn_s = 0, fn_e = 0;
+                std::string dot_recv = find_dot_receiver(it->second, line0, col0);
+                if (dot_recv.empty() && lsp_find_enclosing_fn_range(lines, line0, fn_s, fn_e) &&
+                    lsp_is_local_in_fn(it->second, lines, fn_s, fn_e, name)) {
+                    is_local_scope = true;
+                }
+                int ln_lo = is_local_scope ? std::max(0, fn_s) : 0;
+                int ln_hi = is_local_scope ? std::min(static_cast<int>(lines.size()) - 1, fn_e) : (static_cast<int>(lines.size()) - 1);
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+                bool first = true;
+                for (int ln = ln_lo; ln <= ln_hi; ++ln) {
+                    const std::string& ltxt_line = lines[static_cast<size_t>(ln)];
+                    for (size_t col : lsp_find_ident_cols(ltxt_line, name, is_local_scope)) {
+                        if (!first) oss << ",";
+                        first = false;
+                        oss << "{\"range\":{\"start\":{\"line\":" << ln << ",\"character\":" << col
+                            << "},\"end\":{\"line\":" << ln << ",\"character\":" << (col + name.size())
+                            << "}},\"kind\":1}";
+                    }
+                }
+                oss << "]}";
+                send_lsp_message(oss.str());
+            }
+        } else if (method == "textDocument/foldingRange" && has_id) {
+            std::string uri;
+            extract_json_string(msg, "uri", uri);
+            auto it = docs.find(uri);
+            if (it == docs.end()) {
+                send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
+            } else {
+                auto lines = split_lines(it->second);
+                struct FoldItem { int start_line; int end_line; const char* kind; };
+                std::vector<FoldItem> folds;
+                std::vector<int> block_stack;
+                int comment_start = -1;
+                auto is_word_prefix = [](const std::string& t, const char* kw) {
+                    size_t n = std::strlen(kw);
+                    if (t.size() < n || t.compare(0, n, kw) != 0) return false;
+                    if (t.size() == n) return true;
+                    char c = t[n];
+                    return c == ' ' || c == '\t' || c == '(' || c == '[' || c == '"';
+                };
+                for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
+                    const std::string& raw = lines[static_cast<size_t>(ln)];
+                    size_t s = 0;
+                    while (s < raw.size() && (raw[s] == ' ' || raw[s] == '\t')) ++s;
+                    std::string t = raw.substr(s);
+                    while (!t.empty() && (t.back() == '\r' || t.back() == ' ' || t.back() == '\t')) t.pop_back();
+                    if (!t.empty() && t[0] == '#') {
+                        if (comment_start < 0) comment_start = ln;
+                        continue;
+                    } else if (comment_start >= 0) {
+                        if (ln - 1 > comment_start) folds.push_back({comment_start, ln - 1, "comment"});
+                        comment_start = -1;
+                    }
+                    if (t.empty()) continue;
+                    if (t == "end" || t.rfind("end ", 0) == 0 || t.rfind("end#", 0) == 0) {
+                        if (!block_stack.empty()) {
+                            int st = block_stack.back();
+                            block_stack.pop_back();
+                            if (ln > st) folds.push_back({st, ln, "region"});
+                        }
+                        continue;
+                    }
+                    bool opens =
+                        is_word_prefix(t, "def") || is_word_prefix(t, "class") ||
+                        is_word_prefix(t, "struct") || is_word_prefix(t, "enum") ||
+                        is_word_prefix(t, "trait") || is_word_prefix(t, "impl") ||
+                        is_word_prefix(t, "match") || is_word_prefix(t, "if") ||
+                        is_word_prefix(t, "while") || is_word_prefix(t, "for") ||
+                        is_word_prefix(t, "try") || is_word_prefix(t, "with") ||
+                        (is_word_prefix(t, "extern") && t.find(" def ") == std::string::npos) ||
+                        (is_word_prefix(t, "export") && t.find(" def ") != std::string::npos);
+                    if (opens) {
+                        if (t.size() >= 4 && t.compare(t.size() - 4, 4, " end") == 0) {
+                            continue;
+                        }
+                        block_stack.push_back(ln);
+                    }
+                }
+                if (comment_start >= 0 && static_cast<int>(lines.size()) - 1 > comment_start) {
+                    folds.push_back({comment_start, static_cast<int>(lines.size()) - 1, "comment"});
+                }
+                std::ostringstream oss;
+                oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
+                for (size_t i = 0; i < folds.size(); ++i) {
+                    if (i > 0) oss << ",";
+                    oss << "{\"startLine\":" << folds[i].start_line
+                        << ",\"endLine\":" << folds[i].end_line
+                        << ",\"kind\":\"" << folds[i].kind << "\"}";
+                }
+                oss << "]}";
+                send_lsp_message(oss.str());
+            }
         } else if (method == "textDocument/references" && has_id) {
             std::string uri;
             int line0 = 0, col0 = 0;
@@ -2115,15 +2496,32 @@ int run_lsp_server(const std::string& self_exe) {
             if (name.empty()) {
                 send_lsp_message("{\"jsonrpc\":\"2.0\",\"id\":" + raw_id + ",\"result\":[]}");
             } else {
-                auto ws = lsp_collect_ws_docs(uri, docs);
+                bool is_local_scope = false;
+                int fn_s = 0, fn_e = 0;
+                if (it != docs.end()) {
+                    std::string dot_recv = find_dot_receiver(it->second, line0, col0);
+                    auto cur_lines = split_lines(it->second);
+                    if (dot_recv.empty() && lsp_find_enclosing_fn_range(cur_lines, line0, fn_s, fn_e) &&
+                        lsp_is_local_in_fn(it->second, cur_lines, fn_s, fn_e, name)) {
+                        is_local_scope = true;
+                    }
+                }
+                std::vector<std::pair<std::string, std::string>> target_docs;
+                if (is_local_scope && it != docs.end()) {
+                    target_docs.emplace_back(uri, it->second);
+                } else {
+                    target_docs = lsp_collect_ws_docs(uri, docs);
+                }
                 std::ostringstream oss;
                 oss << "{\"jsonrpc\":\"2.0\",\"id\":" << raw_id << ",\"result\":[";
                 bool first = true;
-                for (const auto& doc : ws) {
+                for (const auto& doc : target_docs) {
                     auto lines = split_lines(doc.second);
-                    for (int ln = 0; ln < static_cast<int>(lines.size()); ++ln) {
+                    int ln_lo = is_local_scope ? std::max(0, fn_s) : 0;
+                    int ln_hi = is_local_scope ? std::min(static_cast<int>(lines.size()) - 1, fn_e) : (static_cast<int>(lines.size()) - 1);
+                    for (int ln = ln_lo; ln <= ln_hi; ++ln) {
                         const std::string& ltxt_line = lines[static_cast<size_t>(ln)];
-                        for (size_t col : lsp_find_ident_cols(ltxt_line, name)) {
+                        for (size_t col : lsp_find_ident_cols(ltxt_line, name, is_local_scope)) {
                             if (!include_decl && doc.first == uri && ln == line0) {
                                 size_t s = 0;
                                 while (s < ltxt_line.size() && (ltxt_line[s] == ' ' || ltxt_line[s] == '\t')) ++s;

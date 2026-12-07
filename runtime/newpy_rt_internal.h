@@ -56,10 +56,20 @@ typedef struct NpBytes {
     int64_t cap;
 } NpBytes;
 
+typedef void (*NpGcFinalizer)(void* payload);
 void* np_alloc(int64_t bytes);
+void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
+int64_t np_gc_finalized_count(void);
 char* np_strdup_gc(const char* s);
-void np_throw(const char* msg);
-void np_throwf(const char* fmt, ...);
+#ifdef _MSC_VER
+#define NP_NORETURN __declspec(noreturn)
+#else
+#define NP_NORETURN _Noreturn
+#endif
+
+NP_NORETURN void np_throw(const char* msg);
+NP_NORETURN void np_throwf(const char* fmt, ...);
 
 NpList* np_list_new(int64_t initial_cap);
 void np_list_push(NpList* list, int64_t raw_val);

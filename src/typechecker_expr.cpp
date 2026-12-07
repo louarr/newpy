@@ -172,6 +172,7 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
             VarLookupResult vres = lookup_var_recursive(n.name, scope);
             if (vres.type) {
                 scope.used_vars.insert(n.name);
+                if (!vres.local_name.empty()) scope.used_vars.insert(vres.local_name);
                 n.resolved_global_symbol = vres.global_sym;
                 n.resolved_local_name = vres.local_name;
                 n.unwrap_optional = vres.unwrap_optional;
@@ -401,6 +402,22 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 if (!non_null_vars.empty()) {
                     auto saved = scope.narrowed_vars;
                     for (const auto& vname : non_null_vars) {
+                        auto vres = lookup_var_recursive(vname, scope);
+                        if (vres.type && vres.type->kind == TypeKind::Optional) {
+                            scope.narrowed_vars[vname] = te_.resolve(vres.type->elem);
+                        }
+                    }
+                    rt = te_.resolve(check_expr(*n.rhs, scope));
+                    scope.narrowed_vars = std::move(saved);
+                } else {
+                    rt = te_.resolve(check_expr(*n.rhs, scope));
+                }
+            } else if (n.op == BinOp::Or) {
+                std::vector<std::string> null_vars;
+                extract_all_null_checks(*n.lhs, null_vars);
+                if (!null_vars.empty()) {
+                    auto saved = scope.narrowed_vars;
+                    for (const auto& vname : null_vars) {
                         auto vres = lookup_var_recursive(vname, scope);
                         if (vres.type && vres.type->kind == TypeKind::Optional) {
                             scope.narrowed_vars[vname] = te_.resolve(vres.type->elem);

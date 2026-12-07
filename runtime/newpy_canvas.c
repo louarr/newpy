@@ -804,8 +804,7 @@ void np_gui_canvas_set_font(void* cvh, const char* family, double size, int64_t 
     NpCanvas* cv = (NpCanvas*)cvh;
     if (!cv) return;
     if (family && family[0]) {
-        strncpy(cv->font_family, family, sizeof(cv->font_family) - 1);
-        cv->font_family[sizeof(cv->font_family) - 1] = '\0';
+        snprintf(cv->font_family, sizeof(cv->font_family), "%s", family);
     }
     cv->font_size = (REAL)(size > 1.0 ? size : 12.0);
     cv->font_style = (bold ? 1 : 0) | (italic ? 2 : 0);

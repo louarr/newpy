@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+typedef void (*NpGcFinalizer)(void* payload);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 #include <string.h>
 #include <math.h>
 #include <ctype.h>
@@ -45,14 +48,25 @@ static inline uint8_t np_clamp_u8_d(double v) {
     return (uint8_t)(v + 0.5);
 }
 
+static void np_img_finalize(void* h) {
+    NpImage* img = (NpImage*)h;
+    if (!img) return;
+    if (img->data) {
+        free(img->data);
+        img->data = NULL;
+    }
+    img->w = 0;
+    img->h = 0;
+}
+
 static NpImage* np_img_alloc_raw(int32_t w, int32_t h) {
     if (w <= 0 || h <= 0 || w > 32768 || h > 32768) return NULL;
     size_t bytes = (size_t)w * (size_t)h * 4u;
-    NpImage* img = (NpImage*)malloc(sizeof(NpImage));
+    NpImage* img = (NpImage*)np_alloc_finalizable((int64_t)sizeof(NpImage), np_img_finalize);
     if (!img) return NULL;
     img->data = (uint8_t*)calloc(1, bytes);
     if (!img->data) {
-        free(img);
+        np_gc_set_finalizer(img, NULL);
         return NULL;
     }
     img->w = w;
@@ -79,11 +93,8 @@ void* np_img_new(int64_t w, int64_t h, int64_t r, int64_t g, int64_t b, int64_t 
 void np_img_free(void* h) {
     NpImage* img = (NpImage*)h;
     if (!img) return;
-    free(img->data);
-    img->data = NULL;
-    img->w = 0;
-    img->h = 0;
-    free(img);
+    np_gc_set_finalizer(img, NULL);
+    np_img_finalize(img);
 }
 
 void* np_img_clone(void* h) {

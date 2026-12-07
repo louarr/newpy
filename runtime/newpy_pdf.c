@@ -13,6 +13,9 @@
 #include <string.h>
 
 extern void* np_alloc(int64_t bytes);
+typedef void (*NpGcFinalizer)(void* payload);
+extern void* np_alloc_finalizable(int64_t bytes, NpGcFinalizer finalizer);
+extern void np_gc_set_finalizer(void* payload, NpGcFinalizer finalizer);
 
 static char* pdf_strdup_gc(const char* s) {
     if (!s) s = "";
@@ -257,6 +260,7 @@ typedef struct NpPdfDoc {
 
 typedef struct NpPdfPage {
     FPDF_PAGE page;
+    NpPdfDoc* owner;
 } NpPdfPage;
 
 int64_t np_pdf_is_null(void* p) {
@@ -274,12 +278,14 @@ int64_t np_pdf_load_library(const char* path) {
     return (h && pdf_bind_symbols(h)) ? 1 : 0;
 }
 
+void np_pdf_close(void* dh);
+
 void* np_pdf_open(const char* path, const char* password) {
     if (!pdf_ensure_init() || !path) return NULL;
     const char* pw = (password && password[0]) ? password : NULL;
     FPDF_DOCUMENT d = g_pdf.load_doc(path, pw);
     if (!d) return NULL;
-    NpPdfDoc* wrap = (NpPdfDoc*)calloc(1, sizeof(NpPdfDoc));
+    NpPdfDoc* wrap = (NpPdfDoc*)np_alloc_finalizable((int64_t)sizeof(NpPdfDoc), np_pdf_close);
     wrap->doc = d;
     return wrap;
 }
@@ -292,7 +298,7 @@ void* np_pdf_open_bytes(const void* data, int64_t len, const char* password) {
     const char* pw = (password && password[0]) ? password : NULL;
     FPDF_DOCUMENT d = g_pdf.load_mem_doc(copy, (int)len, pw);
     if (!d) { free(copy); return NULL; }
-    NpPdfDoc* wrap = (NpPdfDoc*)calloc(1, sizeof(NpPdfDoc));
+    NpPdfDoc* wrap = (NpPdfDoc*)np_alloc_finalizable((int64_t)sizeof(NpPdfDoc), np_pdf_close);
     wrap->doc = d;
     wrap->owned_mem = copy;
     return wrap;
@@ -301,9 +307,15 @@ void* np_pdf_open_bytes(const void* data, int64_t len, const char* password) {
 void np_pdf_close(void* dh) {
     if (!dh) return;
     NpPdfDoc* wrap = (NpPdfDoc*)dh;
-    if (wrap->doc && g_pdf.close_doc) g_pdf.close_doc(wrap->doc);
-    free(wrap->owned_mem);
-    free(wrap);
+    np_gc_set_finalizer(wrap, NULL);
+    if (wrap->doc && g_pdf.close_doc) {
+        g_pdf.close_doc(wrap->doc);
+        wrap->doc = NULL;
+    }
+    if (wrap->owned_mem) {
+        free(wrap->owned_mem);
+        wrap->owned_mem = NULL;
+    }
 }
 
 int64_t np_pdf_page_count(void* dh) {
@@ -373,22 +385,29 @@ const char* np_pdf_bookmarks_tsv(void* dh) {
     return res;
 }
 
+void np_pdf_close_page(void* ph);
+
 void* np_pdf_load_page(void* dh, int64_t index) {
     if (!dh || !g_pdf.ok) return NULL;
     NpPdfDoc* wrap = (NpPdfDoc*)dh;
     if (!wrap->doc) return NULL;
     FPDF_PAGE p = g_pdf.load_page(wrap->doc, (int)index);
     if (!p) return NULL;
-    NpPdfPage* pw = (NpPdfPage*)calloc(1, sizeof(NpPdfPage));
+    NpPdfPage* pw = (NpPdfPage*)np_alloc_finalizable((int64_t)sizeof(NpPdfPage), np_pdf_close_page);
     pw->page = p;
+    pw->owner = wrap;
     return pw;
 }
 
 void np_pdf_close_page(void* ph) {
     if (!ph) return;
     NpPdfPage* pw = (NpPdfPage*)ph;
-    if (pw->page && g_pdf.close_page) g_pdf.close_page(pw->page);
-    free(pw);
+    np_gc_set_finalizer(pw, NULL);
+    if (pw->page && g_pdf.close_page) {
+        g_pdf.close_page(pw->page);
+        pw->page = NULL;
+    }
+    pw->owner = NULL;
 }
 
 double np_pdf_page_width(void* ph) {

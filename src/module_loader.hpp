@@ -12,6 +12,7 @@ struct LoadedModule {
     int id = 0;
     std::string name;
     std::string filepath;
+    bool is_stdlib = false;
     Program ast;
 };
 

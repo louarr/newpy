@@ -19,7 +19,7 @@ import palettes
 import git
 import watch
 
-APP_VERSION = "0.8.1"
+APP_VERSION = "0.8.3"
 
 st = state.IdeState()
 
@@ -645,6 +645,9 @@ def on_close_tab(_: int) -> void
         return
     end
     tab = st.tabs[idx]
+    if is_lsp_file(tab.path)
+        lsp.notify_close(tab.path)
+    end
     tab.is_open = False
     tab.dirty = False
     dock.close_pane(tab.pane)
@@ -1699,10 +1702,15 @@ def on_lsp_rename(_: int) -> void
         sb.set_text("Rename is available for .np files")
         return
     end
-    w = lsp.word_at(tab.editor.text(), tab.editor.cursor_line(), tab.editor.cursor_col())
+    ln = tab.editor.cursor_line()
+    col = tab.editor.cursor_col()
+    w = lsp.lsp_prepare_rename(st.compiler, tab.path, tab.editor.text(), ln, col)
     if w == ""
-        sb.set_text("Place cursor on an identifier to rename")
-        return
+        w = lsp.word_at(tab.editor.text(), ln, col)
+        if w == ""
+            sb.set_text("Cannot rename symbol at cursor")
+            return
+        end
     end
     st.rn_old = w
     on_rn_cancel(0)

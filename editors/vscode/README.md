@@ -3,12 +3,22 @@
 Zero-dependency VS Code extension for **NewPy (`.np`)**, powered by the built-in native `newpyc lsp` language server.
 
 ## Features
-- Syntax highlighting (`syntaxes/newpy.tmLanguage.json`) for keywords, `end` blocks, types, raw/f/bytes/multiline strings, classes, structs, enums, and built-ins
-- Live diagnostics on open/save powered by `newpyc --check --json`
-- Hover signatures for built-ins and local `def` / `class` / `struct` / `enum` declarations
-- Go-to-definition (`F12`) and completions for stdlib modules, built-ins, and local symbols
+- Syntax highlighting (`syntaxes/newpy.tmLanguage.json`) for keywords, `end` blocks, types, raw/f/bytes/multiline strings, `class`, `struct`, `enum`, `trait`, `impl`, `type`, `const`, and built-ins
+- Live diagnostics on open/change/save (and cleanup on close) powered by `newpyc lsp`
+- Hover signatures, signature help, and completions across all 32 `std` modules, built-ins, and local/member symbols
+- Go-to-definition (`F12`), scope-aware Find All References (`Shift+F12`), and scope-aware Rename (`F2`) with `prepareRename` validation
+- Document formatting (`Shift+Alt+F`), Quick Fix code actions (`Ctrl+.`), Workspace Symbols (`Ctrl+T`), Call Hierarchy (`Shift+Alt+H`), and toggleable Inlay Hints (`newpy.inlayHints.enabled`)
 - Command palette: **NewPy: Run Current File**
-- Powered by the native stdio LSP server (`newpyc lsp`) — also directly usable in Neovim / Helix / Emacs
+- Built on the native stdio LSP server (`newpyc lsp`) — also directly usable in Neovim / Helix / Emacs
 
-## Quick Install (VS Code)
-Copy or symlink `editors/vscode` into `~/.vscode/extensions/newpy-lang` (no `npm install` required), or open `editors/vscode` in VS Code and press **F5**.
+## Install (VS Code)
+Package and install the VSIX from the repository root:
+
+```powershell
+Push-Location editors\vscode
+npx --yes @vscode/vsce package --allow-missing-repository -o ..\..\build\newpy-lang-0.6.0.vsix
+Pop-Location
+code --install-extension build\newpy-lang-0.6.0.vsix --force
+```
+
+Or open `editors/vscode` in VS Code and press **F5** to launch an Extension Development Host.

@@ -170,11 +170,11 @@ cmake --build build
 pwsh -File tests\run_tests.ps1
 ```
 
-Current test status: **234 passed, 0 failed** (`tests/run_tests.ps1`, supports `-Filter <pattern>`).
+Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-Filter <pattern>`).
 
 ---
 
-## Active & Upcoming Milestones (M32–M56)
+## Recent Milestones (M32–M62)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -203,6 +203,12 @@ Current test status: **234 passed, 0 failed** (`tests/run_tests.ps1`, supports `
 | **M54** | `newpyc 0.19.0` | Line-Accurate Runtime Tracebacks (`np_trace_set_line` + `<module>` frame on `-O0`/`-g`/`--trace-lines`, zero per-line overhead in `-O2`/`-O3`, and `--no-trace` release flag) | `[x]` Completed |
 | **M55** | `newpyc 0.20.0` | Developer Experience CLI (`newpyc doctor`, `newpyc check [file\|folder]`, `newpyc run --watch <file.np>`) & Docs Sync | `[x]` Completed |
 | **M56** | `newpyc 0.20.1` / `mini_ide 0.8.1` | Live Inline Inlay Hint Pills in `CodeEditor` (`runtime/newpy_codeedit.c` + `std/gui.np` + Mini-IDE `show_inlay_hints` wiring) & Modern `VBox`/`button_fn` `QUICKSTART.md` | `[x]` Completed |
+| **M57** | `newpyc 0.20.3` / `mini_ide 0.8.2` / `vscode 0.4.2` | Compiler & Runtime Hardening (Fix indirect-call `used_vars`, suppress stdlib `--warn` noise, exact unused-local locations, `NP_NORETURN` + zero GCC `-Werror` warnings, `newpy.toml` `[dependencies]` append fix, VS Code `image` module) | `[x]` Completed |
+| **M58** | `newpyc 0.21.0` | Unlimited C-Dispatched `std/gui` Closure Callbacks (chunked 4K token pool replacing 64-slot trampolines + `on_close_fn` return fix) & Scope-Aware LSP (`rename`/`references`, `prepareRename`, `didClose`) | `[x]` Completed |
+| **M59** | `newpyc 0.22.0` | Method-Level Generics (`GenericOrigin` tracking + `bind_type_params_from_actual`) & Polymorphic `Result[T, E]` Combinators (`map[U]`, `map_err[F]`, `and_then[U]`, `or_else[F]`) | `[x]` Completed |
+| **M60** | `newpyc 0.23.0` / `mini_ide 0.8.3` / `vscode 0.5.0` | Ecosystem & Usability Polish (Explicit method type args `obj.m[T]()`, `std/gui` owner-recycled closure pools + cancelable `on_close_confirm_fn` + unlimited resize + `on_drop_files_fn`, `newpyc doc` class/struct fields + `docs/LANGUAGE.md` + Help Viewer refresh, expanded `try_*` stdlib coverage, VS Code Outline/CallHierarchy/`prepareRename`/`didClose` & Mini-IDE `didClose`/`prepareRename`, C11 string hardening) | `[x]` Completed |
+| **M61** | `newpyc 0.24.0` | Automatic Native Handle Finalizers (`NpAllocHeader` finalizer hooks in `runtime/newpy_rt.c`, `sys.gc_finalized_count()`, automatic GC/exit cleanup & safe double-close for `std/image`, `std/db`, `std/net`, `std/pdf`, and `std/zip`) | `[x]` Completed |
+| **M62** | `newpyc 0.25.0` / `vscode 0.6.0` | Everyday Language & LSP Polish (Short-circuit `or`-chain optional narrowing `x == None or x.foo()`, `Result.inspect()`/`inspect_err()`, scope-aware LSP `textDocument/documentHighlight` & `textDocument/foldingRange` + VS Code wiring) | `[x]` Completed |
 
 ### Usability Audit Notes (M51–M53)
 - **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:

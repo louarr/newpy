@@ -187,8 +187,13 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         else if (key == "subsystem" && !val.empty()) out.subsystem = val;
         else if (key == "opt" && !val.empty()) out.opt = std::atoi(val.c_str());
         else if (key == "debug") out.debug = (val == "true" || val == "1");
-        else if (key == "include_dirs") out.include_dirs = parse_toml_str_list(raw_val);
-        else if (key == "link_dirs") out.link_dirs = parse_toml_str_list(raw_val);
+        else if (key == "include_dirs") {
+            auto vals = parse_toml_str_list(raw_val);
+            out.include_dirs.insert(out.include_dirs.end(), vals.begin(), vals.end());
+        } else if (key == "link_dirs") {
+            auto vals = parse_toml_str_list(raw_val);
+            out.link_dirs.insert(out.link_dirs.end(), vals.begin(), vals.end());
+        }
         else if (key == "link_libs") out.link_libs = parse_toml_str_list(raw_val);
         else if (key == "flags") out.flags = parse_toml_str_list(raw_val);
     }
@@ -228,6 +233,9 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
     bool in_extern = false;
     bool in_type = false;
     bool in_enum = false;
+    bool in_class_or_struct = false;
+    bool in_method_body = false;
+    size_t member_indent = 0;
     bool printed_header = false;
     while (std::getline(in, line)) {
         std::string trimmed = trim_str(line);
@@ -248,11 +256,16 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
             continue;
         }
 
-        bool is_top_level = !line.empty() && line[0] != ' ' && line[0] != '\t';
+        size_t indent = 0;
+        while (indent < line.size() && (line[indent] == ' ' || line[indent] == '\t')) indent++;
+        bool is_top_level = !line.empty() && indent == 0;
         if (is_top_level) {
             if (trimmed == "end") {
                 in_type = false;
                 in_enum = false;
+                in_class_or_struct = false;
+                in_method_body = false;
+                member_indent = 0;
                 continue;
             }
             if (trimmed.rfind("class ", 0) == 0 || trimmed.rfind("enum ", 0) == 0 ||
@@ -261,6 +274,9 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
                 std::cout << "\n" << trimmed << "\n";
                 in_type = true;
                 in_enum = (trimmed.rfind("enum ", 0) == 0);
+                in_class_or_struct = (trimmed.rfind("class ", 0) == 0 || trimmed.rfind("struct ", 0) == 0);
+                in_method_body = false;
+                member_indent = 0;
             } else if (trimmed.rfind("type ", 0) == 0) {
                 if (trimmed.rfind("type _", 0) != 0) {
                     std::cout << trimmed << "\n";
@@ -274,11 +290,26 @@ static void print_module_doc(const fs::path& mod_path, bool markdown) {
                     std::cout << trimmed << "\n";
                 }
             }
-        } else if (in_type) {
-            if (trimmed.rfind("def ", 0) == 0 && (trimmed.rfind("def __", 0) == 0 || trimmed.rfind("def _", 0) != 0)) {
-                std::cout << "  " << trimmed << "\n";
-            } else if (in_enum && !trimmed.empty() && trimmed[0] != '#' && trimmed.rfind("def ", 0) != 0) {
-                std::cout << "  " << trimmed << "\n";
+        } else if (in_type && !trimmed.empty() && trimmed[0] != '#') {
+            if (member_indent == 0) member_indent = indent;
+            if (indent == member_indent) {
+                if (trimmed == "end") {
+                    in_method_body = false;
+                    continue;
+                }
+                if (trimmed.rfind("def ", 0) == 0) {
+                    in_method_body = true;
+                    if (trimmed.rfind("def __", 0) == 0 || trimmed.rfind("def _", 0) != 0) {
+                        std::cout << "  " << trimmed << "\n";
+                    }
+                } else if (in_enum) {
+                    std::cout << "  " << trimmed << "\n";
+                } else if (in_class_or_struct && !in_method_body) {
+                    size_t colon = trimmed.find(':');
+                    if (colon != std::string::npos && trimmed[0] != '_') {
+                        std::cout << "  " << trimmed << "\n";
+                    }
+                }
             }
         }
     }
@@ -698,7 +729,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.20.2)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.25.0)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -1277,7 +1308,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.20.2 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.25.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

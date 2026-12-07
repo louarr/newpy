@@ -104,6 +104,8 @@ ModuleGraph load_module_graph(
     fs::path entry_dir = entry_canon.parent_path();
     std::vector<fs::path> env_dirs = get_env_search_dirs();
     fs::path exe_dir = get_executable_dir();
+    fs::path std_dir_1 = fs::weakly_canonical(exe_dir / "std");
+    fs::path std_dir_2 = exe_dir.has_parent_path() ? fs::weakly_canonical(exe_dir.parent_path() / "std") : fs::path{};
 
     std::unordered_map<std::string, int> loaded_ids;
     std::unordered_set<std::string> visiting;
@@ -156,6 +158,7 @@ ModuleGraph load_module_graph(
         lm.id = id;
         lm.name = mod_name;
         lm.filepath = key;
+        lm.is_stdlib = (mod_dir == std_dir_1) || (!std_dir_2.empty() && mod_dir == std_dir_2);
         lm.ast = std::move(prog);
         graph.modules.push_back(std::move(lm));
         return id;

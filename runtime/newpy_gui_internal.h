@@ -15,6 +15,25 @@ extern void np_throw(const char* msg);
 extern char* np_strdup_gc(const char* s);
 char* np_gui_strdup_gc(const char* s);
 
+typedef void (*NpGuiClosureDispatchFn)(int64_t);
+typedef int64_t (*NpGuiCloseClosureDispatchFn)(int64_t);
+typedef void (*NpGuiResizeClosureDispatchFn)(int64_t, int64_t, int64_t);
+typedef void (*NpGuiStrClosureDispatchFn)(int64_t, const char*);
+void np_gui_set_closure_dispatcher(void* dispatch_fn);
+void* np_gui_make_closure_token(int64_t id);
+void np_gui_set_close_closure_dispatcher(void* dispatch_fn);
+void* np_gui_make_close_closure_token(int64_t id);
+void np_gui_set_resize_closure_dispatcher(void* dispatch_fn);
+void* np_gui_make_resize_closure_token(int64_t id);
+void np_gui_set_str_closure_dispatcher(void* dispatch_fn);
+void* np_gui_make_str_closure_token(int64_t id);
+int np_gui_dispatch_if_token(void* cb);
+void np_gui_invoke_void_cb(void* cb);
+void np_gui_invoke_click_cb(void* cb, int64_t arg);
+void np_gui_invoke_str_cb(void* cb, const char* arg);
+int64_t np_gui_invoke_close_cb(void* cb);
+void np_gui_invoke_resize_cb(void* cb, int64_t w, int64_t h);
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

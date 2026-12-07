@@ -144,6 +144,8 @@ static NpDbConn* np_db_req_conn(void* h) {
     return c;
 }
 
+void np_db_close(void* h);
+
 void* np_db_open(const char* path, const char* lib_path) {
     if (!path || path[0] == '\0') path = ":memory:";
     NpSqliteApi api;
@@ -157,12 +159,7 @@ void* np_db_open(const char* path, const char* lib_path) {
         if (db) api.close(db);
         np_throwf("%s", buf);
     }
-    NpDbConn* conn = (NpDbConn*)malloc(sizeof(NpDbConn));
-    if (!conn) {
-        api.close(db);
-        fprintf(stderr, "NewPy Runtime Error: out of memory allocating DbConn\n");
-        exit(1);
-    }
+    NpDbConn* conn = (NpDbConn*)np_alloc_finalizable((int64_t)sizeof(NpDbConn), np_db_close);
     conn->api = api;
     conn->db = db;
     return conn;
@@ -171,11 +168,11 @@ void* np_db_open(const char* path, const char* lib_path) {
 void np_db_close(void* h) {
     NpDbConn* c = (NpDbConn*)h;
     if (!c) return;
+    np_gc_set_finalizer(c, NULL);
     if (c->db) {
         c->api.close(c->db);
         c->db = NULL;
     }
-    free(c);
 }
 
 void np_db_exec(void* h, const char* sql) {

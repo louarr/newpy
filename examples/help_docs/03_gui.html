@@ -1,36 +1,20 @@
 <html>
 <head>
   <title>3. Native Win32 GUI</title>
-  <meta name="keywords" content="gui, win32, window, dockhost, tabs, htmllite, canvas, codeeditor, scintilla, propertygrid, treeview, toolbar" />
+  <meta name="keywords" content="gui, win32, window, vbox, hbox, gridlayout, button_fn, dockhost, tabs, htmllite, canvas, codeeditor" />
 </head>
 <body>
   <h1 style="color: #0f172a;">3. Native Win32 GUI (std/gui)</h1>
   <p>
-    <code>std/gui</code> builds modern, HiDPI, ComCtl32 v6 native Windows desktop apps that compile to a
-    single self-contained <code>.exe</code> with zero external DLLs.
+    <code>std/gui</code> builds modern, Per-Monitor HiDPI, ComCtl32 v6 native Windows desktop apps that compile to a
+    single self-contained <code>.exe</code> with zero external DLLs (build console-free with <code>--windows</code>).
   </p>
 
-  <h2 style="color: #1e3a8a;">Widgets &amp; Containers</h2>
+  <h2 style="color: #1e3a8a;">Dynamic Layouts &amp; Closure Callbacks</h2>
   <ul>
-    <li><b>Standard Controls</b>: <code>Window</code>, <code>Label</code>, <code>Button</code>, <code>Input</code>, <code>Textarea</code>, <code>Checkbox</code>, <code>Select</code>, <code>Slider</code>, <code>Progress</code>, <code>Table</code>, <code>TreeView</code></li>
-    <li><b>Chrome &amp; Dialogs</b>: <code>Menu</code> bar, <code>Toolbar</code>, <code>StatusBar</code>, <code>ImageList</code>, stock Windows icons, <code>open_file_dialog</code>, <code>save_file_dialog</code>, <code>open_folder_dialog</code></li>
-    <li><b>Layout Containers</b>: <code>Panel</code>, <code>GroupBox</code>, <code>Splitter</code>, <code>Tabs</code>, <code>anchor()</code>, and edge-to-edge <code>fill()</code></li>
-    <li><b>Tabbed DockHost</b>: Visual Studio-style left/right/top/bottom/center tabbed dock groups with tear-off floating windows and drag-to-tabify overlays</li>
+    <li><b>Layout Managers</b>: <code>VBox</code>, <code>HBox</code>, and <code>GridLayout</code> with flex weights, min/max clamping, margins, <code>justify</code>, and automatic resize reflow via <code>win.set_vbox(...)</code> / <code>set_hbox</code> / <code>set_grid</code>.</li>
+    <li><b>Unlimited Closure Callbacks</b>: <code>button_fn</code>, <code>slider_fn</code>, <code>item_fn</code>, <code>set_timer_fn</code>, <code>on_resize_fn</code>, <code>on_close_fn</code>, cancelable <code>on_close_confirm_fn</code>, and <code>on_drop_files_fn</code> with automatic cleanup on <code>win.close()</code>.</li>
+    <li><b>Rich Controls</b>: <code>DockHost</code>, <code>Tabs</code>, <code>Splitter</code>, <code>PropertyGrid</code>, <code>CodeEditor</code> (with inline inlay hints), <code>HtmlLite</code>, and GDI+ <code>Canvas</code>.</li>
   </ul>
-
-  <h2 style="color: #1e3a8a;">Rich Custom Controls</h2>
-  <ul>
-    <li><b>HtmlLite</b>: Native GDI + GDI+ HTML/CSS document renderer (powering this very Help Viewer!)</li>
-    <li><b>Canvas</b>: Anti-aliased GDI+ 2D graphics canvas with affine transforms, curves, text, and input events</li>
-    <li><b>CodeEditor</b>: Syntax-coloring editor with 5 themes, gutter markers, squiggly diagnostics, and optional <code>std/scintilla</code></li>
-    <li><b>PropertyGrid</b>: 2-column categorized inspector with inline text, dropdown, and boolean editors</li>
-    <li><b>Custom Win32 Controls</b>: <code>register_class</code>, <code>create_control</code>, <code>send_message</code>, <code>on_notify</code>, and <code>subclass</code></li>
-  </ul>
-
-  <p style="margin-top: 14px;">
-    <a href="02_stdlib.html">&lt;- Prev: Standard Library</a> &nbsp;|&nbsp;
-    <a href="index.html">Home</a> &nbsp;|&nbsp;
-    <a href="04_tooling.html">Next: CLI &amp; Tooling -&gt;</a>
-  </p>
 </body>
 </html>

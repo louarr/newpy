@@ -694,6 +694,64 @@ def apply_line_edit(text: str, line0: int, col_start: int, col_end: int, new_tex
     return "\n".join(lines)
 end
 
+def notify_close(fpath: str) -> void
+    p = _client.proc
+    if p == None
+        return
+    end
+    if p.poll() != None
+        return
+    end
+    uri = _path_to_uri(fpath)
+    kept: list[str] = []
+    i = 0
+    while i < len(_client.opened_uris)
+        if _client.opened_uris[i] != uri
+            kept.append(_client.opened_uris[i])
+        end
+        i = i + 1
+    end
+    _client.opened_uris = kept
+    body = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"}}}"
+    p.write(_frame(body))
+end
+
+def lsp_prepare_rename(compiler: str, fpath: str, src: str, line_1: int, col_1: int) -> str
+    if not _ensure_client(compiler)
+        return ""
+    end
+    p = _client.proc
+    if p == None
+        return ""
+    end
+    uri = _path_to_uri(fpath)
+    notify_open(compiler, fpath, src)
+    _client.next_id = _client.next_id + 1
+    rid = _client.next_id
+    l0 = line_1 - 1
+    if l0 < 0
+        l0 = 0
+    end
+    c0 = col_1 - 1
+    if c0 < 0
+        c0 = 0
+    end
+    body = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{rid}" + ",\"method\":\"textDocument/prepareRename\",\"params\":{\"textDocument\":{\"uri\":\"" + _json_escape(uri) + "\"},\"position\":{\"line\":" + f"{l0}" + ",\"character\":" + f"{c0}" + "}}}"
+    p.write(_frame(body))
+    resp = _wait_response_by_id(p, rid, 30)
+    if resp == ""
+        return ""
+    end
+    try
+        root = json.parse(resp)
+        if let res = json.get(root, "result")
+            return json.get_str(res, "placeholder", "")
+        end
+    catch _
+    end
+    return ""
+end
+
 def lsp_rename(compiler: str, fpath: str, src: str, line_1: int, col_1: int, new_name: str) -> list[tuple[str, int, int, int, str]]
     out: list[tuple[str, int, int, int, str]] = []
     if not _ensure_client(compiler)

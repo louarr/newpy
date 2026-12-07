@@ -1,5 +1,6 @@
 # NewPy Standard Library: csv (RFC 4180 CSV parser & serializer)
 import fs
+from err import Result
 
 def parse(text: str, delimiter: str = ",") -> list[list[str]]
     if len(delimiter) != 1
@@ -128,4 +129,20 @@ end
 
 def dump(path: str, rows: list[list[str]], delimiter: str = ",") -> void
     fs.write_text(path, stringify(rows, delimiter))
+end
+
+def try_parse(text: str, delimiter: str = ",") -> Result[list[list[str]], str]
+    try
+        return Result[list[list[str]], str].Ok(parse(text, delimiter))
+    catch e
+        return Result[list[list[str]], str].Err(e)
+    end
+end
+
+def try_load(path: str, delimiter: str = ",") -> Result[list[list[str]], str]
+    try
+        return Result[list[list[str]], str].Ok(load(path, delimiter))
+    catch e
+        return Result[list[list[str]], str].Err(e)
+    end
 end

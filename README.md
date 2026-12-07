@@ -5,7 +5,7 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 ## Language Highlights
 
 - **Python-like syntax, free-form formatting**: No `:` on block headers and no indentation sensitivity — blocks (`if`/`elif`/`else`, `while`, `for`, `def`, `class`, `enum`, `match`) are closed with `end`.
-- **Null Safety & Optional Types (`T?`)**: `None`, `T?` type annotations, implicit `T -> T?` lifting, `is None` / `is not None`, and flow-sensitive narrowing (`if x != None ... end`, `if x == None: return ... end`, `elif`/`else` chains).
+- **Null Safety & Optional Types (`T?`)**: `None`, `T?` type annotations, implicit `T -> T?` lifting, `is None` / `is not None`, and flow-sensitive narrowing (`if x != None ... end`, early-return `if x == None ... return ... end`, `elif`/`else` chains).
 - **Tagged `enum` & Exhaustive `match`**: Unit and payload `enum` variants (with cross-module `import`/`from` support and value equality), plus compile-time exhaustive `match` / `case` pattern matching with payload destructuring, OR-patterns (`case 1 | 2 | 3`), integer ranges (`case 90..=100`, `case 0..10`), `match` as an expression (`case pat => value`), `if let` / `while let` optional sugar, `if` guards, `_` wildcards, and definite return-path checking.
 - **First-Class Functions, Lambdas & Closures**: `(T0, T1) -> R` function types, `fn(...) => expr`, multi-statement `fn(...) ... end`, `lambda x => expr`, lexical closures (capture-by-value with mutable heap cell support), named functions as values, and higher-order `map`, `filter`, `sort`, and `list.sort`.
 - **Automatic Memory Management (Conservative GC)**: Mark-and-sweep collector in `runtime/newpy_rt.c` tracking all NewPy heap allocations (`str`, `list`, `dict`, `tuple`, `class`, `enum`, optionals, closures) with global/stack root scanning plus `gc_collect()` and `gc_stats()` built-ins.
@@ -25,8 +25,8 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 - **Classes & Methods**: Fields with annotations or inferred defaults, automatic positional constructors, methods with `self`, and object mutation.
 - **Exception Handling (`try`/`catch`/`raise`)**: Colon-free `try ... catch [err] ... end` blocks and `raise msg` catching both user exceptions and recoverable runtime errors (`IOError`, `IndexError`, `KeyError`, `ZeroDivisionError`, `ValueError`, `AssertionError`).
 - **Binary `bytes` & File I/O**: Mutable GC-managed `bytes` (`b"...\x00\xff"`, `bytes(...)`, `bytes_from_hex()`, indexing/slicing, `+`, `in`, `.append`, `.extend`, `.to_str`, `.to_hex`, `.ptr()`, plus `fs.read_bytes` / `fs.write_bytes`).
-- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), keyword arguments, list/dict comprehensions, ternary `a if cond else b`, null-coalescing `??`, optional chaining `?.`, `defer`, `with` context managers, `trait`, generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
-- **Built-in Standard Library (`std`)**: 32 built-in modules shipped in `std/` — `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `datetime`, `random`, `encoding`, `cli`, `err`, `json`, `toml`, `csv`, `re`, `zip`, `pdf`, `soup`, `net`, `http`, `db`, `thread`, `subprocess`, `ffi`, `py`, `tui`, `gui`, `webview`, `ui`, and `scintilla` (run `newpyc doc` to list all modules and `newpyc doc <module>` to inspect any module's public API).
+- **Ergonomic Core Additions**: Default parameter values (`def f(x: int, y: int = 10)`), keyword arguments, list/dict comprehensions, ternary `a if cond else b`, null-coalescing `??`, optional chaining `?.`, postfix `?` propagation, `const` bindings, `type` aliases, `impl` blocks, `defer`, `with` context managers, `trait`, generics (`def id[T]`, `class Box[T]`, `enum Result[T, E]`, and method-level generics like `Result.map[U]` / `and_then[U]`), deep `==`/`!=` value equality on `list` and `dict`, `chr()`/`ord()`, and `os.capture()`.
+- **Built-in Standard Library (`std`)**: 32 built-in modules shipped in `std/` — `math`, `sys`, `os`, `path`, `fs`, `io`, `time`, `datetime`, `random`, `encoding`, `cli`, `err`, `json`, `toml`, `csv`, `re`, `zip`, `pdf`, `soup`, `net`, `http`, `db`, `thread`, `subprocess`, `ffi`, `py`, `tui`, `gui`, `webview`, `ui`, `scintilla`, and `image` (run `newpyc doc` to list all modules and `newpyc doc <module>` to inspect any module's public API).
 - **`image`** (`std/image.np`): Pillow-inspired RGBA image processing with Windows WIC PNG/JPEG/BMP/GIF/TIFF/WebP I/O, resize, rotate, filters, `draw_text`, and `std/gui` bitmap bridge.
 - **Package Imports & Native Module Ecosystem**: Directory packages (`pkg/init.np` / `pkg/__init__.np`), `-I <dir>` and `NEWPY_PATH` module search paths, automatic `-L` and local DLL staging next to compiled executables, and `--emit-stub` auto-generated `.np` bindings when building `--shared` DLLs.
 - **C / DLL Interop, Structs & Callbacks**: Consume both static import libraries (`extern "kernel32.lib"`) and dynamically loaded DLLs/shared libraries (`extern "kernel32.dll"`) with grouped `extern ... end` blocks, `as` symbol aliases, calling conventions (`"C"`/`"cdecl"`, `"stdcall"`/`"winapi"`, `"fastcall"`, `"vectorcall"`, `"win64"`, `"sysv64"`), C FFI boundary types (`i8`–`u64`, `f32`, `f64`, `bool`, `str`, `ptr`, `void`, `null_ptr()`), C-ABI `struct Name ... end` definitions (with fixed arrays `T[N]`, `sizeof()`, `addr_of()`, `.from_ptr()`, `.write_to()`, by-value & `sret` struct passing), `std/ffi` typed `Buffer` helpers, and C-callable callbacks via `fn_ptr()`.
@@ -81,8 +81,13 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 # Project workflow (newpy.toml)
 .\build\newpyc.exe init my_app
 .\build\newpyc.exe build
+.\build\newpyc.exe check
 .\build\newpyc.exe run -- arg1 arg2
+.\build\newpyc.exe run --watch src\main.np
 .\build\newpyc.exe test [filter]
+.\build\newpyc.exe fmt src\main.np
+.\build\newpyc.exe doctor
+.\build\newpyc.exe repl
 .\build\newpyc.exe clean
 
 # Browse the standard library API
@@ -139,7 +144,7 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 ## Running Tests
 
 ```powershell
-# Run full end-to-end test suite (234 tests)
+# Run full end-to-end test suite
 pwsh -File tests\run_tests.ps1
 
 # Run a filtered subset of tests
@@ -149,6 +154,7 @@ pwsh -File tests\run_tests.ps1 -Filter match
 ## Documentation
 
 - [Quickstart & Cookbook](docs/QUICKSTART.md)
+- [Language Reference](docs/LANGUAGE.md)
 - [GUI Layouts Guide (`VStack`/`HStack` & `VBox`/`HBox`/`GridLayout`)](docs/GUI_LAYOUTS.md)
 - [Standard Library Reference](docs/STDLIB.md)
 - [Project Roadmap](ROADMAP.md)

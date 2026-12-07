@@ -14,6 +14,150 @@ char* np_gui_strdup_gc(const char* s) {
     return out;
 }
 
+#define NP_GUI_TOKEN_BLOCK_SIZE 4096
+
+typedef struct NpGuiTokenBlock {
+    int64_t base_id;
+    struct NpGuiTokenBlock* next;
+    uint8_t slots[NP_GUI_TOKEN_BLOCK_SIZE];
+} NpGuiTokenBlock;
+
+typedef struct NpGuiTokenPool {
+    NpGuiTokenBlock* head;
+    NpGuiTokenBlock* tail;
+    int64_t block_count;
+} NpGuiTokenPool;
+
+static NpGuiClosureDispatchFn g_gui_closure_dispatch = NULL;
+static NpGuiCloseClosureDispatchFn g_gui_close_dispatch = NULL;
+static NpGuiResizeClosureDispatchFn g_gui_resize_dispatch = NULL;
+static NpGuiStrClosureDispatchFn g_gui_str_dispatch = NULL;
+
+static NpGuiTokenPool g_gui_void_pool = {NULL, NULL, 0};
+static NpGuiTokenPool g_gui_close_pool = {NULL, NULL, 0};
+static NpGuiTokenPool g_gui_resize_pool = {NULL, NULL, 0};
+static NpGuiTokenPool g_gui_str_pool = {NULL, NULL, 0};
+
+static void* np_gui_token_pool_make(NpGuiTokenPool* pool, int64_t id) {
+    if (id < 0) return NULL;
+    int64_t block_idx = id / NP_GUI_TOKEN_BLOCK_SIZE;
+    int64_t offset = id % NP_GUI_TOKEN_BLOCK_SIZE;
+    while (pool->block_count <= block_idx) {
+        NpGuiTokenBlock* b = (NpGuiTokenBlock*)calloc(1, sizeof(NpGuiTokenBlock));
+        if (!b) return NULL;
+        b->base_id = pool->block_count * NP_GUI_TOKEN_BLOCK_SIZE;
+        if (!pool->head) {
+            pool->head = pool->tail = b;
+        } else {
+            pool->tail->next = b;
+            pool->tail = b;
+        }
+        pool->block_count++;
+    }
+    NpGuiTokenBlock* cur = pool->head;
+    for (int64_t i = 0; i < block_idx && cur; ++i) cur = cur->next;
+    return cur ? (void*)&cur->slots[offset] : NULL;
+}
+
+static int np_gui_token_pool_lookup(const NpGuiTokenPool* pool, void* cb, int64_t* out_id) {
+    if (!cb) return 0;
+    uintptr_t p = (uintptr_t)cb;
+    for (NpGuiTokenBlock* b = pool->head; b; b = b->next) {
+        uintptr_t lo = (uintptr_t)b->slots;
+        uintptr_t hi = lo + NP_GUI_TOKEN_BLOCK_SIZE;
+        if (p >= lo && p < hi) {
+            if (out_id) *out_id = b->base_id + (int64_t)(p - lo);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void np_gui_set_closure_dispatcher(void* dispatch_fn) {
+    g_gui_closure_dispatch = (NpGuiClosureDispatchFn)dispatch_fn;
+}
+
+void* np_gui_make_closure_token(int64_t id) {
+    return np_gui_token_pool_make(&g_gui_void_pool, id);
+}
+
+void np_gui_set_close_closure_dispatcher(void* dispatch_fn) {
+    g_gui_close_dispatch = (NpGuiCloseClosureDispatchFn)dispatch_fn;
+}
+
+void* np_gui_make_close_closure_token(int64_t id) {
+    return np_gui_token_pool_make(&g_gui_close_pool, id);
+}
+
+void np_gui_set_resize_closure_dispatcher(void* dispatch_fn) {
+    g_gui_resize_dispatch = (NpGuiResizeClosureDispatchFn)dispatch_fn;
+}
+
+void* np_gui_make_resize_closure_token(int64_t id) {
+    return np_gui_token_pool_make(&g_gui_resize_pool, id);
+}
+
+void np_gui_set_str_closure_dispatcher(void* dispatch_fn) {
+    g_gui_str_dispatch = (NpGuiStrClosureDispatchFn)dispatch_fn;
+}
+
+void* np_gui_make_str_closure_token(int64_t id) {
+    return np_gui_token_pool_make(&g_gui_str_pool, id);
+}
+
+int np_gui_dispatch_if_token(void* cb) {
+    int64_t id = 0;
+    if (np_gui_token_pool_lookup(&g_gui_void_pool, cb, &id)) {
+        if (g_gui_closure_dispatch) g_gui_closure_dispatch(id);
+        return 1;
+    }
+    return 0;
+}
+
+void np_gui_invoke_void_cb(void* cb) {
+    if (!cb) return;
+    if (np_gui_dispatch_if_token(cb)) return;
+    ((void (*)(void))cb)();
+}
+
+void np_gui_invoke_click_cb(void* cb, int64_t arg) {
+    if (!cb) return;
+    if (np_gui_dispatch_if_token(cb)) return;
+    ((void (*)(int64_t))cb)(arg);
+}
+
+void np_gui_invoke_str_cb(void* cb, const char* arg) {
+    if (!cb) return;
+    int64_t id = 0;
+    if (np_gui_token_pool_lookup(&g_gui_str_pool, cb, &id)) {
+        if (g_gui_str_dispatch) g_gui_str_dispatch(id, arg ? arg : "");
+        return;
+    }
+    if (np_gui_dispatch_if_token(cb)) return;
+    ((void (*)(const char*))cb)(arg);
+}
+
+int64_t np_gui_invoke_close_cb(void* cb) {
+    if (!cb) return 1;
+    int64_t id = 0;
+    if (np_gui_token_pool_lookup(&g_gui_close_pool, cb, &id)) {
+        return g_gui_close_dispatch ? g_gui_close_dispatch(id) : 1;
+    }
+    if (np_gui_dispatch_if_token(cb)) return 1;
+    return ((int64_t (*)(void))cb)();
+}
+
+void np_gui_invoke_resize_cb(void* cb, int64_t w, int64_t h) {
+    if (!cb) return;
+    int64_t id = 0;
+    if (np_gui_token_pool_lookup(&g_gui_resize_pool, cb, &id)) {
+        if (g_gui_resize_dispatch) g_gui_resize_dispatch(id, w, h);
+        return;
+    }
+    if (np_gui_dispatch_if_token(cb)) return;
+    ((void (*)(int64_t, int64_t))cb)(w, h);
+}
+
 #ifdef _WIN32
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -450,7 +594,7 @@ int np_gui_ctx_show(void* key, HWND owner, POINT pt, int64_t int_arg, const char
             if (it->is_str_cb) {
                 ((NpGuiStrFn)it->cb)(np_strdup_gc(str_arg ? str_arg : ""));
             } else {
-                ((NpGuiClickFn)it->cb)(int_arg);
+                np_gui_invoke_click_cb(it->cb, int_arg);
             }
         }
     }
@@ -471,7 +615,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         return 0;
                     }
                     if (e->kind == 1 && (code == BN_CLICKED || code == 0) && e->id == id && e->fn) {
-                        e->fn((int64_t)id);
+                        np_gui_invoke_click_cb((void*)e->fn, (int64_t)id);
                         return 0;
                     }
                 }
@@ -500,7 +644,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 if (w->on_resize_fn && wp != SIZE_MINIMIZED) {
                     int cw = LOWORD(lp);
                     int ch = HIWORD(lp);
-                    if (cw > 0 && ch > 0) w->on_resize_fn((int64_t)cw, (int64_t)ch);
+                    if (cw > 0 && ch > 0) np_gui_invoke_resize_cb((void*)w->on_resize_fn, (int64_t)cw, (int64_t)ch);
                 }
             }
             return 0;
@@ -510,7 +654,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 4 && e->hwnd == src && e->fn) {
                         int64_t pos = (int64_t)SendMessageW(src, TBM_GETPOS, 0, 0);
-                        e->fn(pos);
+                        np_gui_invoke_click_cb((void*)e->fn, pos);
                         return 0;
                     }
                 }
@@ -738,7 +882,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     if ((nlv->uChanged & LVIF_STATE) && (nlv->uNewState & LVIS_SELECTED)) {
                         for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                             if (e->kind == 2 && e->hwnd == hdr->hwndFrom && e->fn) {
-                                e->fn((int64_t)nlv->iItem);
+                                np_gui_invoke_click_cb((void*)e->fn, (int64_t)nlv->iItem);
                                 return 0;
                             }
                         }
@@ -1030,7 +1174,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                     acc[len] = 0;
                 }
                 DragFinish(hdrop);
-                w->on_drop_fn(np_gui_w_to_u8_gc(acc));
+                np_gui_invoke_str_cb((void*)w->on_drop_fn, np_gui_w_to_u8_gc(acc));
                 free(acc);
             }
             return 0;
@@ -1043,7 +1187,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 int vk = (int)wp;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 9 && e->id == vk && e->code == mods && e->fn) {
-                        e->fn((int64_t)vk);
+                        np_gui_invoke_click_cb((void*)e->fn, (int64_t)vk);
                         return 0;
                     }
                 }
@@ -1054,7 +1198,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 int tid = (int)wp;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 8 && e->id == tid && e->fn) {
-                        e->fn((int64_t)tid);
+                        np_gui_invoke_click_cb((void*)e->fn, (int64_t)tid);
                         return 0;
                     }
                 }
@@ -1070,7 +1214,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_CLOSE:
             if (w && w->on_close_fn) {
-                if (w->on_close_fn() == 0) {
+                if (np_gui_invoke_close_cb((void*)w->on_close_fn) == 0) {
                     return 0;
                 }
             }
@@ -1240,7 +1384,7 @@ void np_gui_window_run(void* wh) {
                 int handled = 0;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 9 && e->id == vk && e->code == mods && e->fn) {
-                        e->fn((int64_t)vk);
+                        np_gui_invoke_click_cb((void*)e->fn, (int64_t)vk);
                         handled = 1;
                         break;
                     }
@@ -3145,7 +3289,7 @@ void np_gui_window_on_resize(void* wh, void* fn_ptr) {
         if (GetClientRect(w->hwnd, &rc)) {
             int cw = rc.right - rc.left;
             int ch = rc.bottom - rc.top;
-            if (cw > 0 && ch > 0) w->on_resize_fn((int64_t)cw, (int64_t)ch);
+            if (cw > 0 && ch > 0) np_gui_invoke_resize_cb((void*)w->on_resize_fn, (int64_t)cw, (int64_t)ch);
         }
     }
 }
@@ -3193,7 +3337,7 @@ static LRESULT CALLBACK np_gui_input_submit_proc(HWND hwnd, UINT msg, WPARAM wp,
     while (e && e->hwnd != hwnd) e = e->next;
     WNDPROC orig = e ? e->orig_proc : DefWindowProcW;
     if (msg == WM_KEYDOWN && wp == VK_RETURN) {
-        if (e && e->fn) e->fn(0);
+        if (e && e->fn) np_gui_invoke_click_cb((void*)e->fn, 0);
         return 0;
     }
     if (msg == WM_KEYDOWN && (wp == VK_UP || wp == VK_DOWN || wp == VK_ESCAPE)) {
