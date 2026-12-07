@@ -1,0 +1,5787 @@
+﻿param(
+    [string]$Filter = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+$Compiler = Join-Path $Root "build\newpyc.exe"
+$TmpDir = Join-Path $Root "build\test_out"
+
+if (-not (Test-Path $Compiler)) {
+    throw "Compiler not found at $Compiler. Build the project first."
+}
+
+New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
+
+$Passed = 0
+$Failed = 0
+$Skipped = 0
+
+function Test-MatchesFilter($name) {
+    if ([string]::IsNullOrWhiteSpace($Filter)) { return $true }
+    if ($name -like "*$Filter*") { return $true }
+    $script:Skipped++
+    return $false
+}
+
+function Assert-Eq($actual, $expected, $name) {
+    $a = ($actual -join "`n").Trim()
+    $e = ($expected -join "`n").Trim()
+    if ($a -eq $e) {
+        Write-Host "[PASS] $name" -ForegroundColor Green
+        $script:Passed++
+    } else {
+        Write-Host "[FAIL] $name" -ForegroundColor Red
+        Write-Host "  Expected:`n$e"
+        Write-Host "  Actual:`n$a"
+        $script:Failed++
+    }
+}
+
+function Run-NewPyFile($npFile, $name, $expectedLines, $expectedExit = 0) {
+    if (-not (Test-MatchesFilter $name)) { return }
+    $base = [System.IO.Path]::GetFileNameWithoutExtension($npFile)
+    $exe = Join-Path $TmpDir "$base.exe"
+    $ll = Join-Path $TmpDir "$base.ll"
+    & $Compiler $npFile -o $exe --keep-ll
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] $name (compilation failed with exit $LASTEXITCODE)" -ForegroundColor Red
+        $script:Failed++
+        return
+    }
+    if (-not (Test-Path $ll)) {
+        Write-Host "[FAIL] $name (missing .ll output)" -ForegroundColor Red
+        $script:Failed++
+        return
+    }
+    $out = & $exe
+    $ec = $LASTEXITCODE
+    if ($ec -ne $expectedExit) {
+        Write-Host "[FAIL] $name (expected exit $expectedExit, got $ec)" -ForegroundColor Red
+        $script:Failed++
+        return
+    }
+    if ($null -ne $expectedLines) {
+        Assert-Eq $out $expectedLines $name
+    } else {
+        Write-Host "[PASS] $name" -ForegroundColor Green
+        $script:Passed++
+    }
+}
+
+function Run-Inline($name, $code, $expectedLines, $expectedExit = 0) {
+    if (-not (Test-MatchesFilter $name)) { return }
+    $safeName = ($name -replace '[^A-Za-z0-9_.-]', '_')
+    $file = Join-Path $TmpDir "$safeName.np"
+    Set-Content -LiteralPath $file -Value $code -Encoding UTF8
+    Run-NewPyFile $file $name $expectedLines $expectedExit
+}
+
+function Expect-CompileError($name, $code, $expectedSubstring) {
+    if (-not (Test-MatchesFilter $name)) { return }
+    $safeName = ($name -replace '[^A-Za-z0-9_.-]', '_')
+    $file = Join-Path $TmpDir "err_$safeName.np"
+    $exe = Join-Path $TmpDir "err_$safeName.exe"
+    Set-Content -LiteralPath $file -Value $code -Encoding UTF8
+    $errOut = & $Compiler $file -o $exe 2>&1 | Out-String
+    $ec = $LASTEXITCODE
+    if ($ec -eq 0) {
+        Write-Host "[FAIL] $name (expected compile error, but succeeded!)" -ForegroundColor Red
+        $script:Failed++
+    } elseif ($errOut -like "*$expectedSubstring*") {
+        Write-Host "[PASS] $name (rejected as expected)" -ForegroundColor Green
+        $script:Passed++
+    } else {
+        Write-Host "[FAIL] $name (compile error message mismatch)" -ForegroundColor Red
+        Write-Host "  Expected substring: $expectedSubstring"
+        Write-Host "  Actual output: $errOut"
+        $script:Failed++
+    }
+}
+
+if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+    Write-Host "=== Running NewPy End-to-End Test Suite (filter: $Filter) ===" -ForegroundColor Cyan
+} else {
+    Write-Host "=== Running NewPy End-to-End Test Suite ===" -ForegroundColor Cyan
+}
+
+# 1. Example programs
+Run-NewPyFile (Join-Path $Root "examples\hello.np") "example: hello.np" @(
+    "Hello from NewPy v1!",
+    "Compiled via LLVM IR -> MSVC link.exe -> native Windows .exe!"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\type_inference.np") "example: type_inference.np" @(
+    "add(int, int)     = 42",
+    "add(float, float) = 4.25",
+    "add(str, str)     = Static Inference!",
+    "fib(12)           = 144",
+    "clamp(15.5, 0.0, 10.0) = 10.0",
+    "squares           = [1, 4, 9, 16, 25]"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\classes.np") "example: classes.np" @(
+    "a = A 3.0 4.0 len = 5.0",
+    "b = vec 1.0 2.0",
+    "c = A+vec 4.0 6.0",
+    "a scaled by 2.0 = 6.0 8.0 len = 10.0"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\primes.np") "example: primes.np" @(
+    "Primes up to 50 (15 found):",
+    "[2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\extern_and_loops.np") "example: extern_and_loops.np" @(
+    "Hello directly from MSVC UCRT puts()!",
+    "Countdown: [5, 4, 3, 2, 1]",
+    "Spelled: N-e-w-P-y-"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\fstrings_and_dicts.np") "example: fstrings_and_dicts.np" @(
+    "Welcome to NewPy (2026)! 6 * 7 = 42",
+    "Escaped braces look like {this} and work with expressions: 15",
+    "Word counts (len=3): {apple: 3, banana: 2, cherry: 1}",
+    "Keys: [apple, banana, cherry]",
+    "Values: [3, 2, 1]",
+    "Lookup missing with get(): 0",
+    "Popped cherry (1); cherry still in counts? False",
+    "  1^2 = 1",
+    "  2^2 = 4",
+    "  3^2 = 9"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\slices_and_tuples.np") "example: slices_and_tuples.np" @(
+    "divmod(17, 5) -> q=3, r=2",
+    "swapped: a=20, b=10",
+    "nums[1:4]  = [20, 30, 40]",
+    "nums[::-1] = [60, 50, 40, 30, 20, 10]",
+    "nums[-3:]  = [40, 50, 60]",
+    "greeting[7:-1] = NewPy",
+    "greeting[::2]  = Hlo eP!",
+    "split parts: [alice, bob, charlie]",
+    "joined:      ALICE | BOB | CHARLIE",
+    "starts/ends: True True 7",
+    "combined:    [60, 50, 99, 100, 101]",
+    "  #0: alice",
+    "  #1: bob",
+    "  #2: charlie",
+    "  alice scored 95",
+    "  bob scored 88",
+    "  charlie scored 92",
+    "  alice -> 30",
+    "  bob -> 25"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\optionals_and_enums.np") "example: optionals_and_enums.np" @(
+    "found: 8 is None? False is not None? True",
+    "missing: None str: None double_or_zero: 16 0",
+    "narrowed found + 10 = 18",
+    "opt_nums: [10, None, 30] formatted: value=8 <missing>",
+    "color: Color.Green -> green eq: True False",
+    "shapes: Shape.Circle(2.0) Shape.Rect(3.0, 4.0) Shape.Point",
+    "areas: 12.56 12.0 0.0",
+    "shape eq: True False",
+    "rect width = 3.0"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\functions_and_closures.np") "example: functions_and_closures.np" @(
+    "square via value: 36 apply_twice: 81",
+    "clamp_nonneg: 0 4 inc: 42",
+    "closures: 15 30",
+    "positives: [5, 8, 1, 3]",
+    "sq_pos: [25, 64, 1, 9]",
+    "sorted_pos: [1, 3, 5, 8] original unchanged: [5, 8, 1, 3]",
+    "by_len: [fig, pear, kiwi, apple]",
+    "alpha_in_place: [apple, fig, kiwi, pear]"
+)
+
+Run-NewPyFile (Join-Path $Root "examples\memory_and_debug.np") "example: memory_and_debug.np" @(
+    "trash_sum: 6000",
+    "kept: persistent 777",
+    "freed > 0? True objs reduced? True bytes reduced? True"
+)
+
+# Multi-file example with CLI argument for temp output path
+$ModIoFile = Join-Path $Root "examples\modules_and_io.np"
+$ModIoExe = Join-Path $TmpDir "modules_and_io.exe"
+$ModIoOutTxt = Join-Path $TmpDir "demo_vec_out.txt"
+& $Compiler $ModIoFile -o $ModIoExe --keep-ll
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] example: modules_and_io.np (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $modOut = & $ModIoExe $ModIoOutTxt
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] example: modules_and_io.np (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    } else {
+        Assert-Eq $modOut @(
+            "PI=3.14159, v1=Vec2(3.0, 4.0), v2=Vec2(2.0, 4.0), v1+v2=Vec2(5.0, 8.0)",
+            "mag(v1) = 5.0",
+            "v1 == Vec2(3.0, 4.0): True",
+            "v1 == v2: False",
+            "exists: True",
+            "file content: Vec2(5.0, 8.0)"
+        ) "example: modules_and_io.np"
+    }
+}
+
+# 2. Emit-LL standalone mode check
+$emitLlPath = Join-Path $TmpDir "standalone.ll"
+& $Compiler (Join-Path $Root "examples\hello.np") --emit-ll -o $emitLlPath
+$llContent = Get-Content $emitLlPath -Raw
+if ($LASTEXITCODE -eq 0 -and $llContent -match 'target triple = "x86_64-pc-windows-msvc"' -and $llContent -match 'define i32 @main\(') {
+    Write-Host "[PASS] emit-ll standalone mode" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] emit-ll standalone mode" -ForegroundColor Red
+    $Failed++
+}
+
+# 3. Feature & edge-case tests
+Run-Inline "no_indent_semicolons" @"
+x = 7; y = 0
+if x > 5; y = 100; else; y = 200; end
+print(y)
+"@ @("100")
+
+Run-Inline "short_circuit_and_math" @"
+# Short-circuiting prevents division by zero!
+a = False and (1 // 0 == 0)
+b = True or (1 // 0 == 0)
+print(a, b)
+print(-7 // 2, -7 % 2, 5 / 2, 2 ** 10)
+print("ab" * 3, abs(-42), min(3, 9), max(2.5, 1))
+"@ @(
+    "False True",
+    "-4 1 2.5 1024",
+    "ababab 42 3 2.5"
+)
+
+Run-Inline "nested_lists_and_pop" @"
+grid = [[1, 2], [3, 4]]
+grid[1].append(5)
+v = grid[1].pop()
+print(grid, v, len(grid[0]))
+"@ @(
+    "[[1, 2], [3, 4]] 5 2"
+)
+
+Run-Inline "auto_main_exit_code" @"
+def main() -> int
+    print("running main")
+    return 7
+end
+"@ @("running main") 7
+
+Run-Inline "polymorphic_list_helper" @"
+def first_elem(xs)
+    return xs[0]
+end
+print(first_elem([10, 20]), first_elem(["hi", "yo"]), first_elem([1.5, 2.5]))
+"@ @("10 hi 1.5")
+
+Run-Inline "global_access_from_func" @"
+counter = 10
+def bump(n: int)
+    counter += n
+end
+bump(5)
+bump(27)
+print(counter)
+"@ @("42")
+
+Run-Inline "fstrings_advanced" @"
+class Box
+    v: int
+end
+b = Box(99)
+d = {"a": 10, "b": 20}
+xs = [1, 2, 3]
+print(f"empty=''")
+print(f"nested={d['a'] + d['b']}, list={xs}, box={b}, dict={len({'k': 1})}, braces={{ok}}")
+"@ @(
+    "empty=''",
+    "nested=30, list=[1, 2, 3], box=<Box object>, dict=1, braces={ok}"
+)
+
+Run-Inline "dicts_types_and_membership" @"
+# Int keys & float keys (including -0.0 == 0.0)
+im = {}
+im[1] = "one"
+im[2] = "two"
+im[1] = "ONE"
+print(im, im.len(), 2 in im, 9 not in im)
+
+fm = {-0.0: 42, 1.5: 99}
+print(fm[0.0], fm.get(2.5, -1), fm.pop(1.5), len(fm))
+
+# Polymorphic function taking inferred dict
+def count_keys(m)
+    return len(m)
+end
+print(count_keys(im), count_keys(fm))
+
+# List and str membership
+names = ["alice", "bob", "charlie"]
+print("bob" in names, "dave" in names, "dave" not in names)
+print("py" in "newpy", "rust" not in "newpy")
+"@ @(
+    "{1: ONE, 2: two} 2 True True",
+    "42 -1 99 1",
+    "2 1",
+    "True False True",
+    "True True"
+)
+
+Run-Inline "slicing_and_methods_edge_cases" @"
+# Slicing edge cases
+s = "abcdef"
+print(s[10:20], s[4:1], s[-100:2], s[::-2], s[1:-1:2])
+xs = [1, 2, 3, 4]
+print(xs[:], xs[1:1], xs[-2:10])
+
+# Whitespace split, replace, lower, find
+ws = "  foo   bar\tbaz  "
+print(ws.split(), ws.strip().lower(), "abc".replace("", "-"), "hello".find("xyz"))
+
+# Self-extend & clear
+ys = [1, 2]
+ys.extend(ys)
+print(ys, len(ys))
+ys.clear()
+print(ys, len(ys))
+"@ @(
+    "ab fdb bd",
+    "[1, 2, 3, 4] [] [3, 4]",
+    "[foo, bar, baz] foo   bar`tbaz -a-b-c- -1",
+    "[1, 2, 1, 2] 4",
+    "[] 0"
+)
+
+Run-Inline "tuples_advanced" @"
+single = (42,)
+nested = ((1, "a"), (2, "b"))
+print(single, len(single), single[0], nested[1][1], nested[-1][-2])
+print((1, "x") == (1, "x"), (1, "x") != (2, "x"))
+print((1, 2) in [(0, 0), (1, 2)], (9, 9) not in [(0, 0), (1, 2)])
+
+# Unpack into list/class targets and polymorphic return
+class Pair
+    a: int
+    b: int
+end
+
+def swap_pair(x, y)
+    return y, x
+end
+
+p = Pair(1, 2)
+arr = [10, 20]
+arr[0], arr[1] = arr[1], arr[0]
+p.a, p.b = swap_pair(p.a, p.b)
+print(arr, p.a, p.b, f"tup={single}")
+"@ @(
+    "(42,) 1 42 b 2",
+    "True True",
+    "True True",
+    "[20, 10] 2 1 tup=(42,)"
+)
+
+# Multi-file import isolation, aliases, nested package import, and dunders
+$PkgDir = Join-Path $TmpDir "mypkg"
+New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
+Set-Content -Path (Join-Path $PkgDir "mod_a.np") -Value @"
+def secret() -> str
+    return "from_a"
+end
+
+class Box
+    v: int
+    def __init__(self, v: int)
+        self.v = v
+    end
+    def __str__(self) -> str
+        return f"Box({self.v})"
+    end
+    def __eq__(self, other: Box) -> bool
+        return self.v == other.v
+    end
+    def __add__(self, other: Box) -> Box
+        return Box(self.v + other.v)
+    end
+end
+"@ -Encoding UTF8
+
+Set-Content -Path (Join-Path $TmpDir "mod_b.np") -Value @"
+import mypkg.mod_a as ma
+
+def secret() -> str
+    return "from_b"
+end
+
+def make_sum(x: int, y: int) -> ma.Box
+    return ma.Box(x) + ma.Box(y)
+end
+"@ -Encoding UTF8
+
+Run-Inline "multifile_isolation_and_dunders" @"
+import mod_b as mb
+from mypkg.mod_a import Box as B, secret as sec_a
+
+def secret() -> str
+    return "from_entry"
+end
+
+b1 = B(10)
+b2 = B(32)
+b3 = mb.make_sum(10, 32)
+print(secret(), mb.secret(), sec_a())
+print(b1 + b2, (b1 + b2) == b3, (b1, b2) == (B(10), B(32)), file_exists("nonexistent_file_xyz.txt"))
+"@ @(
+    "from_entry from_b from_a",
+    "Box(42) True True False"
+)
+
+Run-Inline "definite_return_all_paths_ok" @"
+def classify(n: int) -> str
+    if n < 0
+        return "neg"
+    elif n == 0
+        return "zero"
+    else
+        return "pos"
+    end
+end
+print(classify(-3), classify(0), classify(9))
+"@ @("neg zero pos")
+
+# Milestone 4 positive tests: Optionals, narrowing, enums, exhaustive match, cross-module enums
+Run-Inline "optionals_lifting_and_equality" @"
+class Slot
+    val: int? = None
+end
+
+def add_one(v: int?) -> int
+    if v is not None
+        return v + 1
+    else
+        return 0
+    end
+end
+
+a: int? = 41
+b: int? = None
+d = {"k": 10, "empty": None}
+s1 = Slot()
+s2 = Slot(99)
+print(None)
+print(add_one(41), add_one(None), add_one(a), add_one(b))
+print(a == 41, a == None, b == None, b is None, d["k"], d["empty"], s1.val, s2.val)
+"@ @(
+    "None",
+    "42 0 42 0",
+    "True False True True 10 None None 99"
+)
+
+Run-Inline "optional_elif_narrowing" @"
+def sum_two(x: int?, y: int?) -> int
+    if x == None
+        return -1
+    elif y == None
+        return x * 10
+    else
+        return x + y
+    end
+end
+print(sum_two(None, 5), sum_two(3, None), sum_two(3, 4))
+"@ @("-1 30 7")
+
+Run-Inline "match_literals_and_optionals" @"
+def check_int(n: int) -> str
+    match n
+        case -1
+            return "neg_one"
+        case 0
+            return "zero"
+        case v
+            return f"other:{v}"
+    end
+end
+
+def check_bool(b: bool) -> str
+    match b
+        case True
+            return "T"
+        case False
+            return "F"
+    end
+end
+
+def check_str(s: str) -> int
+    match s
+        case "hi"
+            return 1
+        case _
+            return 2
+    end
+end
+
+opt_s: str? = "ok"
+opt_none: str? = None
+match opt_s
+    case None
+        print("none")
+    case s
+        print(s.upper())
+end
+match opt_none
+    case "ok"
+        print("lit_ok")
+    case None
+        print("was_none")
+    case _
+        print("other")
+end
+print(check_int(-1), check_int(0), check_int(7), check_bool(True), check_bool(False), check_str("hi"), check_str("bye"))
+"@ @(
+    "OK",
+    "was_none",
+    "neg_one zero other:7 T F 1 2"
+)
+
+Set-Content -Path (Join-Path $TmpDir "enum_mod.np") -Value @"
+enum Status
+    Ok(int)
+    Err(str)
+    Pending
+end
+"@ -Encoding UTF8
+
+Run-Inline "cross_module_enums" @"
+import enum_mod as em
+from enum_mod import Status
+
+def eval_status(s: em.Status?) -> str
+    match s
+        case None
+            return "none"
+        case em.Status.Ok(code)
+            return f"ok:{code}"
+        case Status.Err(msg)
+            return f"err:{msg}"
+        case Status.Pending
+            return "pending"
+    end
+end
+
+print(eval_status(None), eval_status(em.Status.Ok(200)), eval_status(Status.Err("fail")), eval_status(Status.Pending))
+"@ @("none ok:200 err:fail pending")
+
+# Milestone 5 positive tests: First-class functions, lambdas, closures, map/filter/sort
+Set-Content -Path (Join-Path $TmpDir "fn_mod.np") -Value @"
+def triple(n: int) -> int
+    return n * 3
+end
+
+def mul(a, b)
+    return a * b
+end
+"@ -Encoding UTF8
+
+Run-Inline "first_class_named_and_module_funcs" @"
+import fn_mod as fm
+from fn_mod import triple
+
+def apply_poly(f, x)
+    return f(x)
+end
+
+def double(n: int) -> int
+    return n * 2
+end
+
+def triple_poly(x)
+    return x * 3
+end
+
+f1: (int) -> int = triple
+f2: (int) -> int = fm.triple
+f3: (int, int) -> int = fm.mul
+print(f1(4), f2(5), f3(6, 7), apply_poly(double, 21), apply_poly(fn(s: str) -> str => s + "!", "NewPy"))
+print(str(f1), (fn(x: int) => x + 10)(32), map(triple_poly, [1, 2, 3]))
+"@ @(
+    "12 15 42 42 NewPy!",
+    "<function> 42 [3, 6, 9]"
+)
+
+Run-Inline "nested_closures_narrowed_and_heap_capture" @"
+def make_add3(a: int) -> (int) -> (int) -> int
+    return fn(b: int) -> (int) -> int => fn(c: int) -> int => a + b + c
+end
+
+def capture_narrowed(opt: int?) -> () -> int
+    if opt != None
+        return fn() -> int => opt * 2
+    end
+    return fn() -> int => 0
+end
+
+# Shared mutable heap list capture
+log = [10]
+append_val = fn(x: int) -> void
+    log.append(x)
+end
+append_val(20)
+append_val(30)
+
+add_1_2 = make_add3(1)(2)
+g1 = capture_narrowed(7)
+g2 = capture_narrowed(None)
+print(add_1_2(3), make_add3(10)(20)(30), g1(), g2(), log)
+"@ @(
+    "6 60 14 0 [10, 20, 30]"
+)
+
+Run-Inline "class_field_and_optional_funcs" @"
+class Handler
+    cb: (int) -> int
+end
+
+h = Handler(fn(x) => x * x)
+maybe_fn: ((int) -> int)? = None
+print(h.cb(9), maybe_fn)
+maybe_fn = fn(x) => x + 100
+if maybe_fn != None
+    print(maybe_fn(23))
+end
+ops: list[(int) -> int] = [fn(x) => x + 1, fn(x) => x * 2]
+print(ops[0](10), ops[1](10))
+"@ @(
+    "81 None",
+    "123",
+    "11 20"
+)
+
+Run-Inline "hof_map_filter_sort_stability" @"
+class Item
+    name: str
+    score: int
+end
+
+items = [Item("a", 2), Item("b", 1), Item("c", 2), Item("d", 1)]
+sorted_items = sort(items, fn(it) => it.score)
+names = map(fn(it) => f"{it.name}:{it.score}", sorted_items)
+high_names = map(fn(it) => it.name, filter(fn(it) => it.score >= 2, items))
+floats = [2.5, -1.0, 0.5]
+floats.sort()
+bools = sort([True, False, True, False])
+print(names)
+print(high_names)
+print(floats, bools)
+"@ @(
+    "[b:1, d:1, a:2, c:2]",
+    "[a, c]",
+    "[-1.0, 0.5, 2.5] [False, False, True, True]"
+)
+
+# Milestone 6 positive tests: Conservative GC, debug info (.pdb / !dbg), cross-target IR
+Run-Inline "gc_stress_and_global_roots" @"
+class Box
+    tag: str
+    items: list[int]
+end
+
+global_box = Box("root", [10, 20, 30])
+global_fn = fn(x: int) -> int => x + 7
+
+def make_garbage(n: int) -> int
+    s = 0
+    for i in range(n)
+        tmp_str = f"temp-{i}"
+        tmp_dict = {tmp_str: i}
+        tmp_clos = fn(k: int) -> int => k + tmp_dict[tmp_str]
+        s += tmp_clos(1)
+    end
+    return s
+end
+
+total = make_garbage(1500)
+objs_b, bytes_b = gc_stats()
+freed = gc_collect()
+objs_a, bytes_a = gc_stats()
+print(total, freed > 0, objs_a < objs_b, bytes_a < bytes_b)
+print(global_box.tag, global_box.items, global_fn(35))
+"@ @(
+    "1125750 True True True",
+    "root [10, 20, 30] 42"
+)
+
+# Debug info (-g) + MSVC PDB generation & execution check
+$dbgNp = Join-Path $TmpDir "dbg_test.np"
+$dbgExe = Join-Path $TmpDir "dbg_test.exe"
+$dbgLl = Join-Path $TmpDir "dbg_test.ll"
+$dbgPdb = Join-Path $TmpDir "dbg_test.pdb"
+if (Test-Path $dbgPdb) { Remove-Item $dbgPdb -Force }
+Set-Content -Path $dbgNp -Value @"
+def add_vals(a: int, b: int) -> int
+    return a + b
+end
+print("dbg:", add_vals(19, 23))
+"@ -Encoding UTF8
+& $Compiler $dbgNp -g --keep-ll -o $dbgExe
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[FAIL] debug_info_and_pdb (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $llTxt = Get-Content -Path $dbgLl -Raw
+    $dbgOut = & $dbgExe
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] debug_info_and_pdb (runtime failed)" -ForegroundColor Red
+        $Failed++
+    } elseif (-not (Test-Path $dbgPdb)) {
+        Write-Host "[FAIL] debug_info_and_pdb (.pdb not generated)" -ForegroundColor Red
+        $Failed++
+    } elseif ($llTxt -notmatch '!DICompileUnit' -or $llTxt -notmatch '!DISubprogram' -or $llTxt -notmatch '!DILocation' -or $llTxt -notmatch '"CodeView"') {
+        Write-Host "[FAIL] debug_info_and_pdb (missing expected !dbg metadata in .ll)" -ForegroundColor Red
+        $Failed++
+    } else {
+        Assert-Eq $dbgOut @("dbg: 42") "debug_info_and_pdb"
+    }
+}
+
+# Multi-file debug info (-g) check
+$dbgModExe = Join-Path $TmpDir "dbg_mod.exe"
+$dbgModLl = Join-Path $TmpDir "dbg_mod.ll"
+$dbgModPdb = Join-Path $TmpDir "dbg_mod.pdb"
+$dbgModOutTxt = Join-Path $TmpDir "dbg_mod_out.txt"
+if (Test-Path $dbgModPdb) { Remove-Item $dbgModPdb -Force }
+& $Compiler $ModIoFile -g --keep-ll -o $dbgModExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dbgModPdb)) {
+    Write-Host "[FAIL] multifile_debug_pdb (compile/pdb failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $mDbgOut = & $dbgModExe $dbgModOutTxt
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] multifile_debug_pdb (runtime failed)" -ForegroundColor Red
+        $Failed++
+    } else {
+        Write-Host "[PASS] multifile_debug_pdb" -ForegroundColor Green
+        $Passed++
+    }
+}
+
+# Cross-platform --target --emit-ll checks
+$linuxLl = Join-Path $TmpDir "cross_linux.ll"
+& $Compiler $dbgNp --emit-ll -g --target x86_64-unknown-linux-gnu -o $linuxLl
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $linuxLl)) {
+    Write-Host "[FAIL] cross_target_linux_ll" -ForegroundColor Red
+    $Failed++
+} else {
+    $linuxTxt = Get-Content -Path $linuxLl -Raw
+    if ($linuxTxt -match 'target triple = "x86_64-unknown-linux-gnu"' -and $linuxTxt -match '"Dwarf Version"' -and $linuxTxt -notmatch '"CodeView"') {
+        Write-Host "[PASS] cross_target_linux_ll" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] cross_target_linux_ll (unexpected triple/flags)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+$macLl = Join-Path $TmpDir "cross_darwin.ll"
+& $Compiler $dbgNp --emit-ll --target arm64-apple-darwin -o $macLl
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $macLl)) {
+    Write-Host "[FAIL] cross_target_darwin_ll" -ForegroundColor Red
+    $Failed++
+} else {
+    $macTxt = Get-Content -Path $macLl -Raw
+    if ($macTxt -match 'target triple = "arm64-apple-darwin"') {
+        Write-Host "[PASS] cross_target_darwin_ll" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] cross_target_darwin_ll (unexpected triple)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# 4. Negative static type-checking & syntax tests
+Expect-CompileError "var_type_mutation" @"
+x = 42
+x = "hello"
+"@ "type mismatch"
+
+Expect-CompileError "arg_type_mismatch" @"
+def sq(n: int) -> int
+    return n * n
+end
+print(sq("oops"))
+"@ "type mismatch"
+
+Expect-CompileError "non_bool_if_cond" @"
+if 123
+    print("bad")
+end
+"@ "type mismatch"
+
+Expect-CompileError "heterogeneous_list" @"
+xs = [1, "two"]
+"@ "type mismatch"
+
+Expect-CompileError "unresolved_empty_list" @"
+xs = []
+print(len(xs))
+"@ "cannot infer"
+
+Expect-CompileError "python_colon_rejected" @"
+if True:
+    print("no colons")
+end
+"@ "do not use ':'"
+
+Expect-CompileError "missing_end_rejected" @"
+if True
+    print("unclosed")
+"@ "expected 'end'"
+
+Expect-CompileError "return_type_mismatch" @"
+def f() -> int
+    return "wrong"
+end
+"@ "type mismatch"
+
+Expect-CompileError "unhashable_dict_key" @"
+d = {[1, 2]: "bad"}
+"@ "unhashable dict key"
+
+Expect-CompileError "dict_val_type_mismatch" @"
+d = {"a": 1}
+d["b"] = "oops"
+"@ "type mismatch"
+
+Expect-CompileError "unresolved_empty_dict" @"
+d = {}
+print(len(d))
+"@ "cannot infer"
+
+Expect-CompileError "fstring_empty_expr" @"
+s = f"bad {}"
+"@ "empty expression"
+
+Expect-CompileError "fstring_lone_rbrace" @"
+s = f"bad }"
+"@ "single '}' is not allowed"
+
+Expect-CompileError "tuple_nonconst_index" @"
+t = (1, "a")
+i = 0
+print(t[i])
+"@ "compile-time integer constant"
+
+Expect-CompileError "tuple_oob_index" @"
+t = (1, "a")
+print(t[5])
+"@ "out of range"
+
+Expect-CompileError "tuple_unpack_arity_mismatch" @"
+a, b = (1, 2, 3)
+"@ "cannot unpack tuple of size 3 into 2"
+
+Expect-CompileError "list_concat_type_mismatch" @"
+xs = [1, 2] + ["a"]
+"@ "type mismatch"
+
+Expect-CompileError "missing_return_path" @"
+def f(x: int) -> int
+    if x > 0
+        return 1
+    end
+end
+"@ "not all code paths"
+
+Expect-CompileError "missing_imported_symbol" @"
+from mod_b import does_not_exist
+"@ "cannot import name 'does_not_exist'"
+
+Expect-CompileError "optional_arithmetic_without_narrowing" @"
+x: int? = 5
+y = x + 1
+"@ "cannot apply '+' to 'int?' and 'int'"
+
+Expect-CompileError "optional_narrowing_invalidated_on_assign" @"
+x: int? = 5
+if x != None
+    x = None
+    y = x + 1
+end
+"@ "cannot apply '+' to 'int?' and 'int'"
+
+Expect-CompileError "unannotated_none_rejected" @"
+x = None
+"@ "cannot infer concrete type"
+
+Expect-CompileError "non_exhaustive_enum_match" @"
+enum Color
+    Red
+    Green
+    Blue
+end
+c = Color.Red
+match c
+    case Color.Red
+        print(1)
+    case Color.Blue
+        print(2)
+end
+"@ "missing case(s): Color.Green"
+
+Expect-CompileError "non_exhaustive_optional_match" @"
+x: int? = 1
+match x
+    case v
+        print(v)
+end
+"@ "missing 'case None'"
+
+Expect-CompileError "non_exhaustive_int_match" @"
+match 10
+    case 10
+        print("ten")
+end
+"@ "add a wildcard 'case _'"
+
+Expect-CompileError "enum_constructor_arity_mismatch" @"
+enum Box
+    Pair(int, int)
+end
+p = Box.Pair(1)
+"@ "expects 2 argument(s), got 1"
+
+Expect-CompileError "enum_pattern_arity_mismatch" @"
+enum Box
+    Pair(int, int)
+end
+p = Box.Pair(1, 2)
+match p
+    case Box.Pair(a)
+        print(a)
+end
+"@ "has 2 payload field(s), got 1 binding(s)"
+
+Expect-CompileError "enum_colon_rejected" @"
+enum Color:
+    Red
+end
+"@ "do not use ':'"
+
+Expect-CompileError "match_colon_rejected" @"
+match 1:
+    case _
+        print(1)
+end
+"@ "do not use ':'"
+
+Expect-CompileError "unannotated_lambda_rejected" @"
+f = fn(x) => x + 1
+"@ "cannot infer type of lambda parameter"
+
+Expect-CompileError "lambda_colon_rejected" @"
+f = lambda x: x + 1
+"@ "expected '=>'"
+
+Expect-CompileError "capture_mutation_rejected" @"
+def outer() -> int
+    x = 10
+    f = fn() -> int
+        x += 1
+        return x
+    end
+    return f()
+end
+"@ "cannot mutate captured variable"
+
+Expect-CompileError "capture_reassign_after_read_rejected" @"
+def outer() -> int
+    x = 10
+    f = fn() -> int
+        y = x
+        x = 20
+        return y + x
+    end
+    return f()
+end
+"@ "cannot reassign captured variable"
+
+Expect-CompileError "indirect_call_arity_mismatch" @"
+f = fn(a: int, b: int) -> int => a + b
+print(f(1))
+"@ "expects 2 argument(s), got 1"
+
+Expect-CompileError "non_callable_rejected" @"
+x = 42
+print(x(1))
+"@ "non-function type 'int'"
+
+Expect-CompileError "filter_non_bool_rejected" @"
+res = filter(fn(x) => x + 1, [1, 2, 3])
+"@ "expected 'bool', got 'int'"
+
+Expect-CompileError "filter_named_non_bool_rejected" @"
+def add_one(x: int) -> int
+    return x + 1
+end
+res = filter(add_one, [1, 2, 3])
+"@ "predicate passed to 'filter()' must return 'bool'"
+
+Expect-CompileError "sort_class_without_key_rejected" @"
+class Box
+    v: int
+end
+xs = sort([Box(1), Box(2)])
+"@ "without a key function"
+
+Expect-CompileError "poly_func_value_without_context_rejected" @"
+def id(x)
+    return x
+end
+f = id
+"@ "cannot infer concrete type for unannotated function"
+
+Expect-CompileError "gc_stats_arity_rejected" @"
+s = gc_stats(1)
+"@ "takes 0 arguments"
+
+# =========================================================================
+# Milestone 7: DLL Interop, Calling Conventions, FFI Types & Export Shared Lib
+# =========================================================================
+
+# Build examples/dll_plugin.np as DLL + import .lib, then compile & run examples/dll_host.np
+$pluginDll = Join-Path $TmpDir "dll_plugin.dll"
+$pluginLib = Join-Path $TmpDir "dll_plugin.lib"
+$hostExe   = Join-Path $TmpDir "dll_host.exe"
+& $Compiler (Join-Path $Root "examples\dll_plugin.np") --shared -o $pluginDll
+if ($LASTEXITCODE -eq 0 -and (Test-Path $pluginDll) -and (Test-Path $pluginLib)) {
+    Write-Host "[PASS] dll_plugin_shared_build" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] dll_plugin_shared_build" -ForegroundColor Red
+    $Failed++
+}
+
+& $Compiler (Join-Path $Root "examples\dll_host.np") -o $hostExe -L $TmpDir
+if ($LASTEXITCODE -eq 0) {
+    $hostOut = (& $hostExe) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $hostOut -like "*scaled: 50 sum1: 142 dot: 39.0 msg: Hello from NewPy DLL, NewPy!*") {
+        Write-Host "[PASS] example: dll_host.np (DLL + import-lib + dynamic + winapi/stdcall/vectorcall)" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] example: dll_host.np (unexpected output: $hostOut)" -ForegroundColor Red
+        $Failed++
+    }
+} else {
+    Write-Host "[FAIL] example: dll_host.np (compilation failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Comprehensive FFI width marshaling (i8..u64, f32, bool, str, ptr) + calling conventions round-trip
+$ffiPluginNp  = Join-Path $TmpDir "ffi_plugin.np"
+$ffiPluginDll = Join-Path $TmpDir "ffi_plugin.dll"
+$ffiPluginLib = Join-Path $TmpDir "ffi_plugin.lib"
+Set-Content -Path $ffiPluginNp -Value @"
+init_tag = "READY"
+
+export def echo_i8(x: i8) -> i8
+    return x
+end
+
+export def echo_u8(x: u8) -> u8
+    return x
+end
+
+export def echo_i16(x: i16) -> i16
+    return x
+end
+
+export def echo_u16(x: u16) -> u16
+    return x
+end
+
+export def echo_u32(x: u32) -> u32
+    return x
+end
+
+export "fastcall" def fast_add(a: i32, b: i32) -> i32
+    return a + b
+end
+
+export "win64" def w64_sub(a: i64, b: i64) -> i64 as custom_sub
+    return a - b
+end
+
+export "vectorcall" def vcall_sum4(a: i32, b: i32, c: f32, d: f32) -> f64
+    return a + b + c + d
+end
+
+export def get_flag(ok: bool) -> bool
+    return not ok
+end
+
+export def get_tag() -> str
+    return init_tag
+end
+
+export def check_null(p: ptr) -> bool
+    return p == None
+end
+"@ -Encoding UTF8
+
+& $Compiler $ffiPluginNp --shared -o $ffiPluginDll
+if ($LASTEXITCODE -eq 0 -and (Test-Path $ffiPluginDll) -and (Test-Path $ffiPluginLib)) {
+    Write-Host "[PASS] ffi_plugin_shared_build" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] ffi_plugin_shared_build" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "ffi_widths_and_calling_conventions" @"
+extern "ffi_plugin.dll"
+    def echo_i8(x: i8) -> i8
+    def echo_u8(x: u8) -> u8
+    def echo_i16(x: i16) -> i16
+    def echo_u16(x: u16) -> u16
+    def echo_u32(x: u32) -> u32
+    def get_flag(ok: bool) -> bool
+    def get_tag() -> str
+    def check_null(p: ptr) -> bool
+end
+
+extern "ffi_plugin.lib" "fastcall" def fast_add(a: i32, b: i32) -> i32
+extern "ffi_plugin.dll" "win64" def wsub(a: i64, b: i64) -> i64 as custom_sub
+extern "ffi_plugin.dll" "vectorcall" def vcall_sum4(a: i32, b: i32, c: f32, d: f32) -> f64
+
+print(echo_i8(-5), echo_u8(250), echo_i16(-1234), echo_u16(65000))
+print(echo_u32(3000000000), fast_add(19, 23), wsub(100, 37))
+print(vcall_sum4(2, 3, 1.5, 2.5), get_flag(False), get_tag())
+p: ptr = None
+q: ptr = null_ptr()
+print(check_null(p), check_null(q))
+"@ @(
+    "-5 250 -1234 65000",
+    "3000000000 42 63",
+    "9.0 True READY",
+    "True True"
+)
+
+# LLVM IR verification for dllimport, dllexport, calling conventions, and dynamic np_dll_sym
+$llCheckSrc = Join-Path $TmpDir "ir_check_m7.np"
+$llCheckOut = Join-Path $TmpDir "ir_check_m7.ll"
+Set-Content -Path $llCheckSrc -Value @"
+extern "kernel32.lib" "stdcall" def GetCurrentProcessId() -> u32
+extern "kernel32.dll" "winapi" def GetTickCount() -> u32
+extern "sysv64" def sysv_helper(a: i32) -> i32
+
+export "vectorcall" def exported_vc(a: i32, b: f32) -> f64
+    return a + b
+end
+"@ -Encoding UTF8
+& $Compiler $llCheckSrc --emit-ll -o $llCheckOut
+$irText = if (Test-Path $llCheckOut) { Get-Content -Raw $llCheckOut } else { "" }
+if ($LASTEXITCODE -eq 0 -and
+    $irText -like "*declare dllimport win64cc i32 @GetCurrentProcessId()*" -and
+    $irText -like "*declare x86_64_sysvcc i32 @sysv_helper(i32)*" -and
+    $irText -like "*@np_dll_sym*" -and
+    $irText -like "*define dllexport x86_vectorcallcc double @exported_vc(i32 %arg0, float %arg1)*") {
+    Write-Host "[PASS] llvm_ir_dll_and_calling_conventions" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] llvm_ir_dll_and_calling_conventions" -ForegroundColor Red
+    $Failed++
+}
+
+# Milestone 7 negative tests
+Expect-CompileError "unknown_calling_conv_rejected" @"
+export "weirdcall" def foo() -> void
+end
+"@ "unknown calling convention"
+
+Expect-CompileError "invalid_ffi_type_rejected" @"
+extern "msvcrt.lib" def foo(xs: list[int]) -> void
+"@ "FFI boundary type"
+
+Expect-CompileError "extern_block_colon_rejected" @"
+extern "kernel32.dll":
+    def GetTickCount() -> u32
+end
+"@ "do not use ':'"
+
+Expect-CompileError "export_missing_annot_rejected" @"
+export def bad(x) -> int
+    return 1
+end
+"@ "must have an explicit type annotation"
+
+Expect-CompileError "duplicate_export_symbol_rejected" @"
+export def a() -> int
+    return 1
+end
+export def b() -> int as a
+    return 2
+end
+"@ "duplicate exported symbol"
+
+$sharedRunErr = & $Compiler (Join-Path $Root "examples\dll_plugin.np") --shared -r 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $sharedRunErr -like "*cannot use '--run' when building a shared library*") {
+    Write-Host "[PASS] cli_shared_with_run_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_shared_with_run_rejected" -ForegroundColor Red
+    $Failed++
+}
+
+# =========================================================================
+# Milestone 8: Built-in Standard Library (std) & Native Module Ecosystem
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\stdlib_showcase.np") "example: stdlib_showcase.np" @(
+    'stdlib ok: plat=windows sep=\ hypot=5.0'
+)
+
+$TmpForward = $TmpDir -replace '\\', '/'
+
+Run-Inline "stdlib_math_sys_os_path_time_random" @"
+import math
+import sys
+import os
+import path
+import io
+import time
+import random
+
+# math trig, rounding, powers, clamp
+assert(math.fabs(-3.5) == 3.5)
+assert(math.floor(3.9) == 3.0 and math.ceil(3.1) == 4.0)
+assert(math.round(2.6) == 3.0 and math.trunc(-2.9) == -2.0)
+assert(math.pow(2.0, 10.0) == 1024.0)
+assert(math.fabs(math.sin(math.radians(30.0)) - 0.5) < 0.0001)
+assert(math.fabs(math.degrees(math.atan2(1.0, 1.0)) - 45.0) < 0.0001)
+assert(math.clamp(5, 1, 10) == 5 and math.clamp(-3, 0, 10) == 0)
+
+# sys + gc forwarding
+st = sys.gc_stats()
+assert(st[0] >= 0 and len(sys.args()) >= 1)
+assert(sys.arch() == "x86_64" or sys.arch() == "aarch64")
+
+# os
+assert(os.getcwd() != "")
+assert(os.setenv("NEWPY_M8_ENV", "hello_env"))
+assert(os.getenv("NEWPY_M8_ENV") == "hello_env")
+assert(os.getenv("NEWPY_DEFINITELY_UNSET_999") == None)
+
+# path
+assert(path.is_abs("C:\\Windows\\System32") and path.is_abs("/usr/bin") and not path.is_abs("foo/bar.np"))
+assert(path.dirname("a/b/c.txt") == "a/b")
+assert(path.basename("a/b/c.txt/") == "c.txt")
+assert(path.ext(".gitignore") == "" and path.stem(".gitignore") == ".gitignore")
+assert(path.ext("archive.tar.gz") == ".gz" and path.stem("archive.tar.gz") == "archive.tar")
+
+# random determinism
+random.seed(777)
+a1 = random.randint(10, 99)
+a2 = random.randint(10, 99)
+random.seed(777)
+assert(random.randint(10, 99) == a1 and random.randint(10, 99) == a2)
+
+# time
+assert(time.now_ms() > 1700000000000)
+
+io.writeln("m8_core_ok")
+"@ @(
+    "m8_core_ok"
+)
+
+Run-Inline "stdlib_fs_operations" @"
+import fs
+import path
+
+base = "$TmpForward/fs_suite_tmp"
+sub = path.join(base, "nested/sub")
+assert(fs.mkdir_all(sub))
+assert(fs.is_dir(sub) and fs.exists(sub) and not fs.is_file(sub))
+
+f1 = path.join(sub, "alpha.txt")
+f2 = path.join(sub, "beta.txt")
+f3 = path.join(sub, "gamma.txt")
+fs.write_text(f1, "one\n")
+fs.append_text(f1, "two\r\nthree")
+assert(fs.file_size(f1) > 0)
+assert(fs.copy_file(f1, f2))
+assert(fs.rename(f2, f3))
+assert(not fs.exists(f2) and fs.is_file(f3))
+
+ls = fs.listdir(sub)
+assert(len(ls) == 2 and ls[0] == "alpha.txt" and ls[1] == "gamma.txt")
+lines = fs.read_lines(f3)
+assert(len(lines) == 3 and lines[0] == "one" and lines[1] == "two" and lines[2] == "three")
+
+assert(fs.remove(f1) and fs.remove(f3))
+assert(fs.rmdir(sub) and fs.rmdir(path.join(base, "nested")) and fs.rmdir(base))
+print("fs_ok")
+"@ @(
+    "fs_ok"
+)
+
+# External native module package workflow: --shared --emit-stub -> -I pkg_dir + auto DLL staging
+$PkgRoot = Join-Path $TmpDir "ext_pkgs"
+$PkgDir = Join-Path $PkgRoot "nativecalc"
+New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
+$NativeSrc = Join-Path $TmpDir "nativecalc_src.np"
+$NativeDll = Join-Path $PkgDir "nativecalc.dll"
+$NativeStub = Join-Path $PkgDir "init.np"
+Set-Content -Path $NativeSrc -Value @"
+offset = 10
+
+export def compute(x: i32, y: i32) -> i32
+    return x * 2 + y + offset
+end
+
+export "stdcall" def tag() -> str
+    return "native_pkg_v1"
+end
+"@ -Encoding UTF8
+
+& $Compiler $NativeSrc --shared -o $NativeDll "--emit-stub=$NativeStub"
+if ($LASTEXITCODE -eq 0 -and (Test-Path $NativeDll) -and (Test-Path $NativeStub)) {
+    Write-Host "[PASS] emit_stub_shared_package" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] emit_stub_shared_package" -ForegroundColor Red
+    $Failed++
+}
+
+$ConsumerDir = Join-Path $TmpDir "consumer_app"
+New-Item -ItemType Directory -Force -Path $ConsumerDir | Out-Null
+$ConsumerSrc = Join-Path $ConsumerDir "app.np"
+$ConsumerExe = Join-Path $ConsumerDir "app.exe"
+Set-Content -Path $ConsumerSrc -Value @"
+import nativecalc
+
+def main() -> int
+    print(nativecalc.compute(5, 7), nativecalc.tag())
+    return 0
+end
+"@ -Encoding UTF8
+
+& $Compiler $ConsumerSrc -I $PkgRoot -o $ConsumerExe
+$StagedDll = Join-Path $ConsumerDir "nativecalc.dll"
+if ($LASTEXITCODE -eq 0 -and (Test-Path $StagedDll)) {
+    $appOut = (& $ConsumerExe) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $appOut.Trim() -eq "27 native_pkg_v1") {
+        Write-Host "[PASS] external_native_package_import_and_dll_staging" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] external_native_package_import_and_dll_staging (output: $appOut)" -ForegroundColor Red
+        $Failed++
+    }
+} else {
+    Write-Host "[FAIL] external_native_package_import_and_dll_staging (compile or DLL staging failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# NEWPY_PATH environment variable module resolution check
+$EnvModDir = Join-Path $TmpDir "env_mod_repo"
+New-Item -ItemType Directory -Force -Path $EnvModDir | Out-Null
+Set-Content -Path (Join-Path $EnvModDir "envhelper.np") -Value @"
+GREETING = "from_newpy_path"
+def twice(n: int) -> int
+    return n * 2
+end
+"@ -Encoding UTF8
+
+$prevNewpyPath = $env:NEWPY_PATH
+$env:NEWPY_PATH = $EnvModDir
+try {
+    Run-Inline "newpy_path_resolution" @"
+import envhelper
+print(envhelper.GREETING, envhelper.twice(21))
+"@ @(
+        "from_newpy_path 42"
+    )
+} finally {
+    $env:NEWPY_PATH = $prevNewpyPath
+}
+
+# Negative test: --emit-stub without --shared
+$stubErr = & $Compiler (Join-Path $Root "examples\hello.np") --emit-stub -o (Join-Path $TmpDir "bad_stub.exe") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $stubErr -like "*'--emit-stub' requires '--shared'*") {
+    Write-Host "[PASS] emit_stub_without_shared_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] emit_stub_without_shared_rejected" -ForegroundColor Red
+    $Failed++
+}
+
+# =========================================================================
+# Milestone 9: try/catch/raise, bytes, Deep Equality, Defaults, chr/ord
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\bytes_and_try.np") "example: bytes_and_try.np" @(
+    'bytes_and_try ok: b"NP\x00\x01\xff" [INFO] ready'
+)
+
+Run-Inline "try_catch_semantics_and_control_flow" @"
+def divide_checked(a: int, b: int) -> int
+    try
+        if b < 0
+            raise "negative divisor"
+        end
+        return a // b
+    catch err
+        if err == "negative divisor"
+            return -1
+        end
+        return -999
+    end
+end
+
+# Nested try/catch + break/continue inside try
+acc = 0
+for i in range(5)
+    try
+        if i == 1
+            continue
+        end
+        if i == 3
+            try
+                raise "inner"
+            catch inner_e
+                assert(inner_e == "inner")
+            end
+        end
+        if i == 4
+            break
+        end
+        acc += i
+    catch
+        acc += 100
+    end
+end
+
+# Catch runtime IndexError, KeyError, ZeroDivisionError
+hits = []
+xs = [10, 20]
+try
+    v = xs[99]
+    hits.append("nope")
+catch e1
+    assert("IndexError" in e1)
+    hits.append("idx")
+end
+
+d = {"a": 1}
+try
+    v2 = d["missing"]
+    hits.append("nope")
+catch e2
+    assert("KeyError" in e2)
+    hits.append("key")
+end
+
+assert(divide_checked(10, 2) == 5)
+assert(divide_checked(10, 0) == -999)
+assert(divide_checked(10, -3) == -1)
+assert(acc == 5)
+assert(hits == ["idx", "key"])
+print("try_ok")
+"@ @(
+    "try_ok"
+)
+
+Run-Inline "bytes_operations_and_binary_io" @"
+import fs
+
+raw = b"ABC\x00\xff"
+assert(len(raw) == 5 and raw.len() == 5)
+assert(raw[0] == 65 and raw[3] == 0 and raw[-1] == 255)
+assert(0 in raw and 255 in raw and 99 not in raw)
+assert(b"BC\x00" in raw and b"\xff\x00" not in raw)
+
+# Slicing, reverse, concat, iteration
+sub = raw[1:4]
+assert(sub == b"BC\x00")
+rev = raw[::-1]
+assert(rev == b"\xff\x00CBA")
+combined = b"X" + sub
+assert(combined == b"XBC\x00" and combined != b"XBC")
+
+sum_bytes = 0
+for b in b"\x01\x02\x03\x04"
+    sum_bytes += b
+end
+assert(sum_bytes == 10)
+
+# Constructors, mutation, extend, hex
+empty_b = bytes()
+zero4 = bytes(4)
+assert(len(empty_b) == 0 and len(zero4) == 4 and zero4[2] == 0)
+zero4[1] = 10
+zero4[1] += 5
+zero4.append(254)
+assert(zero4 == b"\x00\x0f\x00\x00\xfe")
+
+from_list = bytes([72, 105])
+from_list.extend(b"!")
+assert(from_list.to_str() == "Hi!")
+assert(from_list.to_hex() == "486921")
+assert(bytes_from_hex("486921") == b"Hi!")
+
+# Out-of-range byte assignment caught cleanly
+caught_val = False
+try
+    zero4[0] = 300
+catch ve
+    assert("ValueError" in ve)
+    caught_val = True
+end
+assert(caught_val)
+
+# Binary roundtrip via fs
+bfile = "$TmpForward/m9_bin.dat"
+fs.write_bytes(bfile, raw)
+read_back = fs.read_bytes(bfile)
+assert(read_back == raw)
+assert(fs.remove(bfile))
+print("bytes_ok")
+"@ @(
+    "bytes_ok"
+)
+
+Run-Inline "deep_equality_defaults_and_chr_ord" @"
+import os
+
+# Nested deep list & dict equality
+a = [[1, 2], [3, 4]]
+b = [[1, 2], [3, 4]]
+c = [[1, 2], [3, 5]]
+assert(a == b and a != c)
+
+d1 = {"x": [1, 2], "y": [3]}
+d2 = {"y": [3], "x": [1, 2]}
+d3 = {"x": [1, 2], "y": [9]}
+assert(d1 == d2 and d1 != d3)
+
+# Default parameters in functions & class __init__ / methods
+def greet(name: str, prefix: str = "Hi", punct: str = "!") -> str
+    return f"{prefix}, {name}{punct}"
+end
+
+class Config
+    host: str
+    port: int
+    def __init__(self, host: str = "127.0.0.1", port: int = 8080)
+        self.host = host
+        self.port = port
+    end
+    def url(self, scheme: str = "http") -> str
+        return f"{scheme}://{self.host}:{self.port}"
+    end
+end
+
+cfg1 = Config()
+cfg2 = Config("localhost", 9000)
+assert(greet("Ada") == "Hi, Ada!")
+assert(greet("Ada", "Hello", ".") == "Hello, Ada.")
+assert(cfg1.url() == "http://127.0.0.1:8080")
+assert(cfg2.url("https") == "https://localhost:9000")
+
+# chr / ord (ASCII + UTF-8) + os.capture
+assert(chr(90) == "Z" and ord("Z") == 90)
+assert(ord(chr(0x1F680)) == 0x1F680)
+rc, out = os.capture("echo m9_ok")
+assert(rc == 0 and "m9_ok" in out)
+print("m9_extras_ok")
+"@ @(
+    "m9_extras_ok"
+)
+
+Expect-CompileError "try_colon_rejected" @"
+try:
+    x = 1
+catch err
+    print(err)
+end
+"@ "do not use ':'"
+
+Expect-CompileError "raise_non_str_rejected" @"
+raise 123
+"@ "expected 'str', got 'int'"
+
+Expect-CompileError "non_default_after_default_rejected" @"
+def f(a: int = 1, b: int) -> int
+    return a + b
+end
+"@ "follows default parameter"
+
+Expect-CompileError "invalid_bytes_hex_escape_rejected" @"
+x = b"\xZZ"
+"@ "invalid hex digit"
+
+# =========================================================================
+# Milestone 10: Recursive Enums + Structured Data (json, toml, csv)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\data_formats.np") "example: data_formats.np" @(
+    "data_formats ok: NewPy 127.0.0.1 2"
+)
+
+Run-Inline "recursive_enum_str_and_eq" @"
+enum Expr
+    Num(int)
+    Add(Expr, Expr)
+    Neg(Expr)
+end
+
+e1 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))
+e2 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))
+e3 = Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(4)))
+assert(e1 == e2 and e1 != e3)
+print(str(e1))
+"@ @(
+    "Expr.Add(Expr.Num(10), Expr.Neg(Expr.Num(3)))"
+)
+
+Run-Inline "stdlib_json_full" @"
+import json
+
+raw = '{"n": null, "b": false, "i": -42, "f": 1.5e2, "s": "hi\\n\\"u\\u3042\\uD83D\\uDE80", "a": [1, true, {}]}'
+v = json.parse(raw)
+assert(json.get_int(v, "i") == -42)
+assert(json.get_float(v, "f") == 150.0)
+assert(not json.get_bool(v, "b", True))
+nopt = json.get(v, "n")
+assert(nopt != None)
+if nopt != None
+    assert(json.is_null(nopt))
+end
+s_got = json.get_str(v, "s")
+assert("hi\n\"u" in s_got and chr(0x3042) in s_got and chr(0x1F680) in s_got)
+
+arr = json.get(v, "a")
+assert(arr != None)
+if arr != None
+    first = json.at(arr, 0)
+    assert(first != None)
+    if first != None
+        assert(json.as_float(first) == 1.0)
+    end
+end
+
+compact = json.stringify(v)
+pretty = json.stringify(v, 2)
+assert(json.parse(compact) == v)
+assert(json.parse(pretty) == v)
+assert("\n" in pretty)
+
+jpath = "$TmpForward/m10_test.json"
+json.dump(jpath, v)
+assert(json.load(jpath) == v)
+
+bad_cases = ["", "[1, 2,]", "01", "{\"a\": 1} extra", "\"unterminated"]
+caught = 0
+for bad in bad_cases
+    try
+        ignored = json.parse(bad)
+    catch err
+        assert("JsonError" in err)
+        caught += 1
+    end
+end
+assert(caught == len(bad_cases))
+print("json_ok")
+"@ @(
+    "json_ok"
+)
+
+Run-Inline "stdlib_toml_full" @"
+import toml
+
+doc = toml.parse("\n".join([
+    '# config',
+    'name = "newpy"',
+    'hex_val = 0xff_00',
+    'bin_val = 0b1010_0101',
+    'oct_val = 0o755',
+    "lit = 'C:\\path\\to\\file'",
+    'inline = { x = 1, y = 2.5 }',
+    'nums = [',
+    '  1, # first',
+    '  2,',
+    ']',
+    '',
+    '[db.primary]',
+    'enabled = true',
+    'port = 5432',
+    '',
+    '[[plugins]]',
+    'name = "alpha"',
+    '[[plugins]]',
+    'name = "beta"',
+]))
+
+assert(toml.get_str(doc, "name") == "newpy")
+assert(toml.get_int(doc, "hex_val") == 0xff00)
+assert(toml.get_int(doc, "bin_val") == 0b10100101)
+assert(toml.get_int(doc, "oct_val") == 493)
+assert(toml.get_str(doc, "lit") == "C:\\path\\to\\file")
+assert(toml.get_int(doc, "inline.x") == 1)
+assert(toml.get_float(doc, "inline.y") == 2.5)
+assert(toml.get_bool(doc, "db.primary.enabled"))
+assert(toml.get_int(doc, "db.primary.port") == 5432)
+assert(toml.get_int(doc, "db.missing", 99) == 99)
+
+plugs = toml.get(doc, "plugins")
+assert(plugs != None)
+if plugs != None
+    parr = toml.as_array(plugs)
+    assert(parr != None)
+    if parr != None
+        assert(len(parr) == 2 and toml.get_str(parr[1], "name") == "beta")
+    end
+end
+
+# Round-trip simple document via stringify/dump/load
+simple = toml.parse("title = \"ok\"\n[net]\nport = 8080\n")
+tpath = "$TmpForward/m10_test.toml"
+toml.dump(tpath, simple)
+assert(toml.load(tpath) == simple)
+
+caught_toml = False
+try
+    ignored = toml.parse("[unclosed")
+catch err
+    assert("TomlError" in err)
+    caught_toml = True
+end
+assert(caught_toml)
+print("toml_ok")
+"@ @(
+    "toml_ok"
+)
+
+Run-Inline "stdlib_csv_full" @"
+import csv
+
+src = "id,label,desc\r\n1,a,\"hello, world\"\r\n2,b,\"line1\nline2\"\r\n3,c,\"quote \"\"x\"\"\"\r\n"
+rows = csv.parse(src)
+assert(len(rows) == 4)
+assert(rows[1][2] == "hello, world")
+assert(rows[2][2] == "line1\nline2")
+assert(rows[3][2] == "quote \"x\"")
+
+dicts = csv.parse_dicts(src)
+assert(len(dicts) == 3 and dicts[0]["id"] == "1" and dicts[2]["desc"] == "quote \"x\"")
+
+cpath = "$TmpForward/m10_test.csv"
+csv.dump(cpath, rows, ";")
+assert(csv.load(cpath, ";") == rows)
+
+caught_csv = False
+try
+    ignored = csv.parse("a,\"unclosed")
+catch err
+    assert("CsvError" in err)
+    caught_csv = True
+end
+assert(caught_csv)
+print("csv_ok")
+"@ @(
+    "csv_ok"
+)
+
+# =========================================================================
+# Milestone 11: Networking (std/net & std/http)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\net_and_http.np") "example: net_and_http.np" @(
+    "net_and_http ok: hello-udp q=newpy%20lang&v=1%2B2"
+)
+
+Run-Inline "stdlib_net_tcp_udp_dns" @"
+import net
+
+# DNS resolution
+addrs = net.resolve("localhost")
+assert(len(addrs) >= 1)
+assert(net.resolve("127.0.0.1") == ["127.0.0.1"])
+
+caught_dns = False
+try
+    ignored = net.resolve("")
+catch err
+    assert("NetError" in err)
+    caught_dns = True
+end
+assert(caught_dns)
+
+# TCP loopback: lines, binary bytes with NUL, nodelay, peer/local info, shutdown_write
+srv = net.tcp_listen("127.0.0.1", 0)
+assert(srv.is_open() and srv.local_addr() == "127.0.0.1" and srv.local_port() > 0)
+
+cli = net.tcp_connect("127.0.0.1", srv.local_port(), 5000)
+cli.set_nodelay(True)
+srv_conn = srv.accept()
+
+assert(cli.peer_port() == srv.local_port())
+assert(srv_conn.peer_addr() == "127.0.0.1" and srv_conn.peer_port() == cli.local_port())
+
+cli.send_all(b"line1\nline2\n\x00\xff")
+cli.shutdown_write()
+
+assert(srv_conn.recv_line() == "line1\n")
+assert(srv_conn.recv_line() == "line2\n")
+assert(srv_conn.recv_all() == b"\x00\xff")
+assert(srv_conn.recv_line() == "")
+
+# Timeout exception check
+srv_conn.set_timeout(80)
+caught_tmo = False
+try
+    b_tmo = srv_conn.recv(16)
+    # Wait: cli did shutdown_write(), so reuse a second silent stream for timeout
+catch err
+    caught_tmo = True
+end
+srv_conn.close()
+cli.close()
+
+cli2 = net.tcp_connect("127.0.0.1", srv.local_port(), 5000)
+srv_conn2 = srv.accept()
+srv_conn2.set_timeout(80)
+caught_tmo = False
+try
+    ignored_b = srv_conn2.recv(16)
+catch err
+    assert("NetError" in err)
+    caught_tmo = True
+end
+assert(caught_tmo)
+
+srv_conn2.close()
+cli2.close()
+assert(not cli2.is_open())
+srv.close()
+
+# Closed-socket op raises NetError
+caught_closed = False
+try
+    srv.accept()
+catch err
+    assert("NetError" in err)
+    caught_closed = True
+end
+assert(caught_closed)
+
+# UDP loopback: binary payload + timeout
+u_rx = net.udp_bind("127.0.0.1", 0)
+u_tx = net.udp_open()
+sent_n = u_tx.send_to(b"udp\x00\xff", "127.0.0.1", u_rx.local_port())
+assert(sent_n == 5)
+payload, rhost, rport = u_rx.recv_from(1024)
+assert(payload == b"udp\x00\xff" and rhost == "127.0.0.1" and rport == u_tx.local_port())
+
+u_rx.set_timeout(80)
+caught_udp_tmo = False
+try
+    ignored_u = u_rx.recv_from(64)
+catch err
+    assert("NetError" in err)
+    caught_udp_tmo = True
+end
+assert(caught_udp_tmo)
+
+u_tx.close()
+u_rx.close()
+print("net_ok")
+"@ @(
+    "net_ok"
+)
+
+# HTTP loopback server + WinHTTP/POSIX client integration test
+$httpSrvSrc = Join-Path $TmpDir "http_test_srv.np"
+$httpSrvExe = Join-Path $TmpDir "http_test_srv.exe"
+$httpCliSrc = Join-Path $TmpDir "http_test_cli.np"
+$httpCliExe = Join-Path $TmpDir "http_test_cli.exe"
+$httpPortFile = Join-Path $TmpDir "http_test_port.txt"
+$httpPortTmp = Join-Path $TmpDir "http_test_port.tmp"
+
+Set-Content -Path $httpSrvSrc -Encoding UTF8 -Value @"
+import net
+import fs
+import json
+
+def send_http_bytes(conn: net.TcpStream, status_line: str, extra_hdrs: str, body: bytes) -> void
+    hdr = f"HTTP/1.1 {status_line}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n"
+    if extra_hdrs != ""
+        hdr += extra_hdrs
+    end
+    hdr += "\r\n"
+    conn.send_str(hdr)
+    if len(body) > 0
+        conn.send_all(body)
+    end
+end
+
+def main() -> int
+    a = args()
+    if len(a) < 3
+        return 2
+    end
+    tmp_path = a[1]
+    port_path = a[2]
+
+    srv = net.tcp_listen("127.0.0.1", 0)
+    fs.write_file(tmp_path, str(srv.local_port()))
+    fs.rename(tmp_path, port_path)
+
+    while True
+        conn = srv.accept()
+        conn.set_timeout(5000)
+        req_line = conn.recv_line()
+        if req_line == ""
+            conn.close()
+            continue
+        end
+        parts = req_line.strip().split(" ")
+        target = "/"
+        if len(parts) >= 2
+            target = parts[1]
+        end
+
+        hdrs: dict[str, str] = {}
+        while True
+            hline = conn.recv_line()
+            if hline == "" or hline == "\r\n" or hline == "\n"
+                break
+            end
+            ci = hline.find(":")
+            if ci > 0
+                k = hline[:ci].strip().lower()
+                v = hline[ci + 1:].strip()
+                hdrs[k] = v
+            end
+        end
+
+        body = bytes(0)
+        if "content-length" in hdrs
+            need = int(hdrs["content-length"])
+            while len(body) < need
+                chunk = conn.recv(need - len(body))
+                if len(chunk) == 0
+                    break
+                end
+                body.extend(chunk)
+            end
+        end
+
+        if target == "/hello?name=NewPy"
+            send_http_bytes(conn, "200 OK", "Content-Type: text/plain\r\n", bytes("Hello, NewPy!"))
+            conn.close()
+        elif target == "/data.json"
+            send_http_bytes(conn, "200 OK", "Content-Type: application/json\r\n", bytes("{\"items\":[1,2,3]}"))
+            conn.close()
+        elif target == "/echo-json"
+            parsed = json.parse(body.to_str())
+            custom = ""
+            if "x-custom" in hdrs
+                custom = hdrs["x-custom"]
+            end
+            resp_obj = json.Json.Object({
+                "ok": json.Json.Bool(True),
+                "header": json.Json.Str(custom),
+                "echo": parsed,
+            })
+            send_http_bytes(conn, "200 OK", f"Content-Type: application/json\r\nX-Echo: {custom}\r\n", bytes(json.stringify(resp_obj)))
+            conn.close()
+        elif target == "/binary"
+            send_http_bytes(conn, "200 OK", "Content-Type: application/octet-stream\r\n", b"\x00\x01\x02\xff\xfehello")
+            conn.close()
+        elif target == "/missing"
+            send_http_bytes(conn, "404 Not Found", "Content-Type: text/plain\r\n", bytes("not found"))
+            conn.close()
+        elif target == "/quit"
+            send_http_bytes(conn, "200 OK", "Content-Type: text/plain\r\n", bytes("bye"))
+            conn.close()
+            srv.close()
+            break
+        else
+            send_http_bytes(conn, "400 Bad Request", "Content-Type: text/plain\r\n", bytes("bad"))
+            conn.close()
+        end
+    end
+    return 0
+end
+"@
+
+Set-Content -Path $httpCliSrc -Encoding UTF8 -Value @"
+import http
+import json
+
+def main() -> int
+    a = args()
+    if len(a) < 2
+        return 2
+    end
+    port = int(a[1])
+
+    q = http.build_query({"name": "NewPy"})
+    r1 = http.get(f"http://127.0.0.1:{port}/hello?{q}")
+    assert(r1.status == 200 and r1.ok and r1.text() == "Hello, NewPy!")
+
+    jdata = http.get_json(f"http://127.0.0.1:{port}/data.json")
+    arr = json.get(jdata, "items")
+    assert(arr != None)
+
+    payload = json.Json.Object({"lang": json.Json.Str("NewPy"), "ver": json.Json.Int(11)})
+    r2 = http.post_json(f"http://127.0.0.1:{port}/echo-json", payload, {"X-Custom": "winhttp-ok"})
+    assert(r2.status == 200 and r2.ok)
+    assert(r2.header("X-Echo") == "winhttp-ok")
+    j2 = r2.json()
+    assert(json.get_bool(j2, "ok"))
+    assert(json.get_str(j2, "header") == "winhttp-ok")
+    assert(json.get(j2, "echo") == payload)
+
+    r3 = http.get(f"http://127.0.0.1:{port}/binary")
+    assert(r3.status == 200 and r3.content == b"\x00\x01\x02\xff\xfehello")
+
+    r4 = http.get(f"http://127.0.0.1:{port}/missing")
+    assert(r4.status == 404 and not r4.ok and r4.body == "not found")
+
+    assert(http.url_encode("a b+c/d") == "a%20b%2Bc%2Fd")
+
+    caught_bad = False
+    try
+        ignored = http.get("://bad")
+    catch err
+        assert("HttpError" in err)
+        caught_bad = True
+    end
+    assert(caught_bad)
+
+    rq = http.get(f"http://127.0.0.1:{port}/quit")
+    assert(rq.status == 200 and rq.body == "bye")
+    print("http_ok")
+    return 0
+end
+"@
+
+& $Compiler $httpSrvSrc -o $httpSrvExe
+$srvCompileExit = $LASTEXITCODE
+& $Compiler $httpCliSrc -o $httpCliExe
+$cliCompileExit = $LASTEXITCODE
+
+if ($srvCompileExit -ne 0 -or $cliCompileExit -ne 0) {
+    Write-Host "[FAIL] stdlib_http_client_and_json (compilation failed: srv=$srvCompileExit cli=$cliCompileExit)" -ForegroundColor Red
+    $Failed++
+} else {
+    if (Test-Path $httpPortFile) { Remove-Item -Force $httpPortFile }
+    if (Test-Path $httpPortTmp) { Remove-Item -Force $httpPortTmp }
+    $srvProc = $null
+    try {
+        $srvProc = Start-Process -FilePath $httpSrvExe -ArgumentList @($httpPortTmp, $httpPortFile) -PassThru -WindowStyle Hidden
+        $deadline = (Get-Date).AddSeconds(10)
+        while (-not (Test-Path $httpPortFile) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 30
+        }
+        if (-not (Test-Path $httpPortFile)) {
+            Write-Host "[FAIL] stdlib_http_client_and_json (server did not write port file)" -ForegroundColor Red
+            $Failed++
+        } else {
+            $boundPort = (Get-Content -Path $httpPortFile -Raw).Trim()
+            $cliOut = & $httpCliExe $boundPort
+            $cliEc = $LASTEXITCODE
+            if ($cliEc -ne 0) {
+                Write-Host "[FAIL] stdlib_http_client_and_json (client exited with $cliEc)" -ForegroundColor Red
+                $Failed++
+            } else {
+                Assert-Eq $cliOut @("http_ok") "stdlib_http_client_and_json"
+            }
+        }
+    } finally {
+        if ($srvProc -and -not $srvProc.HasExited) {
+            Stop-Process -Id $srvProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# =========================================================================
+# Milestone 12: Extern FFI Structs, Fixed Arrays, Buffers & C Callbacks
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\ffi_structs_and_callbacks.np") "example: ffi_structs_and_callbacks.np" @(
+    "ffi_structs_and_callbacks ok: [42, 17, 10, -5]"
+)
+
+Run-Inline "ffi_struct_layout_and_msvc_c_abi" @"
+import ffi
+
+struct AbiPoint
+    x: i32
+    y: i32
+end
+
+struct AbiRect
+    l: i32
+    t: i32
+    r: i32
+    b: i32
+end
+
+struct AbiVec3
+    x: f32
+    y: f32
+    z: f32
+end
+
+struct AbiMixed
+    a: u8
+    b: i32
+    c: u8
+    d: i64
+end
+
+struct Packet
+    hdr: AbiPoint
+    tag: u8[8]
+    scores: i32[3]
+end
+
+struct WithDefaults
+    a: i32 = 7
+    ok: bool = True
+    label: str = "init"
+end
+
+extern
+    def np_abi_add_point(a: AbiPoint, b: AbiPoint) -> AbiPoint
+    def np_abi_expand_rect(r: AbiRect, pad: i32) -> AbiRect
+    def np_abi_scale_vec3(v: AbiVec3, s: f32) -> AbiVec3
+    def np_abi_check_mixed(m: ptr) -> i64
+    def np_abi_invoke_point_cb(p: AbiPoint, cb: ptr) -> i32
+end
+
+def cb_transform_point(p: AbiPoint) -> AbiPoint
+    return AbiPoint(p.x * 2 + 1, p.y - 3)
+end
+
+# 1. Exact MSVC struct sizes & padding
+assert(sizeof(AbiPoint) == 8)
+assert(sizeof(AbiRect) == 16)
+assert(sizeof(AbiVec3) == 12)
+assert(sizeof(AbiMixed) == 24)
+assert(sizeof(Packet) == 28)
+
+# 2. 8-byte struct pass/return by value against real MSVC C function
+p1 = AbiPoint(10, 20)
+p2 = AbiPoint(5, -3)
+psum = np_abi_add_point(p1, p2)
+assert(psum.x == 15 and psum.y == 17 and psum == AbiPoint(15, 17))
+assert(str(psum) == "AbiPoint(x=15, y=17)")
+
+# 3. 16-byte struct param + sret return against MSVC C function
+r0 = AbiRect(10, 20, 100, 200)
+r1 = np_abi_expand_rect(r0, 5)
+assert(r1 == AbiRect(5, 15, 105, 205))
+assert(r0 == AbiRect(10, 20, 100, 200))
+
+# 4. 12-byte float struct param + sret return against MSVC C function
+v0 = AbiVec3(1.5, -2.0, 4.0)
+v1 = np_abi_scale_vec3(v0, 2.0)
+assert(v1.x == 3.0 and v1.y == -4.0 and v1.z == 8.0)
+
+# 5. Pointer mutation & C alignment offsets
+mx = AbiMixed(3, -10, 5, 42)
+chk = np_abi_check_mixed(addr_of(mx))
+assert(chk == 3 + (-10) * 10 + 5 * 100 + 42 * 1000)
+assert(mx.a == 9 and mx.b == -42 and mx.c == 77 and mx.d == 123456789)
+
+# 6. C callback receiving and returning 8-byte struct by value
+cb_res = np_abi_invoke_point_cb(AbiPoint(4, 10), fn_ptr(cb_transform_point))
+assert(cb_res == 907)
+
+# 7. Nested structs, fixed arrays, negative index, OOB catch, copy/write_to/from_ptr, defaults
+pkt = Packet(AbiPoint(1, 2), b"ABC")
+pkt.scores[0] = 11
+pkt.scores[1] = 22
+pkt.scores[-1] = 33
+assert(pkt.hdr == AbiPoint(1, 2) and pkt.tag[0] == 65 and pkt.tag[2] == 67 and pkt.tag[3] == 0)
+assert(len(pkt.scores) == 3 and pkt.scores[2] == 33)
+pkt.hdr.x += 9
+assert(pkt.hdr.x == 10)
+
+caught_oob = False
+try
+    bad = pkt.scores[9]
+catch err
+    assert("IndexError" in err)
+    caught_oob = True
+end
+assert(caught_oob)
+
+raw_buf = ffi.buffer(sizeof(Packet))
+pkt.write_to(raw_buf.ptr())
+pkt_clone = Packet.from_ptr(raw_buf.ptr())
+assert(pkt_clone == pkt and pkt.copy() == pkt)
+
+wd = WithDefaults()
+assert(wd.a == 7 and wd.ok and wd.label == "init")
+wd2 = WithDefaults(99, False, "custom")
+assert(wd2.a == 99 and not wd2.ok and wd2.label == "custom")
+
+print("ffi_struct_abi_ok")
+"@ @(
+    "ffi_struct_abi_ok"
+)
+
+Run-Inline "ffi_buffers_and_qsort_callback" @"
+import ffi
+
+extern def qsort(base: ptr, num: u64, width: u64, cmp: ptr) -> void
+
+def cmp_i64_asc(a: ptr, b: ptr) -> i32
+    va = ffi.read_i64(a)
+    vb = ffi.read_i64(b)
+    if va < vb
+        return -1
+    end
+    if va > vb
+        return 1
+    end
+    return 0
+end
+
+# 1. Buffer all widths + C strings
+b = ffi.buffer(64)
+b.write_i8(-12, 0)
+b.write_u8(250, 1)
+b.write_i16(-3200, 2)
+b.write_u16(60000, 4)
+b.write_i32(-123456, 8)
+b.write_u32(4000000000, 12)
+b.write_i64(-9000000000000, 16)
+b.write_f32(1.5, 24)
+b.write_f64(3.125, 32)
+b.write_cstr("NewPy!", 40)
+
+assert(b.read_i8(0) == -12 and b.read_u8(1) == 250)
+assert(b.read_i16(2) == -3200 and b.read_u16(4) == 60000)
+assert(b.read_i32(8) == -123456 and b.read_u32(12) == 4000000000)
+assert(b.read_i64(16) == -9000000000000)
+assert(b.read_f32(24) == 1.5 and b.read_f64(32) == 3.125)
+assert(b.read_cstr(40) == "NewPy!")
+
+# 2. Manual alloc / realloc / copy / ptr_add / ptr_diff / read_bytes / free
+raw = ffi.alloc(16)
+ffi.write_cstr(raw, "hello", 16)
+raw = ffi.realloc(raw, 32)
+p2 = ffi.ptr_add(raw, 5)
+assert(ffi.ptr_diff(p2, raw) == 5)
+ffi.write_bytes(p2, b" world\x00")
+assert(ffi.read_cstr(raw) == "hello world")
+chunk = ffi.read_bytes(raw, 5)
+assert(chunk == b"hello")
+ffi.free(raw)
+
+# 3. out_ptr + cstr_ptr
+op = ffi.out_ptr()
+cs = "ptr-check"
+op.write_ptr(ffi.cstr_ptr(cs))
+assert(ffi.read_cstr(op.read_ptr()) == "ptr-check")
+
+# 4. Non-fatal dlopen + dlsym
+k32 = ffi.dlopen("kernel32.dll")
+assert(k32 != None)
+assert(ffi.dlsym(k32, "GetTickCount64") != None)
+ffi.dlclose(k32)
+assert(ffi.dlopen("does_not_exist_99999.dll") == None)
+
+# 5. qsort i64 array via fn_ptr callback
+arr = ffi.buffer(5 * sizeof(i64))
+vals = [50, -10, 999, 0, 7]
+for i in range(len(vals))
+    arr.write_i64(vals[i], i * 8)
+end
+qsort(arr.ptr(), 5, sizeof(i64), fn_ptr(cmp_i64_asc))
+assert(arr.read_i64(0) == -10 and arr.read_i64(8) == 0 and arr.read_i64(32) == 999)
+
+print("ffi_buffers_ok")
+"@ @(
+    "ffi_buffers_ok"
+)
+
+# Shared DLL + --emit-stub with FFI Structs (both 8B value & >8B sret)
+$stubStDir = Join-Path $TmpDir "stub_struct_pkg"
+$stubHostDir = Join-Path $TmpDir "stub_struct_host"
+New-Item -ItemType Directory -Force -Path $stubStDir | Out-Null
+New-Item -ItemType Directory -Force -Path $stubHostDir | Out-Null
+
+$stubDllSrc = Join-Path $stubStDir "geom_src.np"
+$stubDllOut = Join-Path $stubStDir "geom_mod.dll"
+$stubHostSrc = Join-Path $stubHostDir "host.np"
+$stubHostExe = Join-Path $stubHostDir "host.exe"
+
+Set-Content -Path $stubDllSrc -Encoding UTF8 -Value @"
+struct Box2
+    w: i32
+    h: i32
+end
+
+struct Big4
+    a: i64
+    b: i64
+    c: i32
+    d: i32
+end
+
+export def box_area(b: Box2) -> i32
+    return b.w * b.h
+end
+
+export def make_big4(base: i32) -> Big4
+    return Big4(base, base * 2, base + 3, base + 4)
+end
+"@
+
+& $Compiler $stubDllSrc --shared --emit-stub -o $stubDllOut | Out-Null
+$stubEc = $LASTEXITCODE
+Set-Content -Path $stubHostSrc -Encoding UTF8 -Value @"
+import geom_mod
+
+b = geom_mod.Box2(6, 7)
+assert(geom_mod.box_area(b) == 42)
+big = geom_mod.make_big4(10)
+assert(big.a == 10 and big.b == 20 and big.c == 13 and big.d == 14)
+print("stub_struct_ok")
+"@
+
+if ($stubEc -ne 0 -or -not (Test-Path (Join-Path $stubStDir "geom_mod.np"))) {
+    Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (DLL/stub compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    & $Compiler $stubHostSrc -I $stubStDir -o $stubHostExe
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (host compile failed)" -ForegroundColor Red
+        $Failed++
+    } else {
+        $hostOut = & $stubHostExe
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[FAIL] ffi_struct_shared_dll_and_stub (host exit $LASTEXITCODE)" -ForegroundColor Red
+            $Failed++
+        } else {
+            Assert-Eq $hostOut @("stub_struct_ok") "ffi_struct_shared_dll_and_stub"
+        }
+    }
+}
+
+Expect-CompileError "struct_colon_rejected" @"
+struct Bad:
+    x: i32
+end
+"@ "do not use ':'"
+
+Expect-CompileError "recursive_struct_rejected" @"
+struct Node
+    val: i32
+    next: Node
+end
+"@ "recursive struct 'Node' has infinite size"
+
+Expect-CompileError "fn_ptr_unannotated_rejected" @"
+def f(x)
+    return x
+end
+p = fn_ptr(f)
+"@ "explicit type annotations"
+
+# =========================================================================
+# Milestone 13: Regular Expressions (std/re)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\regex_demo.np") "example: regex_demo.np" @(
+    "regex_demo ok: 10:x 20:y"
+)
+
+Run-Inline "stdlib_re_full" @"
+import re
+
+# 1. Anchored match_start / full_match vs search + span/groups
+m1 = re.match_start("foo", "foobar")
+assert(m1 != None)
+if m1 != None
+    assert(m1.group(0) == "foo" and m1.span() == (0, 3))
+end
+assert(re.match_start("bar", "foobar") == None)
+assert(re.full_match("\\d+", "12345") != None)
+assert(re.full_match("\\d+", "123a") == None)
+
+m2 = re.search("(\\w+):(\\d{2,4})", "id=ab:1234;")
+assert(m2 != None)
+if m2 != None
+    assert(m2.group(0) == "ab:1234" and m2.groups() == ["ab", "1234"])
+    assert(m2.start(1) == 3 and m2.stop(1) == 5)
+end
+
+# 2. Character classes, negation, shorthands, word boundaries
+assert(re.search("[^0-9]+", "123abc456") != None)
+mw = re.search("\\bcat\\b", "scatter cat dog")
+assert(mw != None)
+if mw != None
+    assert(mw.start() == 8 and mw.stop() == 11)
+end
+assert(re.search("\\bcat\\b", "scatter") == None)
+
+# 3. Greedy vs lazy quantifiers + alternation + non-capturing groups
+mg = re.search("<.*>", "<a><b>")
+ml = re.search("<.*?>", "<a><b>")
+assert(mg != None and ml != None)
+if mg != None
+    assert(mg.group(0) == "<a><b>")
+end
+if ml != None
+    assert(ml.group(0) == "<a>")
+end
+
+ma = re.search("(?:http|https)://([a-z.]+)", "url=https://example.org/x")
+assert(ma != None)
+if ma != None
+    assert(ma.groups() == ["example.org"])
+end
+
+# 4. Flags: IGNORECASE, MULTILINE, DOTALL
+assert(re.search("hello", "HeLLo", re.IGNORECASE) != None)
+assert(re.search("a.b", "a\nb") == None)
+assert(re.search("a.b", "a\nb", re.DOTALL) != None)
+ml_hits = re.find_all("^\\w+", "one\ntwo\nthree", re.MULTILINE)
+assert(len(ml_hits) == 3 and ml_hits[1].group(0) == "two")
+
+# 5. sub (with count & backrefs), split (with maxsplit), escape, zero-length guard
+assert(re.sub("\\d+", "#", "a1 b22 c333", 2) == "a# b# c333")
+assert(re.split(":+", "a:b::c:::d", 2) == ["a", "b", "c:::d"])
+esc = re.escape("a.b+c(d)?")
+assert(re.search(esc, "x a.b+c(d)? y") != None)
+zl = re.find_all("a*", "bb")
+assert(len(zl) == 3)
+
+# 6. Invalid patterns raise RegexError
+bad_pats = ["(unclosed", "[z-a]", "*bad", "trailing\\"]
+caught = 0
+for p in bad_pats
+    try
+        ignored = re.compile(p)
+    catch err
+        assert("RegexError" in err)
+        caught += 1
+    end
+end
+assert(caught == len(bad_pats))
+
+print("re_ok")
+"@ @(
+    "re_ok"
+)
+
+# =========================================================================
+# Milestone 14: Dynamic SQLite3 Database (std/db)
+# =========================================================================
+
+Run-NewPyFile (Join-Path $Root "examples\sqlite_demo.np") "example: sqlite_demo.np" @(
+    "sqlite_demo ok: Ada Grace"
+)
+
+Run-Inline "stdlib_db_sqlite_full" @"
+import db
+import fs
+
+db_path = "$TmpForward/m14_test.sqlite"
+if fs.exists(db_path)
+    fs.remove(db_path)
+end
+
+# 1. File-backed persistence across close & reopen
+c1 = db.open(db_path)
+assert(c1.is_open())
+c1.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER, price REAL, data BLOB, opt TEXT);")
+c1.execute(
+    "INSERT INTO items (name, qty, price, data, opt) VALUES (?, ?, ?, ?, ?);",
+    [db.Str("widget"), db.Int(5), db.Float(12.25), db.Bytes(b"\x00\x01\xfe\xff"), db.Null()]
+)
+assert(c1.last_insert_id() == 1 and c1.changes() == 1)
+c1.close()
+assert(not c1.is_open())
+
+c2 = db.open(db_path)
+r = c2.query_one("SELECT id, name, qty, price, data, opt FROM items WHERE name = ?;", [db.Str("widget")])
+assert(r != None)
+if r != None
+    assert(r.get_int("id") == 1 and r.get_int("qty") == 5)
+    assert(r.get_float("price") == 12.25)
+    assert(r.get_bytes("data") == b"\x00\x01\xfe\xff")
+    assert(r.is_null("opt"))
+    d = r.as_dict()
+    assert(d["name"] == db.Str("widget") and d["qty"] == db.Int(5))
+end
+assert(c2.query_one("SELECT * FROM items WHERE name = ?;", [db.Str("missing")]) == None)
+
+# 2. Invalid SQL raises DbError cleanly
+caught_sql = False
+try
+    c2.execute("SELECT * FROM no_such_table;")
+catch err
+    assert("DbError" in err)
+    caught_sql = True
+end
+assert(caught_sql)
+c2.close()
+
+# 3. Missing custom SQLite library raises DbError
+caught_lib = False
+try
+    bad = db.open(":memory:", "nonexistent_sqlite_99999.dll")
+catch err
+    assert("DbError" in err)
+    caught_lib = True
+end
+assert(caught_lib)
+
+fs.remove(db_path)
+print("db_ok")
+"@ @(
+    "db_ok"
+)
+
+# Milestone 15: Everyday Language Ergonomics
+Run-NewPyFile (Join-Path $Root "examples\ergonomics_demo.np") "example: ergonomics_demo.np" @(
+    "raw: C:\Users\newpy\docs\readme.txt \d+\.\d+",
+    "fn: https://example.com:443",
+    "fn default: https://local:80",
+    "method: HI, NEWPY!!!",
+    "struct: localhost 9000 True",
+    "squares: [1, 4, 9, 16, 25]",
+    "evens: [0, 2, 4, 6, 8]",
+    "sums: [22, 33]",
+    "sq_map[3]: 9 long_lens: 5 2",
+    "opts: 42 -1 -1"
+)
+
+Run-Inline "milestone15_ergonomics" @"
+# Raw strings
+p1 = r"a\nb\tc\d"
+p2 = r'x\y\z'
+assert(len(p1) == 9 and p1[1] == "\\" and p1[2] == "n")
+assert(p2 == "x\\y\\z")
+
+# Keyword arguments with defaults and gaps
+def fmt(a: str, b: int = 10, c: str = "end") -> str
+    return f"{a}-{b}-{c}"
+end
+assert(fmt("x") == "x-10-end")
+assert(fmt(c="z", a="x") == "x-10-z")
+assert(fmt("x", c="z") == "x-10-z")
+assert(fmt(b=20, a="x", c="y") == "x-20-y")
+
+# Nested comprehensions, str/dict/bytes iteration
+grid = [[r * 10 + c for c in range(3)] for r in range(2)]
+assert(grid[0] == [0, 1, 2] and grid[1] == [10, 11, 12])
+chars = [ch.upper() for ch in "abc" if ch != "b"]
+assert(chars == ["A", "C"])
+bvals = [b + 1 for b in b"AB"]
+assert(bvals == [66, 67])
+dsrc = {"a": 1, "b": 2, "c": 3}
+dkeys = [k for k in dsrc if k != "b"]
+assert(len(dkeys) == 2 and "a" in dkeys and "c" in dkeys)
+drev = {v: k for k, v in [("x", 10), ("y", 20)] if v > 10}
+assert(len(drev) == 1 and drev[20] == "y")
+
+# Compound optional narrowing (3-way)
+def sum3(a: int?, b: int?, c: int?) -> int
+    if a != None and b != None and c != None
+        return a + b + c
+    end
+    return 0
+end
+assert(sum3(1, 2, 3) == 6 and sum3(1, None, 3) == 0)
+
+print("m15_ok")
+"@ @(
+    "m15_ok"
+)
+
+Expect-CompileError "kwarg_positional_after_keyword" @"
+def f(a: int, b: int) -> int
+    return a + b
+end
+x = f(a=1, 2)
+"@ "positional argument follows keyword argument"
+
+Expect-CompileError "kwarg_unknown_name" @"
+def f(a: int, b: int) -> int
+    return a + b
+end
+x = f(a=1, c=2)
+"@ "unexpected keyword argument"
+
+# Milestone 16: Practical Desktop Stdlib Pack (datetime, encoding, cli)
+Run-NewPyFile (Join-Path $Root "examples\desktop_pack_demo.np") "example: desktop_pack_demo.np" @(
+    "epoch: 1970-01-01T00:00:00Z next: 2026-12-02T09:30:00Z diff: 86400",
+    "fmt: 2026/12/01 09:30",
+    "b64: SGVsbG8sIE5ld1B5IQ== dec: Hello, NewPy!",
+    "sha256(abc): ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "hmac: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    "uuid4 len: 36 v4: 4",
+    "cli: True 0.0.0.0 9090 [serve, --literal]"
+)
+
+Run-Inline "milestone16_desktop_pack" @"
+import datetime
+import encoding
+import cli
+
+# datetime
+dt = datetime.of(2025, 1, 15, 12, 0, 0, utc=True)
+assert(dt.iso() == "2025-01-15T12:00:00Z")
+assert(dt.add_seconds(3600).hour == 13)
+now_u = datetime.utcnow()
+assert(now_u.year >= 2024)
+
+# encoding
+assert(encoding.base64_encode_str("") == "")
+assert(encoding.base64_decode_str("Zm9vYmFy") == "foobar")
+assert(encoding.sha256_str("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+u1 = encoding.uuid4()
+u2 = encoding.uuid4()
+assert(len(u1) == 36 and u1 != u2 and u1[8] == "-" and u1[14] == "4")
+
+caught_b64 = False
+try
+    bad = encoding.base64_decode("!!!")
+catch err
+    assert("ValueError" in err)
+    caught_b64 = True
+end
+assert(caught_b64)
+
+# cli
+cp = cli.CliParser()
+cp.flag("debug", short="d", help="Debug mode")
+cp.option("out", short="o", default_val="a.out", help="Output file")
+r = cp.parse(["-d", "-o", "app.exe", "main.np"])
+assert(r.has("debug") and r.get("out") == "app.exe" and r.positionals == ["main.np"])
+assert("--debug" in cp.usage("mytool"))
+
+caught_cli = False
+try
+    bad_r = cp.parse(["--unknown"])
+catch err
+    assert("CliError" in err)
+    caught_cli = True
+end
+assert(caught_cli)
+
+print("m16_ok")
+"@ @(
+    "m16_ok"
+)
+
+# Milestone 17: Concurrency (std/thread)
+Run-NewPyFile (Join-Path $Root "examples\concurrency_demo.np") "example: concurrency_demo.np" @(
+    "sums: 5050 20100",
+    "mutex counter: 10000",
+    "chan: [10, 20, 30] [msg-1, msg-2, msg-3]"
+)
+
+Run-Inline "milestone17_concurrency" @"
+import thread
+
+def tid_worker(x: int) -> int
+    thread.sleep_ms(5)
+    return thread.current_id() + x
+end
+
+assert(thread.cpu_count() >= 1)
+main_tid = thread.current_id()
+t = thread.spawn(fn_ptr(tid_worker), 0)
+worker_tid = t.join()
+assert(worker_tid != main_tid)
+
+# Channel close error handling
+ch = thread.IntChannel()
+ch.send(7)
+ch.close()
+assert(ch.is_closed())
+assert(ch.recv() == 7)
+
+caught_recv = False
+try
+    ignored = ch.recv()
+catch err
+    assert("ChannelError" in err)
+    caught_recv = True
+end
+assert(caught_recv)
+
+caught_send = False
+try
+    ch.send(8)
+catch err
+    assert("ChannelError" in err)
+    caught_send = True
+end
+assert(caught_send)
+ch.free()
+
+print("m17_ok")
+"@ @(
+    "m17_ok"
+)
+
+# Milestone 18: Native Desktop GUI (std/webview — Edge WebView2)
+Run-Inline "milestone18_webview_bridge" @"
+import webview
+
+assert(webview.is_available())
+
+got_args: list[str] = []
+win_ref: webview.Window? = None
+
+def on_ping(arg: str) -> str
+    got_args.append(arg)
+    if win_ref != None
+        win_ref.close()
+    end
+    return "pong:" + arg
+end
+
+w = webview.Window("NewPy WebView2 Test", width=320, height=200)
+win_ref = w
+w.bind("ping", fn_ptr(on_ping))
+w.set_html("<!doctype html><html><body><script>window.addEventListener('DOMContentLoaded', async () => { await window.ping('hello-from-js'); });</script></body></html>")
+w.run()
+
+assert(got_args == ["hello-from-js"])
+print("m18_webview_ok")
+"@ @(
+    "m18_webview_ok"
+)
+
+Run-Inline "multiline_strings" @"
+s1 = """line1
+"quoted"
+line3"""
+assert(s1 == "line1\n\"quoted\"\nline3")
+
+s2 = '''a
+'b'
+c'''
+assert(s2 == "a\n'b'\nc")
+
+r1 = r"""C:\Users\newpy
+\d+\s+"""
+assert(r1 == "C:\\Users\\newpy\n\\d+\\s+")
+
+who = "NewPy"
+f1 = f"""hello {who}
+sum={2 + 3}"""
+assert(f1 == "hello NewPy\nsum=5")
+
+print("multiline_ok")
+"@ @(
+    "multiline_ok"
+)
+
+# Milestone 19: --check --json diagnostic mode (for VS Code / LSP)
+$chkOk = & $Compiler --check --json (Join-Path $Root "examples\hello.np") 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $chkOk.Trim() -eq "[]") {
+    Write-Host "[PASS] milestone19_check_json_ok" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] milestone19_check_json_ok" -ForegroundColor Red
+    $Failed++
+}
+
+# Milestone 20: Project & Test Tooling (init / build / run / test)
+$projDir = Join-Path $TmpDir "m20_proj"
+if (Test-Path $projDir) { Remove-Item -Recurse -Force $projDir }
+& $Compiler init $projDir | Out-Null
+Push-Location $projDir
+$projBuild = & $Compiler build 2>&1 | Out-String
+$bRc = $LASTEXITCODE
+$projTest = & $Compiler test 2>&1 | Out-String
+$tRc = $LASTEXITCODE
+Pop-Location
+if ($bRc -eq 0 -and $tRc -eq 0 -and $projTest -like "*1 passed, 0 failed*") {
+    Write-Host "[PASS] milestone20_project_init_build_test" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] milestone20_project_init_build_test" -ForegroundColor Red
+    Write-Host "  build($bRc): $projBuild`n  test($tRc): $projTest"
+    $Failed++
+}
+
+# Milestone 21: Generics
+Run-NewPyFile (Join-Path $Root "examples\generics_demo.np") "example: generics_demo.np" @(
+    "id: 42 newpy",
+    "pair: age 99",
+    "boxes: 25 hello",
+    "kv: score=100"
+)
+
+# Milestone 23: Language Polish (ternary, ??, short-circuit narrowing, sequence builtins)
+Run-Inline "milestone23_language_polish" @"
+# 1. Ternary conditional expression
+def proto(secure: bool) -> str
+    return "https" if secure else "http"
+end
+assert(proto(True) == "https" and proto(False) == "http")
+v = 10 if 2 > 1 else 20
+assert(v == 10)
+
+# 2. Null-coalescing operator ??
+a: str? = None
+b: str? = "custom"
+assert((a ?? "default") == "default")
+assert((b ?? "default") == "custom")
+n1: int? = None
+n2: int? = 42
+assert((n1 ?? 7) == 7 and (n2 ?? 7) == 42)
+
+# 3. Short-circuit optional narrowing inside 'and'
+def is_nonempty(s: str?) -> bool
+    if s != None and len(s.strip()) > 0
+        return True
+    end
+    return False
+end
+assert(is_nonempty("hi") and not is_nonempty("   ") and not is_nonempty(None))
+
+# 4. Sequence built-ins: sum, any, all, reversed, enumerate, zip
+assert(sum([1, 2, 3, 4]) == 10)
+assert(sum([1.5, 2.5]) == 4.0)
+assert(any([False, True, False]) and not any([False, False]))
+assert(all([True, True]) and not all([True, False]))
+assert(reversed([1, 2, 3]) == [3, 2, 1])
+
+enum_out: list[str] = []
+for i, w in enumerate(["a", "b", "c"])
+    enum_out.append(f"{i}:{w}")
+end
+assert(enum_out == ["0:a", "1:b", "2:c"])
+
+zip_out: list[str] = []
+for k, val in zip(["x", "y"], [10, 20, 30])
+    zip_out.append(f"{k}={val}")
+end
+assert(zip_out == ["x=10", "y=20"])
+
+print("m23_polish_ok")
+"@ @(
+    "m23_polish_ok"
+)
+
+# Milestones 24-26: std/subprocess, std/soup, std/py
+Run-NewPyFile (Join-Path $Root "examples\subprocess_soup_py_demo.np") "example: subprocess_soup_py_demo.np" @(
+    "subproc: 0 Hello from subprocess!",
+    "soup h1: NewPy Soup",
+    "soup links: [Alpha & Co=https://example.com/a, Beta=https://example.com/b]",
+    "py bridge: 720 NewPy 26"
+)
+
+Run-Inline "milestone24_25_26_subproc_soup_py" @"
+import subprocess
+import soup
+import py
+
+# 1. std/subprocess: run, shell, stderr, Popen
+r1 = subprocess.shell("echo out_msg & echo err_msg 1>&2")
+assert(r1.ok() and "out_msg" in r1.stdout and "err_msg" in r1.stderr)
+r2 = subprocess.shell("exit /b 7")
+assert(r2.returncode == 7 and not r2.ok())
+p = subprocess.Popen(["cmd.exe", "/c", "exit /b 0"])
+assert(p.pid() > 0 and p.wait() == 0)
+
+# 2. std/soup: DOM, attributes, CSS selectors
+doc = soup.parse("<div id='root' class='box primary'><ul class='list'><li data-k='1'>One</li><li data-k='2'>Two</li></ul><p class='note'>Hi &lt;b&gt;</p></div>")
+root = doc.find_by_id("root")
+assert(root != None and root.has_class("primary") and not root.has_class("missing"))
+lis = doc.select("ul.list > li[data-k]")
+assert(len(lis) == 2 and lis[0].text() == "One" and lis[1].attr("data-k") == "2")
+li2 = doc.select_one("li[data-k='2']")
+assert(li2 != None and li2.text() == "Two")
+note = doc.select_one("p.note")
+assert(note != None and note.text() == "Hi <b>")
+multi = doc.select("li[data-k='1'], p.note")
+assert(len(multi) == 2)
+
+# 3. std/py: dynamic CPython bridge
+assert(py.is_available())
+py.exec("np_test_val = [10, 20, 30]")
+lst = py.eval("np_test_val")
+assert(lst.len() == 3 and lst.item(1).to_int() == 20)
+caught_py = False
+try
+    bad = py.import_module("nonexistent_module_xyz_999")
+catch err
+    assert("PyError" in err)
+    caught_py = True
+end
+assert(caught_py)
+
+print("m24_25_26_ok")
+"@ @(
+    "m24_25_26_ok"
+)
+
+# Milestone 27: Native gui.CodeEditor & optional std/scintilla engine
+Run-Inline "m27_code_editor_and_scintilla" @"
+import gui
+import scintilla
+
+win = gui.Window("CodeEditor Test", width=640, height=420)
+ed = win.code_editor(x=0, y=0, w=620, h=380)
+ed.set_language("newpy")
+ed.set_theme("dark")
+ed.set_font("Consolas", 11)
+ed.set_tab_size(4)
+ed.set_text("def add(a: int, b: int) -> int\n    return a + b\nend")
+
+assert(ed.line_count() == 3)
+assert(ed.get_line(1) == "def add(a: int, b: int) -> int")
+assert(ed.get_line(2) == "    return a + b")
+
+# Goto + insert + undo + redo
+ed.goto_line(3, 4)
+assert(ed.cursor_line() == 3 and ed.cursor_col() == 4)
+ed.insert_text("\n# trailing")
+assert(ed.line_count() == 4)
+ed.undo()
+assert(ed.line_count() == 3)
+ed.redo()
+assert(ed.line_count() == 4)
+
+# Selection & search
+found_ln = ed.find("return")
+assert(found_ln == 2)
+assert(ed.selected_text() == "return")
+ed.clear_search()
+
+# Markers & diagnostics
+ed.set_marker(2, 1)
+assert(ed.get_marker(2) == 1)
+ed.clear_markers()
+assert(ed.get_marker(2) == 0)
+ed.add_diagnostic(2, 5, 11, 1, "test error")
+ed.clear_diagnostics()
+
+# Themes, custom keywords & languages
+ed.set_theme("light")
+ed.set_theme("monokai")
+ed.set_theme("dracula")
+ed.set_theme("nord")
+ed.set_color("keyword", 0xFF79C6)
+ed.set_language("python")
+ed.set_language("c")
+ed.set_language("js")
+ed.set_language("json")
+ed.set_language("sql")
+ed.set_language("html")
+ed.set_custom_keywords(["fn", "let"], ["i64", "str"], "//")
+ed.set_read_only(True)
+ed.set_show_line_numbers(False)
+
+# Optional std/scintilla API availability check (zero-crash if DLL absent)
+sci_avail = scintilla.is_available()
+sci_path = scintilla.dll_path()
+if sci_avail
+    sci = scintilla.create(win.handle, 0, 0, 200, 100)
+    assert(sci.is_valid())
+    sci.set_language("newpy")
+    sci.set_theme("dark")
+    sci.set_text("x = 1\ny = 2")
+    assert(sci.line_count() == 2)
+end
+
+win.close()
+print("m27_ok")
+"@ @(
+    "m27_ok"
+)
+
+# Compile-check the Mini-IDE showcase example
+$CodeEdDemo = Join-Path $Root "examples\native_code_editor_demo.np"
+$CodeEdExe  = Join-Path $TmpDir "native_code_editor_demo.exe"
+& $Compiler $CodeEdDemo -o $CodeEdExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $CodeEdExe)) {
+    Write-Host "[PASS] example: native_code_editor_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_code_editor_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Tabbed DockHost groups end-to-end test
+Run-Inline "dockhost_tabbed_groups" @"
+import gui
+
+win = gui.Window("Tabbed DockHost Test", width=800, height=540)
+dock = win.dock_host(0, 0, 800, 540)
+
+# Two panes on left -> tabbed group
+p0 = dock.add_pane("Explorer", side="left", size=200)
+p1 = dock.add_tab_pane(0, "Outline")
+assert(dock.pane_count() == 2)
+assert(dock.active_pane("left") == 0)
+
+# Switch active tab on left
+dock.select_pane(1)
+assert(dock.active_pane("left") == 1)
+
+# Right pane + tabify it into left
+p2 = dock.add_pane("Properties", side="right", size=220)
+assert(dock.active_pane("right") == 2)
+dock.tabify(2, 0)
+assert(dock.active_pane("left") == 2)
+assert(dock.active_pane("right") == -1)
+
+# Center document tabs
+c0 = dock.add_pane("main.np", side="center")
+c1 = dock.add_pane("app.np", side="center")
+assert(dock.active_pane("center") == 3)
+dock.select_pane(4)
+assert(dock.active_pane("center") == 4)
+
+# Float and re-dock to bottom
+dock.float_pane(1)
+dock.dock_pane(1, "bottom")
+assert(dock.active_pane("bottom") == 1)
+
+# Close active tab in bottom -> zone becomes empty
+dock.close_pane(1)
+assert(dock.active_pane("bottom") == -1)
+dock.show_pane(1)
+assert(dock.active_pane("bottom") == 1)
+
+win.close()
+print("dockhost_tabs_ok")
+"@ @(
+    "dockhost_tabs_ok"
+)
+
+# Compile-check upgraded tabbed DockHost showcase example
+$DockDemo = Join-Path $Root "examples\native_dock_demo.np"
+$DockExe  = Join-Path $TmpDir "native_dock_demo.exe"
+& $Compiler $DockDemo -o $DockExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $DockExe)) {
+    Write-Host "[PASS] example: native_dock_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_dock_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Compile-check Help Viewer application + test tree.clear()
+$HelpDemo = Join-Path $Root "examples\help_viewer.np"
+$HelpExe  = Join-Path $TmpDir "help_viewer.exe"
+& $Compiler $HelpDemo -o $HelpExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $HelpExe)) {
+    Write-Host "[PASS] example: help_viewer.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: help_viewer.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Milestone 28: Windows GUI Subsystem (--windows / /SUBSYSTEM:WINDOWS), std/zip, and std/tui
+$WinSubSrc = Join-Path $TmpDir "win_sub_test.np"
+$WinSubExe = Join-Path $TmpDir "win_sub_test.exe"
+$WinSubOut = Join-Path $TmpDir "win_sub_out.txt"
+Set-Content -Path $WinSubSrc -Value @"
+import fs
+import sys
+argv = sys.args()
+tag = argv[1] if len(argv) >= 2 else "noarg"
+fs.write_text("$($WinSubOut -replace '\\', '\\\\')", "gui_subsystem_ok:" + tag)
+"@ -Encoding UTF8
+& $Compiler $WinSubSrc --windows -o $WinSubExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $WinSubExe)) {
+    Write-Host "[FAIL] windows_subsystem_build (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    # Inspect PE Optional Header Subsystem field (offset: e_lfanew + 4(PE) + 20(COFF) + 68(Subsystem))
+    $peBytes = [System.IO.File]::ReadAllBytes($WinSubExe)
+    $peOff = [BitConverter]::ToInt32($peBytes, 0x3C)
+    $subsys = [BitConverter]::ToUInt16($peBytes, $peOff + 4 + 20 + 68)
+    if (Test-Path $WinSubOut) { Remove-Item -Force $WinSubOut }
+    $proc = Start-Process -FilePath $WinSubExe -ArgumentList "arg42" -Wait -PassThru
+    $runCode = $proc.ExitCode
+    $written = if (Test-Path $WinSubOut) { (Get-Content $WinSubOut -Raw).Trim() } else { "" }
+    if ($subsys -eq 2 -and $runCode -eq 0 -and $written -eq "gui_subsystem_ok:arg42") {
+        Write-Host "[PASS] windows_subsystem_pe_and_exec (Subsystem=2 WINDOWS_GUI)" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] windows_subsystem_pe_and_exec (subsys=$subsys rc=$runCode out='$written')" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Reject --windows combined with --shared
+$WinBadOut = & $Compiler $WinSubSrc --windows --shared -o (Join-Path $TmpDir "bad_win.dll") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $WinBadOut -like "*cannot combine '--windows' with '--shared'*") {
+    Write-Host "[PASS] windows_with_shared_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] windows_with_shared_rejected" -ForegroundColor Red
+    $Failed++
+}
+
+# std/zip full test (CRC-32, DEFLATE, STORE, zip_dir, unzip)
+Run-Inline "stdlib_zip_full" @"
+import zip
+import fs
+
+# Standard IEEE 802.3 CRC-32 test vector: crc32(b"123456789") == 0xCBF43926 (3421780262)
+assert(zip.crc32(bytes("123456789")) == 3421780262)
+
+zpath = "build\\test_out\\m28_test.zip"
+zw = zip.create(zpath)
+big = "The quick brown fox jumps over the lazy dog! 1234567890\n" * 40
+zw.add_text("big.txt", big, compress=True)
+zw.add_text("sub/note.txt", "nested entry", compress=True)
+zw.add_bytes("raw.bin", bytes([10, 20, 30, 0, 255, 128]), compress=False)
+zw.close()
+
+zr = zip.open(zpath)
+assert(zr.count() == 3)
+assert(zr.has("big.txt") and zr.has("sub/note.txt") and not zr.has("missing.txt"))
+inf = zr.info("big.txt")
+assert(inf.method == 8 and inf.compressed_size < inf.size)
+assert(zr.read_text("big.txt") == big)
+assert(zr.read_text("sub/note.txt") == "nested entry")
+rb = zr.read_bytes("raw.bin")
+assert(len(rb) == 6 and rb[0] == 10 and rb[4] == 255)
+zr.close()
+
+# Test zip_dir & unzip round-trip on examples/help_docs
+dir_zip = "build\\test_out\\m28_docs.zip"
+out_dir = "build\\test_out\\m28_unzipped"
+zip.zip_dir("examples\\help_docs", dir_zip)
+zip.unzip(dir_zip, out_dir)
+assert(fs.is_file(out_dir + "\\index.html"))
+assert(fs.is_file(out_dir + "\\05_markdown_guide.md"))
+assert("NewPy Developer Handbook" in fs.read_text(out_dir + "\\index.html"))
+
+print("zip_ok")
+"@ @(
+    "zip_ok"
+)
+
+# Cross-verify our generated zip with PowerShell Expand-Archive AND read a PowerShell-created zip (dynamic Huffman)!
+$PsExpandDir = Join-Path $TmpDir "m28_ps_expand"
+if (Test-Path $PsExpandDir) { Remove-Item -Recurse -Force $PsExpandDir }
+Expand-Archive -Path (Join-Path $TmpDir "m28_docs.zip") -DestinationPath $PsExpandDir -Force
+$PsMadeZip = Join-Path $TmpDir "m28_ps_made.zip"
+if (Test-Path $PsMadeZip) { Remove-Item -Force $PsMadeZip }
+Compress-Archive -Path (Join-Path $Root "examples\help_docs\*") -DestinationPath $PsMadeZip -Force
+if (Test-Path (Join-Path $PsExpandDir "index.html")) {
+    Run-Inline "stdlib_zip_powershell_interop" @"
+import zip
+zr = zip.open("build\\test_out\\m28_ps_made.zip")
+assert(zr.has("index.html") and zr.has("03_gui.html"))
+assert("Native Win32 GUI" in zr.read_text("03_gui.html"))
+zr.close()
+print("zip_interop_ok")
+"@ @(
+        "zip_interop_ok"
+    )
+} else {
+    Write-Host "[FAIL] stdlib_zip_powershell_interop (Expand-Archive failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# std/tui headless Screen, diff-rendering, Unicode, Rect, Event & widgets test
+Run-Inline "stdlib_tui_screen_and_widgets" @"
+import tui
+
+scr = tui.Screen(64, 18)
+scr.box(0, 0, 64, 18, "NewPy TUI", tui.CYAN, "", double_border=True)
+scr.tabs(1, 1, 62, ["Overview", "Metrics", "Logs"], 1)
+scr.progress_bar(2, 3, 40, 50, tui.BRIGHT_GREEN, "", "OK")
+scr.sparkline(2, 4, 10, [10, 30, 60, 90, 40, 80], tui.BRIGHT_CYAN)
+scr.list_view(2, 5, 24, 6, ["Alpha", "Beta", "Gamma"], 1, "Items")
+scr.table(28, 5, 34, 8, ["Key", "Val"], [["A", "1"], ["B", "2"]], 0, "Data")
+scr.text_input(2, 12, 24, "hello", 5, True, "type...")
+scr.status_bar(17, "Ready", "v2")
+
+# Clipping test
+scr.clip(2, 14, 5, 1)
+scr.put(2, 14, "ABCDEFGHIJ", tui.WHITE)
+scr.reset_clip()
+
+txt = scr.to_plain_text()
+assert("NewPy TUI" in txt)
+assert("50% OK" in txt)
+assert("> Beta" in txt)
+assert("Data" in txt)
+assert("Ready" in txt)
+assert("ABCDE" in txt and not ("ABCDEF" in txt))
+
+# Minimal diff-rendering verification: 2nd identical frame emits far fewer bytes than 1st!
+frame1 = scr.render_to_string()
+frame2 = scr.render_to_string()
+assert(len(frame1) > 200 and len(frame2) < len(frame1) // 4)
+
+# Unicode width & Rect hit-testing
+assert(tui.str_width("abc") == 3)
+assert(tui.str_width("日本語") == 6)
+r = tui.Rect(10, 5, 20, 10)
+assert(r.contains(10, 5) and r.contains(29, 14) and not r.contains(30, 14))
+l, ri = r.split_h(8)
+assert(l.w == 8 and ri.x == 18 and ri.w == 12)
+
+# Event helpers & TrueColor
+ev = tui.Event("mouse", "", "down", "left", 15, 8)
+assert(ev.is_mouse("down") and ev.is_click("left") and r.contains(ev.x, ev.y))
+assert(tui.fg_rgb(10, 20, 30) == "38;2;10;20;30")
+assert(tui.bg_rgb(1, 2, 3) == "48;2;1;2;3")
+w, h = tui.size()
+assert(w > 0 and h > 0)
+print("tui_ok")
+"@ @(
+    "tui_ok"
+)
+
+# Compile-check zip_demo.np and tui_dashboard_demo.np
+Run-NewPyFile (Join-Path $Root "examples\zip_demo.np") "example: zip_demo.np" $null
+
+$TuiDemo = Join-Path $Root "examples\tui_dashboard_demo.np"
+$TuiExe  = Join-Path $TmpDir "tui_dashboard_demo.exe"
+& $Compiler $TuiDemo -o $TuiExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $TuiExe)) {
+    Write-Host "[PASS] example: tui_dashboard_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: tui_dashboard_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Polished Canvas API & BMP export test
+Run-Inline "canvas_polished_api_and_export" @"
+import gui
+import fs
+
+win = gui.Window("Canvas Polish Test", width=400, height=300)
+cv = win.canvas(0, 0, 400, 300)
+win.fill(cv.hwnd())
+
+def draw(w: int, h: int) -> void
+    cv.clear(gui.rgb(15, 23, 42))
+    cv.set_antialias(True)
+    cv.set_dash("dash")
+    cv.set_line_cap("round")
+    cv.set_line_join("round")
+    cv.set_linear_gradient(0.0, 0.0, 200.0, 120.0, gui.rgb(14, 165, 233), gui.rgb(99, 102, 241))
+    cv.round_rect(10.0, 10.0, 180.0, 90.0, 12.0, True, True)
+    cv.arc(210.0, 10.0, 100.0, 100.0, 0.0, 180.0)
+    cv.pie(210.0, 120.0, 100.0, 100.0, -90.0, 120.0, True, True)
+    cv.closed_curve([(20.0, 140.0), (100.0, 130.0), (120.0, 220.0), (30.0, 230.0)], 0.5, True, True)
+    cv.clip_rect(0.0, 0.0, 400.0, 300.0)
+    cv.text_aligned("Hello Canvas", 10.0, 10.0, 180.0, 90.0, gui.rgb(255, 255, 255), "center", "middle")
+    cv.reset_clip()
+end
+
+cv.on_paint(fn_ptr(draw))
+cv.set_font("Segoe UI", 14.0, bold=True)
+tw, th = cv.measure_text("Hello Canvas")
+assert(tw > 20.0 and th > 8.0)
+
+bmp_path = "build\\test_out\\canvas_test_snap.bmp"
+ok = cv.save_bmp(bmp_path)
+assert(ok and fs.is_file(bmp_path) and fs.file_size(bmp_path) > 1000)
+
+win.close()
+print("canvas_polish_ok")
+"@ @(
+    "canvas_polish_ok"
+)
+
+$CanvasDemo = Join-Path $Root "examples\native_canvas_demo.np"
+$CanvasExe  = Join-Path $TmpDir "native_canvas_demo.exe"
+& $Compiler $CanvasDemo -o $CanvasExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $CanvasExe)) {
+    Write-Host "[PASS] example: native_canvas_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: native_canvas_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
+# Polished std/net end-to-end test
+Run-Inline "stdlib_net_polished" @"
+import net
+
+# 1. Hostname, IPv4/IPv6 checks, host:port join/split
+assert(len(net.hostname()) > 0)
+assert(net.is_ipv4("127.0.0.1") and not net.is_ipv4("::1") and not net.is_ipv4("not-an-ip"))
+assert(net.is_ipv6("::1") and net.is_ipv6("2001:db8::1") and not net.is_ipv6("127.0.0.1"))
+assert(net.join_host_port("127.0.0.1", 8080) == "127.0.0.1:8080")
+assert(net.join_host_port("::1", 8080) == "[::1]:8080")
+h1, p1 = net.split_host_port("127.0.0.1:8080")
+h2, p2 = net.split_host_port("[::1]:9000")
+assert(h1 == "127.0.0.1" and p1 == 8080)
+assert(h2 == "::1" and p2 == 9000)
+assert(len(net.resolve_one("localhost")) > 0)
+
+# 2. accept_timeout (None on timeout, TcpStream on connect) + peek + recv_exact + recv_until + poll
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+nobody = srv.accept_timeout(20)
+assert(nobody == None)
+
+cli = net.tcp_connect("127.0.0.1", port)
+cli.set_keepalive(True)
+cli.set_nodelay(True)
+conn_opt = srv.accept_timeout(500)
+assert(conn_opt != None)
+if conn_opt != None
+    cli.send_str("HEAD / HTTP/1.1\r\n\r\nBODY1234")
+    assert(conn_opt.wait_readable(500))
+    ready = net.poll_readable([conn_opt.fd(), srv.fd()], 100)
+    assert(len(ready) == 1 and ready[0] == conn_opt.fd())
+
+    # Peek does not consume bytes
+    pk = conn_opt.peek(4)
+    assert(pk.to_str() == "HEAD")
+    hdr = conn_opt.recv_until(b"\r\n\r\n")
+    assert(hdr.to_str() == "HEAD / HTTP/1.1\r\n\r\n")
+    body = conn_opt.recv_exact(8)
+    assert(body.to_str() == "BODY1234")
+
+    # recv_exact raises NetError on unexpected EOF
+    cli.close()
+    caught_eof = False
+    try
+        ignored = conn_opt.recv_exact(4)
+    catch err
+        assert("NetError" in err)
+        caught_eof = True
+    end
+    assert(caught_eof)
+    conn_opt.close()
+end
+srv.close()
+
+# 3. UDP broadcast option, wait_readable, recv_str_from
+u1 = net.udp_bind("127.0.0.1", 0)
+u2 = net.udp_open()
+u2.set_broadcast(True)
+u2.send_str_to("net-polish-udp", "127.0.0.1", u1.local_port())
+assert(u1.wait_readable(500))
+msg, rhost, rport = u1.recv_str_from()
+assert(msg == "net-polish-udp" and rport > 0)
+u1.close()
+u2.close()
+
+print("net_polish_ok")
+"@ @(
+    "net_polish_ok"
+)
+
+# HtmlLite polish: embedded <style> CSS, <sup>/<sub>, anchors, scroll helpers, and demo build
+Run-Inline "htmllite_polish" @"
+import gui
+
+win = gui.Window("HtmlLite Test", width=400, height=300)
+hl = win.html_lite(0, 0, 400, 300)
+hl.set_bg(250, 250, 252)
+hl.set_css("p { color: #1e293b; } .note { color: #2563eb; }")
+hl.set_html("""<style>
+  #sec1 { color: #dc2626; }
+  .box p { font-weight: bold; }
+</style>
+<body>
+  <h2 id="sec1">Title</h2>
+  <div class="box"><p class="note">E = mc<sup>2</sup> and H<sub>2</sub>O &mdash; <s>old</s> <mark>new</mark></p></div>
+</body>""")
+hl.scroll_to_y(0)
+hl.scroll_to_anchor("sec1")
+hl.scroll_to_top()
+assert(hl.scroll_y() == 0)
+assert(hl.content_height() >= 0)
+print("htmllite_polish_ok")
+"@ @(
+    "htmllite_polish_ok"
+)
+
+# Polished std/http end-to-end test (URL/query, auth, Client, ServerRequest/ServerResponse)
+Run-Inline "stdlib_http_polished" @"
+import http
+import net
+import json
+import fs
+import thread
+
+# 1. URL & query parsing/building
+u = http.parse_url("https://api.example.com:8443/v1/items?q=hello+world&tag=a%26b#top")
+assert(u.scheme == "https" and u.host == "api.example.com" and u.port == 8443)
+assert(u.path == "/v1/items" and u.fragment == "top")
+qp = u.query_params()
+assert(qp["q"] == "hello world" and qp["tag"] == "a&b")
+assert(http.url_decode("foo%20bar+baz") == "foo bar baz")
+assert(http.append_query("http://x/p", {"a": "1"}) == "http://x/p?a=1")
+assert(http.append_query("http://x/p?k=0", {"a": "1"}) == "http://x/p?k=0&a=1")
+assert(http.status_text(200) == "OK" and http.status_text(404) == "Not Found")
+assert(http.basic_auth_header("user", "pass") == "Basic dXNlcjpwYXNz")
+assert(http.bearer_auth_header("tok123") == "Bearer tok123")
+
+# 2. Localhost HTTP/1.1 server + http.Client end-to-end
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+
+def serve_five() -> void
+    for i in range(5)
+        conn = srv.accept()
+        req = http.read_request(conn)
+        if req.path == "/echo"
+            out = json.Json.Object({
+                "method": json.Json.Str(req.method),
+                "auth": json.Json.Str(req.header("authorization")),
+                "q": json.Json.Str(req.query_params()["name"]),
+                "body": json.Json.Str(req.body)
+            })
+            resp = http.json_response(out)
+            resp.set_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly")
+            http.write_response(conn, resp)
+        elif req.path == "/whoami"
+            http.write_response(conn, http.text_response(req.header("cookie")))
+        elif req.path == "/upload"
+            ct = req.header("content-type")
+            ok_mp = ct.startswith("multipart/form-data; boundary=") and req.body.find("name=\"title\"") >= 0 and req.body.find("demo") >= 0 and req.body.find("filename=\"hello.txt\"") >= 0 and req.body.find("file-bytes") >= 0
+            if ok_mp
+                http.write_response(conn, http.text_response("upload_ok"))
+            else
+                http.write_response(conn, http.text_response("upload_bad", 400))
+            end
+        elif req.path == "/file"
+            http.write_response(conn, http.text_response("hello-download"))
+        else
+            http.write_response(conn, http.text_response("nope", 404))
+        end
+        conn.close()
+    end
+    srv.close()
+end
+
+t = thread.spawn(fn_ptr(serve_five))
+cli = http.client(f"http://127.0.0.1:{port}")
+cli.set_bearer("secret-tok")
+
+r1 = cli.post_form("/echo?name=NewPy", {"k": "v"})
+assert(r1.ok and r1.status == 200 and r1.reason() == "OK")
+j1 = r1.json()
+assert(json.get_str(j1, "method") == "POST")
+assert(json.get_str(j1, "auth") == "Bearer secret-tok")
+assert(json.get_str(j1, "q") == "NewPy")
+assert(json.get_str(j1, "body") == "k=v")
+assert(cli.get_cookie("sid") == "abc123")
+
+# Cookie persistence across requests
+r_ck = cli.get("/whoami")
+assert(r_ck.ok and r_ck.body.find("sid=abc123") >= 0)
+
+# Multipart/form-data file upload
+f1 = http.form_file("file", "hello.txt", b"file-bytes", "text/plain")
+r_up = cli.post_multipart("/upload", {"title": "demo"}, [f1])
+assert(r_up.ok and r_up.body == "upload_ok")
+
+dl_path = "build/test_out/http_dl_test.txt"
+r2 = cli.download("/file", dl_path)
+assert(r2.ok and fs.read_text(dl_path) == "hello-download")
+fs.remove(dl_path)
+
+r3 = cli.get("/missing")
+assert(not r3.ok and r3.is_client_error() and r3.status == 404)
+raised = False
+try
+    r3.raise_for_status()
+catch err
+    raised = True
+end
+assert(raised)
+
+t.join()
+print("http_polish_ok")
+"@ @(
+    "http_polish_ok"
+)
+
+# std/pdf dynamic PDFium wrapper API test
+Run-Inline "stdlib_pdf_api" @"
+import pdf
+
+assert(not pdf.load_library("definitely_missing_pdfium_12345.dll"))
+avail = pdf.is_available()
+caught = False
+try
+    d = pdf.open("nonexistent_sample.pdf")
+    d.close()
+catch err
+    caught = True
+end
+assert(caught)
+print("pdf_api_ok")
+"@ @(
+    "pdf_api_ok"
+)
+
+# Language polish: defer, with, global, early-return narrowing (or/continue), str.rfind, dict.clear, list.extend/clear
+Run-Inline "language_defer_with_global_narrow_collections" @"
+# 1. str.rfind, list.extend, list.clear, dict.clear
+assert("a/b/c/d.txt".rfind("/") == 5)
+assert("hello".rfind("z") == -1)
+assert("abc".rfind("") == 3)
+
+nums = [1, 2]
+nums.extend([3, 4, 5])
+assert(len(nums) == 5 and nums[4] == 5)
+nums.clear()
+assert(len(nums) == 0)
+
+d = {"a": 1, "b": 2}
+d.clear()
+assert(len(d) == 0)
+
+# 2. global keyword
+counter = 0
+label = "init"
+def bump(n: int, tag: str) -> void
+    global counter, label
+    counter = counter + n
+    label = tag
+end
+bump(5, "updated")
+bump(3, "final")
+assert(counter == 8 and label == "final")
+
+# 3. Optional narrowing after early return (including compound 'or' and loop 'continue')
+def double_if_valid(x: int?, flag: bool) -> int
+    if x == None or not flag
+        return -1
+    end
+    return x * 2
+end
+assert(double_if_valid(None, True) == -1)
+assert(double_if_valid(10, False) == -1)
+assert(double_if_valid(21, True) == 42)
+
+items: list[int?] = [10, None, 20, None, 30]
+total = 0
+for it in items
+    if it == None
+        continue
+    end
+    total += it
+end
+assert(total == 60)
+
+# 4. defer (LIFO order, runs before return and implicit exit)
+log: list[str] = []
+def test_defer() -> int
+    defer log.append("first")
+    defer log.append("second")
+    log.append("body")
+    return 99
+end
+rv = test_defer()
+assert(rv == 99)
+assert(len(log) == 3 and log[0] == "body" and log[1] == "second" and log[2] == "first")
+
+# 5. with statement (calls close() automatically, including on early return)
+class Resource
+    name: str
+    closed: bool
+
+    def close(self) -> void
+        self.closed = True
+        log.append("closed:" + self.name)
+    end
+end
+
+r1 = Resource("r1", False)
+with r1 as res
+    assert(not res.closed)
+    log.append("use:" + res.name)
+end
+assert(r1.closed)
+
+r2 = Resource("r2", False)
+def use_early(r: Resource) -> int
+    with r as res
+        log.append("early:" + res.name)
+        return 7
+    end
+    return 0
+end
+assert(use_early(r2) == 7)
+assert(r2.closed)
+
+print("lang_polish_ok")
+"@ @(
+    "lang_polish_ok"
+)
+
+# set[T] built-in type + for k, v in dict unpacking
+Run-Inline "set_type_and_for_kv_dict" @"
+# 1. for k, v in dict
+scores = {"alice": 10, "bob": 20, "carol": 30}
+sum_v = 0
+names: list[str] = []
+for k, v in scores
+    names.append(k)
+    sum_v += v
+end
+assert(len(names) == 3 and sum_v == 60)
+
+# 2. set[T] construction, membership, iteration, add/remove/discard/clear/to_list
+s: set[int] = set()
+s.add(10)
+s.add(20)
+s.add(10)
+assert(len(s) == 2)
+assert(10 in s and 20 in s and 99 not in s)
+s.discard(99)
+s.remove(10)
+assert(len(s) == 1 and 10 not in s)
+
+s2 = set([1, 2, 2, 3, 4])
+assert(len(s2) == 4)
+total = 0
+for x in s2
+    total += x
+end
+assert(total == 10)
+assert(len(s2.to_list()) == 4)
+
+# 3. set algebra: union, intersection, difference
+a = set(["x", "y", "z"])
+b = set(["y", "z", "w"])
+u = a.union(b)
+inter = a.intersection(b)
+diff = a.difference(b)
+assert(len(u) == 4 and "w" in u and "x" in u)
+assert(len(inter) == 2 and "y" in inter and "z" in inter)
+assert(len(diff) == 1 and "x" in diff)
+
+u.clear()
+assert(len(u) == 0)
+print("set_and_kv_ok")
+"@ @(
+    "set_and_kv_ok"
+)
+
+# Traits & generic constraints + with block on stdlib resources (net, db, zip)
+Run-Inline "traits_and_with_stdlib_resources" @"
+import net
+import db
+import zip
+import fs
+
+# 1. Traits & generic bounds (single & multiple bounds, generic function + generic class)
+trait Printable
+    def to_str(self) -> str
+end
+
+trait Named
+    def label(self) -> str
+end
+
+class Item
+    title: str
+    val: int
+
+    def to_str(self) -> str
+        return f"{self.title}={self.val}"
+    end
+
+    def label(self) -> str
+        return self.title
+    end
+end
+
+def format_item[T: Printable + Named](x: T) -> str
+    return x.label() + ":" + x.to_str()
+end
+
+class Wrapper[T: Printable]
+    inner: T
+
+    def describe(self) -> str
+        return "[" + self.inner.to_str() + "]"
+    end
+end
+
+it = Item("score", 42)
+assert(format_item(it) == "score:score=42")
+w: Wrapper[Item] = Wrapper(it)
+assert(w.describe() == "[score=42]")
+
+# 2. with block on std/net, std/db, std/zip
+with net.tcp_listen("127.0.0.1", 0) as srv
+    port = srv.local_port()
+    with net.tcp_connect("127.0.0.1", port) as cli
+        with srv.accept() as conn
+            cli.send_str("ping")
+            assert(conn.recv_str(16) == "ping")
+        end
+    end
+end
+
+with db.open(":memory:") as dconn
+    dconn.execute("CREATE TABLE t (x INTEGER)")
+    dconn.execute("INSERT INTO t VALUES (7)")
+    rows = dconn.query("SELECT x FROM t")
+    assert(len(rows) == 1)
+end
+
+zpath = "build/test_out/with_zip_test.zip"
+with zip.create(zpath) as zw
+    zw.add_text("hello.txt", "from-with")
+end
+with zip.open(zpath) as zr
+    assert(zr.read_text("hello.txt") == "from-with")
+end
+fs.remove(zpath)
+
+print("traits_and_with_ok")
+"@ @(
+    "traits_and_with_ok"
+)
+
+Expect-CompileError "trait_bound_unsatisfied_rejected" @"
+trait Printable
+    def to_str(self) -> str
+end
+
+class Plain
+    x: int
+end
+
+def show[T: Printable](v: T) -> str
+    return v.to_str()
+end
+
+p = Plain(1)
+print(show(p))
+"@ "does not satisfy trait 'Printable'"
+
+# Circular import detection
+Set-Content -Path (Join-Path $TmpDir "circ_a.np") -Value "import circ_b`nx = 1" -Encoding UTF8
+Set-Content -Path (Join-Path $TmpDir "circ_b.np") -Value "import circ_a`ny = 2" -Encoding UTF8
+$circErr = & $Compiler (Join-Path $TmpDir "circ_a.np") -o (Join-Path $TmpDir "circ_a.exe") 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $circErr -like "*circular import*") {
+    Write-Host "[PASS] circular_import_rejected (rejected as expected)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] circular_import_rejected" -ForegroundColor Red
+    Write-Host "  Actual output: $circErr"
+    $Failed++
+}
+
+# 5. Rust-style diagnostic formatting check
+$diagFile = Join-Path $TmpDir "err_diag_format.np"
+$diagExe = Join-Path $TmpDir "err_diag_format.exe"
+Set-Content -Path $diagFile -Value "x = 1`ny = x + `"oops`"" -Encoding UTF8
+$diagOut = & $Compiler $diagFile -o $diagExe 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $diagOut -match '-->' -and $diagOut -match '\^' -and $diagOut -match 'y = x \+ "oops"') {
+    Write-Host "[PASS] rust_style_diagnostic_format" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] rust_style_diagnostic_format" -ForegroundColor Red
+    Write-Host "  Actual output:`n$diagOut"
+    $Failed++
+}
+
+# 6. CLI usability: `newpyc doc`, `newpyc -e`, `std/fs` walk/remove_all/temp_dir, and typo suggestions
+$docListOut = & $Compiler doc 2>&1 | Out-String
+$docFsOut   = & $Compiler doc fs 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $docListOut -match "Available NewPy standard library modules" -and $docFsOut -match "def walk\(") {
+    Write-Host "[PASS] cli_doc_subcommand" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_doc_subcommand" -ForegroundColor Red
+    $Failed++
+}
+
+$evalOut = (& $Compiler -e "print(6 * 7)" 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -eq 0 -and $evalOut -eq "42") {
+    Write-Host "[PASS] cli_eval_flag" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_eval_flag (got: '$evalOut')" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "stdlib_fs_walk_remove_all_temp_dir" @"
+import fs
+import path
+
+td = fs.temp_dir()
+assert(len(td) > 0)
+root = path.join(td, "newpy_fs_walk_test_dir")
+fs.remove_all(root)
+assert(not fs.exists(root))
+
+sub = path.join(root, "sub")
+assert(fs.mkdir_all(sub))
+fs.write_text(path.join(root, "a.txt"), "hello")
+fs.write_text(path.join(sub, "b.txt"), "world")
+
+all_items = fs.walk(root)
+files_only = fs.walk_files(root)
+assert(len(all_items) == 3)
+assert(len(files_only) == 2)
+
+assert(fs.remove_all(root))
+assert(not fs.exists(root))
+print("fs_walk_ok")
+"@ @(
+    "fs_walk_ok"
+)
+
+Expect-CompileError "typo_suggestion_did_you_mean" @"
+counter = 10
+print(countr)
+"@ "did you mean 'counter'?"
+
+# Multi-error reporting (CLI + --check --json)
+$multiFile = Join-Path $TmpDir "multi_err.np"
+Set-Content -Path $multiFile -Value "a: int = `"bad`"`nb: str = 123" -Encoding UTF8
+$multiOut = & $Compiler --check --json $multiFile 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $multiOut -match '"line":1' -and $multiOut -match '"line":2') {
+    Write-Host "[PASS] multi_error_collection_json" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] multi_error_collection_json (got: $multiOut)" -ForegroundColor Red
+    $Failed++
+}
+
+# Generic Channel[T] + closure-friendly thread.spawn_fn
+Run-Inline "stdlib_thread_generic_channel_and_spawn_fn" @"
+from thread import Channel, spawn_fn
+
+ch = Channel[str]()
+worker = fn() -> void
+    ch.send("hello")
+    ch.send("world")
+    ch.close()
+end
+t = spawn_fn(worker)
+t.join()
+
+v1 = ch.recv()
+v2 = ch.recv()
+v3 = ch.recv()
+assert(v1 == "hello")
+assert(v2 == "world")
+assert(v3 == None)
+print("generic_chan_spawn_fn_ok")
+"@ @(
+    "generic_chan_spawn_fn_ok"
+)
+
+# Phase 1: `newpyc fmt` and `newpyc repl`
+$fmtFile = Join-Path $TmpDir "fmt_test.np"
+Set-Content -Path $fmtFile -Value "def add(a: int, b: int) -> int`nreturn a + b`nend`n" -Encoding UTF8
+& $Compiler fmt --check $fmtFile *> $null
+$fmtCheckBefore = $LASTEXITCODE
+& $Compiler fmt $fmtFile *> $null
+& $Compiler fmt --check $fmtFile *> $null
+$fmtCheckAfter = $LASTEXITCODE
+$fmtContent = Get-Content -Path $fmtFile -Raw
+if ($fmtCheckBefore -ne 0 -and $fmtCheckAfter -eq 0 -and $fmtContent -match "    return a \+ b") {
+    Write-Host "[PASS] cli_fmt_and_check" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_fmt_and_check" -ForegroundColor Red
+    $Failed++
+}
+
+$replInput = "x = 21`nprint(x * 2)`n:quit`n"
+$replOut = ($replInput | & $Compiler repl 2>&1 | Out-String)
+if ($LASTEXITCODE -eq 0 -and $replOut -match "42") {
+    Write-Host "[PASS] cli_repl_session" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_repl_session (got: $replOut)" -ForegroundColor Red
+    $Failed++
+}
+
+# Phase 2: Method typo suggestions, --warn / --deny-warnings, and std/err
+Expect-CompileError "method_typo_suggestion" @"
+xs = [1, 2, 3]
+xs.apend(4)
+"@ "did you mean 'append'?"
+
+$warnFile = Join-Path $TmpDir "warn_unused.np"
+Set-Content -Path $warnFile -Value "def foo() -> int`n    unused_var = 99`n    return 1`nend`nprint(foo())`n" -Encoding UTF8
+$warnOut = & $Compiler --check --deny-warnings $warnFile 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0 -and $warnOut -match "unused local variable 'unused_var'") {
+    Write-Host "[PASS] compiler_warn_and_deny_warnings" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] compiler_warn_and_deny_warnings (got: $warnOut)" -ForegroundColor Red
+    $Failed++
+}
+
+Run-Inline "stdlib_err_structured" @"
+import err
+
+caught = ""
+try
+    raise err.format("IOError", "file not found")
+catch e
+    parsed = err.parse(e)
+    assert(parsed.is_kind("IOError"))
+    assert(parsed.message == "file not found")
+    assert(err.is_kind(e, "IOError"))
+    caught = str(parsed)
+end
+assert(caught == "IOError: file not found")
+print("std_err_ok")
+"@ @(
+    "std_err_ok"
+)
+
+# Phase 3: fs.glob, fs.temp_file, fs.must_*, and `newpyc doc --markdown`
+Run-Inline "stdlib_fs_glob_temp_and_must" @"
+import fs
+import path
+
+tf = fs.temp_file("newpy_p3_")
+assert(len(tf) > 0)
+fs.write_text(tf, "ok")
+assert(fs.exists(tf))
+fs.must_remove(tf)
+assert(not fs.exists(tf))
+
+raised = False
+try
+    fs.must_remove(tf)
+catch e
+    raised = e.startswith("IOError:")
+end
+assert(raised)
+
+root = path.join(fs.temp_dir(), "newpy_glob_test_dir")
+fs.remove_all(root)
+fs.mkdir_all(path.join(root, "sub"))
+fs.write_text(path.join(root, "a.np"), "1")
+fs.write_text(path.join(root, "b.txt"), "2")
+fs.write_text(path.join(path.join(root, "sub"), "c.np"), "3")
+
+np_files = fs.glob(root, "*.np")
+assert(len(np_files) == 2)
+fs.remove_all(root)
+print("fs_phase3_ok")
+"@ @(
+    "fs_phase3_ok"
+)
+
+$docMdOut = & $Compiler doc fs --markdown 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0 -and $docMdOut -match '## `std/fs`' -and $docMdOut -match 'def glob\(') {
+    Write-Host "[PASS] cli_doc_markdown" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] cli_doc_markdown" -ForegroundColor Red
+    $Failed++
+}
+
+# Item 2: Match guards (`case x if cond`)
+Run-Inline "match_guards" @"
+def classify(n: int) -> str
+    match n
+        case x if x < 0
+            return "neg"
+        case 0
+            return "zero"
+        case x if x % 2 == 0
+            return "even"
+        case _
+            return "odd"
+    end
+end
+
+assert(classify(-5) == "neg")
+assert(classify(0) == "zero")
+assert(classify(4) == "even")
+assert(classify(7) == "odd")
+print("match_guards_ok")
+"@ @(
+    "match_guards_ok"
+)
+
+# f-string format specifiers
+Run-Inline "fstring_format_specifiers" @"
+pi = 3.14159
+n = 42
+name = "hi"
+assert(f"{pi:.2f}" == "3.14")
+assert(f"{n:04x}" == "002a")
+assert(f"{n:04X}" == "002A")
+assert(f"{n:b}" == "101010")
+assert(f"{name:>5}" == "   hi")
+assert(f"{name:<5}" == "hi   ")
+assert(f"{name:^6}" == "  hi  ")
+print("fstring_fmt_ok")
+"@ @(
+    "fstring_fmt_ok"
+)
+
+# HtmlLite Phase 1-4: named entities (&minus;, &le;, &alpha;), zoom, find, plain_text
+Run-Inline "htmllite_entities_zoom_find_and_text" @"
+import gui
+
+win = gui.Window("HtmlLite Test", 400, 300)
+hl = win.html_lite(0, 0, 400, 300)
+hl.set_html("<p>2<sup>k</sup> &minus; 1 &le; &alpha; and <mark>NewPy</mark> <kbd>Ctrl+C</kbd></p><p>NewPy rocks</p>")
+
+txt = hl.plain_text()
+assert("&minus;" not in txt)
+assert("&le;" not in txt)
+assert("&alpha;" not in txt)
+assert("NewPy" in txt)
+
+hl.set_zoom(1.5)
+assert(hl.get_zoom() > 1.49 and hl.get_zoom() < 1.51)
+
+cnt = hl.find("newpy")
+assert(cnt == 2)
+assert(hl.find_next() == 1)
+assert(hl.find_next() == 0)
+hl.clear_find()
+
+win.close()
+print("htmllite_p4_ok")
+"@ @(
+    "htmllite_p4_ok"
+)
+
+# Stdlib quick wins: random, time, sys, os, path
+Run-Inline "stdlib_quick_wins" @"
+import random
+import time
+import sys
+import os
+import path
+
+random.seed(42)
+u = random.uniform(1.0, 2.0)
+assert(u >= 1.0 and u <= 2.0)
+b = random.randbool()
+assert(b == True or b == False)
+xs = [10, 20, 30, 40]
+c = random.choice(xs)
+assert(c in xs)
+random.shuffle(xs)
+assert(len(xs) == 4 and 10 in xs and 40 in xs)
+
+sw = time.Stopwatch()
+time.sleep(0.01)
+assert(sw.elapsed_ms() >= 0)
+assert(time.now_s() > 1000000.0)
+
+assert(len(sys.exe_path()) > 0)
+assert(len(os.home_dir()) > 0)
+p = path.join_all(["a", "b", "c.txt"])
+assert(p.endswith("c.txt"))
+print("stdlib_quick_wins_ok")
+"@ @(
+    "stdlib_quick_wins_ok"
+)
+
+# Polish: std/cli (subcommands, bundled flags, get_float) and std/db (with, scalar_*, transaction)
+Run-Inline "stdlib_cli_and_db_polish" @"
+import cli
+import db
+
+p = cli.CliParser()
+p.flag("verbose", short="v", help="Verbose output")
+p.flag("force", short="f", help="Force overwrite")
+p.option("rate", short="r", default_val="1.5", help="Sample rate")
+res = p.parse(["-vf", "--rate=2.25", "deploy", "prod", "us-east"])
+assert(res.has("verbose") and res.has("force"))
+assert(res.get_float("rate") > 2.24 and res.get_float("rate") < 2.26)
+assert(res.command() == "deploy")
+assert(len(res.sub_args()) == 2 and res.sub_args()[0] == "prod")
+
+with db.open(":memory:") as conn
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+    ok_tx = fn() -> void
+        conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("alpha")])
+        conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("beta")])
+    end
+    conn.transaction(ok_tx)
+    assert(conn.scalar_int("SELECT COUNT(*) FROM items") == 2)
+    assert(conn.scalar_str("SELECT name FROM items WHERE id = 1") == "alpha")
+
+    rolled_back = False
+    try
+        bad_tx = fn() -> void
+            conn.execute("INSERT INTO items (name) VALUES (?)", [db.Value.Str("gamma")])
+            raise "boom"
+        end
+        conn.transaction(bad_tx)
+    catch e
+        rolled_back = True
+    end
+    assert(rolled_back)
+    assert(conn.scalar_int("SELECT COUNT(*) FROM items") == 2)
+end
+print("cli_db_polish_ok")
+"@ @(
+    "cli_db_polish_ok"
+)
+
+# Polish: std/subprocess (output, check, check_output, cross-platform shell)
+Run-Inline "stdlib_subprocess_polish" @"
+import subprocess
+
+res = subprocess.shell("echo hello_subproc").check()
+assert(res.output() == "hello_subproc")
+
+out = subprocess.check_output(["cmd.exe", "/c", "echo", "ok_out"])
+assert(out.strip() == "ok_out")
+
+failed = False
+try
+    subprocess.shell("exit 3").check()
+catch e
+    failed = e.startswith("SubprocessError:")
+end
+assert(failed)
+
+timed_out = False
+try
+    subprocess.run(["ping", "-n", "5", "127.0.0.1"], timeout_ms=150)
+catch e
+    timed_out = e.startswith("TimeoutError:")
+end
+assert(timed_out)
+print("subproc_polish_ok")
+"@ @(
+    "subproc_polish_ok"
+)
+
+# Polish: std/soup Phase 1 (full entity decoding, unescape/escape, inner_html/outer_html)
+Run-Inline "stdlib_soup_phase1_entities_and_html" @"
+import soup
+
+assert(soup.unescape("2 &minus; 1 &le; &alpha; &#65; &#x42;") == f"2 {chr(0x2212)} 1 {chr(0x2264)} {chr(0x03B1)} A B")
+assert(soup.escape("<a> & \"b\"") == "&lt;a&gt; &amp; &quot;b&quot;")
+
+doc = soup.parse("<div id=\"box\"><p>2 &minus; 1 &mdash; ok</p><br></div>")
+box = doc.find_by_id("box")
+assert(box != None)
+if box != None
+    assert("&minus;" not in box.text())
+    assert(chr(0x2212) in box.text())
+    assert(chr(0x2014) in box.text())
+    assert(box.inner_html().startswith("<p>"))
+    assert(box.outer_html().startswith("<div id=\"box\">"))
+end
+print("soup_p1_ok")
+"@ @(
+    "soup_p1_ok"
+)
+
+# Polish: std/soup Phases 2 & 3 (attr operators, stripped_text, links, images, table_rows, script/style skip)
+Run-Inline "stdlib_soup_phase2_3_selectors_and_scraping" @"
+import soup
+
+html = """
+<html><body>
+<style>body { color: red; }</style>
+<script>var x = 1;</script>
+<div class="card featured">
+  <a href="https://example.com/docs/intro.html">Intro</a>
+  <a href="http://other.org/about">About</a>
+  <img src="logo.png" alt="Logo">
+  <p>  Hello   world  </p>
+</div>
+<table>
+  <tr><th>Name</th><th>Val</th></tr>
+  <tr><td>A</td><td>1</td></tr>
+</table>
+</body></html>
+"""
+doc = soup.parse(html)
+assert("color: red" not in doc.text())
+assert("var x = 1" not in doc.text())
+assert(len(doc.select("a[href^=\"https://\"]")) == 1)
+assert(len(doc.select("a[href$=\".html\"]")) == 1)
+assert(len(doc.select("a[href*=\"other.org\"]")) == 1)
+assert(len(doc.select("div[class~=\"featured\"]")) == 1)
+assert(len(doc.links()) == 2)
+assert(doc.images()[0] == "logo.png")
+rows = doc.table_rows()
+assert(len(rows) == 2 and rows[0][0] == "Name" and rows[1][1] == "1")
+p = doc.find("p")
+assert(p != None)
+if p != None
+    assert(p.stripped_text() == "Hello world")
+end
+print("soup_p2_3_ok")
+"@ @(
+    "soup_p2_3_ok"
+)
+
+# std/gui Phase 1: clipboard, timers, center/min_size/dark_titlebar/on_close
+Run-Inline "stdlib_gui_phase1_primitives" @"
+import gui
+
+def on_tick(tid: int) -> void
+    pass
+end
+
+def allow_close() -> int
+    return 1
+end
+
+gui.clipboard_set("newpy_clip_123")
+assert(gui.clipboard_get() == "newpy_clip_123")
+
+win = gui.Window("GUI Phase 1", 400, 300)
+win.center_on_screen()
+win.set_min_size(300, 200)
+win.set_dark_titlebar(True)
+win.on_close(fn_ptr(allow_close))
+tid = win.set_timer(500, fn_ptr(on_tick))
+assert(tid > 0)
+win.kill_timer(tid)
+win.close()
+print("gui_p1_ok")
+"@ @(
+    "gui_p1_ok"
+)
+
+# std/gui Phase 2: Button object, set_enabled/set_visible/set_bounds/focus, placeholder, tooltip
+Run-Inline "stdlib_gui_phase2_controls" @"
+import gui
+
+win = gui.Window("GUI Phase 2", 400, 300)
+btn = win.button("Click", 10, 10, 100, 28)
+btn.set_text("Updated")
+assert(btn.text() == "Updated")
+btn.set_enabled(False)
+btn.set_enabled(True)
+btn.set_visible(False)
+btn.set_visible(True)
+btn.set_bounds(12, 12, 120, 30)
+win.set_tooltip(btn.hwnd(), "Click this button")
+
+inp = win.input("", 10, 50, 200, 26)
+inp.set_placeholder("Search...")
+inp.set_value("hello")
+assert(inp.value() == "hello")
+inp.focus()
+
+win.close()
+print("gui_p2_ok")
+"@ @(
+    "gui_p2_ok"
+)
+
+# std/gui Phase 3 & 4: drag-and-drop, keyboard shortcuts, popup context menu
+Run-Inline "stdlib_gui_phase3_4_desktop" @"
+import gui
+
+def on_drop(files: str) -> void
+    pass
+end
+
+def on_save(vk: int) -> void
+    pass
+end
+
+def on_ctx(cid: int) -> void
+    pass
+end
+
+win = gui.Window("GUI Phase 3-4", 400, 300)
+win.on_drop_files(fn_ptr(on_drop))
+win.add_shortcut(83, fn_ptr(on_save), ctrl=True)
+pm = win.popup_menu()
+pm.item("Copy", fn_ptr(on_ctx))
+pm.separator()
+pm.item("Paste", fn_ptr(on_ctx))
+win.close()
+print("gui_p3_4_ok")
+"@ @(
+    "gui_p3_4_ok"
+)
+
+# Phase 4: string methods (lstrip, rstrip, count, isdigit, isalpha, splitlines) & explicit generic func calls
+Run-Inline "phase4_str_methods_and_generic_func_calls" @"
+def id_val[T](x: T) -> T
+    return x
+end
+
+assert(id_val[str]("hello") == "hello")
+assert(id_val[int](42) == 42)
+
+assert("  hi  ".lstrip() == "hi  ")
+assert("  hi  ".rstrip() == "  hi")
+assert("banana".count("na") == 2)
+assert("12345".isdigit())
+assert(not "12a45".isdigit())
+assert("Hello".isalpha())
+assert(not "Hello1".isalpha())
+
+lines = "a\nb\r\nc".splitlines()
+assert(len(lines) == 3 and lines[0] == "a" and lines[1] == "b" and lines[2] == "c")
+print("phase4_ok")
+"@ @(
+    "phase4_ok"
+)
+
+# Phase 1: assert(cond, msg) and caught exception trace restoration
+Run-Inline "phase1_assert_message" @"
+caught = ""
+try
+    assert(False, "must be positive")
+catch e
+    caught = e
+end
+assert("AssertionError" in caught and "must be positive" in caught)
+print("phase1_assert_ok")
+"@ @(
+    "phase1_assert_ok"
+)
+
+# Phase 1: unhandled exception prints Python-style call stack traceback
+$TraceSrc = Join-Path $TmpDir "phase1_trace.np"
+$TraceExe = Join-Path $TmpDir "phase1_trace.exe"
+Set-Content -Path $TraceSrc -Value @"
+def inner()
+    raise "boom_from_inner"
+end
+
+def outer()
+    inner()
+end
+
+outer()
+"@ -Encoding UTF8
+& $Compiler $TraceSrc -o $TraceExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $TraceExe)) {
+    Write-Host "[FAIL] phase1_unhandled_stack_trace (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $traceOut = & $TraceExe 2>&1 | Out-String
+    $traceRc = $LASTEXITCODE
+    if ($traceRc -ne 0 -and $traceOut -like "*Traceback (most recent call last):*" -and $traceOut -like "*in outer*" -and $traceOut -like "*in inner*" -and $traceOut -like "*boom_from_inner*") {
+        Write-Host "[PASS] phase1_unhandled_stack_trace" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] phase1_unhandled_stack_trace (rc=$traceRc out='$traceOut')" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Phase 2: streaming fs.File, first-class cli subcommands, and closure-friendly gui helpers
+Run-Inline "phase2_fs_cli_gui_powerups" @"
+import fs
+import cli
+import gui
+
+# 1. Streaming fs.File with context manager
+p = "build\\test_out\\phase2_stream.txt"
+with fs.open(p, "w") as wf
+    wf.write("alpha\n")
+    wf.write("beta\r\n")
+    wf.write("gamma")
+    wf.flush()
+end
+
+got: list[str] = []
+with fs.open(p, "r") as rf
+    while True
+        line = rf.read_line()
+        if line == None
+            break
+        end
+        got.append(line)
+    end
+end
+assert(len(got) == 3 and got[0] == "alpha" and got[1] == "beta" and got[2] == "gamma")
+
+# 2. First-class cli subcommands
+root_p = cli.CliParser()
+root_p.flag("verbose", "v", "Verbose output")
+build_p = cli.CliParser()
+build_p.flag("release", "r", "Release mode")
+build_p.option("out", "o", "app.exe", "Output path")
+root_p.subcommand("build", build_p, "Build the project")
+
+res = root_p.parse(["-v", "build", "--release", "-o", "out.exe", "main.np"])
+assert(res.has("verbose"))
+assert(res.sub_name == "build")
+sr = res.sub_result
+assert(sr != None)
+if sr != None
+    assert(sr.has("release"))
+    assert(sr.get("out") == "out.exe")
+    assert(sr.get_positional(0) == "main.np")
+end
+u = root_p.usage("tool")
+assert("Commands:" in u and "build" in u)
+
+# 3. Closure-friendly gui helpers
+win = gui.Window("Phase 2 GUI", 320, 200)
+btn = win.button_fn("Go", 10, 10, 80, 28, fn() -> void
+    print("clicked")
+end)
+tid = win.set_timer_fn(500, fn() -> void
+    print("tick")
+end)
+assert(tid > 0)
+win.kill_timer(tid)
+pm = win.popup_menu()
+pm.item_fn("Action", fn() -> void
+    print("menu")
+end)
+win.close()
+print("phase2_ok")
+"@ @(
+    "phase2_ok"
+)
+
+# Custom modal & modeless dialogs in std/gui
+Run-Inline "stdlib_gui_modal_and_modeless_dialogs" @"
+import gui
+
+win = gui.Window("Main App", 400, 300)
+
+# Modeless dialog
+find_dlg = win.dialog("Find", 280, 110, resizable=True)
+find_dlg.label("Search:", 12, 14, 60, 22)
+find_dlg.input("", 76, 12, 180, 24)
+find_dlg.show()
+find_dlg.close()
+
+# Modal dialog with auto-close timer returning result code 42
+modal_dlg = win.dialog("Settings", 300, 140)
+modal_dlg.label("Modal test", 16, 16, 200, 24)
+modal_dlg.set_timer_fn(30, fn() -> void
+    modal_dlg.end_modal(42)
+end)
+rc = modal_dlg.show_modal()
+assert(rc == 42)
+
+win.close()
+print("gui_dialogs_ok")
+"@ @(
+    "gui_dialogs_ok"
+)
+
+# --- DAP Debugger End-to-End ---
+Write-Host "Running dap_e2e..." -NoNewline
+$dapSrc = Join-Path $TmpDir "dap_e2e.np"
+$dapExe = Join-Path $TmpDir "dap_e2e.exe"
+@"
+def add_one(x: int) -> int
+    res: int = x + 1
+    return res
+end
+
+def main() -> int
+    total: int = 0
+    for i in range(2)
+        total = total + add_one(i)
+    end
+    return total
+end
+"@ | Set-Content -Path $dapSrc -Encoding UTF8
+
+& $Compiler -g $dapSrc -o $dapExe 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dapExe)) {
+    Write-Host " FAIL (compile failed)" -ForegroundColor Red
+    $Failed++
+} else {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Compiler
+    $psi.Arguments = "dap"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+
+    function Send-Dap($p, $seq, $cmd, $argsJson) {
+        $body = "{`"seq`":$seq,`"type`":`"request`",`"command`":`"$cmd`",`"arguments`":$argsJson}"
+        $frame = "Content-Length: $($body.Length)`r`n`r`n$body"
+        $p.StandardInput.Write($frame)
+        $p.StandardInput.Flush()
+    }
+
+    $escExe = $dapExe.Replace("\", "\\")
+    $escSrc = $dapSrc.Replace("\", "\\")
+    Send-Dap $proc 1 "initialize" "{}"
+    Send-Dap $proc 2 "launch" "{`"program`":`"$escExe`"}"
+    Send-Dap $proc 3 "setBreakpoints" "{`"source`":{`"path`":`"$escSrc`"},`"breakpoints`":[{`"line`":2}]}"
+    Send-Dap $proc 4 "configurationDone" "{}"
+    Start-Sleep -Milliseconds 300
+    Send-Dap $proc 5 "threads" "{}"
+    Send-Dap $proc 6 "stackTrace" "{`"threadId`":1}"
+    Send-Dap $proc 7 "scopes" "{`"frameId`":1}"
+    Send-Dap $proc 8 "variables" "{`"variablesReference`":2}"
+    Send-Dap $proc 9 "variables" "{`"variablesReference`":3}"
+    Send-Dap $proc 10 "continue" "{`"threadId`":1}"
+    Start-Sleep -Milliseconds 300
+    Send-Dap $proc 11 "disconnect" "{}"
+    $proc.StandardInput.Close()
+    $out = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit(5000) | Out-Null
+    if (-not $proc.HasExited) { $proc.Kill() }
+
+    $bpHits = ([regex]::Matches($out, '"reason":"breakpoint"')).Count
+    $ok = ($out -match '"event":"initialized"') -and
+          ($out -match '"verified":true') -and
+          ($bpHits -ge 2) -and
+          ($out -match '"Main Thread"') -and
+          ($out -match 'add_one') -and
+          ($out -match '"name":"Locals"') -and
+          ($out -match '"name":"Registers"') -and
+          ($out -match '"name":"RIP"')
+    if ($ok) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (unexpected DAP output: bpHits=$bpHits)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+Write-Host ""
+
+# Bitwise operator unit tests (examples/test_bitwise.np)
+if (Test-MatchesFilter "examples/test_bitwise.np") {
+    Write-Host -NoNewline "Test: examples/test_bitwise.np ..."
+    & $Compiler (Join-Path $Root "examples\test_bitwise.np") -O0 -o (Join-Path $TmpDir "test_bitwise.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Image stdlib unit tests (examples/test_image.np)
+if (Test-MatchesFilter "examples/test_image.np") {
+    Write-Host -NoNewline "Test: examples/test_image.np ..."
+    & $Compiler (Join-Path $Root "examples\test_image.np") -O0 -o (Join-Path $TmpDir "test_image.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+    Remove-Item -Force -ErrorAction SilentlyContinue "test_image_out.png","test_image_out.jpg","test_image_out.bmp"
+}
+
+# Match polish unit tests (examples/test_match_polish.np)
+if (Test-MatchesFilter "examples/test_match_polish.np") {
+    Write-Host -NoNewline "Test: examples/test_match_polish.np ..."
+    & $Compiler (Join-Path $Root "examples\test_match_polish.np") -O0 -o (Join-Path $TmpDir "test_match_polish.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M35: Optional chaining (?.) & unreachable match arm warnings
+Run-Inline "m35_optional_chaining" @"
+class Profile
+    bio: str?
+    def tag(self) -> str
+        return self.bio ?? "none"
+    end
+end
+
+class User
+    name: str
+    profile: Profile?
+    def greet(self) -> str
+        return f"Hi {self.name}"
+    end
+end
+
+u1: User? = User("Ada", Profile("compiler dev"))
+u2: User? = User("Bob", None)
+u3: User? = None
+
+assert((u1?.name ?? "anon") == "Ada")
+assert((u3?.name ?? "anon") == "anon")
+assert((u1?.profile?.bio ?? "empty") == "compiler dev")
+assert((u2?.profile?.bio ?? "empty") == "empty")
+assert((u3?.profile?.bio ?? "empty") == "empty")
+assert((u1?.greet() ?? "none") == "Hi Ada")
+assert((u3?.greet() ?? "none") == "none")
+assert((u1?.profile?.tag() ?? "x") == "compiler dev")
+assert((u2?.profile?.tag() ?? "x") == "x")
+
+s1: str? = "hello"
+s2: str? = None
+assert((s1?.upper() ?? "NONE") == "HELLO")
+assert((s2?.upper() ?? "NONE") == "NONE")
+print("m35_opt_chain_ok")
+"@ @(
+    "m35_opt_chain_ok"
+)
+
+if (Test-MatchesFilter "m35_unreachable_match_warning") {
+    $umFile = Join-Path $TmpDir "m35_unreach.np"
+    Set-Content -Path $umFile -Value "def f(x: int) -> int`n    match x`n        case _`n            return 1`n        case 2`n            return 2`n    end`nend`nprint(f(1))`n" -Encoding UTF8
+    $umOut = & $Compiler --check --deny-warnings $umFile 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $umOut -match "unreachable match arm") {
+        Write-Host "[PASS] m35_unreachable_match_warning" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m35_unreachable_match_warning (got: $umOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M37: 0.10.0 Stress Suite (examples/test_stress_0_10.np)
+if (Test-MatchesFilter "examples/test_stress_0_10.np") {
+    Write-Host -NoNewline "Test: examples/test_stress_0_10.np ..."
+    & $Compiler (Join-Path $Root "examples\test_stress_0_10.np") -O0 -o (Join-Path $TmpDir "test_stress_0_10.exe") --run | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M39: match tuple destructuring & const bindings
+Run-Inline "m39_match_tuple_and_const" @"
+const MAX_LIMIT = 100
+const LABEL: str = "NewPy"
+
+def describe_pair(p: tuple[int, str]) -> str
+    return match p
+        case (0, s) => f"zero:{s}"
+        case (1..=10, "ok") => "small_ok"
+        case (n, _) => f"other:{n}"
+    end
+end
+
+def check_stmt(t: tuple[int, int]) -> int
+    match t
+        case (0, 0)
+            return 0
+        case (x, 0)
+            return x
+        case (0, y)
+            return y
+        case (x, y)
+            return x + y
+    end
+end
+
+assert(MAX_LIMIT == 100 and LABEL == "NewPy")
+assert(describe_pair((0, "hi")) == "zero:hi")
+assert(describe_pair((5, "ok")) == "small_ok")
+assert(describe_pair((42, "no")) == "other:42")
+assert(check_stmt((0, 0)) == 0 and check_stmt((7, 0)) == 7 and check_stmt((3, 4)) == 7)
+print("m39_ok")
+"@ @(
+    "m39_ok"
+)
+
+Expect-CompileError "m39_const_reassign_rejected" @"
+const X = 10
+X = 20
+"@ "cannot reassign const variable"
+
+Expect-CompileError "m39_const_aug_rejected" @"
+const X = 10
+X += 1
+"@ "cannot mutate const variable"
+
+# M41: Unused-import warnings & --time phase profiling
+if (Test-MatchesFilter "m41_unused_import_warning") {
+    $uiFile = Join-Path $TmpDir "m41_unused_imp.np"
+    Set-Content -Path $uiFile -Value "import math`nimport json`nprint(math.floor(3.7))`n" -Encoding UTF8
+    $uiOut = & $Compiler --check --deny-warnings $uiFile 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -and $uiOut -match "unused import 'json'" -and -not ($uiOut -match "unused import 'math'")) {
+        Write-Host "[PASS] m41_unused_import_warning" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m41_unused_import_warning (got: $uiOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m41_compile_timing") {
+    $tmFile = Join-Path $TmpDir "m41_time.np"
+    Set-Content -Path $tmFile -Value "print(1 + 2)`n" -Encoding UTF8
+    $tmOut = & $Compiler --check --time $tmFile 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -and $tmOut -match "\[time\] parse=.*typecheck=.*total=") {
+        Write-Host "[PASS] m41_compile_timing" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m41_compile_timing (got: $tmOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M42: Result[T, E] in std/err, postfix ? propagation & contextual type aliases
+Run-Inline "m42_result_try_and_type_aliases" @"
+import err
+from err import Result
+
+type IntResult = Result[int, str]
+type StrResult = err.Result[str, str]
+type MyRes[T] = Result[T, str]
+type Pair[T] = tuple[T, T]
+
+# Contextual 'type' remains a valid identifier
+type = "contextual_ok"
+assert(type == "contextual_ok")
+
+enum CustomRes
+    Ok(int)
+    Err(str)
+end
+
+defer_log: list[str] = []
+
+def parse_pos(x: int) -> IntResult
+    if x < 0
+        return IntResult.Err("negative")
+    end
+    return IntResult.Ok(x * 2)
+end
+
+def format_pos(x: int) -> StrResult
+    v = parse_pos(x)?
+    return StrResult.Ok(f"val={v}")
+end
+
+def sum_two(a: int, b: int) -> MyRes[int]
+    x = parse_pos(a)?
+    y = parse_pos(b)?
+    return IntResult.Ok(x + y)
+end
+
+def with_defer_res(x: int) -> IntResult
+    defer defer_log.append("res_cleanup")
+    v = parse_pos(x)?
+    return IntResult.Ok(v + 1)
+end
+
+def maybe_half(x: int) -> int?
+    if x < 0
+        return None
+    end
+    return x // 2
+end
+
+def opt_to_str(x: int) -> str?
+    defer defer_log.append("opt_cleanup")
+    h = maybe_half(x)?
+    return f"half={h}"
+end
+
+def custom_step(x: int) -> CustomRes
+    if x == 0
+        return CustomRes.Err("zero")
+    end
+    return CustomRes.Ok(x + 10)
+end
+
+def custom_to_str(x: int) -> StrResult
+    v = custom_step(x)?
+    return StrResult.Ok(f"c={v}")
+end
+
+def describe_int(r: IntResult) -> str
+    return match r
+        case IntResult.Ok(v) => f"ok:{v}"
+        case IntResult.Err(e) => f"err:{e}"
+    end
+end
+
+def describe_str(r: StrResult) -> str
+    match r
+        case StrResult.Ok(s)
+            return f"ok:{s}"
+        case StrResult.Err(e)
+            return f"err:{e}"
+    end
+end
+
+def make_pair(a: int) -> Pair[int]
+    return (a, a + 1)
+end
+
+assert(describe_str(format_pos(5)) == "ok:val=10")
+assert(describe_str(format_pos(-2)) == "err:negative")
+assert(describe_int(sum_two(3, 4)) == "ok:14")
+assert(describe_int(sum_two(3, -1)) == "err:negative")
+
+assert(describe_int(with_defer_res(-5)) == "err:negative")
+assert(describe_int(with_defer_res(4)) == "ok:9")
+assert((opt_to_str(10) ?? "none") == "half=5")
+assert((opt_to_str(-1) ?? "none") == "none")
+assert(len(defer_log) == 4)
+assert(defer_log[0] == "res_cleanup" and defer_log[1] == "res_cleanup")
+assert(defer_log[2] == "opt_cleanup" and defer_log[3] == "opt_cleanup")
+
+assert(describe_str(custom_to_str(5)) == "ok:c=15")
+assert(describe_str(custom_to_str(0)) == "err:zero")
+
+p = make_pair(7)
+assert(p[0] == 7 and p[1] == 8)
+print("m42_ok")
+"@ @(
+    "m42_ok"
+)
+
+Expect-CompileError "m42_try_outside_fn_rejected" @"
+x: int? = None
+y = x?
+"@ "only be used inside a function"
+
+Expect-CompileError "m42_try_non_opt_non_result_rejected" @"
+def f(x: int) -> int?
+    return x?
+end
+"@ "can only be applied to optional types"
+
+Expect-CompileError "m42_try_opt_wrong_return_rejected" @"
+def f(x: int?) -> int
+    return x?
+end
+"@ "requires enclosing function to return an optional type"
+
+Expect-CompileError "m42_try_result_err_mismatch_rejected" @"
+from err import Result
+type R1 = Result[int, str]
+type R2 = Result[int, int]
+def f(r: R1) -> R2
+    v = r?
+    return R2.Ok(v)
+end
+"@ "error type mismatch"
+
+Expect-CompileError "m42_cyclic_type_alias_rejected" @"
+type A = B
+type B = A
+x: A = 1
+"@ "cyclic type alias"
+
+# M43: Contextual impl blocks (struct/enum/generic enum), Result[T, E] methods, direct generic enum construction & if/while let enum patterns
+Run-Inline "m43_impl_blocks_and_result_ergonomics" @"
+import err
+from err import Result
+
+# Contextual 'impl' remains a valid identifier
+impl = 123
+assert(impl == 123)
+
+struct Vec2
+    x: i64
+    y: i64
+end
+
+impl Vec2
+    def manhattan(self) -> int
+        return self.x + self.y
+    end
+
+    def scale(self, k: int) -> Vec2
+        return Vec2(self.x * k, self.y * k)
+    end
+end
+
+enum Shape
+    Circle(int)
+    Rect(int, int)
+end
+
+impl Shape
+    def area_approx(self) -> int
+        return match self
+            case Shape.Circle(r) => 3 * r * r
+            case Shape.Rect(w, h) => w * h
+        end
+    end
+end
+
+def parse_num(n: int) -> Result[int, str]
+    if n < 0
+        return err.Result[int, str].Err("neg")
+    end
+    return Result[int, str].Ok(n * 10)
+end
+
+class Item
+    val: int
+    def get(self) -> int
+        return self.val
+    end
+end
+
+enum Maybe[T]
+    Some(T)
+    Nothing
+end
+
+impl Maybe[T]
+    def is_some(self) -> bool
+        return match self
+            case Maybe.Some(_) => True
+            case Maybe.Nothing => False
+        end
+    end
+end
+
+items: list[Item] = [Item(5), Item(9)]
+idx = 1
+assert(items[idx].get() == 9)
+
+m1 = Maybe[Item].Some(Item(42))
+m2 = Maybe[int].Nothing
+assert(m1.is_some())
+assert(not m2.is_some())
+
+ok_r = parse_num(3)
+err_r = parse_num(-1)
+assert(ok_r.is_ok() and not ok_r.is_err())
+assert(err_r.is_err() and not err_r.is_ok())
+assert(ok_r.unwrap() == 30)
+assert(ok_r.unwrap_or(99) == 30)
+assert(err_r.unwrap_or(99) == 99)
+
+caught = ""
+try
+    _ = err_r.unwrap()
+catch e
+    caught = e
+end
+assert(caught == "called unwrap() on Err(neg)")
+
+got = 0
+if let Result.Ok(v) = parse_num(4)
+    got = v
+else
+    got = -1
+end
+assert(got == 40)
+
+err_msg = ""
+if let err.Result.Err(e) = parse_num(-2)
+    err_msg = e
+end
+assert(err_msg == "neg")
+
+step = 3
+def next_res(k: int) -> Result[int, str]
+    if k <= 0
+        return Result[int, str].Err("done")
+    end
+    return Result[int, str].Ok(k)
+end
+
+total = 0
+while let Result.Ok(v) = next_res(step)
+    total += v
+    step -= 1
+end
+assert(total == 6)
+
+v = Vec2(3, 4)
+assert(v.manhattan() == 7)
+v2 = v.scale(2)
+assert(v2.manhattan() == 14)
+
+sh = Shape.Rect(4, 5)
+assert(sh.area_approx() == 20)
+print("m43_ok")
+"@ @(
+    "m43_ok"
+)
+
+Expect-CompileError "m43_impl_unknown_type_rejected" @"
+impl Ghost
+    def f(self) -> int
+        return 1
+    end
+end
+"@ "unknown struct, enum, or class"
+
+Expect-CompileError "m43_impl_duplicate_method_rejected" @"
+struct P
+    x: i64
+end
+impl P
+    def f(self) -> int
+        return 1
+    end
+    def f(self) -> int
+        return 2
+    end
+end
+"@ "duplicate method"
+
+Expect-CompileError "m43_impl_bad_type_params_rejected" @"
+enum Box[T, U]
+    A(T)
+    B(U)
+end
+impl Box[T]
+    def f(self) -> int
+        return 1
+    end
+end
+"@ "expects 2 type parameter"
+
+# M44: LSP symbols (struct/enum/trait/type/const/impl) & workspace/symbol
+if (Test-MatchesFilter "m44_lsp_symbols_and_workspace") {
+    $wsDir = Join-Path $TmpDir "m44_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $wsDir | Out-Null
+    $f1 = Join-Path $wsDir "alpha.np"
+    $f2 = Join-Path $wsDir "beta.np"
+    Set-Content -Path $f1 -Value "const MAX_N = 100`ntype IntRes = Result[int, str]`nstruct Vec2`n    x: i64`nend`nimpl Vec2`n    def norm(self) -> int`n        return self.x`n    end`nend`nenum Color`n    Red`nend`ntrait Showable`n    def show(self) -> str`nend`n" -Encoding UTF8
+    Set-Content -Path $f2 -Value "def helper_calc(a: int) -> int`n    return a * 2`nend`n" -Encoding UTF8
+
+    $rootUri = "file:///" + ($wsDir -replace "\\", "/")
+    $uri1 = "file:///" + ($f1 -replace "\\", "/")
+    $src1 = [System.IO.File]::ReadAllText($f1)
+    function Make-LspFrame([string]$json) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+        return "Content-Length: $bytes`r`n`r`n$json"
+    }
+    $m1 = @{ jsonrpc="2.0"; id=1; method="initialize"; params=@{ rootUri=$rootUri } } | ConvertTo-Json -Compress -Depth 5
+    $m2 = @{ jsonrpc="2.0"; method="textDocument/didOpen"; params=@{ textDocument=@{ uri=$uri1; languageId="newpy"; version=1; text=$src1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m3 = @{ jsonrpc="2.0"; id=2; method="textDocument/documentSymbol"; params=@{ textDocument=@{ uri=$uri1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m4 = @{ jsonrpc="2.0"; id=3; method="workspace/symbol"; params=@{ query="helper" } } | ConvertTo-Json -Compress -Depth 5
+    $m5 = @{ jsonrpc="2.0"; id=4; method="shutdown"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $m6 = @{ jsonrpc="2.0"; method="exit"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $payload = (Make-LspFrame $m1) + (Make-LspFrame $m2) + (Make-LspFrame $m3) + (Make-LspFrame $m4) + (Make-LspFrame $m5) + (Make-LspFrame $m6)
+
+    $lspOut = $payload | & $Compiler lsp 2>$null | Out-String
+    if ($LASTEXITCODE -eq 0 -and $lspOut -match '"workspaceSymbolProvider":true' -and $lspOut -match '"name":"IntRes"' -and $lspOut -match '"name":"Vec2"' -and $lspOut -match '"name":"MAX_N"' -and $lspOut -match '"name":"helper_calc"') {
+        Write-Host "[PASS] m44_lsp_symbols_and_workspace" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m44_lsp_symbols_and_workspace (got: $lspOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M45: Result.expect/unwrap_err/map, std/fs + std/json try_* with ?, and struct/enum impl __str__/__eq__
+Run-Inline "m45_result_stdlib_and_impl_dunders" @"
+import fs
+import json
+from err import Result
+
+struct Pt
+    x: i64
+    y: i64
+end
+
+impl Pt
+    def __str__(self) -> str
+        return f"Pt({self.x},{self.y})"
+    end
+
+    def __eq__(self, other: Pt) -> bool
+        return (self.x + self.y) == (other.x + other.y)
+    end
+end
+
+enum Tag
+    Num(int)
+    Text(str)
+end
+
+impl Tag
+    def __str__(self) -> str
+        return match self
+            case Tag.Num(n) => f"#{n}"
+            case Tag.Text(s) => f"'{s}'"
+        end
+    end
+
+    def __eq__(self, other: Tag) -> bool
+        return f"{self}" == f"{other}"
+    end
+end
+
+r_ok = Result[int, str].Ok(21)
+r_mapped = r_ok.map(fn(v: int) -> int => v * 2)
+assert(r_mapped.expect("should be ok") == 42)
+
+r_err = Result[int, str].Err("oops")
+r_err_mapped = r_err.map(fn(v: int) -> int => v * 2)
+assert(r_err_mapped.unwrap_err() == "oops")
+
+def load_port(cfg_path: str) -> Result[int, str]
+    raw = fs.try_read_text(cfg_path)?
+    doc = json.try_parse(raw)?
+    return Result[int, str].Ok(json.get_int(doc, "port", 8080))
+end
+
+p1 = Pt(2, 3)
+p2 = Pt(1, 4)
+assert(f"{p1}" == "Pt(2,3)")
+assert(p1 == p2)
+
+t1 = Tag.Num(7)
+t2 = Tag.Num(7)
+assert(f"{t1}" == "#7")
+assert(t1 == t2)
+
+missing = load_port("nonexistent_m45_file.json")
+assert(missing.is_err())
+bad_json = json.try_parse("{bad json")
+assert(bad_json.is_err())
+good_json = json.try_parse("{\"port\": 9000}")
+assert(good_json.is_ok())
+assert(json.get_int(good_json.expect("valid json"), "port", 0) == 9000)
+print("m45_ok")
+"@ @(
+    "m45_ok"
+)
+
+# M46: std/gui dynamic layout managers (VBox, HBox, GridLayout, LayoutRect)
+Run-Inline "m46_gui_layout_managers" @"
+import gui
+
+# Nested VBox + GridLayout + HBox with spacer, fixed sizes, weights, alignment, and spans
+form = gui.GridLayout(3, 2, padding=0, hgap=10, vgap=8)
+form.set_col_fixed(0, 80).set_col_weight(1, 1)
+form.set_row_fixed(0, 28).set_row_fixed(1, 28).set_row_weight(2, 1)
+form.add(null_ptr(), 0, 0, tag="lbl_host")
+form.add(null_ptr(), 0, 1, tag="in_host")
+form.add(null_ptr(), 1, 0, tag="lbl_port")
+form.add(null_ptr(), 1, 1, tag="in_port")
+form.add(null_ptr(), 2, 0, row_span=1, col_span=2, tag="notes")
+
+bar = gui.HBox(padding=0, gap=8)
+bar.add_spacer(weight=1)
+bar.add(null_ptr(), width=90, height=30, align="center", tag="btn_ok")
+bar.add(null_ptr(), width=90, height=30, align="center", tag="btn_cancel")
+
+root = gui.VBox(padding=10, gap=10)
+root.add(null_ptr(), height=24, tag="header")
+root.add_grid(form, weight=1)
+root.add_hbox(bar, height=30)
+
+# Solve headlessly for 500x300 container
+root.apply(0, 0, 500, 300, apply_bounds=False)
+
+if let r_hdr = root.rect_of("header")
+    assert(r_hdr == gui.LayoutRect(10, 10, 480, 24))
+else
+    assert(False)
+end
+
+if let r_lbl = root.rect_of("lbl_host")
+    assert(r_lbl == gui.LayoutRect(10, 44, 80, 28))
+else
+    assert(False)
+end
+
+if let r_in = root.rect_of("in_host")
+    assert(r_in == gui.LayoutRect(100, 44, 390, 28))
+else
+    assert(False)
+end
+
+# col_span=2 spans full 480px width (80 + 10 + 390)
+if let r_notes = root.rect_of("notes")
+    assert(r_notes.x == 10 and r_notes.w == 480 and r_notes.h == 134)
+else
+    assert(False)
+end
+
+# Spacer pushes OK + Cancel to the right edge (10 + 480 = 490)
+if let r_cancel = root.rect_of("btn_cancel")
+    assert(r_cancel == gui.LayoutRect(400, 260, 90, 30))
+else
+    assert(False)
+end
+
+if let r_ok = root.rect_of("btn_ok")
+    assert(r_ok == gui.LayoutRect(302, 260, 90, 30))
+else
+    assert(False)
+end
+
+# Re-apply at larger size (700x400) -> flex items grow cleanly
+root.apply(0, 0, 700, 400, apply_bounds=False)
+if let r_in2 = root.rect_of("in_host")
+    assert(r_in2.w == 590)
+else
+    assert(False)
+end
+if let r_cancel2 = root.rect_of("btn_cancel")
+    assert(r_cancel2.x == 600 and r_cancel2.y == 360)
+else
+    assert(False)
+end
+
+print("m46_ok")
+"@ @(
+    "m46_ok"
+)
+
+# M48: AST-backed LSP (exact Method kind=6, canonical signatures & type-alias member completion)
+if (Test-MatchesFilter "m48_ast_lsp_symbols_and_alias_completion") {
+    $wsDir = Join-Path $TmpDir "m48_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $wsDir | Out-Null
+    $f1 = Join-Path $wsDir "ast_lsp.np"
+    $src = "const LIMIT: int = 42`nenum MyRes[T, E]`n    Ok(T)`n    Err(E)`nend`nimpl MyRes[T, E]`n    def is_ok(self) -> bool`n        return True`n    end`nend`ntype IntRes = MyRes[int, str]`ndef run(x: IntRes) -> bool`n    return x.is_ok()`nend`n"
+    Set-Content -Path $f1 -Value $src -Encoding UTF8
+
+    $rootUri = "file:///" + ($wsDir -replace "\\", "/")
+    $uri1 = "file:///" + ($f1 -replace "\\", "/")
+    function Make-LspFrame48([string]$json) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($json)
+        return "Content-Length: $bytes`r`n`r`n$json"
+    }
+    $m1 = @{ jsonrpc="2.0"; id=1; method="initialize"; params=@{ rootUri=$rootUri } } | ConvertTo-Json -Compress -Depth 5
+    $m2 = @{ jsonrpc="2.0"; method="textDocument/didOpen"; params=@{ textDocument=@{ uri=$uri1; languageId="newpy"; version=1; text=$src } } } | ConvertTo-Json -Compress -Depth 5
+    $m3 = @{ jsonrpc="2.0"; id=2; method="textDocument/documentSymbol"; params=@{ textDocument=@{ uri=$uri1 } } } | ConvertTo-Json -Compress -Depth 5
+    $m4 = @{ jsonrpc="2.0"; id=3; method="textDocument/completion"; params=@{ textDocument=@{ uri=$uri1 }; position=@{ line=12; character=13 } } } | ConvertTo-Json -Compress -Depth 5
+    $m5 = @{ jsonrpc="2.0"; id=4; method="shutdown"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $m6 = @{ jsonrpc="2.0"; method="exit"; params=$null } | ConvertTo-Json -Compress -Depth 5
+    $payload = (Make-LspFrame48 $m1) + (Make-LspFrame48 $m2) + (Make-LspFrame48 $m3) + (Make-LspFrame48 $m4) + (Make-LspFrame48 $m5) + (Make-LspFrame48 $m6)
+
+    $lspOut = $payload | & $Compiler lsp 2>$null | Out-String
+    if ($LASTEXITCODE -eq 0 -and $lspOut -match '"name":"is_ok","kind":6' -and $lspOut -match '"label":"Ok"' -and $lspOut -match '"label":"is_ok"') {
+        Write-Host "[PASS] m48_ast_lsp_symbols_and_alias_completion" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host "[FAIL] m48_ast_lsp_symbols_and_alias_completion (got: $lspOut)" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# M50: std/gui layout polish (justify, min/max clamping, margins, grid cell alignment & set_visible)
+Run-Inline "m50_gui_layout_polish" @"
+import gui
+
+# 1. HBox justify="center"
+hc = gui.HBox(padding=0, gap=10, justify="center")
+hc.add(null_ptr(), width=80, height=30, tag="a")
+hc.add(null_ptr(), width=80, height=30, tag="b")
+hc.apply(0, 0, 400, 40, apply_bounds=False)
+if let ra = hc.rect_of("a")
+    assert(ra.x == 115 and ra.w == 80)
+else
+    assert(False)
+end
+if let rb = hc.rect_of("b")
+    assert(rb.x == 205 and rb.w == 80)
+else
+    assert(False)
+end
+
+# 2. HBox justify="space-between" and "space-evenly"
+hsb = gui.HBox(padding=0, gap=0, justify="space-between")
+hsb.add(null_ptr(), width=50, tag="s0").add(null_ptr(), width=50, tag="s1").add(null_ptr(), width=50, tag="s2")
+hsb.apply(0, 0, 350, 40, apply_bounds=False)
+if let r0 = hsb.rect_of("s0")
+    assert(r0.x == 0)
+else
+    assert(False)
+end
+if let r1 = hsb.rect_of("s1")
+    assert(r1.x == 150)
+else
+    assert(False)
+end
+if let r2 = hsb.rect_of("s2")
+    assert(r2.x == 300)
+else
+    assert(False)
+end
+
+hse = gui.HBox(padding=0, gap=0, justify="space-evenly")
+hse.add(null_ptr(), width=50, tag="e0").add(null_ptr(), width=50, tag="e1")
+hse.apply(0, 0, 250, 40, apply_bounds=False)
+if let re0 = hse.rect_of("e0")
+    assert(re0.x == 50)
+else
+    assert(False)
+end
+if let re1 = hse.rect_of("e1")
+    assert(re1.x == 150)
+else
+    assert(False)
+end
+
+# 3. Min/Max clamping with redistribution
+hmm = gui.HBox(padding=0, gap=0)
+hmm.add(null_ptr(), weight=1, max_width=120, tag="side")
+hmm.add(null_ptr(), weight=1, tag="main")
+hmm.apply(0, 0, 600, 40, apply_bounds=False)
+if let rs = hmm.rect_of("side")
+    assert(rs.w == 120)
+else
+    assert(False)
+end
+if let rm = hmm.rect_of("main")
+    assert(rm.x == 120 and rm.w == 480)
+else
+    assert(False)
+end
+
+# 4. Collapsible visibility (hidden item collapses space + gap)
+vv = gui.VBox(padding=0, gap=10)
+vv.add(null_ptr(), height=30, tag="top")
+vv.add(null_ptr(), height=30, tag="mid")
+vv.add(null_ptr(), weight=1, tag="bot")
+vv.set_visible("mid", False)
+vv.apply(0, 0, 200, 200, apply_bounds=False)
+if let rmid = vv.rect_of("mid")
+    assert(rmid == gui.LayoutRect(0, 0, 0, 0))
+else
+    assert(False)
+end
+if let rbot = vv.rect_of("bot")
+    assert(rbot.y == 40 and rbot.h == 160)
+else
+    assert(False)
+end
+
+# 5. GridLayout per-cell alignment and margins
+g = gui.GridLayout(1, 2, padding=0, hgap=0, vgap=0)
+g.add(null_ptr(), 0, 0, width=40, height=20, halign="center", valign="center", tag="c0")
+g.add(null_ptr(), 0, 1, margin=10, tag="c1")
+g.apply(0, 0, 200, 100, apply_bounds=False)
+if let rc0 = g.rect_of("c0")
+    assert(rc0 == gui.LayoutRect(30, 40, 40, 20))
+else
+    assert(False)
+end
+if let rc1 = g.rect_of("c1")
+    assert(rc1 == gui.LayoutRect(110, 10, 80, 80))
+else
+    assert(False)
+end
+
+print("m50_ok")
+"@ @(
+    "m50_ok"
+)
+
+# =========================================================================
+# Milestone 51: Usability Quick Wins (doc, fmt, repl, QUICKSTART)
+# =========================================================================
+
+if (Test-MatchesFilter "m51_doc_impl_and_variants") {
+    Write-Host -NoNewline "Test: m51_doc_impl_and_variants ..."
+    $docOut = (& $Compiler doc err) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $docOut -match "enum Result\[T, E\]" -and $docOut -match "Ok\(T\)" -and $docOut -match "impl Result\[T, E\]" -and $docOut -match "def unwrap\(self\)") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m51_fmt_impl_trait_and_match_arrow") {
+    Write-Host -NoNewline "Test: m51_fmt_impl_trait_and_match_arrow ..."
+    $fmtFile = Join-Path $TmpDir "m51_fmt_sample.np"
+    Set-Content -Path $fmtFile -Encoding UTF8 -Value @"
+trait Greet
+def greet(self) -> str
+end
+
+enum Opt
+Some(int)
+NoneVal
+end
+
+impl Opt
+def is_some(self) -> bool
+return match self
+case Opt.Some(_) => True
+case Opt.NoneVal => False
+end
+end
+end
+"@
+    & $Compiler fmt $fmtFile | Out-Null
+    $fmtRc = $LASTEXITCODE
+    & $Compiler fmt --check $fmtFile | Out-Null
+    $chkRc = $LASTEXITCODE
+    $fmtText = (Get-Content -Path $fmtFile -Raw) -replace "`r`n", "`n"
+    if ($fmtRc -eq 0 -and $chkRc -eq 0 -and $fmtText -match "    def greet\(self\) -> str\nend" -and $fmtText -match "            case Opt\.Some\(_\) => True\n            case Opt\.NoneVal => False") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+if (Test-MatchesFilter "m51_repl_bare_expr_autoprint") {
+    Write-Host -NoNewline "Test: m51_repl_bare_expr_autoprint ..."
+    $replOut = ("x = 20`nx + 22`n:quit`n" | & $Compiler repl) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $replOut -match "42") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 52: LSP Daily-Driver Polish (references, formatting, inlayHint)
+# =========================================================================
+
+if (Test-MatchesFilter "m52_lsp_refs_fmt_and_inlay_toggle") {
+    Write-Host -NoNewline "Test: m52_lsp_refs_fmt_and_inlay_toggle ..."
+    $lspDir = Join-Path $TmpDir "m52_lsp_ws"
+    New-Item -ItemType Directory -Force -Path $lspDir | Out-Null
+    $lspFile = Join-Path $lspDir "sample.np"
+    $sampleSrc = "def double(n: int)`nreturn n * 2`nend`n`nx = 21`nys = [1, 2, 3]`nres = double(x)`nprint(res)`n"
+    Set-Content -Path $lspFile -Encoding UTF8 -NoNewline -Value $sampleSrc
+    $uri = "file:///" + ($lspFile -replace "\\", "/")
+    $rootUri = "file:///" + ($lspDir -replace "\\", "/")
+
+    function Frame-Lsp([string]$jsonBody) {
+        $bytes = [System.Text.Encoding]::UTF8.GetByteCount($jsonBody)
+        return "Content-Length: $bytes`r`n`r`n$jsonBody"
+    }
+
+    $escSrc = ($sampleSrc -replace "\\", "\\\\" -replace '"', '\"' -replace "`r", "" -replace "`n", "\n")
+    $payload = ""
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"' + $rootUri + '"}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"' + $uri + '","languageId":"newpy","version":1,"text":"' + $escSrc + '"}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"' + $uri + '"},"position":{"line":0,"character":5},"context":{"includeDeclaration":true}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":3,"method":"textDocument/formatting","params":{"textDocument":{"uri":"' + $uri + '"},"options":{"tabSize":4,"insertSpaces":true}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"' + $uri + '"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{"newpy":{"inlayHints":{"enabled":false}}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint","params":{"textDocument":{"uri":"' + $uri + '"},"range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}}}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","id":6,"method":"shutdown","params":null}')
+    $payload += Frame-Lsp ('{"jsonrpc":"2.0","method":"exit","params":null}')
+
+    $lspOut = ($payload | & $Compiler lsp) -join "`n"
+    $okCaps = ($lspOut -match '"referencesProvider":true' -and $lspOut -match '"documentFormattingProvider":true' -and $lspOut -match '"inlayHintProvider":true')
+    $okFmt = ($lspOut -match '    return n \* 2')
+    $okIhOn = ($lspOut -match ': int' -and $lspOut -match ': list\[int\]' -and $lspOut -match ' -> int')
+    $okIhOff = ($lspOut -match '"id":5,"result":\[\]')
+    if ($LASTEXITCODE -eq 0 -and $okCaps -and $okFmt -and $okIhOn -and $okIhOff) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 53: Language & Stdlib Ergonomics
+# =========================================================================
+
+Run-Inline "m53_ergonomics_result_try_and_collections" @'
+import fs
+import json
+import toml
+import db
+import http
+import gui
+from err import Result
+
+# 1. str methods: removeprefix, removesuffix, isalnum, isspace
+assert("hello_world".removeprefix("hello_") == "world")
+assert("hello_world".removeprefix("nope") == "hello_world")
+assert("report.pdf".removesuffix(".pdf") == "report")
+assert("report.pdf".removesuffix(".txt") == "report.pdf")
+assert("abc123".isalnum() and not "abc_123".isalnum() and not "".isalnum())
+assert(" \t\r\n".isspace() and not " a ".isspace() and not "".isspace())
+
+# 2. list methods: insert, index
+xs = [10, 30, 40]
+xs.insert(1, 20)
+xs.insert(0, 5)
+xs.insert(99, 50)
+xs.insert(-1, 45)
+assert(xs == [5, 10, 20, 30, 40, 45, 50])
+assert(xs.index(20) == 2)
+assert(xs.index(50) == 6)
+
+caught = False
+try
+    _ = xs.index(999)
+catch e
+    caught = "ValueError" in e
+end
+assert(caught)
+
+# 3. dict methods: update, setdefault
+d = {"a": 1, "b": 2}
+d.update({"b": 20, "c": 30})
+assert(d["a"] == 1 and d["b"] == 20 and d["c"] == 30)
+v1 = d.setdefault("b", 99)
+v2 = d.setdefault("d", 40)
+assert(v1 == 20 and v2 == 40 and d["d"] == 40)
+
+# 4. Result[T, E] combinators
+r_ok = Result[int, str].Ok(10)
+r_err = Result[int, str].Err("bad")
+assert(r_ok.map(fn(x: int) => x * 2).unwrap() == 20)
+assert(r_ok.and_then(fn(x: int) => Result[int, str].Ok(x + 5)).unwrap() == 15)
+assert(r_err.map_err(fn(e: str) => "wrapped: " + e).unwrap_err() == "wrapped: bad")
+assert(r_err.or_else(fn(e: str) => Result[int, str].Ok(len(e))).unwrap() == 3)
+assert(r_ok.ok() == 10 and r_ok.err() == None)
+assert(r_err.ok() == None and r_err.err() == "bad")
+assert(r_err.unwrap_or_else(fn(e: str) => len(e) * 10) == 30)
+
+# 5. Broader try_* stdlib coverage
+rt = toml.try_parse("name = \"newpy\"\nver = 18\n")
+assert(rt.is_ok())
+rt_bad = toml.try_parse("= invalid")
+assert(rt_bad.is_err())
+rj_bad = json.try_load("__no_such_file_m53__.json")
+assert(rj_bad.is_err())
+rf_bad = fs.try_read_bytes("__no_such_file_m53__.bin")
+assert(rf_bad.is_err())
+rt_file_bad = toml.try_load("__no_such_file_m53__.toml")
+assert(rt_file_bad.is_err())
+
+# Typecheck references to db.try_open, http.try_get, and gui closure callbacks
+def _check_refs(run_it: bool) -> void
+    if run_it
+        _d = db.try_open(":memory:")
+        _h = http.try_get("http://127.0.0.1:1/")
+        w = gui.Window("t", 200, 120)
+        w.on_close_fn(fn() -> void => print("closed"))
+        _s = w.slider_fn(10, 10, 100, 24, 0, 100, 50, fn() -> void => print("slide"))
+    end
+end
+_check_refs(False)
+
+print("m53_ok")
+'@ @(
+    "m53_ok"
+)
+
+# =========================================================================
+# Milestone 54: Line-Accurate Runtime Tracebacks (-g / -O0 / --no-trace)
+# =========================================================================
+
+if (Test-MatchesFilter "m54_line_accurate_traceback") {
+    Write-Host -NoNewline "Test: m54_line_accurate_traceback ..."
+    $tbSrc = Join-Path $TmpDir "m54_tb.np"
+    $tbExe = Join-Path $TmpDir "m54_tb.exe"
+    $tbNoTraceExe = Join-Path $TmpDir "m54_tb_notrace.exe"
+    Set-Content -Path $tbSrc -Encoding UTF8 -Value @'
+def inner(x: int) -> int
+    a = x + 1
+    b = a * 2
+    if b > 0
+        raise "m54_boom"
+    end
+    return b
+end
+
+def outer(v: int) -> int
+    y = v + 10
+    return inner(y)
+end
+
+z = 5
+print(outer(z))
+'@
+    & $Compiler $tbSrc -O0 -o $tbExe | Out-Null
+    $rcCompile1 = $LASTEXITCODE
+    $tbErr = (& $tbExe 2>&1) -join "`n"
+    $rcRun1 = $LASTEXITCODE
+
+    & $Compiler $tbSrc -O2 --no-trace -o $tbNoTraceExe | Out-Null
+    $rcCompile2 = $LASTEXITCODE
+    $ntErr = (& $tbNoTraceExe 2>&1) -join "`n"
+    $rcRun2 = $LASTEXITCODE
+
+    $okLines = ($tbErr -match "line 16, in <module>" -and $tbErr -match "line 12, in outer" -and $tbErr -match "line 5, in inner" -and $tbErr -match "m54_boom")
+    $okNoTrace = ($ntErr -notmatch "Traceback" -and $ntErr -match "m54_boom")
+    if ($rcCompile1 -eq 0 -and $rcRun1 -ne 0 -and $okLines -and $rcCompile2 -eq 0 -and $rcRun2 -ne 0 -and $okNoTrace) {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        Write-Host "  -O0 stderr: $tbErr"
+        Write-Host "  --no-trace stderr: $ntErr"
+        $Failed++
+    }
+}
+
+# =========================================================================
+# Milestone 55: Developer Experience CLI (doctor, check, run --watch)
+# =========================================================================
+
+if (Test-MatchesFilter "m55_doctor_check_and_watch") {
+    Write-Host -NoNewline "Test: m55_doctor_check_and_watch ..."
+    $docOut = (& $Compiler doctor) -join "`n"
+    $rcDoc = $LASTEXITCODE
+
+    $chkOut = (& $Compiler check (Join-Path $Root "mini_ide")) -join "`n"
+    $rcChk = $LASTEXITCODE
+
+    $wFile = Join-Path $TmpDir "m55_watch.np"
+    Set-Content -Path $wFile -Encoding UTF8 -Value 'print("m55_watch_ok")'
+    $wOut = (& $Compiler run --watch --once $wFile) -join "`n"
+    $rcWatch = $LASTEXITCODE
+
+    if ($rcDoc -eq 0 -and $docOut -match "All checks passed" -and
+        $rcChk -eq 0 -and $chkOut -match "0 failed" -and
+        $rcWatch -eq 0 -and $wOut -match "m55_watch_ok") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        Write-Host "  doctor($rcDoc): $docOut"
+        Write-Host "  check($rcChk): $chkOut"
+        Write-Host "  watch($rcWatch): $wOut"
+        $Failed++
+    }
+}
+
+Run-Inline "entry_main_with_top_level_consts" @'
+const APP_VER = "1.2.3"
+GREETING = "hello"
+
+def main() -> int
+    print(f"{GREETING} {APP_VER}")
+    return 0
+end
+'@ @(
+    "hello 1.2.3"
+)
+
+Run-Inline "Method-level generics & polymorphic Result combinators" @'
+from err import Result
+import json
+
+class Box[T]
+    val: T
+
+    def map[U](self, f: (T) -> U) -> Box[U]
+        return Box(f(self.val))
+    end
+end
+
+def main() -> void
+    r1: Result[int, str] = Result[int, str].Ok(42)
+    r2: Result[str, str] = r1.map(fn(x) => f"v={x}")
+    e1: Result[int, str] = Result[int, str].Err("boom")
+    e2: Result[int, int] = e1.map_err(fn(msg) => len(msg))
+    p1: Result[str, str] = Result[str, str].Ok("{\"k\": 9}").and_then(fn(s) => json.try_parse(s)).map(fn(j) => json.stringify(j))
+    rec: Result[int, int] = e1.or_else(fn(msg) => Result[int, int].Err(len(msg) * 10))
+    b2: Box[str] = Box(7).map(fn(n) => str(n * 2))
+    print(r2.unwrap(), e2.unwrap_err(), p1.is_ok(), rec.unwrap_err(), b2.val)
+end
+'@ @(
+    "v=42 4 True 40 14"
+)
+
+# M60: Explicit method type arguments & expanded try_* stdlib coverage
+Run-Inline "m60_explicit_method_type_args_and_try_stdlib" @'
+import csv
+import re
+import cli
+import db
+from err import Result
+
+class Box[T]
+    val: T
+
+    def map[U](self, f: (T) -> U) -> Box[U]
+        return Box(f(self.val))
+    end
+end
+
+def main() -> void
+    r1: Result[int, str] = Result[int, str].Ok(21)
+    r2: Result[str, str] = r1.map[str](fn(x) => f"n={x * 2}")
+    b2: Box[str] = Box(9).map[str](fn(n) => f"b={n}")
+    c_ok = csv.try_parse("a,b\n1,2\n")
+    re_ok = re.try_compile("[0-9]+")
+    re_bad = re.try_compile("[unclosed")
+    p = cli.CliParser()
+    p.flag("verbose", "v", "Verbose")
+    cli_ok = p.try_parse(["-v", "file.np"])
+    conn = db.try_open(":memory:").unwrap()
+    ex = conn.try_execute("CREATE TABLE t (x INT)")
+    ins = conn.try_execute("INSERT INTO t VALUES (7)")
+    qr = conn.try_query("SELECT x FROM t")
+    conn.close()
+    print(r2.unwrap(), b2.val, c_ok.is_ok(), re_ok.is_ok(), re_bad.is_err(), cli_ok.is_ok(), ex.is_ok(), ins.is_ok(), len(qr.unwrap()))
+end
+'@ @(
+    "n=42 b=9 True True True True True True 1"
+)
+
+# M60: newpyc doc emits class/struct fields
+if (Test-MatchesFilter "M60 newpyc doc class fields") {
+    Write-Host -NoNewline "Test: M60 newpyc doc class fields ..."
+    $docOut = (& $Compiler doc http 2>&1) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $docOut -match "status: int" -and $docOut -match "body: str" -and $docOut -match "try_post") {
+        Write-Host " PASS" -ForegroundColor Green
+        $Passed++
+    } else {
+        Write-Host " FAIL" -ForegroundColor Red
+        $Failed++
+    }
+}
+
+# Mini-IDE unit tests (mini_ide/tests/*_test.np)
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np")) {
+    $tlabel = "mini_ide/tests/$mtest"
+    if (Test-MatchesFilter $tlabel) {
+        Write-Host -NoNewline "Test: $tlabel ..."
+        $mexe = Join-Path $TmpDir ("mini_ide_" + [System.IO.Path]::GetFileNameWithoutExtension($mtest) + ".exe")
+        & $Compiler (Join-Path $Root "mini_ide\tests\$mtest") -I (Join-Path $Root "mini_ide\src") -O0 -o $mexe --run | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host " PASS" -ForegroundColor Green
+            $Passed++
+        } else {
+            Write-Host " FAIL (exit $LASTEXITCODE)" -ForegroundColor Red
+            $Failed++
+        }
+    }
+}
+
+if ($Skipped -gt 0) {
+    Write-Host "=== Summary: $Passed passed, $Failed failed, $Skipped skipped ===" -ForegroundColor Cyan
+} else {
+    Write-Host "=== Summary: $Passed passed, $Failed failed ===" -ForegroundColor Cyan
+}
+if ($Failed -gt 0) {
+    exit 1
+}
