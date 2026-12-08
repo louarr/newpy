@@ -79,6 +79,7 @@ class IdeSettings
     recent_files: list[str]
     recent_folders: list[str]
     term_history: list[str]
+    disabled_plugins: list[str]
     editor_font: str
     editor_font_size: int
     output_font_size: int
@@ -106,6 +107,7 @@ class IdeSettings
         self.recent_files = []
         self.recent_folders = []
         self.term_history = []
+        self.disabled_plugins = []
         self.editor_font = "Cascadia Mono"
         self.editor_font_size = 11
         self.output_font_size = 10
@@ -149,6 +151,7 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + "  \"recent_files\": " + _json_str_array(cfg.recent_files) + ",\n"
     body = body + "  \"recent_folders\": " + _json_str_array(cfg.recent_folders) + ",\n"
     body = body + "  \"term_history\": " + _json_str_array(cfg.term_history) + ",\n"
+    body = body + "  \"disabled_plugins\": " + _json_str_array(cfg.disabled_plugins) + ",\n"
     body = body + "  \"editor_font\": \"" + _esc(cfg.editor_font) + "\",\n"
     body = body + f"  \"editor_font_size\": {cfg.editor_font_size},\n"
     body = body + f"  \"output_font_size\": {cfg.output_font_size},\n"
@@ -232,6 +235,20 @@ def load_settings(default_ws: str) -> IdeSettings
                     s = json.as_str(item) ?? ""
                     if s != ""
                         cfg.recent_folders.append(s)
+                    end
+                end
+            end
+        end
+        dp_v = json.get(parsed, "disabled_plugins")
+        if dp_v != None
+            dp_arr = json.as_array(dp_v)
+            if dp_arr != None
+                cfg.disabled_plugins = []
+                for item in dp_arr
+                    if let s = json.as_str(item)
+                        if s != ""
+                            cfg.disabled_plugins.append(s)
+                        end
                     end
                 end
             end

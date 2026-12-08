@@ -23,7 +23,7 @@ import git
 import watch
 import plugins
 
-APP_VERSION = "0.10.0"
+APP_VERSION = "0.11.0"
 
 st = state.IdeState()
 
@@ -416,11 +416,49 @@ def confirm_close_tab(idx: int) -> bool
     return False
 end
 
-def check_file(fpath: str, ed: gui.CodeEditor) -> void
-    ed.clear_diagnostics()
+def _norm_diag_path(p: str) -> str
+    return p.lower().replace("\\", "/")
+end
+
+def rebuild_problems_ui(target_path: str = "") -> void
     prob_tbl.clear()
-    st.problems = []
+    for p in st.problems
+        bn = path.basename(p.file) if p.file != "" else p.source
+        prob_tbl.add_row([p.severity, bn, f"{p.line}:{p.col}", p.message])
+    end
+    t_norm = _norm_diag_path(target_path)
+    for tab in st.tabs
+        tab_norm = _norm_diag_path(tab.path)
+        if t_norm == "" or tab_norm == t_norm
+            tab.editor.clear_diagnostics()
+            for p in st.problems
+                if _norm_diag_path(p.file) == tab_norm
+                    tab.editor.add_diagnostic(p.line, p.col, p.col + 6, p.sev_num, p.message)
+                end
+            end
+        end
+    end
+end
+
+def replace_problems_for_source(source: str, file_path: str, entries: list[state.ProblemEntry]) -> void
+    f_norm = _norm_diag_path(file_path)
+    kept: list[state.ProblemEntry] = []
+    for p in st.problems
+        if p.source == source and (f_norm == "" or _norm_diag_path(p.file) == f_norm)
+            continue
+        end
+        kept.append(p)
+    end
+    for e in entries
+        kept.append(e)
+    end
+    st.problems = kept
+    rebuild_problems_ui(file_path)
+end
+
+def check_file(fpath: str, ed: gui.CodeEditor) -> void
     if fpath == "" or not fs.exists(st.compiler)
+        replace_problems_for_source("compiler", "", [])
         return
     end
     run_cwd = path.dirname(fpath)
@@ -429,6 +467,7 @@ def check_file(fpath: str, ed: gui.CodeEditor) -> void
     end
     res = subprocess.run([st.compiler, fpath, "--check", "--json"], cwd=run_cwd)
     if res.ok()
+        replace_problems_for_source("compiler", "", [])
         sb.set_text(f"Check passed | {path.basename(fpath)}")
         return
     end
@@ -437,14 +476,12 @@ def check_file(fpath: str, ed: gui.CodeEditor) -> void
         raw = res.stderr.strip()
     end
     items = diagnostics.parse_diagnostics(raw)
-    count = 0
+    new_entries: list[state.ProblemEntry] = []
     for d in items
-        ed.add_diagnostic(d.line, d.col, d.col + 6, d.sev_num, d.message)
-        prob_tbl.add_row([d.severity, path.basename(fpath), f"{d.line}:{d.col}", d.message])
-        st.problems.append(state.ProblemEntry(fpath, d.line, d.col, d.message))
-        count = count + 1
+        new_entries.append(state.ProblemEntry(fpath, d.line, d.col, d.message, d.severity, d.sev_num, "compiler"))
     end
-    sb.set_text(f"Check: {count} problem(s) | {path.basename(fpath)}")
+    replace_problems_for_source("compiler", "", new_entries)
+    sb.set_text(f"Check: {len(new_entries)} problem(s) | {path.basename(fpath)}")
 end
 
 def on_editor_save() -> void
@@ -1244,6 +1281,7 @@ def on_open_folder(_: int) -> void
     d = gui.open_folder_dialog("Open Workspace Folder") ?? ""
     if d != ""
         st.workspace = d
+        reload_plugins()
         sync_terminal_cwd(d)
         st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
         save_ide_config()
@@ -1267,6 +1305,7 @@ def open_recent_folder_slot(slot: int) -> void
         d = st.settings.recent_folders[slot]
         if fs.is_dir(d)
             st.workspace = d
+            reload_plugins()
             sync_terminal_cwd(d)
             st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
             save_ide_config()
@@ -1404,6 +1443,7 @@ def on_new_project(_: int) -> void
         run_compiler(args, pdir, f"newpyc new {dest}")
         if fs.is_dir(dest)
             st.workspace = dest
+            reload_plugins()
             sync_terminal_cwd(dest)
             st.settings.recent_folders = config.add_recent(st.settings.recent_folders, dest)
             save_ide_config()
@@ -2635,13 +2675,12 @@ def on_goto_workspace_symbol(_: int) -> void
 end
 
 def on_check_workspace(_: int) -> void
-    prob_tbl.clear()
-    st.problems = []
+    replace_problems_for_source("compiler", "", [])
     dock.show_pane(PANE_PROBLEMS)
     dock.select_pane(PANE_PROBLEMS)
     files = fs.walk_files(st.workspace)
     checked = 0
-    total_probs = 0
+    ws_entries: list[state.ProblemEntry] = []
     for fpath in files
         if not fpath.lower().endswith(".np")
             continue
@@ -2661,13 +2700,12 @@ def on_check_workspace(_: int) -> void
         if raw != ""
             items = diagnostics.parse_diagnostics(raw)
             for d in items
-                prob_tbl.add_row([d.severity, path.basename(fpath), f"{d.line}:{d.col}", d.message])
-                st.problems.append(state.ProblemEntry(fpath, d.line, d.col, d.message))
-                total_probs = total_probs + 1
+                ws_entries.append(state.ProblemEntry(fpath, d.line, d.col, d.message, d.severity, d.sev_num, "compiler"))
             end
         end
     end
-    sb.set_text(f"Workspace check: {total_probs} problem(s) across {checked} file(s)")
+    replace_problems_for_source("compiler", "", ws_entries)
+    sb.set_text(f"Workspace check: {len(ws_entries)} problem(s) across {checked} file(s)")
 end
 
 def on_run_in_terminal(_: int) -> void
@@ -3370,8 +3408,9 @@ m_git.separator()
 m_git.item("Commit...", fn_ptr(on_git_commit))
 
 
-# ---- Phase 1 Plugin System (mini_ide 0.10.0) ----
+# ---- Plugin System (mini_ide 0.10-0.11) ----
 def reload_plugins() -> void
+    plugins.stop_all_daemons(st.plugin_daemons)
     st.plugin_specs = plugins.discover_plugins(st.workspace)
 end
 
@@ -3387,7 +3426,7 @@ def show_plugin_html_panel(title: str, html: str) -> void
     pw.show_modal()
 end
 
-def apply_plugin_actions(res: plugins.PluginResult, pname: str) -> void
+def apply_plugin_actions(res: plugins.PluginResult, pname: str, interactive: bool = True) -> void
     if not res.ok
         append_output(f"[Plugin:{pname}] Error: {res.error}\r\n")
         sb.set_text(f"Plugin error ({pname})")
@@ -3427,6 +3466,29 @@ def apply_plugin_actions(res: plugins.PluginResult, pname: str) -> void
                 st.tabs[idx].dirty = True
                 update_tab_title(idx)
             end
+        elif act.kind == "set_diagnostics"
+            dpath = act.path
+            if dpath == ""
+                idx = active_tab_index()
+                if idx >= 0 and idx < len(st.tabs)
+                    dpath = st.tabs[idx].path
+                end
+            end
+            p_entries: list[state.ProblemEntry] = []
+            for d in act.diagnostics
+                sev_num = 1
+                if d.severity == "warning"
+                    sev_num = 2
+                elif d.severity == "info"
+                    sev_num = 3
+                end
+                p_entries.append(state.ProblemEntry(dpath, d.line, d.col, d.message, d.severity, sev_num, "plugin:" + pname))
+            end
+            replace_problems_for_source("plugin:" + pname, dpath, p_entries)
+            if interactive and len(act.diagnostics) > 0
+                dock.show_pane(PANE_PROBLEMS)
+                dock.select_pane(PANE_PROBLEMS)
+            end
         end
     end
 end
@@ -3452,16 +3514,23 @@ def run_plugin_command(cmd: plugins.PluginCommand) -> void
         col = tab.editor.cursor_col()
     end
     sb.set_text(f"Running plugin: {cmd.title}...")
-    res = plugins.invoke_plugin(sp, "command", cmd.id, st.workspace, fpath, text, sel, ln, col)
-    apply_plugin_actions(res, sp.name)
+    if plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+        sb.set_text(f"Plugin disabled: {sp.name}")
+        return
+    end
+    res = plugins.invoke_plugin_managed(sp, st.plugin_daemons, "command", cmd.id, st.workspace, fpath, text, sel, ln, col)
+    apply_plugin_actions(res, sp.name, True)
 end
 
 def run_plugin_hooks(event: str, filepath: str, text: str) -> void
     for sp in st.plugin_specs
+        if plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+            continue
+        end
         for hk in sp.hooks
             if hk.event == event and plugins.matches_glob(filepath, hk.glob)
-                res = plugins.invoke_plugin(sp, event, "", st.workspace, filepath, text, "", 1, 1)
-                apply_plugin_actions(res, sp.name)
+                res = plugins.invoke_plugin_managed(sp, st.plugin_daemons, event, "", st.workspace, filepath, text, "", 1, 1)
+                apply_plugin_actions(res, sp.name, False)
             end
         end
     end
@@ -3476,7 +3545,7 @@ def _pl_apply_filter() -> void
     q = pi.value().strip().lower()
     pt.clear()
     st.pl_shown_cmds = []
-    cmds = plugins.all_commands(st.plugin_specs)
+    cmds = plugins.enabled_commands(st.plugin_specs, st.settings.disabled_plugins)
     for c in cmds
         hay = (c.plugin_name + " " + c.title + " " + c.id).lower()
         if q == "" or q in hay
@@ -3548,13 +3617,139 @@ def on_reload_plugins(_: int) -> void
 end
 
 def on_list_plugins(_: int) -> void
-    reload_plugins()
-    html = plugins.render_installed_plugins_html(st.plugin_specs, st.workspace)
+    if len(st.plugin_specs) == 0
+        reload_plugins()
+    end
+    html = plugins.render_installed_plugins_html(st.plugin_specs, st.workspace, st.settings.disabled_plugins, st.plugin_daemons)
     show_plugin_html_panel("Installed Mini-IDE Plugins", html)
+end
+
+
+def _pm_refresh_table() -> void
+    pt = st.pm_tbl
+    if pt == None
+        return
+    end
+    pt.clear()
+    for sp in st.plugin_specs
+        dis = plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+        status = "Disabled"
+        if not dis
+            if sp.mode == "daemon"
+                status = "Running (daemon)" if plugins.is_daemon_running(st.plugin_daemons, sp.name) else "Enabled (idle)"
+            else
+                status = "Enabled"
+            end
+        end
+        pt.add_row([sp.name, sp.version, sp.mode, status, f"{len(sp.commands)} cmd / {len(sp.hooks)} hook"])
+    end
+end
+
+def _pm_selected_spec() -> plugins.PluginSpec?
+    pt = st.pm_tbl
+    if pt != None
+        row = pt.selected_row()
+        if row >= 0 and row < len(st.plugin_specs)
+            st.pm_sel_name = st.plugin_specs[row].name
+            return st.plugin_specs[row]
+        end
+    end
+    if st.pm_sel_name != ""
+        return plugins.find_plugin(st.plugin_specs, st.pm_sel_name)
+    end
+    return None
+end
+
+def on_pm_toggle(_: int) -> void
+    sp = _pm_selected_spec()
+    if sp == None
+        return
+    end
+    if plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+        kept: list[str] = []
+        for d in st.settings.disabled_plugins
+            if d != sp.name
+                kept.append(d)
+            end
+        end
+        st.settings.disabled_plugins = kept
+        sb.set_text(f"Enabled plugin: {sp.name}")
+    else
+        st.settings.disabled_plugins.append(sp.name)
+        plugins.stop_daemon(st.plugin_daemons, sp.name)
+        replace_problems_for_source("plugin:" + sp.name, "", [])
+        sb.set_text(f"Disabled plugin: {sp.name}")
+    end
+    config.save_settings(st.settings)
+    _pm_refresh_table()
+end
+
+def on_pm_restart(_: int) -> void
+    sp = _pm_selected_spec()
+    if sp == None
+        return
+    end
+    if sp.mode != "daemon"
+        sb.set_text(f"Plugin '{sp.name}' is not a daemon (mode: {sp.mode})")
+        return
+    end
+    plugins.stop_daemon(st.plugin_daemons, sp.name)
+    sb.set_text(f"Reset daemon: {sp.name} (starts on next use)")
+    _pm_refresh_table()
+end
+
+def on_pm_reload(_: int) -> void
+    reload_plugins()
+    _pm_refresh_table()
+    sb.set_text(f"Reloaded {len(st.plugin_specs)} plugin(s)")
+end
+
+def on_pm_close(_: int) -> void
+    pw = st.pm_win
+    if pw != None
+        pw.end_modal()
+    end
+end
+
+def on_manage_plugins(_: int) -> void
+    if len(st.plugin_specs) == 0
+        reload_plugins()
+    end
+    pw = win.dialog("Plugin Manager", 680, 420)
+    dialogs.center_dialog(win, pw, 680, 420)
+    pt = pw.table(["Plugin", "Ver", "Mode", "Status", "Capabilities"], x=0, y=0, w=640, h=310)
+    pt.set_col_width(0, 140)
+    pt.set_col_width(1, 56)
+    pt.set_col_width(2, 74)
+    pt.set_col_width(3, 150)
+    pt.set_col_width(4, 190)
+    b_tog = pw.button("Enable / Disable", x=0, y=0, w=126, h=28, on_click=fn_ptr(on_pm_toggle))
+    b_rst = pw.button("Reset Daemon", x=0, y=0, w=120, h=28, on_click=fn_ptr(on_pm_restart))
+    b_rel = pw.button("Reload All", x=0, y=0, w=96, h=28, on_click=fn_ptr(on_pm_reload))
+    b_cls = pw.button("Close", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_pm_close))
+    brow = gui.HBox(padding=0, gap=8)
+    brow.add(b_tog.handle, width=126, height=28)
+    brow.add(b_rst.handle, width=120, height=28)
+    brow.add(b_rel.handle, width=96, height=28)
+    brow.add_spacer(weight=1)
+    brow.add(b_cls.handle, width=84, height=28)
+    root = gui.VBox(padding=12, gap=10)
+    root.add(pt.handle, weight=1)
+    root.add_hbox(brow, height=28)
+    pw.set_vbox(root)
+    st.pm_win = pw
+    st.pm_tbl = pt
+    _pm_refresh_table()
+    pw.set_theme(st.theme)
+    pw.show_modal()
+    st.pm_win = None
+    st.pm_tbl = None
+    st.pm_sel_name = ""
 end
 
 m_plugins = win.menu("Plugins")
 m_plugins.item("Run Plugin Command...", fn_ptr(on_plugin_palette))
+m_plugins.item("Manage Plugins...", fn_ptr(on_manage_plugins))
 m_plugins.item("Installed Plugins...", fn_ptr(on_list_plugins))
 m_plugins.separator()
 m_plugins.item("Reload Plugins", fn_ptr(on_reload_plugins))
@@ -3623,6 +3818,7 @@ def on_window_close() -> int
     end
     lsp.shutdown()
     debug.stop_session(st)
+    plugins.stop_all_daemons(st.plugin_daemons)
     save_ide_config()
     return 1
 end
@@ -3642,6 +3838,7 @@ def on_drop_files(paths_nl: str) -> void
         end
         if fs.is_dir(p)
             st.workspace = p
+            reload_plugins()
             sync_terminal_cwd(p)
             st.settings.recent_folders = config.add_recent(st.settings.recent_folders, p)
             save_ide_config()
@@ -3792,6 +3989,7 @@ def on_welcome_link(href: str) -> void
             target = st.welcome_paths[idx]
             if fs.is_dir(target)
                 st.workspace = target
+                reload_plugins()
                 sync_terminal_cwd(target)
                 st.settings.recent_folders = config.add_recent(st.settings.recent_folders, target)
                 save_ide_config()
@@ -4137,3 +4335,4 @@ reload_plugins()
 apply_all_settings()
 update_status_meta()
 win.run()
+plugins.stop_all_daemons(st.plugin_daemons)

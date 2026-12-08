@@ -1,10 +1,11 @@
-# NewPy Mini-IDE Plugin System (Phase 1: Declarative plugin.toml + Oneshot JSON Protocol)
+# NewPy Mini-IDE Plugin System (Declarative plugin.toml + Oneshot & Daemon NDJSON Protocols)
 import fs
 import json
 import os
 import path
 import subprocess
 import sys
+import time
 
 class PluginCommand
     plugin_name: str
@@ -58,6 +59,34 @@ class PluginSpec
     end
 end
 
+class PluginDiagnostic
+    line: int
+    col: int
+    severity: str
+    message: str
+
+    def __init__(self, line: int, col: int, severity: str, message: str)
+        self.line = line
+        self.col = col
+        self.severity = severity
+        self.message = message
+    end
+end
+
+class PluginDaemon
+    name: str
+    proc: subprocess.Popen
+    buf: str
+    last_timed_out: bool
+
+    def __init__(self, name: str, proc: subprocess.Popen)
+        self.name = name
+        self.proc = proc
+        self.buf = ""
+        self.last_timed_out = False
+    end
+end
+
 class PluginAction
     kind: str
     text: str
@@ -65,14 +94,16 @@ class PluginAction
     title: str
     line: int
     col: int
+    diagnostics: list[PluginDiagnostic]
 
-    def __init__(self, kind: str, text: str = "", path: str = "", title: str = "", line: int = 1, col: int = 1)
+    def __init__(self, kind: str, text: str = "", path: str = "", title: str = "", line: int = 1, col: int = 1, diagnostics: list[PluginDiagnostic] = [])
         self.kind = kind
         self.text = text
         self.path = path
         self.title = title
         self.line = line
         self.col = col
+        self.diagnostics = diagnostics
     end
 end
 
@@ -480,19 +511,35 @@ def parse_response_json(raw_stdout: str) -> PluginResult
     if let arr_v = root.get("actions")
         if let items = arr_v.as_array()
             for item in items
-            kind = item.get_str("type", "")
-            if kind == ""
-                continue
-            end
-            txt = item.get_str("text", "")
-            if txt == "" and kind == "show_html_panel"
-                txt = item.get_str("html", "")
-            end
-            ap = item.get_str("path", "")
-            atitle = item.get_str("title", "")
-            aln = item.get_int("line", 1)
-            acol = item.get_int("col", 1)
-                actions.append(PluginAction(kind, txt, ap, atitle, aln, acol))
+                kind = item.get_str("type", "")
+                if kind == ""
+                    continue
+                end
+                txt = item.get_str("text", "")
+                if txt == "" and kind == "show_html_panel"
+                    txt = item.get_str("html", "")
+                end
+                ap = item.get_str("path", "")
+                atitle = item.get_str("title", "")
+                aln = item.get_int("line", 1)
+                acol = item.get_int("col", 1)
+                diags: list[PluginDiagnostic] = []
+                if kind == "set_diagnostics"
+                    if let dv = item.get("diagnostics")
+                        if let dlist = dv.as_array()
+                            for d in dlist
+                                dl = d.get_int("line", 1)
+                                dc = d.get_int("col", 1)
+                                ds = d.get_str("severity", "warning")
+                                dm = d.get_str("message", "")
+                                if dm != ""
+                                    diags.append(PluginDiagnostic(dl, dc, ds, dm))
+                                end
+                            end
+                        end
+                    end
+                end
+                actions.append(PluginAction(kind, txt, ap, atitle, aln, acol, diags))
             end
         end
     end
@@ -525,7 +572,7 @@ def _esc_html(s: str) -> str
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 end
 
-def render_installed_plugins_html(specs: list[PluginSpec], workspace: str) -> str
+def render_installed_plugins_html(specs: list[PluginSpec], workspace: str, disabled: list[str] = [], daemons: list[PluginDaemon] = []) -> str
     h = "<html><head><style>"
     h = h + "body { font-family: Segoe UI; font-size: 13px; color: #1e293b; padding: 14px; }"
     h = h + "h1 { font-size: 18px; color: #0f172a; margin-bottom: 6px; }"
@@ -542,7 +589,13 @@ def render_installed_plugins_html(specs: list[PluginSpec], workspace: str) -> st
     else
         for sp in specs
             h = h + "<div class='card'>"
-            h = h + f"<div><span class='pname'>{_esc_html(sp.name)}</span> <span class='ver'>v{_esc_html(sp.version)} ({_esc_html(sp.mode)})</span></div>"
+            st_lbl = "Enabled"
+            if is_plugin_disabled(sp.name, disabled)
+                st_lbl = "Disabled"
+            elif sp.mode == "daemon"
+                st_lbl = "Running (daemon)" if is_daemon_running(daemons, sp.name) else "Enabled (idle)"
+            end
+            h = h + f"<div><span class='pname'>{_esc_html(sp.name)}</span> <span class='ver'>v{_esc_html(sp.version)} ({_esc_html(sp.mode)}) — {_esc_html(st_lbl)}</span></div>"
             if sp.description != ""
                 h = h + f"<p>{_esc_html(sp.description)}</p>"
             end
@@ -571,4 +624,182 @@ def render_installed_plugins_html(specs: list[PluginSpec], workspace: str) -> st
     end
     h = h + "</body></html>"
     return h
+end
+
+def is_plugin_disabled(name: str, disabled: list[str]) -> bool
+    for d in disabled
+        if d == name
+            return True
+        end
+    end
+    return False
+end
+
+def enabled_commands(specs: list[PluginSpec], disabled: list[str]) -> list[PluginCommand]
+    out: list[PluginCommand] = []
+    for sp in specs
+        if is_plugin_disabled(sp.name, disabled)
+            continue
+        end
+        for c in sp.commands
+            out.append(c)
+        end
+    end
+    return out
+end
+
+def _find_daemon_idx(daemons: list[PluginDaemon], name: str) -> int
+    for i in range(len(daemons))
+        if daemons[i].name == name
+            return i
+        end
+    end
+    return -1
+end
+
+def is_daemon_running(daemons: list[PluginDaemon], name: str) -> bool
+    idx = _find_daemon_idx(daemons, name)
+    if idx < 0
+        return False
+    end
+    return daemons[idx].proc.poll() == None
+end
+
+def stop_daemon(daemons: list[PluginDaemon], name: str) -> void
+    idx = _find_daemon_idx(daemons, name)
+    if idx < 0
+        return
+    end
+    try
+        daemons[idx].proc.kill()
+    catch _
+        pass
+    end
+    last = len(daemons) - 1
+    if idx != last
+        daemons[idx] = daemons[last]
+    end
+    daemons.pop()
+end
+
+def stop_all_daemons(daemons: list[PluginDaemon]) -> void
+    while len(daemons) > 0
+        d = daemons.pop()
+        try
+            d.proc.kill()
+        catch _
+            pass
+        end
+    end
+end
+
+def _read_daemon_line(d: PluginDaemon, timeout_ms: int) -> str?
+    d.last_timed_out = False
+    deadline = time.monotonic_ms() + (timeout_ms if timeout_ms > 0 else 5000)
+    while True
+        nl = d.buf.find("\n")
+        if nl >= 0
+            line = d.buf[:nl].strip()
+            d.buf = d.buf[nl + 1:]
+            if line == ""
+                continue
+            end
+            return line
+        end
+        chunk = d.proc.read_available()
+        if chunk != ""
+            d.buf = d.buf + chunk.replace("\r\n", "\n")
+            continue
+        end
+        if d.proc.poll() != None
+            rem = d.proc.read_available()
+            while rem != ""
+                d.buf = d.buf + rem.replace("\r\n", "\n")
+                rem = d.proc.read_available()
+            end
+            while True
+                nl2 = d.buf.find("\n")
+                if nl2 < 0
+                    break
+                end
+                line2 = d.buf[:nl2].strip()
+                d.buf = d.buf[nl2 + 1:]
+                if line2 != ""
+                    return line2
+                end
+            end
+            if d.buf.strip() != ""
+                tail = d.buf.strip()
+                d.buf = ""
+                return tail
+            end
+            return None
+        end
+        if time.monotonic_ms() >= deadline
+            d.last_timed_out = True
+            return None
+        end
+        time.sleep_ms(5)
+    end
+    return None
+end
+
+def invoke_daemon(spec: PluginSpec, daemons: list[PluginDaemon], event: str, command_id: str, workspace: str, filepath: str, text: str, selection: str, line: int, col: int) -> PluginResult
+    req = build_request_json(event, command_id, workspace, filepath, text, selection, line, col)
+    cwd = workspace if (workspace != "" and fs.is_dir(workspace)) else spec.dir_path
+    payload = req + "\n"
+
+    for attempt in range(2)
+        idx = _find_daemon_idx(daemons, spec.name)
+        if idx >= 0 and daemons[idx].proc.poll() != None
+            stop_daemon(daemons, spec.name)
+            idx = -1
+        end
+        if idx < 0
+            argv: list[str] = [spec.command]
+            for a in spec.args
+                argv.append(a)
+            end
+            try
+                proc = subprocess.Popen(argv, cwd=cwd)
+                daemons.append(PluginDaemon(spec.name, proc))
+                idx = len(daemons) - 1
+            catch err
+                return PluginResult(False, f"Failed to start daemon '{spec.name}': {err}", [])
+            end
+        end
+        d = daemons[idx]
+        nw = d.proc.write(payload)
+        if nw < len(payload)
+            stop_daemon(daemons, spec.name)
+            if attempt == 0
+                continue
+            end
+            return PluginResult(False, f"Failed writing to daemon '{spec.name}'", [])
+        end
+        if let resp_line = _read_daemon_line(d, spec.timeout_ms)
+            res = parse_response_json(resp_line)
+            if (not res.ok and ("Invalid plugin JSON" in res.error)) or d.buf.strip() != ""
+                stop_daemon(daemons, spec.name)
+            end
+            return res
+        end
+        timed_out = d.last_timed_out
+        stop_daemon(daemons, spec.name)
+        if timed_out
+            return PluginResult(False, f"Daemon '{spec.name}' timed out after {spec.timeout_ms}ms", [])
+        end
+        if attempt == 0
+            continue
+        end
+        return PluginResult(False, f"Daemon '{spec.name}' exited unexpectedly", [])
+    end
+    return PluginResult(False, f"Daemon '{spec.name}' failed", [])
+end
+
+def invoke_plugin_managed(spec: PluginSpec, daemons: list[PluginDaemon], event: str, command_id: str, workspace: str, filepath: str, text: str, selection: str, line: int, col: int) -> PluginResult
+    if spec.mode == "daemon"
+        return invoke_daemon(spec, daemons, event, command_id, workspace, filepath, text, selection, line, col)
+    end
+    return invoke_plugin(spec, event, command_id, workspace, filepath, text, selection, line, col)
 end

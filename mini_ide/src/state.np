@@ -35,12 +35,18 @@ class ProblemEntry
     line: int
     col: int
     message: str
+    severity: str
+    sev_num: int
+    source: str
 
-    def __init__(self, file: str, line: int, col: int, message: str = "")
+    def __init__(self, file: str, line: int, col: int, message: str = "", severity: str = "error", sev_num: int = 1, source: str = "compiler")
         self.file = file
         self.line = line
         self.col = col
         self.message = message
+        self.severity = severity
+        self.sev_num = sev_num
+        self.source = source
     end
 end
 
@@ -274,6 +280,10 @@ class IdeState
     pl_in: gui.Input?
     pl_tbl: gui.Table?
     pl_shown_cmds: list[plugins.PluginCommand]
+    plugin_daemons: list[plugins.PluginDaemon]
+    pm_win: gui.Window?
+    pm_tbl: gui.Table?
+    pm_sel_name: str
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -372,5 +382,9 @@ class IdeState
         self.pl_in = None
         self.pl_tbl = None
         self.pl_shown_cmds = []
+        self.plugin_daemons = []
+        self.pm_win = None
+        self.pm_tbl = None
+        self.pm_sel_name = ""
     end
 end

@@ -1,5 +1,5 @@
 [package]
 name = "mini_ide"
-version = "0.10.0"
+version = "0.11.0"
 entry = "src/main.np"
 opt = 2

@@ -1,0 +1,86 @@
+# Mini-IDE Persistent Daemon Plugin: NewPy Style Linter (NDJSON over stdio)
+import io
+import json
+
+def _lint_text(event: str, filepath: str, text: str) -> str
+    diags: list[json.Json] = []
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for i in range(len(lines))
+        ln = lines[i]
+        lno = i + 1
+        if len(ln) > 0 and (ln.endswith(" ") or ln.endswith("\t"))
+            tw_col = len(ln)
+            while tw_col > 1 and (ln[tw_col - 2] == " " or ln[tw_col - 2] == "\t")
+                tw_col = tw_col - 1
+            end
+            diags.append(json.Json.Object({
+                "line": json.Json.Int(lno),
+                "col": json.Json.Int(tw_col),
+                "severity": json.Json.Str("warning"),
+                "message": json.Json.Str("Style: trailing whitespace")
+            }))
+        end
+        tab_idx = ln.find("\t")
+        if tab_idx >= 0
+            diags.append(json.Json.Object({
+                "line": json.Json.Int(lno),
+                "col": json.Json.Int(tab_idx + 1),
+                "severity": json.Json.Str("warning"),
+                "message": json.Json.Str("Style: tab character found (prefer 4 spaces)")
+            }))
+        end
+        if len(ln) > 120
+            diags.append(json.Json.Object({
+                "line": json.Json.Int(lno),
+                "col": json.Json.Int(121),
+                "severity": json.Json.Str("info"),
+                "message": json.Json.Str(f"Style: line length {len(ln)} exceeds 120 chars")
+            }))
+        end
+        if len(diags) >= 100
+            break
+        end
+    end
+
+    actions: list[json.Json] = [
+        json.Json.Object({
+            "type": json.Json.Str("set_diagnostics"),
+            "path": json.Json.Str(filepath),
+            "diagnostics": json.Json.Array(diags)
+        })
+    ]
+    if event != "on_save"
+        actions.append(json.Json.Object({
+            "type": json.Json.Str("status"),
+            "text": json.Json.Str(f"Style Linter: {len(diags)} issue(s)")
+        }))
+    end
+    return json.stringify(json.Json.Object({"actions": json.Json.Array(actions)}))
+end
+
+def main()
+    while True
+        # io.read_line() returns "" on EOF (parent closed stdin pipe)
+        raw = io.read_line()
+        if raw == ""
+            break
+        end
+        trimmed = raw.strip()
+        if trimmed == ""
+            continue
+        end
+        pr = json.try_parse(trimmed)
+        if pr.is_err()
+            err = json.Json.Object({"error": json.Json.Str(f"Invalid request JSON: {pr.unwrap_err()}")})
+            print(json.stringify(err))
+            io.flush()
+            continue
+        end
+        req = pr.unwrap()
+        ev = req.get_str("event", "")
+        fpath = req.get_str("file", "")
+        text = req.get_str("text", "")
+        print(_lint_text(ev, fpath, text))
+        io.flush()
+    end
+end

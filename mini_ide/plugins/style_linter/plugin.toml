@@ -1,0 +1,15 @@
+[plugin]
+name = "style-linter"
+version = "0.1.0"
+description = "Persistent NDJSON daemon plugin checking trailing whitespace, tabs, and long lines (>120 chars) in .np files."
+command = "bin/style_linter.exe"
+mode = "daemon"
+timeout_ms = 5000
+
+[[commands]]
+id = "style.lint"
+title = "Style: Lint Active File"
+
+[[hooks]]
+event = "on_save"
+glob = "*.np"

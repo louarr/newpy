@@ -12,7 +12,7 @@ if ([string]::IsNullOrWhiteSpace($Compiler)) {
     else { $Compiler = "newpyc" }
 }
 
-foreach ($name in @("todo_scanner", "text_tools")) {
+foreach ($name in @("todo_scanner", "text_tools", "style_linter")) {
     $pdir = Join-Path $PluginsRoot $name
     $src = Join-Path $pdir "src\main.np"
     $binDir = Join-Path $pdir "bin"

@@ -54,5 +54,71 @@ def main()
     assert("demo-plug" in html and "Demo: Say Hello" in html)
     fs.remove_all(tmp_root)
 
+
+    # 5. Phase 2: set_diagnostics action parsing, daemon mode manifest, disabled filtering
+    diag_json = "{\"actions\":[{\"type\":\"set_diagnostics\",\"path\":\"a.np\",\"diagnostics\":[{\"line\":4,\"col\":10,\"severity\":\"warning\",\"message\":\"trailing space\"},{\"line\":9,\"col\":1,\"severity\":\"info\",\"message\":\"line too long\"}]}]}"
+    dres = plugins.parse_response_json(diag_json)
+    assert(dres.ok and len(dres.actions) == 1)
+    assert(dres.actions[0].kind == "set_diagnostics" and dres.actions[0].path == "a.np")
+    assert(len(dres.actions[0].diagnostics) == 2)
+    assert(dres.actions[0].diagnostics[0].line == 4 and dres.actions[0].diagnostics[0].severity == "warning")
+    assert(dres.actions[0].diagnostics[1].message == "line too long")
+
+    daemon_toml = "[plugin]\nname = \"lint-d\"\ncommand = \"bin/lint.exe\"\nmode = \"daemon\"\n"
+    if let sp_d = plugins.parse_manifest(daemon_toml, "")
+        assert(sp_d.mode == "daemon")
+    else
+        assert(False)
+    end
+
+    if let sp_self = sp_opt
+        self_specs: list[plugins.PluginSpec] = [sp_self]
+        assert(plugins.is_plugin_disabled("demo-plug", ["demo-plug", "other"]))
+        assert(not plugins.is_plugin_disabled("demo-plug", ["other"]))
+        assert(len(plugins.enabled_commands(self_specs, ["demo-plug"])) == 0)
+        assert(len(plugins.enabled_commands(self_specs, [])) == 2)
+    end
+
+    daemons: list[plugins.PluginDaemon] = []
+    assert(not plugins.is_daemon_running(daemons, "style-linter"))
+
+    # 6. End-to-end daemon lifecycle with built style_linter.exe (reuse + auto-restart)
+    linter_toml = path.join(path.join(path.join("mini_ide", "plugins"), "style_linter"), "plugin.toml")
+    if not fs.exists(linter_toml)
+        linter_toml = path.join(path.join("plugins", "style_linter"), "plugin.toml")
+    end
+    assert(fs.exists(linter_toml))
+    linter_dir = path.dirname(linter_toml)
+    if let lsp_spec = plugins.parse_manifest(fs.read_text(linter_toml), linter_dir)
+        assert(lsp_spec.mode == "daemon")
+        long_line = "x = \"" + ("a" * 120) + "\""
+        sample = "a = 1  \n  \tx = 2\n" + long_line + "\n"
+        r1 = plugins.invoke_plugin_managed(lsp_spec, daemons, "command", "style.lint", "", "demo.np", sample, "", 1, 1)
+        assert(r1.ok and plugins.is_daemon_running(daemons, "style-linter"))
+        assert(len(r1.actions) == 2 and r1.actions[0].kind == "set_diagnostics" and r1.actions[1].kind == "status")
+        assert(len(r1.actions[0].diagnostics) == 3)
+        assert(r1.actions[0].diagnostics[0].col == 6)
+        assert(r1.actions[0].diagnostics[1].col == 3)
+        assert(r1.actions[0].diagnostics[2].col == 121)
+
+        pid1 = daemons[0].proc.pid()
+        r2 = plugins.invoke_plugin_managed(lsp_spec, daemons, "on_save", "", "", "demo.np", "clean = 1\n", "", 1, 1)
+        assert(r2.ok and plugins.is_daemon_running(daemons, "style-linter"))
+        assert(daemons[0].proc.pid() == pid1)
+        assert(len(r2.actions) == 1 and len(r2.actions[0].diagnostics) == 0)
+
+        daemons[0].proc.kill()
+        r3 = plugins.invoke_plugin_managed(lsp_spec, daemons, "on_save", "", "", "demo.np", "bad \n", "", 1, 1)
+        assert(r3.ok and plugins.is_daemon_running(daemons, "style-linter"))
+        assert(daemons[0].proc.pid() != pid1)
+        assert(len(r3.actions[0].diagnostics) == 1)
+
+        plugins.stop_daemon(daemons, "style-linter")
+        assert(not plugins.is_daemon_running(daemons, "style-linter"))
+    else
+        assert(False)
+    end
+    plugins.stop_all_daemons(daemons)
+
     print("plugins_test ok")
 end

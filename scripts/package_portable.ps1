@@ -215,6 +215,33 @@ if (-not $SkipMiniIde -and -not (Test-Path $StageMiniIde) -and (Test-Path $MiniI
     }
 }
 
+# 3c. Build & bundle built-in Mini-IDE plugins into bin\plugins\<name>\
+$PluginsSrcRoot = Join-Path $Root "mini_ide\plugins"
+if (-not $SkipMiniIde -and (Test-Path $PluginsSrcRoot)) {
+    Write-Host "=== Building Mini-IDE plugins with portable toolchain ===" -ForegroundColor Cyan
+    $PortNewpyc = Join-Path $StageBin "newpyc.exe"
+    $StagePlugins = Join-Path $StageBin "plugins"
+    Get-ChildItem -Path $PluginsSrcRoot -Directory | ForEach-Object {
+        $pName = $_.Name
+        $pToml = Join-Path $_.FullName "plugin.toml"
+        $pSrc = Join-Path $_.FullName "src\main.np"
+        if ((Test-Path $pToml) -and (Test-Path $pSrc)) {
+            $dstDir = Join-Path $StagePlugins $pName
+            $dstBin = Join-Path $dstDir "bin"
+            New-Item -ItemType Directory -Force -Path $dstBin | Out-Null
+            $dstExe = Join-Path $dstBin "$pName.exe"
+            & $PortNewpyc $pSrc -O2 -o $dstExe
+            if ($LASTEXITCODE -ne 0) {
+                if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
+                Write-Warning "Plugin '$pName' build failed (exit $LASTEXITCODE); skipping"
+            } else {
+                Copy-Item -Force $pToml (Join-Path $dstDir "plugin.toml")
+                Write-Host "  [OK] Built plugin $pName.exe" -ForegroundColor Green
+            }
+        }
+    }
+}
+
 # 4. Zip bundle & write SHA256SUMS.txt
 $ZipPath = Join-Path $DistDir "$BundleName.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }

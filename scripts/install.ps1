@@ -27,6 +27,7 @@ if ($IsPortableBundle) {
     $StdSrc = Join-Path $RepoRoot "std"
     $DocsSrc = Join-Path $RepoRoot "docs"
     $ExamplesSrc = Join-Path $RepoRoot "examples"
+    $RepoPluginsSrc = Join-Path $RepoRoot "mini_ide\plugins"
     $EditorsSrc = $SrcBin
 }
 
@@ -46,6 +47,31 @@ if (Test-Path $RtLib) {
 $MiniIde = Join-Path $SrcBin "mini_ide.exe"
 if (Test-Path $MiniIde) {
     Copy-Item -Force $MiniIde (Join-Path $InstallBin "mini_ide.exe")
+}
+
+$PluginsSrc = Join-Path $SrcBin "plugins"
+$PluginsDst = Join-Path $InstallBin "plugins"
+if (Test-Path $PluginsSrc) {
+    if (Test-Path $PluginsDst) { Remove-Item -Recurse -Force $PluginsDst }
+    Copy-Item -Recurse -Force $PluginsSrc $PluginsDst
+    Write-Host "Installed bundled Mini-IDE plugins." -ForegroundColor Green
+} elseif ($RepoPluginsSrc -and (Test-Path $RepoPluginsSrc)) {
+    if (Test-Path $PluginsDst) { Remove-Item -Recurse -Force $PluginsDst }
+    $InstalledCount = 0
+    Get-ChildItem -Path $RepoPluginsSrc -Directory | ForEach-Object {
+        $pToml = Join-Path $_.FullName "plugin.toml"
+        $pBin = Join-Path $_.FullName "bin"
+        if ((Test-Path $pToml) -and (Test-Path $pBin)) {
+            $dstDir = Join-Path $PluginsDst $_.Name
+            New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            Copy-Item -Force $pToml (Join-Path $dstDir "plugin.toml")
+            Copy-Item -Recurse -Force $pBin (Join-Path $dstDir "bin")
+            $InstalledCount++
+        }
+    }
+    if ($InstalledCount -gt 0) {
+        Write-Host "Installed $InstalledCount built Mini-IDE plugin(s)." -ForegroundColor Green
+    }
 }
 
 # Copy std/
