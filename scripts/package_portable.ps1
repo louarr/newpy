@@ -49,6 +49,7 @@ if ([string]::IsNullOrWhiteSpace($LlvmMingwDir)) {
 if ([string]::IsNullOrWhiteSpace($LlvmMingwDir) -or -not (Test-Path (Join-Path $LlvmMingwDir "bin\x86_64-w64-mingw32-clang.exe"))) {
     throw "Could not find llvm-mingw UCRT. Download llvm-mingw-*-ucrt-x86_64.zip, extract to C:\tools\llvm-mingw (or toolchain\llvm-mingw), or pass -LlvmMingwDir <path>."
 }
+$LlvmMingwDir = (Resolve-Path -LiteralPath $LlvmMingwDir).Path.TrimEnd("\", "/")
 
 $MingwBin = Join-Path $LlvmMingwDir "bin"
 $MingwClang = Join-Path $MingwBin "x86_64-w64-mingw32-clang.exe"
@@ -156,6 +157,7 @@ if (Test-Path $ClangLibRoot) {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
         Copy-Item -Force $_.FullName $dst
         Copy-Item -Force $_.FullName (Join-Path $StageTcSysLib $_.Name)
+        Write-Host "  [RT] $rel"
     }
 }
 
