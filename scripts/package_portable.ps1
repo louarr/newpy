@@ -150,7 +150,7 @@ Get-ChildItem -Path $MingwBin -Filter "*.dll" -ErrorAction SilentlyContinue | Fo
 # Copy clang builtin runtime (libclang_rt.builtins-x86_64.a) if present under lib\clang
 $ClangLibRoot = Join-Path $LlvmMingwDir "lib\clang"
 if (Test-Path $ClangLibRoot) {
-    Get-ChildItem -Path $ClangLibRoot -Recurse -Filter "libclang_rt.builtins*x86_64*.a" -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-ChildItem -Path $ClangLibRoot -Recurse -Filter "libclang_rt.builtins*.a" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "x86_64" } | ForEach-Object {
         $rel = $_.FullName.Substring($LlvmMingwDir.Length).TrimStart("\")
         $dst = Join-Path (Join-Path $StageBin "toolchain") $rel
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
