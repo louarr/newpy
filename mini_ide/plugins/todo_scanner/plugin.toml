@@ -1,0 +1,11 @@
+[plugin]
+name = "todo-scanner"
+version = "0.1.0"
+description = "Scans the active workspace for TODO, FIXME, and NOTE comments and displays a styled HTML report."
+command = "bin/todo_scanner.exe"
+mode = "oneshot"
+timeout_ms = 10000
+
+[[commands]]
+id = "todo.scan"
+title = "TODO: Scan Workspace"

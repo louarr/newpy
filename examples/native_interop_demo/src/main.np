@@ -1,0 +1,56 @@
+# NewPy Example: External C Library Interop via newpy.toml [native] + std/ffi.Handle
+import ffi
+import sys
+
+extern
+    def counter_create(initial: i64) -> ptr
+    def counter_add(h: ptr, delta: i64) -> i64
+    def counter_get(h: ptr) -> i64
+    def counter_destroy_fn() -> ptr
+    def counter_destroyed_count() -> i64
+end
+
+class Counter
+    _h: ffi.Handle
+
+    def __init__(self, initial: int = 0)
+        self._h = ffi.handle(counter_create(initial), counter_destroy_fn(), "Counter")
+    end
+
+    def is_open(self) -> bool
+        return self._h.is_open()
+    end
+
+    def add(self, delta: int) -> int
+        return counter_add(self._h.ptr(), delta)
+    end
+
+    def value(self) -> int
+        return counter_get(self._h.ptr())
+    end
+
+    def close(self) -> void
+        self._h.close()
+    end
+
+    def __exit__(self) -> void
+        self._h.close()
+    end
+end
+
+def main()
+    # 1. Deterministic RAII cleanup with `with`
+    with Counter(10) as c
+        c.add(5)
+        c.add(27)
+        print(f"Counter inside `with`: {c.value()}")
+    end
+    print(f"Destroyed after `with`: {counter_destroyed_count()}")
+
+    # 2. Leak-safe GC finalizer fallback if close() is omitted
+    for i in range(5)
+        _temp = Counter(i)
+    end
+    sys.gc_collect()
+    print(f"Total destroyed (incl. GC): {counter_destroyed_count()}")
+end

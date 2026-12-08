@@ -1,0 +1,574 @@
+# NewPy Mini-IDE Plugin System (Phase 1: Declarative plugin.toml + Oneshot JSON Protocol)
+import fs
+import json
+import os
+import path
+import subprocess
+import sys
+
+class PluginCommand
+    plugin_name: str
+    id: str
+    title: str
+    shortcut: str
+
+    def __init__(self, plugin_name: str, id: str, title: str, shortcut: str = "")
+        self.plugin_name = plugin_name
+        self.id = id
+        self.title = title
+        self.shortcut = shortcut
+    end
+end
+
+class PluginHook
+    plugin_name: str
+    event: str
+    glob: str
+
+    def __init__(self, plugin_name: str, event: str, glob: str = "*")
+        self.plugin_name = plugin_name
+        self.event = event
+        self.glob = glob
+    end
+end
+
+class PluginSpec
+    name: str
+    version: str
+    description: str
+    dir_path: str
+    command: str
+    args: list[str]
+    mode: str
+    timeout_ms: int
+    commands: list[PluginCommand]
+    hooks: list[PluginHook]
+
+    def __init__(self, name: str, version: str, description: str, dir_path: str, command: str, args: list[str], mode: str, timeout_ms: int, commands: list[PluginCommand], hooks: list[PluginHook])
+        self.name = name
+        self.version = version
+        self.description = description
+        self.dir_path = dir_path
+        self.command = command
+        self.args = args
+        self.mode = mode
+        self.timeout_ms = timeout_ms
+        self.commands = commands
+        self.hooks = hooks
+    end
+end
+
+class PluginAction
+    kind: str
+    text: str
+    path: str
+    title: str
+    line: int
+    col: int
+
+    def __init__(self, kind: str, text: str = "", path: str = "", title: str = "", line: int = 1, col: int = 1)
+        self.kind = kind
+        self.text = text
+        self.path = path
+        self.title = title
+        self.line = line
+        self.col = col
+    end
+end
+
+class PluginResult
+    ok: bool
+    error: str
+    actions: list[PluginAction]
+
+    def __init__(self, ok: bool, error: str, actions: list[PluginAction])
+        self.ok = ok
+        self.error = error
+        self.actions = actions
+    end
+end
+
+def _strip_comment(line: str) -> str
+    in_s = False
+    in_d = False
+    esc = False
+    out = ""
+    for i in range(len(line))
+        ch = line[i]
+        if in_d
+            out = out + ch
+            if esc
+                esc = False
+            elif ch == "\\"
+                esc = True
+            elif ch == "\""
+                in_d = False
+            end
+        elif in_s
+            out = out + ch
+            if ch == "'"
+                in_s = False
+            end
+        else
+            if ch == "#"
+                break
+            elif ch == "\""
+                in_d = True
+                out = out + ch
+            elif ch == "'"
+                in_s = True
+                out = out + ch
+            else
+                out = out + ch
+            end
+        end
+    end
+    return out.strip()
+end
+
+def _unquote(raw: str) -> str
+    t = raw.strip()
+    if len(t) >= 2
+        if (t.startswith("\"") and t.endswith("\"")) or (t.startswith("'") and t.endswith("'"))
+            return t[1:len(t) - 1]
+        end
+    end
+    return t
+end
+
+def _parse_str_list(raw: str) -> list[str]
+    t = raw.strip()
+    out: list[str] = []
+    if not (t.startswith("[") and t.endswith("]"))
+        return out
+    end
+    inner = t[1:len(t) - 1].strip()
+    if inner == ""
+        return out
+    end
+    cur = ""
+    in_q = False
+    qch = ""
+    for i in range(len(inner))
+        ch = inner[i]
+        if in_q
+            if ch == qch
+                in_q = False
+            else
+                cur = cur + ch
+            end
+        else
+            if ch == "\"" or ch == "'"
+                in_q = True
+                qch = ch
+            elif ch == ","
+                item = cur.strip()
+                if item != ""
+                    out.append(item)
+                end
+                cur = ""
+            elif ch != " " and ch != "\t"
+                cur = cur + ch
+            end
+        end
+    end
+    tail = cur.strip()
+    if tail != ""
+        out.append(tail)
+    end
+    return out
+end
+
+def _parse_int_default(raw: str, fallback: int) -> int
+    t = _unquote(raw).strip()
+    if t == "" or not t.isdigit()
+        return fallback
+    end
+    return int(t)
+end
+
+def _is_abs_path(p: str) -> bool
+    if p == ""
+        return False
+    end
+    if p.startswith("/") or p.startswith("\\")
+        return True
+    end
+    if len(p) >= 2 and p[1] == ":"
+        return True
+    end
+    return False
+end
+
+def parse_manifest(toml_text: str, plugin_dir: str) -> PluginSpec?
+    name = ""
+    version = "0.1.0"
+    description = ""
+    command = ""
+    args: list[str] = []
+    mode = "oneshot"
+    timeout_ms = 10000
+    commands: list[PluginCommand] = []
+    hooks: list[PluginHook] = []
+
+    section = ""
+    cur_cmd_id = ""
+    cur_cmd_title = ""
+    cur_cmd_shortcut = ""
+    cur_hook_event = ""
+    cur_hook_glob = "*"
+
+    raw_lines = toml_text.replace("\r\n", "\n").split("\n")
+    for raw_ln in raw_lines
+        ln = _strip_comment(raw_ln)
+        if ln == ""
+            continue
+        end
+        if ln.startswith("[[") and ln.endswith("]]")
+            if section == "commands" and cur_cmd_id != ""
+                t_lbl = cur_cmd_title if cur_cmd_title != "" else cur_cmd_id
+                commands.append(PluginCommand("", cur_cmd_id, t_lbl, cur_cmd_shortcut))
+                cur_cmd_id = ""
+                cur_cmd_title = ""
+                cur_cmd_shortcut = ""
+            elif section == "hooks" and cur_hook_event != ""
+                hooks.append(PluginHook("", cur_hook_event, cur_hook_glob))
+                cur_hook_event = ""
+                cur_hook_glob = "*"
+            end
+            section = ln[2:len(ln) - 2].strip()
+            continue
+        end
+        if ln.startswith("[") and ln.endswith("]")
+            if section == "commands" and cur_cmd_id != ""
+                t_lbl = cur_cmd_title if cur_cmd_title != "" else cur_cmd_id
+                commands.append(PluginCommand("", cur_cmd_id, t_lbl, cur_cmd_shortcut))
+                cur_cmd_id = ""
+                cur_cmd_title = ""
+                cur_cmd_shortcut = ""
+            elif section == "hooks" and cur_hook_event != ""
+                hooks.append(PluginHook("", cur_hook_event, cur_hook_glob))
+                cur_hook_event = ""
+                cur_hook_glob = "*"
+            end
+            section = ln[1:len(ln) - 1].strip()
+            continue
+        end
+        eq = ln.find("=")
+        if eq <= 0
+            continue
+        end
+        k = ln[:eq].strip()
+        rv = ln[eq + 1:].strip()
+        v = _unquote(rv)
+        if section == "plugin" or section == ""
+            if k == "name"
+                name = v
+            elif k == "version"
+                version = v
+            elif k == "description"
+                description = v
+            elif k == "command"
+                command = v
+            elif k == "args"
+                args = _parse_str_list(rv)
+            elif k == "mode"
+                mode = v
+            elif k == "timeout_ms"
+                timeout_ms = _parse_int_default(rv, 10000)
+            end
+        elif section == "commands"
+            if k == "id"
+                cur_cmd_id = v
+            elif k == "title"
+                cur_cmd_title = v
+            elif k == "shortcut"
+                cur_cmd_shortcut = v
+            end
+        elif section == "hooks"
+            if k == "event"
+                cur_hook_event = v
+            elif k == "glob"
+                cur_hook_glob = v
+            end
+        end
+    end
+
+    if section == "commands" and cur_cmd_id != ""
+        t_lbl = cur_cmd_title if cur_cmd_title != "" else cur_cmd_id
+        commands.append(PluginCommand("", cur_cmd_id, t_lbl, cur_cmd_shortcut))
+    elif section == "hooks" and cur_hook_event != ""
+        hooks.append(PluginHook("", cur_hook_event, cur_hook_glob))
+    end
+
+    if name == "" or command == ""
+        return None
+    end
+
+    for c in commands
+        c.plugin_name = name
+    end
+    for h in hooks
+        h.plugin_name = name
+    end
+
+    resolved_cmd = command
+    if not _is_abs_path(command) and plugin_dir != ""
+        cand = path.join(plugin_dir, command)
+        if fs.exists(cand)
+            resolved_cmd = cand
+        elif sys.is_windows() and not cand.lower().endswith(".exe") and fs.exists(cand + ".exe")
+            resolved_cmd = cand + ".exe"
+        end
+    end
+
+    return PluginSpec(name, version, description, plugin_dir, resolved_cmd, args, mode, timeout_ms, commands, hooks)
+end
+
+def default_plugin_dirs(workspace: str) -> list[str]
+    dirs: list[str] = []
+    # 1. Bundled plugins next to mini_ide.exe or repo mini_ide/plugins
+    exe_dir = path.dirname(sys.exe_path())
+    if exe_dir != ""
+        dirs.append(path.join(exe_dir, "plugins"))
+        parent_dir = path.dirname(exe_dir)
+        if parent_dir != ""
+            dirs.append(path.join(parent_dir, "plugins"))
+        end
+    end
+    # 2. User-level plugins directory
+    if sys.is_windows()
+        appdata = os.getenv_or("APPDATA", "")
+        if appdata != ""
+            dirs.append(path.join(path.join(appdata, "mini_ide"), "plugins"))
+        end
+    else
+        home = os.getenv_or("HOME", "")
+        if home != ""
+            dirs.append(path.join(path.join(path.join(home, ".config"), "mini_ide"), "plugins"))
+        end
+    end
+    # 3. Workspace-local plugins directory
+    if workspace != ""
+        dirs.append(path.join(path.join(workspace, ".mini_ide"), "plugins"))
+        dirs.append(path.join(path.join(workspace, "mini_ide"), "plugins"))
+    end
+    return dirs
+end
+
+def discover_plugins(workspace: str, extra_dirs: list[str] = []) -> list[PluginSpec]
+    search_dirs: list[str] = []
+    for d in default_plugin_dirs(workspace)
+        search_dirs.append(d)
+    end
+    for d in extra_dirs
+        search_dirs.append(d)
+    end
+
+    specs: list[PluginSpec] = []
+    seen_idx: dict[str, int] = {}
+
+    for root in search_dirs
+        if root == "" or not fs.is_dir(root)
+            continue
+        end
+        for entry in fs.listdir(root)
+            pdir = path.join(root, entry)
+            if not fs.is_dir(pdir)
+                continue
+            end
+            manifest = path.join(pdir, "plugin.toml")
+            if not fs.exists(manifest)
+                continue
+            end
+            txt = ""
+            try
+                txt = fs.read_text(manifest)
+            catch _
+                continue
+            end
+            if let sp = parse_manifest(txt, pdir)
+                if sp.name in seen_idx
+                    specs[seen_idx[sp.name]] = sp
+                else
+                    seen_idx[sp.name] = len(specs)
+                    specs.append(sp)
+                end
+            end
+        end
+    end
+    return specs
+end
+
+def all_commands(specs: list[PluginSpec]) -> list[PluginCommand]
+    out: list[PluginCommand] = []
+    for sp in specs
+        for c in sp.commands
+            out.append(c)
+        end
+    end
+    return out
+end
+
+def find_plugin(specs: list[PluginSpec], name: str) -> PluginSpec?
+    for sp in specs
+        if sp.name == name
+            return sp
+        end
+    end
+    return None
+end
+
+def matches_glob(filepath: str, pattern: str) -> bool
+    p = pattern.strip()
+    if p == "" or p == "*"
+        return True
+    end
+    bn = path.basename(filepath).lower()
+    parts = p.split(",")
+    for raw in parts
+        g = raw.strip().lower()
+        if g == "" or g == "*"
+            return True
+        end
+        if g.startswith("*")
+            suf = g[1:]
+            if bn.endswith(suf)
+                return True
+            end
+        elif g.endswith("*")
+            pre = g[:len(g) - 1]
+            if bn.startswith(pre)
+                return True
+            end
+        elif bn == g
+            return True
+        end
+    end
+    return False
+end
+
+def build_request_json(event: str, command_id: str, workspace: str, filepath: str, text: str, selection: str, line: int, col: int) -> str
+    obj: dict[str, json.Json] = {
+        "event": json.Json.Str(event),
+        "command": json.Json.Str(command_id),
+        "workspace": json.Json.Str(workspace),
+        "file": json.Json.Str(filepath),
+        "text": json.Json.Str(text),
+        "selection": json.Json.Str(selection),
+        "line": json.Json.Int(line),
+        "col": json.Json.Int(col)
+    }
+    return json.stringify(json.Json.Object(obj))
+end
+
+def parse_response_json(raw_stdout: str) -> PluginResult
+    trimmed = raw_stdout.strip()
+    if trimmed == ""
+        return PluginResult(True, "", [])
+    end
+    parsed = json.try_parse(trimmed)
+    if parsed.is_err()
+        return PluginResult(False, f"Invalid plugin JSON: {parsed.unwrap_err()}", [])
+    end
+    root = parsed.unwrap()
+    err_msg = root.get_str("error", "")
+    if err_msg != ""
+        return PluginResult(False, err_msg, [])
+    end
+    actions: list[PluginAction] = []
+    if let arr_v = root.get("actions")
+        if let items = arr_v.as_array()
+            for item in items
+            kind = item.get_str("type", "")
+            if kind == ""
+                continue
+            end
+            txt = item.get_str("text", "")
+            if txt == "" and kind == "show_html_panel"
+                txt = item.get_str("html", "")
+            end
+            ap = item.get_str("path", "")
+            atitle = item.get_str("title", "")
+            aln = item.get_int("line", 1)
+            acol = item.get_int("col", 1)
+                actions.append(PluginAction(kind, txt, ap, atitle, aln, acol))
+            end
+        end
+    end
+    return PluginResult(True, "", actions)
+end
+
+def invoke_plugin(spec: PluginSpec, event: str, command_id: str, workspace: str, filepath: str, text: str, selection: str, line: int, col: int) -> PluginResult
+    argv: list[str] = [spec.command]
+    for a in spec.args
+        argv.append(a)
+    end
+    req = build_request_json(event, command_id, workspace, filepath, text, selection, line, col)
+    cwd = workspace if (workspace != "" and fs.is_dir(workspace)) else spec.dir_path
+    run_res = subprocess.try_run(argv, cwd=cwd, input_text=req, timeout_ms=spec.timeout_ms)
+    if run_res.is_err()
+        return PluginResult(False, f"Failed to run plugin '{spec.name}': {run_res.unwrap_err()}", [])
+    end
+    cp = run_res.unwrap()
+    if cp.returncode != 0
+        msg = cp.stderr.strip()
+        if msg == ""
+            msg = f"Plugin '{spec.name}' exited with code {cp.returncode}"
+        end
+        return PluginResult(False, msg, [])
+    end
+    return parse_response_json(cp.stdout)
+end
+
+def _esc_html(s: str) -> str
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+end
+
+def render_installed_plugins_html(specs: list[PluginSpec], workspace: str) -> str
+    h = "<html><head><style>"
+    h = h + "body { font-family: Segoe UI; font-size: 13px; color: #1e293b; padding: 14px; }"
+    h = h + "h1 { font-size: 18px; color: #0f172a; margin-bottom: 6px; }"
+    h = h + ".meta { color: #64748b; font-size: 12px; margin-bottom: 12px; }"
+    h = h + ".card { border: 1px solid #cbd5e1; padding: 10px; margin-bottom: 10px; background: #f8fafc; }"
+    h = h + ".pname { font-size: 15px; font-weight: bold; color: #1d4ed8; }"
+    h = h + ".ver { color: #64748b; font-size: 12px; }"
+    h = h + "code { font-family: Consolas; background: #e2e8f0; padding: 1px 4px; }"
+    h = h + "</style></head><body>"
+    h = h + f"<h1>Installed Mini-IDE Plugins ({len(specs)})</h1>"
+    h = h + f"<div class='meta'>Workspace: <code>{_esc_html(workspace)}</code></div>"
+    if len(specs) == 0
+        h = h + "<p>No plugins discovered. Place plugin folders with a <code>plugin.toml</code> in <code>.mini_ide/plugins/</code>, <code>%APPDATA%/mini_ide/plugins/</code>, or <code>mini_ide/plugins/</code>.</p>"
+    else
+        for sp in specs
+            h = h + "<div class='card'>"
+            h = h + f"<div><span class='pname'>{_esc_html(sp.name)}</span> <span class='ver'>v{_esc_html(sp.version)} ({_esc_html(sp.mode)})</span></div>"
+            if sp.description != ""
+                h = h + f"<p>{_esc_html(sp.description)}</p>"
+            end
+            h = h + f"<div class='meta'>Command: <code>{_esc_html(sp.command)}</code></div>"
+            if len(sp.commands) > 0
+                h = h + "<ul>"
+                for c in sp.commands
+                    h = h + f"<li><b>{_esc_html(c.title)}</b> (<code>{_esc_html(c.id)}</code>)</li>"
+                end
+                h = h + "</ul>"
+            end
+            if len(sp.hooks) > 0
+                h = h + "<div class='meta'>Hooks: "
+                first = True
+                for hk in sp.hooks
+                    if not first
+                        h = h + ", "
+                    end
+                    first = False
+                    h = h + f"<code>{_esc_html(hk.event)}</code> ({_esc_html(hk.glob)})"
+                end
+                h = h + "</div>"
+            end
+            h = h + "</div>"
+        end
+    end
+    h = h + "</body></html>"
+    return h
+end

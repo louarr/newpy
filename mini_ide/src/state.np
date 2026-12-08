@@ -2,6 +2,7 @@ import gui
 import os
 import subprocess
 import config
+import plugins
 
 class TreeEntry
     label: str
@@ -268,6 +269,11 @@ class IdeState
     ws_tbl: gui.Table?
     ws_paths: list[str]
     ws_lines: list[int]
+    plugin_specs: list[plugins.PluginSpec]
+    pl_win: gui.Window?
+    pl_in: gui.Input?
+    pl_tbl: gui.Table?
+    pl_shown_cmds: list[plugins.PluginCommand]
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -361,5 +367,10 @@ class IdeState
         self.ws_tbl = None
         self.ws_paths = []
         self.ws_lines = []
+        self.plugin_specs = []
+        self.pl_win = None
+        self.pl_in = None
+        self.pl_tbl = None
+        self.pl_shown_cmds = []
     end
 end

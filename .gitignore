@@ -4,13 +4,16 @@ build_mingw/
 dist/
 toolchain/
 *.exe
+*.dll
 *.obj
 *.lib
 *.pdb
+*.npdbg
 *.ilk
 *.ll
 *.o
 *.out
+target/
 
 # IDE / Editor directories
 .vs/

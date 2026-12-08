@@ -1,0 +1,15 @@
+[plugin]
+name = "text-tools"
+version = "0.1.0"
+description = "Sort lines or pretty-print JSON in the active editor."
+command = "bin/text_tools.exe"
+mode = "oneshot"
+timeout_ms = 5000
+
+[[commands]]
+id = "text.sort_lines"
+title = "Text: Sort Lines (Selection or Document)"
+
+[[commands]]
+id = "text.json_pretty"
+title = "Text: Format JSON Document"

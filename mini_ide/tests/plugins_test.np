@@ -1,0 +1,58 @@
+import fs
+import os
+import path
+import plugins
+
+def main()
+    # 1. Parse manifest with [plugin], multiple [[commands]], and [[hooks]]
+    sample_toml = "[plugin]\nname = \"demo-plug\"\nversion = \"1.2.3\"\ndescription = \"Demo plugin\"\ncommand = \"bin/demo\"\nargs = [\"--json\", \"--fast\"]\nmode = \"oneshot\"\ntimeout_ms = 7500\n\n[[commands]]\nid = \"demo.hello\"\ntitle = \"Demo: Say Hello\"\nshortcut = \"Ctrl+Alt+H\"\n\n[[commands]]\nid = \"demo.report\"\ntitle = \"Demo: Show Report\"\n\n[[hooks]]\nevent = \"on_save\"\nglob = \"*.np,*.json\"\n"
+    sp_opt = plugins.parse_manifest(sample_toml, "")
+    assert(sp_opt != None)
+    if let sp = sp_opt
+        assert(sp.name == "demo-plug")
+        assert(sp.version == "1.2.3")
+        assert(sp.mode == "oneshot")
+        assert(sp.timeout_ms == 7500)
+        assert(len(sp.args) == 2 and sp.args[0] == "--json" and sp.args[1] == "--fast")
+        assert(len(sp.commands) == 2)
+        assert(sp.commands[0].id == "demo.hello" and sp.commands[0].plugin_name == "demo-plug")
+        assert(sp.commands[1].id == "demo.report" and sp.commands[1].title == "Demo: Show Report")
+        assert(len(sp.hooks) == 1 and sp.hooks[0].event == "on_save" and sp.hooks[0].glob == "*.np,*.json")
+    end
+
+    # 2. Glob matching
+    assert(plugins.matches_glob("src/main.np", "*.np"))
+    assert(plugins.matches_glob("config.json", "*.np,*.json"))
+    assert(not plugins.matches_glob("readme.md", "*.np,*.json"))
+    assert(plugins.matches_glob("anything.txt", "*"))
+
+    # 3. Request builder & response parser
+    req = plugins.build_request_json("command", "demo.hello", "/ws", "/ws/a.np", "hello", "hel", 3, 2)
+    assert("\"demo.hello\"" in req and "\"/ws/a.np\"" in req)
+
+    resp_ok = plugins.parse_response_json("{\"actions\":[{\"type\":\"append_output\",\"text\":\"hi\\n\"},{\"type\":\"show_html_panel\",\"title\":\"Report\",\"html\":\"<h1>OK</h1>\"},{\"type\":\"open_file\",\"path\":\"a.np\",\"line\":7,\"col\":2}]}")
+    assert(resp_ok.ok and len(resp_ok.actions) == 3)
+    assert(resp_ok.actions[0].kind == "append_output" and resp_ok.actions[0].text == "hi\n")
+    assert(resp_ok.actions[1].kind == "show_html_panel" and resp_ok.actions[1].title == "Report" and resp_ok.actions[1].text == "<h1>OK</h1>")
+    assert(resp_ok.actions[2].kind == "open_file" and resp_ok.actions[2].line == 7 and resp_ok.actions[2].col == 2)
+
+    resp_err = plugins.parse_response_json("{\"error\":\"boom\"}")
+    assert(not resp_err.ok and resp_err.error == "boom")
+
+    resp_bad = plugins.parse_response_json("{not valid json")
+    assert(not resp_bad.ok and "Invalid plugin JSON" in resp_bad.error)
+
+    # 4. Discover plugins from a temp directory
+    tmp_root = path.join(os.temp_dir(), "mini_ide_plugins_test")
+    p1_dir = path.join(tmp_root, "alpha")
+    fs.mkdir_all(p1_dir)
+    fs.write_text(path.join(p1_dir, "plugin.toml"), sample_toml)
+    found = plugins.discover_plugins("", [tmp_root])
+    hit = plugins.find_plugin(found, "demo-plug")
+    assert(hit != None)
+    html = plugins.render_installed_plugins_html(found, tmp_root)
+    assert("demo-plug" in html and "Demo: Say Hello" in html)
+    fs.remove_all(tmp_root)
+
+    print("plugins_test ok")
+end

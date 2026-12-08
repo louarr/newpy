@@ -1637,28 +1637,37 @@ static char* np_str_dup_range(const char* s, size_t len) {
 }
 
 char* np_str_strip(const char* s) {
+    const char* volatile _gc_keep = s;
     if (!s) s = "";
     size_t len = strlen(s);
     size_t start = 0;
     while (start < len && isspace((unsigned char)s[start])) start++;
     size_t end = len;
     while (end > start && isspace((unsigned char)s[end - 1])) end--;
-    return np_str_dup_range(s + start, end - start);
+    char* res = np_str_dup_range(s + start, end - start);
+    (void)_gc_keep;
+    return res;
 }
 
 char* np_str_lstrip(const char* s) {
+    const char* volatile _gc_keep = s;
     if (!s) s = "";
     size_t len = strlen(s);
     size_t start = 0;
     while (start < len && isspace((unsigned char)s[start])) start++;
-    return np_str_dup_range(s + start, len - start);
+    char* res = np_str_dup_range(s + start, len - start);
+    (void)_gc_keep;
+    return res;
 }
 
 char* np_str_rstrip(const char* s) {
+    const char* volatile _gc_keep = s;
     if (!s) s = "";
     size_t len = strlen(s);
     while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
-    return np_str_dup_range(s, len);
+    char* res = np_str_dup_range(s, len);
+    (void)_gc_keep;
+    return res;
 }
 
 int64_t np_str_count(const char* s, const char* sub) {
@@ -1733,8 +1742,9 @@ bool np_str_isalpha(const char* s) {
 }
 
 NpList* np_str_splitlines(const char* s) {
+    const char* volatile _gc_keep_s = s;
     NpList* out = np_list_new(0);
-    if (!s || !s[0]) return out;
+    if (!s || !s[0]) { (void)_gc_keep_s; return out; }
     const char* p = s;
     while (*p) {
         const char* start = p;
@@ -1744,6 +1754,7 @@ NpList* np_str_splitlines(const char* s) {
         if (*p == '\r' && p[1] == '\n') p += 2;
         else if (*p == '\n' || *p == '\r') p += 1;
     }
+    (void)_gc_keep_s;
     return out;
 }
 
@@ -1811,6 +1822,9 @@ int64_t np_str_rfind(const char* s, const char* sub) {
 }
 
 char* np_str_replace(const char* s, const char* old_s, const char* new_s) {
+    const char* volatile _gc_keep_s = s;
+    const char* volatile _gc_keep_old = old_s;
+    const char* volatile _gc_keep_new = new_s;
     if (!s) s = "";
     if (!old_s) old_s = "";
     if (!new_s) new_s = "";
@@ -1868,10 +1882,15 @@ char* np_str_replace(const char* s, const char* old_s, const char* new_s) {
         dst += rem;
     }
     *dst = '\0';
+    (void)_gc_keep_s;
+    (void)_gc_keep_old;
+    (void)_gc_keep_new;
     return out;
 }
 
 NpList* np_str_split(const char* s, const char* sep) {
+    const char* volatile _gc_keep_s = s;
+    const char* volatile _gc_keep_sep = sep;
     if (!s) s = "";
     NpList* out = np_list_new(4);
 
@@ -1903,6 +1922,8 @@ NpList* np_str_split(const char* s, const char* sep) {
     }
     char* tail = np_str_dup_range(p, strlen(p));
     np_list_push(out, (int64_t)(uintptr_t)tail);
+    (void)_gc_keep_s;
+    (void)_gc_keep_sep;
     return out;
 }
 

@@ -1,0 +1,63 @@
+# Mini-IDE Plugin: Text Tools (Sort Lines + JSON Pretty Formatter)
+import io
+import json
+
+def _sort_lines(text: str) -> str
+    lines = text.replace("\r\n", "\n").split("\n")
+    lines.sort()
+    return "\n".join(lines)
+end
+
+def main()
+    raw = io.read_all().strip()
+    if raw == ""
+        print("{\"actions\":[]}")
+        return
+    end
+    pr = json.try_parse(raw)
+    if pr.is_err()
+        err = json.Json.Object({"error": json.Json.Str(f"Invalid request: {pr.unwrap_err()}")})
+        print(json.stringify(err))
+        return
+    end
+    req = pr.unwrap()
+    cmd = req.get_str("command", "")
+    text = req.get_str("text", "")
+    sel = req.get_str("selection", "")
+
+    if cmd == "text.sort_lines"
+        if sel != ""
+            sorted_sel = _sort_lines(sel)
+            actions: list[json.Json] = [
+                json.Json.Object({"type": json.Json.Str("replace_selection"), "text": json.Json.Str(sorted_sel)}),
+                json.Json.Object({"type": json.Json.Str("status"), "text": json.Json.Str("Sorted selected lines")})
+            ]
+            print(json.stringify(json.Json.Object({"actions": json.Json.Array(actions)})))
+        else
+            sorted_doc = _sort_lines(text)
+            actions: list[json.Json] = [
+                json.Json.Object({"type": json.Json.Str("replace_document"), "text": json.Json.Str(sorted_doc)}),
+                json.Json.Object({"type": json.Json.Str("status"), "text": json.Json.Str("Sorted document lines")})
+            ]
+            print(json.stringify(json.Json.Object({"actions": json.Json.Array(actions)})))
+        end
+        return
+    end
+
+    if cmd == "text.json_pretty"
+        jp = json.try_parse(text)
+        if jp.is_err()
+            print(json.stringify(json.Json.Object({"error": json.Json.Str(f"JSON parse error: {jp.unwrap_err()}")})))
+            return
+        end
+        pretty = json.stringify(jp.unwrap(), 2)
+        actions: list[json.Json] = [
+            json.Json.Object({"type": json.Json.Str("replace_document"), "text": json.Json.Str(pretty + "\n")}),
+            json.Json.Object({"type": json.Json.Str("status"), "text": json.Json.Str("Formatted JSON document")})
+        ]
+        print(json.stringify(json.Json.Object({"actions": json.Json.Array(actions)})))
+        return
+    end
+
+    print(json.stringify(json.Json.Object({"error": json.Json.Str(f"Unknown command: {cmd}")})))
+end

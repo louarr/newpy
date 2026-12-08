@@ -1,0 +1,21 @@
+import ffi
+import sys
+
+extern
+    def counter_create(initial: i64) -> ptr
+    def counter_add(h: ptr, delta: i64) -> i64
+    def counter_get(h: ptr) -> i64
+    def counter_destroy_fn() -> ptr
+    def counter_destroyed_count() -> i64
+end
+
+def main()
+    before = counter_destroyed_count()
+    with ffi.handle(counter_create(100), counter_destroy_fn(), "Counter") as h
+        assert(h.is_open())
+        assert(counter_get(h.ptr()) == 100)
+        assert(counter_add(h.ptr(), 23) == 123)
+    end
+    assert(counter_destroyed_count() == before + 1)
+    print("counter_test ok")
+end

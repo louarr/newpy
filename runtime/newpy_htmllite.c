@@ -117,7 +117,8 @@ typedef struct HlStyle {
     COLORREF border_l_color;
     int border_b_w;
     COLORREF border_b_color;
-    int width;      /* >0 if explicit */
+    int width;      /* >0 if explicit px */
+    int width_pct;  /* 1..100 if percentage width */
     int height;     /* >0 if explicit */
     int line_extra; /* extra line spacing px */
 } HlStyle;
@@ -146,6 +147,7 @@ typedef struct HlNode {
     char* src;
     char* alt;
     int attr_w;
+    int attr_w_pct;
     int attr_h;
     void* gdip_img;
     int img_w;
@@ -442,7 +444,13 @@ static void hl_apply_inline_style(HlStyle* st, const char* css) {
         } else if (hl_strieq(key, "border-width")) {
             st->border_w = hl_parse_px(val, st->font_size);
         } else if (hl_strieq(key, "width")) {
-            st->width = hl_parse_px(val, st->font_size);
+            if (strchr(val, '%')) {
+                st->width_pct = atoi(val);
+                st->width = 0;
+            } else {
+                st->width_pct = 0;
+                st->width = hl_parse_px(val, st->font_size);
+            }
         } else if (hl_strieq(key, "height")) {
             st->height = hl_parse_px(val, st->font_size);
         } else if (hl_strieq(key, "line-height")) {
@@ -900,7 +908,7 @@ static HlNode* hl_parse_html(const char* html, HlCssSheet* sheet) {
                     else if (strcmp(aname, "href") == 0) { free(node->href); node->href = aval; }
                     else if (strcmp(aname, "src") == 0) { free(node->src); node->src = aval; }
                     else if (strcmp(aname, "alt") == 0) { free(node->alt); node->alt = aval; }
-                    else if (strcmp(aname, "width") == 0) { node->attr_w = atoi(aval); free(aval); }
+                    else if (strcmp(aname, "width") == 0) { if (strchr(aval, '%')) { node->attr_w_pct = atoi(aval); node->attr_w = 0; } else { node->attr_w = atoi(aval); node->attr_w_pct = 0; } free(aval); }
                     else if (strcmp(aname, "height") == 0) { node->attr_h = atoi(aval); free(aval); }
                     else free(aval);
                 }
@@ -1182,7 +1190,8 @@ static HlStyle hl_inherit_style(const NpHtmlLite* hl, const HlStyle* parent, con
 
     /* Cascade: <style> stylesheet rules (sorted by specificity), then HTML attrs, then inline style="" */
     if (hl) hl_apply_css_sheet(&st, &hl->sheet, n);
-    if (n->attr_w > 0) st.width = n->attr_w;
+    if (n->attr_w_pct > 0) { st.width_pct = n->attr_w_pct; st.width = 0; }
+    else if (n->attr_w > 0) { st.width = n->attr_w; st.width_pct = 0; }
     if (n->attr_h > 0) st.height = n->attr_h;
     if (n->style_attr) hl_apply_inline_style(&st, n->style_attr);
     return st;
@@ -1270,27 +1279,74 @@ static void hl_render_text(HlRenderCtx* ctx, const char* txt, const HlStyle* st,
             hl_flow_newline(fl, lh);
         }
 
-        int draw_x = fl->cx;
-        if (st->align == 1 && fl->cx == fl->x0 && draw_w < fl->max_w) {
-            /* simple single-token centering when line starts centered */
-        }
-        if (ctx->draw) {
-            int sy = fl->cy + y_off - ctx->scroll_y;
-            if (st->has_bg) {
-                RECT bgr = { draw_x, sy, draw_x + draw_w, sy + tm.tmHeight };
-                HBRUSH br = CreateSolidBrush(st->bg);
-                FillRect(ctx->hdc, &bgr, br);
-                DeleteObject(br);
+        int avail_w = fl->max_w - st->pad_l - st->pad_r;
+        if (avail_w < 16) avail_w = 16;
+        if (!fl->in_pre && draw_w > fl->max_w && wchars > 1) {
+            /* Wrap overly long unbreakable tokens (e.g. file paths, URLs) cleanly inside max_w */
+            int pos = 0;
+            while (pos < wchars) {
+                if (fl->cx > fl->x0) hl_flow_newline(fl, lh);
+                int lo = 1, hi = wchars - pos, best = 1;
+                while (lo <= hi) {
+                    int mid = (lo + hi) / 2;
+                    SIZE csz;
+                    GetTextExtentPoint32W(ctx->hdc, ww + pos, mid, &csz);
+                    if (csz.cx <= avail_w) { best = mid; lo = mid + 1; }
+                    else { hi = mid - 1; }
+                }
+                /* Prefer breaking right after a path separator when possible */
+                if (pos + best < wchars && best > 4) {
+                    for (int k = best - 1; k >= best / 2; --k) {
+                        wchar_t ch = ww[pos + k];
+                        if (ch == L'/' || ch == L'\\' || ch == L'-' || ch == L'_') {
+                            best = k + 1;
+                            break;
+                        }
+                    }
+                }
+                SIZE csz;
+                GetTextExtentPoint32W(ctx->hdc, ww + pos, best, &csz);
+                int chunk_w = csz.cx + st->pad_l + st->pad_r;
+                int draw_x = fl->cx;
+                if (ctx->draw) {
+                    int sy = fl->cy + y_off - ctx->scroll_y;
+                    if (st->has_bg) {
+                        RECT bgr = { draw_x, sy, draw_x + chunk_w, sy + tm.tmHeight };
+                        HBRUSH br = CreateSolidBrush(st->bg);
+                        FillRect(ctx->hdc, &bgr, br);
+                        DeleteObject(br);
+                    }
+                    SetBkMode(ctx->hdc, TRANSPARENT);
+                    SetTextColor(ctx->hdc, st->color);
+                    TextOutW(ctx->hdc, draw_x + st->pad_l, sy, ww + pos, best);
+                    if (active_href) {
+                        hl_record_link(ctx->hl, draw_x, fl->cy + y_off, chunk_w, tm.tmHeight, active_href);
+                    }
+                }
+                fl->cx += chunk_w;
+                if (lh > fl->line_h) fl->line_h = lh;
+                pos += best;
             }
-            SetBkMode(ctx->hdc, TRANSPARENT);
-            SetTextColor(ctx->hdc, st->color);
-            TextOutW(ctx->hdc, draw_x + st->pad_l, sy, ww, wchars);
-            if (active_href) {
-                hl_record_link(ctx->hl, draw_x, fl->cy + y_off, draw_w, tm.tmHeight, active_href);
+        } else {
+            int draw_x = fl->cx;
+            if (ctx->draw) {
+                int sy = fl->cy + y_off - ctx->scroll_y;
+                if (st->has_bg) {
+                    RECT bgr = { draw_x, sy, draw_x + draw_w, sy + tm.tmHeight };
+                    HBRUSH br = CreateSolidBrush(st->bg);
+                    FillRect(ctx->hdc, &bgr, br);
+                    DeleteObject(br);
+                }
+                SetBkMode(ctx->hdc, TRANSPARENT);
+                SetTextColor(ctx->hdc, st->color);
+                TextOutW(ctx->hdc, draw_x + st->pad_l, sy, ww, wchars);
+                if (active_href) {
+                    hl_record_link(ctx->hl, draw_x, fl->cy + y_off, draw_w, tm.tmHeight, active_href);
+                }
             }
+            fl->cx += draw_w;
+            if (lh > fl->line_h) fl->line_h = lh;
         }
-        fl->cx += draw_w;
-        if (lh > fl->line_h) fl->line_h = lh;
 
         free(ww);
         free(word_u8);
@@ -1324,9 +1380,56 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
     }
     if (max_cols == 0) return;
 
-    int tbl_w = (st->width > 0 && st->width < fl->max_w) ? st->width : fl->max_w;
-    int col_w = tbl_w / max_cols;
-    if (col_w < 30) col_w = 30;
+    if (max_cols > 32) max_cols = 32;
+    int tbl_w = fl->max_w;
+    if (st->width_pct > 0 && st->width_pct <= 100) tbl_w = (fl->max_w * st->width_pct) / 100;
+    else if (st->width > 0 && st->width < fl->max_w) tbl_w = st->width;
+
+    /* Resolve per-column widths from explicit width (px or %) on first row cells, else split remaining */
+    int col_widths[32];
+    for (int c = 0; c < max_cols; ++c) col_widths[c] = 0;
+    {
+        HlStyle r0_st = hl_inherit_style(ctx->hl, st, rows[0]);
+        int ci = 0;
+        for (HlNode* td = rows[0]->first_child; td && ci < max_cols; td = td->next_sibling) {
+            if (!td->is_text && (strcmp(td->tag, "td") == 0 || strcmp(td->tag, "th") == 0)) {
+                HlStyle cst = hl_inherit_style(ctx->hl, &r0_st, td);
+                if (cst.width_pct > 0 && cst.width_pct <= 100) {
+                    col_widths[ci] = (tbl_w * cst.width_pct) / 100;
+                } else if (cst.width > 0) {
+                    col_widths[ci] = cst.width;
+                }
+                if (col_widths[ci] > 0 && col_widths[ci] < 30) col_widths[ci] = 30;
+                ci++;
+            }
+        }
+        int used_w = 0, auto_cnt = 0;
+        for (int c = 0; c < max_cols; ++c) {
+            if (col_widths[c] > 0) used_w += col_widths[c];
+            else auto_cnt++;
+        }
+        if (auto_cnt > 0) {
+            int rem = tbl_w - used_w;
+            int each = (rem > auto_cnt * 30) ? (rem / auto_cnt) : 30;
+            for (int c = 0; c < max_cols; ++c) {
+                if (col_widths[c] == 0) col_widths[c] = each;
+            }
+        }
+        int total_w = 0;
+        for (int c = 0; c < max_cols; ++c) total_w += col_widths[c];
+        if (total_w > 0 && total_w != tbl_w) {
+            if (total_w > tbl_w) {
+                int acc = 0;
+                for (int c = 0; c < max_cols; ++c) {
+                    col_widths[c] = (c == max_cols - 1) ? (tbl_w - acc) : ((col_widths[c] * tbl_w) / total_w);
+                    if (col_widths[c] < 30) col_widths[c] = 30;
+                    acc += col_widths[c];
+                }
+            } else {
+                col_widths[max_cols - 1] += (tbl_w - total_w);
+            }
+        }
+    }
 
     int y = fl->cy + st->mar_t;
     int x0 = fl->x0 + st->mar_l;
@@ -1340,11 +1443,11 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
                 cells[cc++] = td;
             }
         }
-        /* Pass 1: Measure row height */
+        /* Pass 1: Measure row height using per-column widths */
         int row_h = 24;
-        for (int c = 0; c < cc; ++c) {
+        for (int c = 0; c < cc && c < max_cols; ++c) {
             HlStyle cst = hl_inherit_style(ctx->hl, &tr_st, cells[c]);
-            HlFlow cf = { 0, col_w - cst.pad_l - cst.pad_r, 0, 0, 0, 0 };
+            HlFlow cf = { 0, col_widths[c] - cst.pad_l - cst.pad_r, 0, 0, 0, 0 };
             if (cf.max_w < 16) cf.max_w = 16;
             HlRenderCtx mctx = { ctx->hl, ctx->hdc, 0, 0 };
             for (HlNode* k = cells[c]->first_child; k; k = k->next_sibling) {
@@ -1354,10 +1457,10 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
             int ch = cf.cy + cst.pad_t + cst.pad_b;
             if (ch > row_h) row_h = ch;
         }
-        /* Pass 2: Draw cells */
+        /* Pass 2: Draw cells with hard clipping inside each cell rect */
+        int cx = x0;
         for (int c = 0; c < max_cols; ++c) {
-            int cx = x0 + c * col_w;
-            int cw = (c == max_cols - 1) ? (tbl_w - c * col_w) : col_w;
+            int cw = col_widths[c];
             HlStyle cst = (c < cc) ? hl_inherit_style(ctx->hl, &tr_st, cells[c]) : tr_st;
             if (ctx->draw) {
                 RECT cell_rc = { cx, y - ctx->scroll_y, cx + cw, y + row_h - ctx->scroll_y };
@@ -1377,12 +1480,20 @@ static void hl_render_table(HlRenderCtx* ctx, HlNode* table, const HlStyle* st, 
                 }
             }
             if (c < cc) {
+                int saved_dc = ctx->draw ? SaveDC(ctx->hdc) : 0;
+                if (ctx->draw) {
+                    IntersectClipRect(ctx->hdc, cx + 1, y - ctx->scroll_y + 1, cx + cw - 1, y + row_h - ctx->scroll_y - 1);
+                }
                 HlFlow cf = { cx + cst.pad_l, cw - cst.pad_l - cst.pad_r, cx + cst.pad_l, y + cst.pad_t, 0, 0 };
                 if (cf.max_w < 16) cf.max_w = 16;
                 for (HlNode* k = cells[c]->first_child; k; k = k->next_sibling) {
                     hl_render_node(ctx, k, &cst, &cf, NULL);
                 }
+                if (ctx->draw && saved_dc) {
+                    RestoreDC(ctx->hdc, saved_dc);
+                }
             }
+            cx += cw;
         }
         y += row_h;
     }

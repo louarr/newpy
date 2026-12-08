@@ -21,8 +21,9 @@ import terminal
 import palettes
 import git
 import watch
+import plugins
 
-APP_VERSION = "0.9.2"
+APP_VERSION = "0.10.0"
 
 st = state.IdeState()
 
@@ -457,6 +458,7 @@ def on_editor_save() -> void
             end
             check_file(p, st.tabs[idx].editor)
             refresh_outline()
+            run_plugin_hooks("on_save", p, st.tabs[idx].editor.text())
         end
     end
 end
@@ -3367,6 +3369,196 @@ m_git.item("Unstage Active File", fn_ptr(on_git_unstage_file))
 m_git.separator()
 m_git.item("Commit...", fn_ptr(on_git_commit))
 
+
+# ---- Phase 1 Plugin System (mini_ide 0.10.0) ----
+def reload_plugins() -> void
+    st.plugin_specs = plugins.discover_plugins(st.workspace)
+end
+
+def show_plugin_html_panel(title: str, html: str) -> void
+    pw = win.dialog(title, 760, 520)
+    dialogs.center_dialog(win, pw, 760, 520)
+    hl = pw.html_lite(0, 0, 760, 520)
+    hl.set_html(html)
+    root = gui.VBox(padding=0, gap=0)
+    root.add(hl.hwnd(), weight=1)
+    pw.set_vbox(root)
+    pw.set_theme(st.theme)
+    pw.show_modal()
+end
+
+def apply_plugin_actions(res: plugins.PluginResult, pname: str) -> void
+    if not res.ok
+        append_output(f"[Plugin:{pname}] Error: {res.error}\r\n")
+        sb.set_text(f"Plugin error ({pname})")
+        return
+    end
+    for act in res.actions
+        if act.kind == "append_output"
+            append_output(act.text.replace("\r\n", "\n").replace("\n", "\r\n"))
+        elif act.kind == "status"
+            sb.set_text(act.text, 0)
+        elif act.kind == "alert"
+            t = act.title if act.title != "" else pname
+            gui.alert(t, act.text)
+        elif act.kind == "show_html_panel"
+            t = act.title if act.title != "" else pname
+            show_plugin_html_panel(t, act.text)
+        elif act.kind == "open_file"
+            if act.path != ""
+                open_file_path(act.path)
+                idx = active_tab_index()
+                if idx >= 0 and idx < len(st.tabs)
+                    st.tabs[idx].editor.goto_line(act.line, act.col)
+                    st.tabs[idx].editor.focus()
+                end
+            end
+        elif act.kind == "replace_document"
+            idx = active_tab_index()
+            if idx >= 0 and idx < len(st.tabs)
+                st.tabs[idx].editor.set_text(act.text)
+                st.tabs[idx].dirty = True
+                update_tab_title(idx)
+            end
+        elif act.kind == "replace_selection" or act.kind == "insert_text"
+            idx = active_tab_index()
+            if idx >= 0 and idx < len(st.tabs)
+                st.tabs[idx].editor.insert_text(act.text)
+                st.tabs[idx].dirty = True
+                update_tab_title(idx)
+            end
+        end
+    end
+end
+
+def run_plugin_command(cmd: plugins.PluginCommand) -> void
+    sp = plugins.find_plugin(st.plugin_specs, cmd.plugin_name)
+    if sp == None
+        sb.set_text(f"Plugin not found: {cmd.plugin_name}")
+        return
+    end
+    fpath = ""
+    text = ""
+    sel = ""
+    ln = 1
+    col = 1
+    idx = active_tab_index()
+    if idx >= 0 and idx < len(st.tabs)
+        tab = st.tabs[idx]
+        fpath = tab.path
+        text = tab.editor.text()
+        sel = tab.editor.selected_text()
+        ln = tab.editor.cursor_line()
+        col = tab.editor.cursor_col()
+    end
+    sb.set_text(f"Running plugin: {cmd.title}...")
+    res = plugins.invoke_plugin(sp, "command", cmd.id, st.workspace, fpath, text, sel, ln, col)
+    apply_plugin_actions(res, sp.name)
+end
+
+def run_plugin_hooks(event: str, filepath: str, text: str) -> void
+    for sp in st.plugin_specs
+        for hk in sp.hooks
+            if hk.event == event and plugins.matches_glob(filepath, hk.glob)
+                res = plugins.invoke_plugin(sp, event, "", st.workspace, filepath, text, "", 1, 1)
+                apply_plugin_actions(res, sp.name)
+            end
+        end
+    end
+end
+
+def _pl_apply_filter() -> void
+    pi = st.pl_in
+    pt = st.pl_tbl
+    if pi == None or pt == None
+        return
+    end
+    q = pi.value().strip().lower()
+    pt.clear()
+    st.pl_shown_cmds = []
+    cmds = plugins.all_commands(st.plugin_specs)
+    for c in cmds
+        hay = (c.plugin_name + " " + c.title + " " + c.id).lower()
+        if q == "" or q in hay
+            st.pl_shown_cmds.append(c)
+            pt.add_row([c.title, f"{c.plugin_name} ({c.id})"])
+        end
+    end
+end
+
+def on_pl_filter(_: int) -> void
+    _pl_apply_filter()
+end
+
+def on_pl_change() -> void
+    _pl_apply_filter()
+end
+
+def on_pl_select(row: int) -> void
+    if row < 0 or row >= len(st.pl_shown_cmds)
+        return
+    end
+    cmd = st.pl_shown_cmds[row]
+    pw = st.pl_win
+    if pw != None
+        pw.end_modal()
+    end
+    run_plugin_command(cmd)
+end
+
+def on_pl_run_first(_: int) -> void
+    if len(st.pl_shown_cmds) > 0
+        on_pl_select(0)
+    end
+end
+
+def on_plugin_palette(_: int) -> void
+    if len(st.plugin_specs) == 0
+        reload_plugins()
+    end
+    pw = gui.Window("Plugin Commands", 580, 380)
+    dialogs.center_dialog(win, pw, 580, 380)
+    pi = pw.input("", x=0, y=0, w=340, h=26)
+    pb1 = pw.button("Filter", x=0, y=0, w=74, h=26, on_click=fn_ptr(on_pl_filter))
+    pb2 = pw.button("Run 1st", x=0, y=0, w=82, h=26, on_click=fn_ptr(on_pl_run_first))
+    pt = pw.table(["Command", "Plugin"], x=0, y=0, w=540, h=284)
+    pw.set_vbox(dialogs.build_dual_picker_layout(pi.handle, pb1.handle, pb2.handle, pt.handle))
+    pt.set_col_width(0, 310)
+    pt.set_col_width(1, 210)
+    pt.on_select(fn_ptr(on_pl_select))
+    pw.on_command(pi.hwnd(), 768, fn_ptr(on_pl_change))
+    st.pl_win = pw
+    st.pl_in = pi
+    st.pl_tbl = pt
+    _pl_apply_filter()
+    pw.set_theme(st.theme)
+    pi.focus()
+    pw.show_modal()
+    st.pl_win = None
+    st.pl_in = None
+    st.pl_tbl = None
+end
+
+def on_reload_plugins(_: int) -> void
+    reload_plugins()
+    cnt = len(st.plugin_specs)
+    ncmds = len(plugins.all_commands(st.plugin_specs))
+    append_output(f"[Plugins] Loaded {cnt} plugin(s), {ncmds} command(s).\r\n")
+    sb.set_text(f"Plugins: {cnt} loaded ({ncmds} commands)")
+end
+
+def on_list_plugins(_: int) -> void
+    reload_plugins()
+    html = plugins.render_installed_plugins_html(st.plugin_specs, st.workspace)
+    show_plugin_html_panel("Installed Mini-IDE Plugins", html)
+end
+
+m_plugins = win.menu("Plugins")
+m_plugins.item("Run Plugin Command...", fn_ptr(on_plugin_palette))
+m_plugins.item("Installed Plugins...", fn_ptr(on_list_plugins))
+m_plugins.separator()
+m_plugins.item("Reload Plugins", fn_ptr(on_reload_plugins))
+
 m_help = win.menu("Help")
 m_help.item_icon("List Stdlib Modules", "docs", fn_ptr(on_list_docs))
 m_help.separator()
@@ -3941,6 +4133,7 @@ vars_tbl.add_context_item("Clear Eval", fn_ptr(on_vars_ctx_clear_eval))
 if len(st.tabs) == 0
     show_welcome_page(0)
 end
+reload_plugins()
 apply_all_settings()
 update_status_meta()
 win.run()

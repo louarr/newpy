@@ -1,0 +1,165 @@
+# Mini-IDE Plugin: TODO / FIXME / NOTE Workspace Scanner
+import fs
+import io
+import json
+import path
+import sys
+
+class Hit
+    rel: str
+    line: int
+    tag: str
+    text: str
+
+    def __init__(self, rel: str, line: int, tag: str, text: str)
+        self.rel = rel
+        self.line = line
+        self.tag = tag
+        self.text = text
+    end
+end
+
+def _is_code_file(name: str) -> bool
+    lo = name.lower()
+    return lo.endswith(".np") or lo.endswith(".c") or lo.endswith(".cpp") or lo.endswith(".h") or lo.endswith(".hpp") or lo.endswith(".md") or lo.endswith(".ps1")
+end
+
+def _scan_dir(root: str, prefix: str, depth: int, hits: list[Hit], trace: bool) -> void
+    if depth > 5 or len(hits) >= 200
+        return
+    end
+    for name in fs.listdir(root)
+        if name == ".git" or name == "build" or name == "build_mingw" or name == "dist" or name == "target" or name == "toolchain" or name == "node_modules"
+            continue
+        end
+        full = path.join(root, name)
+        rel = name if prefix == "" else prefix + "/" + name
+        if fs.is_dir(full)
+            _scan_dir(full, rel, depth + 1, hits, trace)
+        elif _is_code_file(name)
+            if trace
+                io.ewriteln(f"[trace] scan {rel}")
+                io.eflush()
+            end
+            if fs.file_size(full) > 524288
+                continue
+            end
+            content = ""
+            ok_read = True
+            try
+                content = fs.read_text(full)
+            catch _
+                ok_read = False
+            end
+            if ok_read
+                lines = content.replace("\r\n", "\n").split("\n")
+                for i in range(len(lines))
+                    ln = lines[i].strip()
+                    is_cmt = ln.startswith("#") or ln.startswith("//") or ln.startswith("/*") or ln.startswith("*") or ln.startswith("--")
+                    if not is_cmt
+                        continue
+                    end
+                    tag = ""
+                    if "FIXME" in ln
+                        tag = "FIXME"
+                    elif "TODO" in ln
+                        tag = "TODO"
+                    elif "NOTE:" in ln
+                        tag = "NOTE"
+                    end
+                    if tag != ""
+                        hits.append(Hit(rel, i + 1, tag, ln))
+                        if len(hits) >= 200
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+def _esc(s: str) -> str
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+end
+
+def main()
+    trace = False
+    for a in sys.cli_args()
+        if a == "--trace"
+            trace = True
+        end
+    end
+    if trace
+        io.ewriteln("[trace] reading stdin")
+        io.eflush()
+    end
+    raw = io.read_all().strip()
+    ws = "."
+    if raw != ""
+        pr = json.try_parse(raw)
+        if pr.is_ok()
+            ws = pr.unwrap().get_str("workspace", ".")
+        end
+    end
+    if ws == ""
+        ws = "."
+    end
+    hits: list[Hit] = []
+    if trace
+        io.ewriteln(f"[trace] scanning ws={ws}")
+        io.eflush()
+    end
+    if fs.is_dir(ws)
+        _scan_dir(ws, "", 0, hits, trace)
+    end
+    if trace
+        io.ewriteln(f"[trace] building html for {len(hits)} hits")
+        io.eflush()
+    end
+
+    parts: list[str] = [
+        "<html><head><style>",
+        "body { font-family: Segoe UI; font-size: 13px; color: #1e293b; padding: 14px; }",
+        "h1 { font-size: 18px; color: #0f172a; margin-bottom: 8px; }",
+        "table { width: 100%; border: 1px solid #cbd5e1; }",
+        "th { background: #1e293b; color: #ffffff; text-align: left; padding: 6px 8px; }",
+        "td { border-bottom: 1px solid #cbd5e1; padding: 5px 8px; }",
+        ".fixme { color: #b91c1c; font-weight: bold; }",
+        ".todo { color: #b45309; font-weight: bold; }",
+        ".note { color: #1d4ed8; font-weight: bold; }",
+        "code { font-family: Consolas; font-size: 12px; }",
+        "</style></head><body>",
+        f"<h1>Workspace TODO Scanner ({len(hits)} item(s))</h1>"
+    ]
+    if len(hits) == 0
+        parts.append("<p>No TODO, FIXME, or NOTE comments found.</p>")
+    else
+        parts.append("<table><tr><th style='width: 11%;'>Tag</th><th style='width: 41%;'>Location</th><th style='width: 48%;'>Line</th></tr>")
+        for h in hits
+            cls = "fixme" if h.tag == "FIXME" else ("todo" if h.tag == "TODO" else "note")
+            parts.append(f"<tr><td class='{cls}'>{h.tag}</td><td><code>{_esc(h.rel)}:{h.line}</code></td><td><code>{_esc(h.text)}</code></td></tr>")
+        end
+        parts.append("</table>")
+    end
+    parts.append("</body></html>")
+    html = "".join(parts)
+
+    summary = f"[todo-scanner] Found {len(hits)} TODO/FIXME/NOTE item(s) in {ws}\n"
+    actions: list[json.Json] = [
+        json.Json.Object({"type": json.Json.Str("append_output"), "text": json.Json.Str(summary)}),
+        json.Json.Object({"type": json.Json.Str("show_html_panel"), "title": json.Json.Str(f"TODO Scanner ({len(hits)})"), "html": json.Json.Str(html)}),
+        json.Json.Object({"type": json.Json.Str("status"), "text": json.Json.Str(f"TODO Scanner: {len(hits)} item(s)")})
+    ]
+    resp = json.Json.Object({"actions": json.Json.Array(actions)})
+    if trace
+        io.ewriteln(f"[trace] stringify html len={len(html)}")
+        io.eflush()
+    end
+    out_json = json.stringify(resp)
+    if trace
+        io.ewriteln(f"[trace] done len={len(out_json)}")
+        io.eflush()
+    end
+    print(out_json)
+end

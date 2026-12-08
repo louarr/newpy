@@ -6932,7 +6932,7 @@ if (Test-MatchesFilter "m86_native_manifest") {
 }
 
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
-foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."
