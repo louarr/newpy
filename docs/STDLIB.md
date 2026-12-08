@@ -1551,6 +1551,8 @@ class TcpStream
   def send_all(self, data: bytes) -> void
   def send_str(self, text: str) -> void
   def recv(self, max_bytes: int = 4096) -> bytes
+  def try_recv(self, max_bytes: int = 4096) -> bytes?
+  def try_send(self, data: bytes) -> int?
   def peek(self, max_bytes: int = 4096) -> bytes
   def recv_str(self, max_bytes: int = 4096) -> str
   def recv_exact(self, nbytes: int) -> bytes
@@ -1569,6 +1571,12 @@ class TcpStream
   def local_port(self) -> int
   def peer_addr(self) -> str
   def peer_port(self) -> int
+  def peer_endpoint(self) -> str
+  def set_recv_buffer_size(self, size: int) -> void
+  def set_send_buffer_size(self, size: int) -> void
+  def set_ttl(self, ttl: int) -> void
+  def set_linger(self, enabled: bool, seconds: int = 0) -> void
+  def bytes_available(self) -> int
   def is_open(self) -> bool
   def close(self) -> void
 
@@ -1576,9 +1584,12 @@ class TcpListener
   def fd(self) -> int
   def accept(self) -> TcpStream
   def accept_timeout(self, timeout_ms: int) -> TcpStream?
+  def try_accept(self) -> TcpStream?
   def wait_readable(self, timeout_ms: int = 0) -> bool
   def set_timeout(self, timeout_ms: int) -> void
   def set_nonblocking(self, enabled: bool = True) -> void
+  def set_recv_buffer_size(self, size: int) -> void
+  def set_send_buffer_size(self, size: int) -> void
   def local_addr(self) -> str
   def local_port(self) -> int
   def is_open(self) -> bool
@@ -1590,6 +1601,20 @@ class UdpSocket
   def send_str_to(self, text: str, host: str, port: int) -> int
   def recv_from(self, max_bytes: int = 65535) -> tuple[bytes, str, int]
   def recv_str_from(self, max_bytes: int = 65535) -> tuple[str, str, int]
+  def try_recv_from(self, max_bytes: int = 65535) -> tuple[bytes, str, int]?
+  def connect(self, host: str, port: int) -> void
+  def send(self, data: bytes) -> int
+  def send_str(self, text: str) -> int
+  def recv(self, max_bytes: int = 65535) -> bytes
+  def recv_str(self, max_bytes: int = 65535) -> str
+  def try_recv(self, max_bytes: int = 65535) -> bytes?
+  def peer_addr(self) -> str
+  def peer_port(self) -> int
+  def peer_endpoint(self) -> str
+  def set_recv_buffer_size(self, size: int) -> void
+  def set_send_buffer_size(self, size: int) -> void
+  def set_ttl(self, ttl: int) -> void
+  def bytes_available(self) -> int
   def wait_readable(self, timeout_ms: int = 0) -> bool
   def set_timeout(self, timeout_ms: int) -> void
   def set_broadcast(self, enabled: bool = True) -> void
@@ -1604,10 +1629,17 @@ def udp_bind(host: str, port: int) -> UdpSocket
 def udp_open() -> UdpSocket
 def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
 def resolve(host: str) -> list[str]
+def resolve_v4(host: str) -> list[str]
+def resolve_v6(host: str) -> list[str]
 def resolve_one(host: str) -> str
+def reverse_dns(ip: str) -> str
+def try_reverse_dns(ip: str) -> Result[str, str]
 def hostname() -> str
 def is_ipv4(addr: str) -> bool
 def is_ipv6(addr: str) -> bool
+def is_ip(addr: str) -> bool
+def is_loopback(addr: str) -> bool
+def is_private(addr: str) -> bool
 def join_host_port(host: str, port: int) -> str
 def split_host_port(addr: str) -> tuple[str, int]
 def try_tcp_connect(host: str, port: int, timeout_ms: int = 5000) -> Result[TcpStream, str]

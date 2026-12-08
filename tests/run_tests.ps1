@@ -3405,6 +3405,149 @@ print("net_polish_ok")
     "net_polish_ok"
 )
 
+Run-Inline "stdlib_net_hardening" @"
+import net
+import time
+
+# 1. Real multi-fd poll_readable (ready fd is second, must not stall on first idle fd) & poll_writable
+srv_idle = net.tcp_listen("127.0.0.1", 0)
+srv_act = net.tcp_listen("127.0.0.1", 0)
+cli = net.tcp_connect("127.0.0.1", srv_act.local_port())
+t0 = time.monotonic_ms()
+ready = net.poll_readable([srv_idle.fd(), srv_act.fd()], 2000)
+elapsed = time.monotonic_ms() - t0
+assert(len(ready) == 1 and ready[0] == srv_act.fd())
+assert(elapsed < 1000)
+wready = net.poll_writable([cli.fd()], 500)
+assert(len(wready) == 1 and wready[0] == cli.fd())
+
+srv_conn = srv_act.accept()
+assert(len(cli.local_endpoint()) > 0 and len(cli.peer_endpoint()) > 0)
+
+# 2. Chunked recv_until with >4KB payload + trailing bytes preserved
+big = ("A" * 6000) + "\r\n\r\nTAIL"
+cli.send_str(big)
+hdr = srv_conn.recv_until(b"\r\n\r\n")
+assert(len(hdr) == 6004)
+tail = srv_conn.recv_exact(4)
+assert(tail.to_str() == "TAIL")
+
+# 3. Non-blocking try_recv (None when idle, data when sent, b"" on EOF) & try_send & timeouts
+srv_conn.set_nonblocking(True)
+assert(srv_conn.try_recv(64) == None)
+sent_n = cli.try_send(b"ping")
+assert(sent_n != None and sent_n == 4)
+assert(srv_conn.wait_readable(500))
+got = srv_conn.try_recv(64)
+assert(got != None and got.to_str() == "ping")
+cli.shutdown()
+assert(srv_conn.wait_readable(500))
+eof_b = srv_conn.try_recv(64)
+assert(eof_b != None and len(eof_b) == 0)
+
+cli.close()
+srv_conn.close()
+srv_act.close()
+srv_idle.close()
+
+# 4. split_host_port & join_host_port validation + is_ip
+assert(net.is_ip("127.0.0.1") and net.is_ip("::1") and not net.is_ip("bad-ip"))
+bad_addrs = ["2001:db8::1", "host:99999", "host:-1", "host:abc", "host:", "noport"]
+for bad in bad_addrs
+    caught = False
+    try
+        _h, _p = net.split_host_port(bad)
+    catch e
+        assert("NetError" in e)
+        caught = True
+    end
+    assert(caught)
+end
+
+# 5. udp_open_v6
+u6 = net.udp_open_v6()
+assert(u6.is_open())
+u6.close()
+
+print("net_hardening_ok")
+"@ @(
+    "net_hardening_ok"
+)
+
+Run-Inline "stdlib_net_batch1" @"
+import net
+
+# 1. TcpListener.try_accept (non-blocking)
+srv = net.tcp_listen("127.0.0.1", 0)
+srv.set_nonblocking(True)
+assert(srv.try_accept() == None)
+cli = net.tcp_connect("127.0.0.1", srv.local_port())
+assert(srv.wait_readable(1000))
+conn = srv.try_accept()
+assert(conn != None)
+if conn != None
+    cli.send_str("hello")
+    assert(conn.wait_readable(1000))
+    assert(conn.bytes_available() >= 5)
+    assert(conn.recv_str(5) == "hello")
+    conn.set_recv_buffer_size(65536)
+    conn.set_send_buffer_size(65536)
+    conn.set_ttl(64)
+    conn.set_linger(True, 0)
+    conn.close()
+end
+cli.close()
+srv.close()
+
+# 2. Connected UDP + try_recv_from + tuning
+u_srv = net.udp_bind("127.0.0.1", 0)
+u_srv.set_nonblocking(True)
+assert(u_srv.try_recv_from(64) == None)
+
+u_cli = net.udp_open()
+u_cli.connect("127.0.0.1", u_srv.local_port())
+assert(u_cli.peer_addr() == "127.0.0.1")
+assert(u_cli.peer_port() == u_srv.local_port())
+assert(len(u_cli.peer_endpoint()) > 0)
+u_cli.send_str("ping")
+assert(u_srv.wait_readable(1000))
+pkt = u_srv.try_recv_from(64)
+assert(pkt != None)
+if pkt != None
+    data, host, port = pkt
+    assert(data.to_str() == "ping")
+    u_srv.send_str_to("pong", host, port)
+end
+u_cli.set_nonblocking(True)
+assert(u_cli.wait_readable(1000))
+assert(u_cli.bytes_available() >= 4)
+assert(u_cli.recv_str(64) == "pong")
+assert(u_cli.try_recv(64) == None)
+u_cli.set_ttl(64)
+u_cli.set_recv_buffer_size(32768)
+u_cli.set_send_buffer_size(32768)
+u_cli.close()
+u_srv.close()
+
+# 3. DNS & IP helpers
+v4s = net.resolve_v4("localhost")
+assert(len(v4s) >= 1)
+assert(net.is_loopback("127.0.0.1"))
+assert(net.is_loopback("::1"))
+assert(not net.is_loopback("8.8.8.8"))
+assert(net.is_private("10.0.0.1"))
+assert(net.is_private("172.16.5.4"))
+assert(net.is_private("192.168.1.1"))
+assert(net.is_private("fc00::1"))
+assert(not net.is_private("8.8.8.8"))
+rdns = net.try_reverse_dns("127.0.0.1")
+assert(rdns.is_ok() or rdns.is_err())
+
+print("net_batch1_ok")
+"@ @(
+    "net_batch1_ok"
+)
+
 # HtmlLite polish: embedded <style> CSS, <sup>/<sub>, anchors, scroll helpers, and demo build
 Run-Inline "htmllite_polish" @"
 import gui

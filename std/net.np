@@ -13,9 +13,19 @@ extern
     def np_net_tcp_send(fd: int, src: ptr, nbytes: int) -> int
     def np_net_tcp_send_all(fd: int, src: ptr, nbytes: int) -> void
     def np_net_tcp_recv(fd: int, dst: ptr, max_bytes: int) -> int
+    def np_net_tcp_try_recv(fd: int, dst: ptr, max_bytes: int) -> int
+    def np_net_tcp_try_send(fd: int, src: ptr, nbytes: int) -> int
     def np_net_tcp_peek(fd: int, dst: ptr, max_bytes: int) -> int
     def np_net_wait_ready(fd: int, writable: int, timeout_ms: int) -> int
+    def np_net_poll_open(cap: int) -> ptr
+    def np_net_poll_add(h: ptr, fd: int) -> void
+    def np_net_poll_run(h: ptr, writable: int, timeout_ms: int) -> void
+    def np_net_poll_len(h: ptr) -> int
+    def np_net_poll_get(h: ptr, idx: int) -> int
+    def np_net_poll_close(h: ptr) -> void
     def np_net_set_timeout(fd: int, timeout_ms: int) -> void
+    def np_net_set_read_timeout(fd: int, timeout_ms: int) -> void
+    def np_net_set_write_timeout(fd: int, timeout_ms: int) -> void
     def np_net_set_nodelay(fd: int, enabled: bool) -> void
     def np_net_set_keepalive(fd: int, enabled: bool) -> void
     def np_net_set_broadcast(fd: int, enabled: bool) -> void
@@ -30,6 +40,7 @@ extern
     def np_net_guard_close(h: ptr) -> void
     def np_net_udp_bind(host: str, port: int) -> int
     def np_net_udp_open() -> int
+    def np_net_udp_open_v6() -> int
     def np_net_udp_send_to(fd: int, src: ptr, nbytes: int, host: str, port: int) -> int
     def np_net_udp_recv_from(fd: int, dst: ptr, max_bytes: int) -> ptr
     def np_net_udp_info_len(h: ptr) -> int
@@ -39,6 +50,18 @@ extern
     def np_net_hostname() -> str
     def np_net_is_ipv4(s: str) -> bool
     def np_net_is_ipv6(s: str) -> bool
+    def np_net_resolve_family_open(host: str, family: int) -> ptr
+    def np_net_tcp_try_accept(listen_fd: int) -> int
+    def np_net_udp_connect(fd: int, host: str, port: int) -> void
+    def np_net_udp_try_recv_from(fd: int, dst: ptr, max_bytes: int) -> ptr
+    def np_net_set_recv_buf(fd: int, bytes: int) -> void
+    def np_net_set_send_buf(fd: int, bytes: int) -> void
+    def np_net_set_ttl(fd: int, ttl: int) -> void
+    def np_net_set_linger(fd: int, enabled: bool, seconds: int) -> void
+    def np_net_bytes_available(fd: int) -> int
+    def np_net_reverse_dns(ip: str) -> str
+    def np_net_is_loopback(s: str) -> bool
+    def np_net_is_private(s: str) -> bool
 end
 
 class TcpStream
@@ -104,17 +127,18 @@ class TcpStream
             return b""
         end
         out = bytes(0)
+        buf = bytes(4096)
         while len(out) < max_bytes
             remaining = max_bytes - len(out)
             chunk_sz = 4096
             if remaining < chunk_sz
                 chunk_sz = remaining
             end
-            part = self.recv(chunk_sz)
-            if len(part) == 0
+            n = np_net_tcp_recv(self._fd, buf.ptr(), chunk_sz)
+            if n == 0
                 break
             end
-            out.extend(part)
+            out.extend(buf[:n])
         end
         return out
     end
@@ -124,19 +148,80 @@ class TcpStream
             return b""
         end
         dlen = len(delim)
-        one = bytes(1)
+        pbuf = bytes(4096)
         out = bytes(0)
         while len(out) < max_bytes
-            n = np_net_tcp_recv(self._fd, one.ptr(), 1)
-            if n == 0
+            remaining = max_bytes - len(out)
+            want = 4096
+            if remaining < want
+                want = remaining
+            end
+            pn = np_net_tcp_peek(self._fd, pbuf.ptr(), want)
+            if pn == 0
                 break
             end
-            out.append(one[0])
-            if len(out) >= dlen and out[len(out) - dlen:] == delim
-                break
+            chunk = pbuf[:pn]
+            prev_len = len(out)
+            out.extend(chunk)
+            scan_start = 0
+            if prev_len >= dlen
+                scan_start = prev_len - dlen + 1
+            end
+            found_end = -1
+            pos = scan_start
+            limit = len(out) - dlen
+            while pos <= limit
+                if out[pos:pos + dlen] == delim
+                    found_end = pos + dlen
+                    break
+                end
+                pos += 1
+            end
+            if found_end >= 0
+                consume = found_end - prev_len
+                if consume > 0
+                    got = 0
+                    while got < consume
+                        rn = np_net_tcp_recv(self._fd, pbuf.ptr(), consume - got)
+                        if rn == 0
+                            break
+                        end
+                        got += rn
+                    end
+                end
+                return out[:found_end]
+            else
+                got = 0
+                while got < pn
+                    rn = np_net_tcp_recv(self._fd, pbuf.ptr(), pn - got)
+                    if rn == 0
+                        break
+                    end
+                    got += rn
+                end
             end
         end
         return out
+    end
+
+    def try_recv(self, max_bytes: int = 4096) -> bytes?
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_net_tcp_try_recv(self._fd, buf.ptr(), max_bytes)
+        if n < 0
+            return None
+        end
+        return buf[:n]
+    end
+
+    def try_send(self, data: bytes) -> int?
+        n = np_net_tcp_try_send(self._fd, data.ptr(), len(data))
+        if n < 0
+            return None
+        end
+        return n
     end
 
     def recv_line(self, max_bytes: int = 65536) -> str
@@ -153,6 +238,14 @@ class TcpStream
 
     def set_timeout(self, timeout_ms: int) -> void
         np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def set_read_timeout(self, timeout_ms: int) -> void
+        np_net_set_read_timeout(self._fd, timeout_ms)
+    end
+
+    def set_write_timeout(self, timeout_ms: int) -> void
+        np_net_set_write_timeout(self._fd, timeout_ms)
     end
 
     def set_nodelay(self, enabled: bool = True) -> void
@@ -175,6 +268,10 @@ class TcpStream
         np_net_shutdown(self._fd, 0)
     end
 
+    def shutdown(self) -> void
+        np_net_shutdown(self._fd, 2)
+    end
+
     def local_addr(self) -> str
         return np_net_local_addr(self._fd)
     end
@@ -183,12 +280,40 @@ class TcpStream
         return np_net_local_port(self._fd)
     end
 
+    def local_endpoint(self) -> str
+        return join_host_port(self.local_addr(), self.local_port())
+    end
+
     def peer_addr(self) -> str
         return np_net_peer_addr(self._fd)
     end
 
     def peer_port(self) -> int
         return np_net_peer_port(self._fd)
+    end
+
+    def peer_endpoint(self) -> str
+        return join_host_port(self.peer_addr(), self.peer_port())
+    end
+
+    def set_recv_buffer_size(self, size: int) -> void
+        np_net_set_recv_buf(self._fd, size)
+    end
+
+    def set_send_buffer_size(self, size: int) -> void
+        np_net_set_send_buf(self._fd, size)
+    end
+
+    def set_ttl(self, ttl: int) -> void
+        np_net_set_ttl(self._fd, ttl)
+    end
+
+    def set_linger(self, enabled: bool, seconds: int = 0) -> void
+        np_net_set_linger(self._fd, enabled, seconds)
+    end
+
+    def bytes_available(self) -> int
+        return np_net_bytes_available(self._fd)
     end
 
     def is_open(self) -> bool
@@ -224,12 +349,36 @@ class TcpListener
         return TcpStream(client_fd, np_net_guard_new(client_fd))
     end
 
+    def try_accept(self) -> TcpStream?
+        client_fd = np_net_tcp_try_accept(self._fd)
+        if client_fd < 0
+            return None
+        end
+        return TcpStream(client_fd, np_net_guard_new(client_fd))
+    end
+
+    def set_recv_buffer_size(self, size: int) -> void
+        np_net_set_recv_buf(self._fd, size)
+    end
+
+    def set_send_buffer_size(self, size: int) -> void
+        np_net_set_send_buf(self._fd, size)
+    end
+
     def wait_readable(self, timeout_ms: int = 0) -> bool
         return np_net_wait_ready(self._fd, 0, timeout_ms) != 0
     end
 
     def set_timeout(self, timeout_ms: int) -> void
         np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def set_read_timeout(self, timeout_ms: int) -> void
+        np_net_set_read_timeout(self._fd, timeout_ms)
+    end
+
+    def set_write_timeout(self, timeout_ms: int) -> void
+        np_net_set_write_timeout(self._fd, timeout_ms)
     end
 
     def set_nonblocking(self, enabled: bool = True) -> void
@@ -242,6 +391,10 @@ class TcpListener
 
     def local_port(self) -> int
         return np_net_local_port(self._fd)
+    end
+
+    def local_endpoint(self) -> str
+        return join_host_port(self.local_addr(), self.local_port())
     end
 
     def is_open(self) -> bool
@@ -280,9 +433,17 @@ class UdpSocket
         end
         buf = bytes(cap)
         info = np_net_udp_recv_from(self._fd, buf.ptr(), cap)
-        n = np_net_udp_info_len(info)
-        host = np_net_udp_info_host(info)
-        port = np_net_udp_info_port(info)
+        n = 0
+        host = ""
+        port = 0
+        try
+            n = np_net_udp_info_len(info)
+            host = np_net_udp_info_host(info)
+            port = np_net_udp_info_port(info)
+        catch e
+            np_net_udp_info_close(info)
+            raise e
+        end
         np_net_udp_info_close(info)
         return (buf[:n], host, port)
     end
@@ -292,12 +453,101 @@ class UdpSocket
         return (pkt.to_str(), host, port)
     end
 
+    def try_recv_from(self, max_bytes: int = 65535) -> tuple[bytes, str, int]?
+        if max_bytes <= 0
+            return None
+        end
+        buf = bytes(max_bytes)
+        info = np_net_udp_try_recv_from(self._fd, buf.ptr(), max_bytes)
+        if info == None
+            return None
+        end
+        n = np_net_udp_info_len(info)
+        host = np_net_udp_info_host(info)
+        port = np_net_udp_info_port(info)
+        np_net_udp_info_close(info)
+        return (buf[:n], host, port)
+    end
+
+    def connect(self, host: str, port: int) -> void
+        np_net_udp_connect(self._fd, host, port)
+    end
+
+    def send(self, data: bytes) -> int
+        return np_net_tcp_send(self._fd, data.ptr(), len(data))
+    end
+
+    def send_str(self, text: str) -> int
+        return self.send(bytes(text))
+    end
+
+    def recv(self, max_bytes: int = 65535) -> bytes
+        if max_bytes <= 0
+            return bytes()
+        end
+        buf = bytes(max_bytes)
+        n = np_net_tcp_recv(self._fd, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def recv_str(self, max_bytes: int = 65535) -> str
+        return self.recv(max_bytes).to_str()
+    end
+
+    def try_recv(self, max_bytes: int = 65535) -> bytes?
+        if max_bytes <= 0
+            return bytes()
+        end
+        buf = bytes(max_bytes)
+        n = np_net_tcp_try_recv(self._fd, buf.ptr(), max_bytes)
+        if n < 0
+            return None
+        end
+        return buf[:n]
+    end
+
+    def peer_addr(self) -> str
+        return np_net_peer_addr(self._fd)
+    end
+
+    def peer_port(self) -> int
+        return np_net_peer_port(self._fd)
+    end
+
+    def peer_endpoint(self) -> str
+        return join_host_port(self.peer_addr(), self.peer_port())
+    end
+
+    def set_recv_buffer_size(self, size: int) -> void
+        np_net_set_recv_buf(self._fd, size)
+    end
+
+    def set_send_buffer_size(self, size: int) -> void
+        np_net_set_send_buf(self._fd, size)
+    end
+
+    def set_ttl(self, ttl: int) -> void
+        np_net_set_ttl(self._fd, ttl)
+    end
+
+    def bytes_available(self) -> int
+        return np_net_bytes_available(self._fd)
+    end
+
     def wait_readable(self, timeout_ms: int = 0) -> bool
         return np_net_wait_ready(self._fd, 0, timeout_ms) != 0
     end
 
     def set_timeout(self, timeout_ms: int) -> void
         np_net_set_timeout(self._fd, timeout_ms)
+    end
+
+    def set_read_timeout(self, timeout_ms: int) -> void
+        np_net_set_read_timeout(self._fd, timeout_ms)
+    end
+
+    def set_write_timeout(self, timeout_ms: int) -> void
+        np_net_set_write_timeout(self._fd, timeout_ms)
     end
 
     def set_broadcast(self, enabled: bool = True) -> void
@@ -314,6 +564,10 @@ class UdpSocket
 
     def local_port(self) -> int
         return np_net_local_port(self._fd)
+    end
+
+    def local_endpoint(self) -> str
+        return join_host_port(self.local_addr(), self.local_port())
     end
 
     def is_open(self) -> bool
@@ -348,26 +602,53 @@ def udp_open() -> UdpSocket
     return UdpSocket(fd, np_net_guard_new(fd))
 end
 
-def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
+def udp_open_v6() -> UdpSocket
+    fd = np_net_udp_open_v6()
+    return UdpSocket(fd, np_net_guard_new(fd))
+end
+
+def _poll_fds(fds: list[int], writable: int, timeout_ms: int) -> list[int]
     ready: list[int] = []
     if len(fds) == 0
         return ready
     end
-    for i in range(len(fds))
-        wait = timeout_ms if (i == 0 and len(ready) == 0) else 0
-        if np_net_wait_ready(fds[i], 0, wait) != 0
-            ready.append(fds[i])
+    ps = np_net_poll_open(len(fds))
+    try
+        for fd in fds
+            np_net_poll_add(ps, fd)
         end
+        np_net_poll_run(ps, writable, timeout_ms)
+        cnt = np_net_poll_len(ps)
+        for i in range(cnt)
+            ready.append(np_net_poll_get(ps, i))
+        end
+    catch e
+        np_net_poll_close(ps)
+        raise e
     end
+    np_net_poll_close(ps)
     return ready
+end
+
+def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
+    return _poll_fds(fds, 0, timeout_ms)
+end
+
+def poll_writable(fds: list[int], timeout_ms: int = 0) -> list[int]
+    return _poll_fds(fds, 1, timeout_ms)
 end
 
 def resolve(host: str) -> list[str]
     h = np_net_resolve_open(host)
-    n = np_net_resolve_len(h)
     out: list[str] = []
-    for i in range(n)
-        out.append(np_net_resolve_get(h, i))
+    try
+        n = np_net_resolve_len(h)
+        for i in range(n)
+            out.append(np_net_resolve_get(h, i))
+        end
+    catch e
+        np_net_resolve_close(h)
+        raise e
     end
     np_net_resolve_close(h)
     return out
@@ -393,11 +674,76 @@ def is_ipv6(addr: str) -> bool
     return np_net_is_ipv6(addr)
 end
 
+def is_ip(addr: str) -> bool
+    return is_ipv4(addr) or is_ipv6(addr)
+end
+
+def is_loopback(addr: str) -> bool
+    return np_net_is_loopback(addr)
+end
+
+def is_private(addr: str) -> bool
+    return np_net_is_private(addr)
+end
+
+def _resolve_family(host: str, family: int) -> list[str]
+    h = np_net_resolve_family_open(host, family)
+    out: list[str] = []
+    n = np_net_resolve_len(h)
+    i = 0
+    while i < n
+        out.append(np_net_resolve_get(h, i))
+        i += 1
+    end
+    np_net_resolve_close(h)
+    return out
+end
+
+def resolve_v4(host: str) -> list[str]
+    return _resolve_family(host, 4)
+end
+
+def resolve_v6(host: str) -> list[str]
+    return _resolve_family(host, 6)
+end
+
+def reverse_dns(ip: str) -> str
+    return np_net_reverse_dns(ip)
+end
+
+def try_reverse_dns(ip: str) -> Result[str, str]
+    try
+        return Result[str, str].Ok(reverse_dns(ip))
+    catch e
+        return Result[str, str].Err(e)
+    end
+end
+
 def join_host_port(host: str, port: int) -> str
+    if port < 0 or port > 65535
+        raise f"NetError: invalid port {port}"
+    end
     if ":" in host and not host.startswith("[")
         return f"[{host}]:{port}"
     end
     return f"{host}:{port}"
+end
+
+def _parse_port_str(pstr: str, raw_addr: str) -> int
+    if len(pstr) == 0
+        raise f"NetError: missing port in '{raw_addr}'"
+    end
+    for i in range(len(pstr))
+        c = ord(pstr[i])
+        if c < 48 or c > 57
+            raise f"NetError: invalid port '{pstr}' in '{raw_addr}'"
+        end
+    end
+    p = int(pstr)
+    if p < 0 or p > 65535
+        raise f"NetError: port out of range ({p}) in '{raw_addr}'"
+    end
+    return p
 end
 
 def split_host_port(addr: str) -> tuple[str, int]
@@ -407,22 +753,26 @@ def split_host_port(addr: str) -> tuple[str, int]
         if rb < 0 or rb + 2 > len(s) or s[rb + 1] != ":"
             raise f"NetError: invalid host:port '{addr}'"
         end
-        return (s[1:rb], int(s[rb + 2:]))
+        return (s[1:rb], _parse_port_str(s[rb + 2:], addr))
     end
-    # Find last ':'
     idx = -1
+    colons = 0
     for i in range(len(s))
         if s[i] == ":"
             idx = i
+            colons += 1
         end
+    end
+    if colons > 1
+        raise f"NetError: unbracketed IPv6 address in '{addr}'"
     end
     if idx < 0
         raise f"NetError: missing port in '{addr}'"
     end
-    return (s[:idx], int(s[idx + 1:]))
+    return (s[:idx], _parse_port_str(s[idx + 1:], addr))
 end
 
-def try_tcp_connect(host: str, port: int, timeout_ms: int = 5000) -> Result[TcpStream, str]
+def try_tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> Result[TcpStream, str]
     try
         return Result[TcpStream, str].Ok(tcp_connect(host, port, timeout_ms))
     catch e
