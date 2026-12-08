@@ -551,6 +551,22 @@ std::string CodeGen::emit_expr_inner(const Expr& expr, const TypePtr& val_ty) {
             std::string idx = emit_expr(*n.index);
             if (!n.getitem_symbol.empty()) {
                 std::string r = next_reg("dget");
+                if (n.getitem_unpack2) {
+                    TypePtr k0 = n.index->inferred_type->tuple_elems[0];
+                    TypePtr k1 = n.index->inferred_type->tuple_elems[1];
+                    std::string p0 = next_reg("g2p0"), r0 = next_reg("g2r0");
+                    std::string p1 = next_reg("g2p1"), r1 = next_reg("g2r1");
+                    emit(p0 + " = getelementptr inbounds i64, ptr " + idx + ", i64 0");
+                    emit(r0 + " = load i64, ptr " + p0);
+                    emit(p1 + " = getelementptr inbounds i64, ptr " + idx + ", i64 1");
+                    emit(r1 + " = load i64, ptr " + p1);
+                    std::string u0 = unpack_from_i64(r0, k0);
+                    std::string u1 = unpack_from_i64(r1, k1);
+                    emit(r + " = call " + llvm_type(val_ty) + " @" + n.getitem_symbol + "(" +
+                         llvm_type(n.object->inferred_type) + " " + obj + ", " +
+                         llvm_type(k0) + " " + u0 + ", " + llvm_type(k1) + " " + u1 + ")");
+                    return r;
+                }
                 emit(r + " = call " + llvm_type(val_ty) + " @" + n.getitem_symbol + "(" +
                      llvm_type(n.object->inferred_type) + " " + obj + ", " +
                      llvm_type(n.index->inferred_type) + " " + idx + ")");
@@ -881,9 +897,22 @@ std::string CodeGen::emit_binary(const BinaryExpr& bin, const TypePtr& res_ty) {
     }
 
     if (!bin.dunder_symbol.empty()) {
+        std::string arg0 = bin.dunder_swap_args ? rhs : lhs;
+        TypePtr ty0 = bin.dunder_swap_args ? rt : lt;
+        std::string arg1 = bin.dunder_swap_args ? lhs : rhs;
+        TypePtr ty1 = bin.dunder_swap_args ? lt : rt;
+        for (const auto& fn : prog_->functions) {
+            if (fn.symbol == bin.dunder_symbol && fn.params.size() == 2) {
+                if (fn.params[1].type->kind == TypeKind::Float && ty1->kind == TypeKind::Int) {
+                    arg1 = to_double(arg1, ty1);
+                    ty1 = fn.params[1].type;
+                }
+                break;
+            }
+        }
         std::string r = next_reg("dop");
         emit(r + " = call " + llvm_type(res_ty) + " @" + bin.dunder_symbol + "(" +
-             llvm_type(lt) + " " + lhs + ", " + llvm_type(rt) + " " + rhs + ")");
+             llvm_type(ty0) + " " + arg0 + ", " + llvm_type(ty1) + " " + arg1 + ")");
         return r;
     }
     if (bin.op == BinOp::Add && lt->kind == TypeKind::Str && rt->kind == TypeKind::Str) {

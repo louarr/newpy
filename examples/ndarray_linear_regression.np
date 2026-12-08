@@ -7,11 +7,8 @@ def main()
     ys = np.from_list([3.6, 5.9, 8.6, 11.1, 13.4, 16.0])
     n = xs.size()
 
-    # Design matrix X = [x, 1]
-    X = np.ones([n, 2])
-    for i in range(n)
-        X.set_at(i, 0, xs[i])
-    end
+    # Design matrix X = [x, 1] built with hstack
+    X = np.hstack([xs.reshape([n, 1]), np.ones([n, 1])])
 
     # Normal equations: (X^T X) w = X^T y
     Xt = X.transpose()
@@ -21,10 +18,11 @@ def main()
 
     slope = w[0]
     intercept = w[1]
-    preds = xs.scale(slope).add_scalar(intercept)
+    preds = intercept + slope * xs
     residuals = ys - preds
     mse = residuals.pow(2.0).mean()
 
+    print(f"X[0, 0] = {X[0, 0]}, X[0, 1] = {X[0, 1]}")
     print(f"Fitted model: y = {slope} * x + {intercept}")
     print(f"MSE: {mse}")
 end

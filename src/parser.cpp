@@ -1573,6 +1573,15 @@ ExprPtr Parser::parse_postfix() {
                 sl.step = std::move(step);
                 expr = std::make_unique<Expr>(loc, std::move(sl));
             } else {
+                if (match(TokenKind::Comma)) {
+                    std::vector<ExprPtr> elems;
+                    elems.push_back(std::move(start));
+                    while (!check(TokenKind::RBracket)) {
+                        elems.push_back(parse_expr());
+                        if (!match(TokenKind::Comma)) break;
+                    }
+                    start = std::make_unique<Expr>(loc, TupleLitExpr{std::move(elems)});
+                }
                 expect(TokenKind::RBracket, "expected ']' after index expression");
                 expr = std::make_unique<Expr>(loc, IndexExpr{std::move(expr), std::move(start)});
             }
@@ -2025,7 +2034,7 @@ ExprPtr clone_expr(const Expr& e) {
         } else if constexpr (std::is_same_v<T, UnaryExpr>) {
             return std::make_unique<Expr>(e.loc, UnaryExpr{n.op, clone_expr(*n.operand)});
         } else if constexpr (std::is_same_v<T, BinaryExpr>) {
-            return std::make_unique<Expr>(e.loc, BinaryExpr{n.op, clone_expr(*n.lhs), clone_expr(*n.rhs), n.dunder_symbol});
+            return std::make_unique<Expr>(e.loc, BinaryExpr{n.op, clone_expr(*n.lhs), clone_expr(*n.rhs), n.dunder_symbol, n.dunder_swap_args});
         } else if constexpr (std::is_same_v<T, TernaryExpr>) {
             return std::make_unique<Expr>(e.loc, TernaryExpr{clone_expr(*n.then_expr), clone_expr(*n.cond), clone_expr(*n.else_expr)});
         } else if constexpr (std::is_same_v<T, CallExpr>) {

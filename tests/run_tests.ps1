@@ -6062,7 +6062,7 @@ print("m68 ok")
 if (Test-MatchesFilter "m69_dap_and_vscode_debugger") {
     Write-Host -NoNewline "Test: m69_dap_and_vscode_debugger ..."
     $pkgJson = Get-Content -Raw (Join-Path $Root "editors\vscode\package.json") | ConvertFrom-Json
-    $hasDbg = ($pkgJson.version -eq "0.7.0") -and ($pkgJson.contributes.debuggers.Count -ge 1) -and ($pkgJson.contributes.debuggers[0].type -eq "newpy")
+    $hasDbg = ([version]$pkgJson.version -ge [version]"0.7.0") -and ($pkgJson.contributes.debuggers.Count -ge 1) -and ($pkgJson.contributes.debuggers[0].type -eq "newpy")
     $srcPath = Join-Path $TmpDir "m69_dap_demo.np"
     Set-Content -LiteralPath $srcPath -Value "class Box`n    x: int`nend`ndef main() -> void`n    b = Box(42)`n    nums = [10, 20]`n    print(b.x, len(nums))`nend" -Encoding UTF8
     $escSrc = $srcPath.Replace("\", "\\")
@@ -6755,6 +6755,102 @@ end
 assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
 print("m82 ok")
 "@ "m82 ok"
+
+
+# M85: Multi-index (obj[r, c], obj[r, c] = v, obj[r, c] += v), reverse operator dunders, and std/ndarray polish
+Run-Inline "m85_multi_index_and_rdunders" @"
+import ndarray as np
+import sys
+
+# 1. Custom class with tuple-key __getitem__ / __setitem__ via multi-index syntax
+class Grid
+    cells: dict[str, str]
+    def __getitem__(self, key: tuple[int, int]) -> str
+        return self.cells[f"{key[0]},{key[1]}"]
+    end
+    def __setitem__(self, key: tuple[int, int], val: str) -> void
+        self.cells[f"{key[0]},{key[1]}"] = val
+    end
+end
+
+grid = Grid({})
+grid[1, 2] = "treasure"
+assert(grid[1, 2] == "treasure")
+
+# 2. Custom class with all 6 reverse operator dunders
+class Vec
+    x: float
+    def __rmul__(self, s: float) -> Vec
+        return Vec(s * self.x)
+    end
+    def __radd__(self, s: float) -> Vec
+        return Vec(s + self.x)
+    end
+    def __rsub__(self, s: float) -> Vec
+        return Vec(s - self.x)
+    end
+    def __rtruediv__(self, s: float) -> Vec
+        return Vec(s / self.x)
+    end
+    def __rfloordiv__(self, s: float) -> Vec
+        return Vec(s // self.x)
+    end
+    def __rmod__(self, s: float) -> Vec
+        return Vec(s % self.x)
+    end
+end
+
+v = Vec(2.0)
+assert((3.0 * v).x == 6.0)
+assert((1.5 + v).x == 3.5)
+assert((10.0 - v).x == 8.0)
+assert((10.0 / v).x == 5.0)
+assert((7.0 // v).x == 3.0)
+assert((7.0 % v).x == 1.0)
+
+# 3. std/ndarray M85 polish: A[r, c], A[r, c] = v, A[r, c] += v, scalar op NdArray
+A = np.zeros([2, 3])
+A[0, 1] = 5.0
+A[1, 2] = 2.5
+A[1, 2] += 1.5
+assert(A[0, 1] == 5.0)
+assert(A[1, 2] == 4.0)
+
+x = np.from_list([1.0, 2.0, 4.0])
+assert(np.allclose(2.0 * x, np.from_list([2.0, 4.0, 8.0])))
+assert(np.allclose(1.0 + x, np.from_list([2.0, 3.0, 5.0])))
+assert(np.allclose(10.0 - x, np.from_list([9.0, 8.0, 6.0])))
+assert(np.allclose(8.0 / x, np.from_list([8.0, 4.0, 2.0])))
+
+# 4. seed, hstack, vstack, try_solve, try_inv
+np.seed(12345)
+r1 = np.rand([4])
+np.seed(12345)
+r2 = np.rand([4])
+assert(np.allclose(r1, r2))
+
+h1 = np.hstack([np.from_list([1.0, 2.0]), np.from_list([3.0])])
+assert(np.allclose(h1, np.from_list([1.0, 2.0, 3.0])))
+
+h2 = np.hstack([np.ones([2, 1]), np.zeros([2, 2])])
+assert(h2.shape()[0] == 2 and h2.shape()[1] == 3)
+assert(h2[0, 0] == 1.0 and h2[0, 1] == 0.0)
+
+vs = np.vstack([np.from_list([1.0, 2.0]), np.from_list([3.0, 4.0])])
+assert(vs.shape()[0] == 2 and vs.shape()[1] == 2)
+assert(vs[1, 0] == 3.0 and vs[1, 1] == 4.0)
+
+M = np.from_2d([[2.0, 1.0], [1.0, 3.0]])
+b = np.from_list([7.0, 11.0])
+assert(np.try_solve(M, b).is_ok())
+assert(np.try_inv(M).is_ok())
+sing = np.from_2d([[1.0, 2.0], [2.0, 4.0]])
+assert(np.try_solve(sing, b).is_err())
+assert(np.try_inv(sing).is_err())
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m85 ok")
+"@ "m85 ok"
 
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {

@@ -530,6 +530,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         n.dunder_symbol = sig.symbol;
                         return te_.resolve(sig.return_type);
                     }
+                    if (rt->kind == TypeKind::Class && class_methods_[rt->class_name].count("__radd__")) {
+                        const FuncDecl* rdecl = class_methods_[rt->class_name].at("__radd__");
+                        FuncSig sig = instantiate_function(
+                            *rdecl, class_owner_mod_[rt->class_name], {rt, lt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        n.dunder_swap_args = true;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return (lt->kind == TypeKind::Float || rt->kind == TypeKind::Float) ? te_.t_float() : te_.t_int();
                     }
@@ -547,6 +555,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         n.dunder_symbol = sig.symbol;
                         return te_.resolve(sig.return_type);
                     }
+                    if (rt->kind == TypeKind::Class && class_methods_[rt->class_name].count("__rmul__")) {
+                        const FuncDecl* rdecl = class_methods_[rt->class_name].at("__rmul__");
+                        FuncSig sig = instantiate_function(
+                            *rdecl, class_owner_mod_[rt->class_name], {rt, lt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        n.dunder_swap_args = true;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return (lt->kind == TypeKind::Float || rt->kind == TypeKind::Float) ? te_.t_float() : te_.t_int();
                     }
@@ -555,11 +571,20 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 case BinOp::Sub:
                 case BinOp::Mod: {
                     const char* dname = (n.op == BinOp::Sub) ? "__sub__" : "__mod__";
+                    const char* rdname = (n.op == BinOp::Sub) ? "__rsub__" : "__rmod__";
                     if (lt->kind == TypeKind::Class && class_methods_[lt->class_name].count(dname)) {
                         const FuncDecl* ddecl = class_methods_[lt->class_name].at(dname);
                         FuncSig sig = instantiate_function(
                             *ddecl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
                         n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
+                    if (rt->kind == TypeKind::Class && class_methods_[rt->class_name].count(rdname)) {
+                        const FuncDecl* rdecl = class_methods_[rt->class_name].at(rdname);
+                        FuncSig sig = instantiate_function(
+                            *rdecl, class_owner_mod_[rt->class_name], {rt, lt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        n.dunder_swap_args = true;
                         return te_.resolve(sig.return_type);
                     }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
@@ -577,6 +602,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         n.dunder_symbol = sig.symbol;
                         return te_.resolve(sig.return_type);
                     }
+                    if (rt->kind == TypeKind::Class && class_methods_[rt->class_name].count("__rtruediv__")) {
+                        const FuncDecl* rdecl = class_methods_[rt->class_name].at("__rtruediv__");
+                        FuncSig sig = instantiate_function(
+                            *rdecl, class_owner_mod_[rt->class_name], {rt, lt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        n.dunder_swap_args = true;
+                        return te_.resolve(sig.return_type);
+                    }
                     if (TypeEngine::is_numeric(lt) && TypeEngine::is_numeric(rt)) {
                         return te_.t_float();
                     }
@@ -589,6 +622,14 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                         FuncSig sig = instantiate_function(
                             *fdiv_decl, class_owner_mod_[lt->class_name], {lt, rt}, expr.loc);
                         n.dunder_symbol = sig.symbol;
+                        return te_.resolve(sig.return_type);
+                    }
+                    if (rt->kind == TypeKind::Class && class_methods_[rt->class_name].count("__rfloordiv__")) {
+                        const FuncDecl* rdecl = class_methods_[rt->class_name].at("__rfloordiv__");
+                        FuncSig sig = instantiate_function(
+                            *rdecl, class_owner_mod_[rt->class_name], {rt, lt}, expr.loc);
+                        n.dunder_symbol = sig.symbol;
+                        n.dunder_swap_args = true;
                         return te_.resolve(sig.return_type);
                     }
                     if (lt->kind == TypeKind::Int && rt->kind == TypeKind::Int) return te_.t_int();
@@ -689,11 +730,23 @@ TypePtr TypeChecker::check_expr_with_expected(Expr& expr, Scope& scope, TypePtr 
                 n.resolved_tuple_index = static_cast<int>(tidx);
                 return te_.resolve(obj_ty->tuple_elems[static_cast<size_t>(tidx)]);
             }
-            if (obj_ty->kind == TypeKind::Class && class_methods_[obj_ty->class_name].count("__getitem__")) {
-                const FuncDecl* gdecl = class_methods_[obj_ty->class_name].at("__getitem__");
-                FuncSig sig = instantiate_function(*gdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty}, expr.loc);
-                n.getitem_symbol = sig.symbol;
-                return te_.resolve(sig.return_type);
+            if (obj_ty->kind == TypeKind::Class) {
+                if (idx_ty->kind == TypeKind::Tuple && idx_ty->tuple_elems.size() == 2 &&
+                    class_methods_[obj_ty->class_name].count("__getitem2__")) {
+                    const FuncDecl* g2 = class_methods_[obj_ty->class_name].at("__getitem2__");
+                    FuncSig sig = instantiate_function(
+                        *g2, class_owner_mod_[obj_ty->class_name],
+                        {obj_ty, te_.resolve(idx_ty->tuple_elems[0]), te_.resolve(idx_ty->tuple_elems[1])}, expr.loc);
+                    n.getitem_symbol = sig.symbol;
+                    n.getitem_unpack2 = true;
+                    return te_.resolve(sig.return_type);
+                }
+                if (class_methods_[obj_ty->class_name].count("__getitem__")) {
+                    const FuncDecl* gdecl = class_methods_[obj_ty->class_name].at("__getitem__");
+                    FuncSig sig = instantiate_function(*gdecl, class_owner_mod_[obj_ty->class_name], {obj_ty, idx_ty}, expr.loc);
+                    n.getitem_symbol = sig.symbol;
+                    return te_.resolve(sig.return_type);
+                }
             }
             throw CompileError(expr.loc, "cannot index into type '" + te_.to_string(obj_ty) + "'");
         } else if constexpr (std::is_same_v<T, SliceExpr>) {

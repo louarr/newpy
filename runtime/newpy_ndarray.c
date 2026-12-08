@@ -256,6 +256,10 @@ void* np_nd_from_bytes(const void* data, int64_t nbytes, const char* shape_csv, 
 }
 
 static uint64_t g_nd_rng_state = 88172645463325252ULL;
+void np_nd_seed(int64_t s) {
+    uint64_t u = (uint64_t)s;
+    g_nd_rng_state = (u == 0ULL) ? 88172645463325252ULL : u;
+}
 static double nd_rand_unit(void) {
     uint64_t x = g_nd_rng_state;
     x ^= x >> 12;
@@ -549,6 +553,19 @@ void* np_nd_binop(void* ha, void* hb, int64_t op) {
     return out;
 }
 
+/* Reverse scalar ops: 0=s+v, 1=s-v, 2=s*v, 3=s/v */
+void* np_nd_rscalar_op(void* ha, double s, int64_t op) {
+    NpNdArray* a = nd_req(ha);
+    int32_t out_dtype = (a->dtype == NP_ND_U8 && op == 3) ? NP_ND_F64 : a->dtype;
+    NpNdArray* out = nd_alloc_array(a->shape, a->ndim, out_dtype);
+    for (int64_t i = 0; i < a->size; ++i) {
+        double v = nd_read_elem(a, nd_flat_to_elem_offset(a, i));
+        double r = (op == 0) ? (s + v) : (op == 1) ? (s - v) : (op == 2) ? (s * v) : (s / v);
+        nd_write_elem(out, i, r);
+    }
+    return out;
+}
+
 /* Scalar ops: 0=add, 1=sub, 2=mul, 3=div, 4=pow */
 void* np_nd_scalar_op(void* ha, double s, int64_t op) {
     NpNdArray* a = nd_req(ha);
@@ -593,6 +610,21 @@ void* np_nd_clip(void* ha, double lo, double hi) {
         nd_write_elem(out, i, v);
     }
     return out;
+}
+
+int64_t np_nd_allclose(void* ha, void* hb, double rtol, double atol) {
+    NpNdArray* a = nd_req(ha);
+    NpNdArray* b = nd_req(hb);
+    if (a->ndim != b->ndim || a->size != b->size) return 0;
+    for (int32_t i = 0; i < a->ndim; ++i) {
+        if (a->shape[i] != b->shape[i]) return 0;
+    }
+    for (int64_t i = 0; i < a->size; ++i) {
+        double va = nd_read_elem(a, nd_flat_to_elem_offset(a, i));
+        double vb = nd_read_elem(b, nd_flat_to_elem_offset(b, i));
+        if (fabs(va - vb) > atol + rtol * fabs(vb)) return 0;
+    }
+    return 1;
 }
 
 int64_t np_nd_eq(void* ha, void* hb) {

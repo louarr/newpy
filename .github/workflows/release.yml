@@ -1,0 +1,137 @@
+name: NewPy Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LLVM_MINGW_RELEASE: '20250305'
+  LLVM_MINGW_ARCHIVE: 'llvm-mingw-20250305-ucrt-x86_64.zip'
+
+jobs:
+  build-vscode:
+    name: Package VS Code Extension (.vsix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Package VSIX
+        run: |
+          mkdir -p dist
+          VER=$(node -p "require('./editors/vscode/package.json').version")
+          echo "Packaging newpy-lang-${VER}.vsix"
+          (cd editors/vscode && npx --yes @vscode/vsce package --allow-missing-repository -o "../../dist/newpy-lang-${VER}.vsix")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-vsix
+          path: dist/newpy-lang-*.vsix
+          if-no-files-found: error
+
+  build-windows:
+    name: Build & Package Windows Portable Bundle
+    runs-on: windows-latest
+    needs: build-vscode
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure & Build (MSVC + Ninja)
+        shell: pwsh
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+          cmake --build build
+      - name: Run Full Windows Test Suite
+        shell: pwsh
+        run: pwsh -File tests/run_tests.ps1
+      - name: Download Bundled VSIX into build/
+        uses: actions/download-artifact@v4
+        with:
+          name: vscode-vsix
+          path: build
+      - name: Cache llvm-mingw UCRT
+        id: cache-mingw
+        uses: actions/cache@v4
+        with:
+          path: toolchain/llvm-mingw
+          key: llvm-mingw-ucrt-${{ env.LLVM_MINGW_RELEASE }}-x86_64
+      - name: Download llvm-mingw UCRT
+        if: steps.cache-mingw.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$($env:LLVM_MINGW_RELEASE)/$($env:LLVM_MINGW_ARCHIVE)"
+          $zip = Join-Path $env:RUNNER_TEMP $env:LLVM_MINGW_ARCHIVE
+          $ext = Join-Path $env:RUNNER_TEMP "llvm-mingw-extract"
+          Write-Host "Downloading $url ..."
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $ext -Force
+          $inner = Get-ChildItem -Path $ext -Directory | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path "toolchain" | Out-Null
+          Move-Item -Path $inner.FullName -Destination "toolchain/llvm-mingw"
+      - name: Package Portable Windows Zip (with Mini-IDE & Clean-PATH Smoke Test)
+        shell: pwsh
+        run: pwsh -File scripts/package_portable.ps1 -LlvmMingwDir "toolchain\llvm-mingw"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-portable
+          path: dist/newpy-*-win64-portable.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build & Package Linux x86_64 Tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & Build (GCC C11 / C++20)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+      - name: Type-check Mini-IDE & All Examples
+        run: |
+          ./build/newpyc mini_ide/src/main.np -I mini_ide/src --check
+          for f in mini_ide/tests/*_test.np; do ./build/newpyc "$f" -I mini_ide/src --check; done
+          for f in examples/*.np; do ./build/newpyc "$f" --check; done
+          ./build/newpyc doctor
+      - name: Package Linux Tarball
+        run: bash scripts/package_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/newpy-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Checksums & GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-vscode, build-windows, build-linux]
+    steps:
+      - name: Download All Release Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate Combined SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum newpy-*-win64-portable.zip newpy-*-linux-x86_64.tar.gz newpy-lang-*.vsix > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/newpy-*-win64-portable.zip
+            release-assets/newpy-*-linux-x86_64.tar.gz
+            release-assets/newpy-lang-*.vsix
+            release-assets/SHA256SUMS.txt

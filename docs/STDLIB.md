@@ -1,4 +1,43 @@
-# NewPy Standard Library Reference
+# NewPy Standard Library Reference (`std/`)
+
+Auto-generated from `std/*.np` by `newpyc doc` (34 built-in modules).
+
+## Modules
+
+- [`std/cli`](#stdcli)
+- [`std/com`](#stdcom)
+- [`std/csv`](#stdcsv)
+- [`std/datetime`](#stddatetime)
+- [`std/db`](#stddb)
+- [`std/encoding`](#stdencoding)
+- [`std/err`](#stderr)
+- [`std/ffi`](#stdffi)
+- [`std/fs`](#stdfs)
+- [`std/gui`](#stdgui)
+- [`std/http`](#stdhttp)
+- [`std/image`](#stdimage)
+- [`std/io`](#stdio)
+- [`std/json`](#stdjson)
+- [`std/math`](#stdmath)
+- [`std/ndarray`](#stdndarray)
+- [`std/net`](#stdnet)
+- [`std/os`](#stdos)
+- [`std/path`](#stdpath)
+- [`std/pdf`](#stdpdf)
+- [`std/py`](#stdpy)
+- [`std/random`](#stdrandom)
+- [`std/re`](#stdre)
+- [`std/scintilla`](#stdscintilla)
+- [`std/soup`](#stdsoup)
+- [`std/subprocess`](#stdsubprocess)
+- [`std/sys`](#stdsys)
+- [`std/thread`](#stdthread)
+- [`std/time`](#stdtime)
+- [`std/toml`](#stdtoml)
+- [`std/tui`](#stdtui)
+- [`std/ui`](#stdui)
+- [`std/webview`](#stdwebview)
+- [`std/zip`](#stdzip)
 
 ## `std/cli`
 
@@ -1340,6 +1379,8 @@ class NdArray
   def is_contiguous(self) -> bool
   def __getitem__(self, idx: int) -> float
   def __setitem__(self, idx: int, val: float) -> void
+  def __getitem2__(self, r: int, c: int) -> float
+  def __setitem2__(self, r: int, c: int, val: float) -> void
   def at(self, r: int, c: int) -> float
   def set_at(self, r: int, c: int, val: float) -> void
   def copy(self) -> NdArray
@@ -1354,6 +1395,10 @@ class NdArray
   def __sub__(self, other: NdArray) -> NdArray
   def __mul__(self, other: NdArray) -> NdArray
   def __truediv__(self, other: NdArray) -> NdArray
+  def __radd__(self, s: float) -> NdArray
+  def __rsub__(self, s: float) -> NdArray
+  def __rmul__(self, s: float) -> NdArray
+  def __rtruediv__(self, s: float) -> NdArray
   def __neg__(self) -> NdArray
   def __eq__(self, other: NdArray) -> bool
   def add_scalar(self, s: float) -> NdArray
@@ -1400,6 +1445,12 @@ def matmul(a: NdArray, b: NdArray) -> NdArray
 def det(a: NdArray) -> float
 def solve(a: NdArray, b: NdArray) -> NdArray
 def inv(a: NdArray) -> NdArray
+def seed(s: int) -> void
+def allclose(a: NdArray, b: NdArray, rtol: float = 0.00001, atol: float = 0.00000001) -> bool
+def hstack(arrays: list[NdArray]) -> NdArray
+def vstack(arrays: list[NdArray]) -> NdArray
+def try_solve(a: NdArray, b: NdArray) -> Result[NdArray, str]
+def try_inv(a: NdArray) -> Result[NdArray, str]
 ```
 
 ## `std/net`
@@ -2349,4 +2400,3 @@ def try_open(zip_path: str) -> Result[ZipReader, str]
 def try_zip_dir(src_dir: str, out_zip: str, compress: bool = True) -> Result[bool, str]
 def try_unzip(zip_path: str, dest_dir: str) -> Result[bool, str]
 ```
-

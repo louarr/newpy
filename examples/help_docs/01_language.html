@@ -29,7 +29,7 @@ end</pre>
   <ul>
     <li><b>Optionals</b>: <code>T?</code>, <code>if x != None</code> flow narrowing, <code>if let</code> / <code>while let</code>, <code>?.</code>, <code>??</code>, and postfix <code>?</code>.</li>
     <li><b>Patterns</b>: enum payloads, tuple destructuring, OR-patterns (<code>1 | 2</code>), ranges (<code>0..10</code>, <code>90..=100</code>), guards (<code>if cond</code>), and expression arms (<code>case pat =&gt; val</code>).</li>
-    <li><b>Operator &amp; Index Dunders</b>: <code>__add__</code>, <code>__sub__</code>, <code>__mul__</code>, <code>__truediv__</code>, <code>__floordiv__</code>, <code>__mod__</code>, <code>__neg__</code>, <code>__eq__</code>/<code>__lt__</code>/<code>__le__</code>/<code>__gt__</code>/<code>__ge__</code>, and <code>__getitem__</code>/<code>__setitem__</code> (including <code>obj[i] += val</code>).</li>
+    <li><b>Operator &amp; Index Dunders</b>: <code>__add__</code>, <code>__sub__</code>, <code>__mul__</code>, <code>__truediv__</code>, <code>__floordiv__</code>, <code>__mod__</code>, <code>__neg__</code>, <code>__eq__</code>/<code>__lt__</code>/<code>__le__</code>/<code>__gt__</code>/<code>__ge__</code>, reverse operators (<code>__radd__</code>/<code>__rsub__</code>/<code>__rmul__</code>/<code>__rtruediv__</code>/<code>__rfloordiv__</code>/<code>__rmod__</code>), and <code>__getitem__</code>/<code>__setitem__</code> + 2D <code>obj[r, c]</code> via <code>__getitem2__</code>/<code>__setitem2__</code> (including <code>obj[r, c] += val</code>).</li>
     <li><b>Resource Safety</b>: <code>defer</code> and <code>with ... as ... end</code> context managers.</li>
   </ul>
 </body>

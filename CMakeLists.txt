@@ -36,7 +36,7 @@ add_library(newpy_rt STATIC
 set_property(TARGET newpy_rt PROPERTY POSITION_INDEPENDENT_CODE ON)
 
 if(MSVC)
-    target_compile_options(newpy_rt PRIVATE /W3 /O2 /MD)
+    target_compile_options(newpy_rt PRIVATE /W3 /O2 /MD /Gy)
 else()
     target_compile_options(newpy_rt PRIVATE -Wall -Wextra -O2)
 endif()

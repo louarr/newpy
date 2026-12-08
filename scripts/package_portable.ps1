@@ -4,7 +4,8 @@
 
 param(
     [string]$LlvmMingwDir = "",
-    [switch]$SkipSmokeTest
+    [switch]$SkipSmokeTest,
+    [switch]$SkipMiniIde
 )
 
 $ErrorActionPreference = "Stop"
@@ -124,7 +125,7 @@ Copy-Item -Force $NewpycExe (Join-Path $StageBin "newpyc.exe")
 Copy-Item -Force (Join-Path $Root "std\*.np") $StageStd
 Copy-Item -Force $RtArchive (Join-Path $StageTcLib "libnewpy_rt.a")
 
-# Optional prebuilt Mini-IDE
+# Prebuilt Mini-IDE (copy existing or compile directly with portable newpyc)
 $MiniIdeCand = Join-Path $Root "mini_ide\target\mini_ide.exe"
 if (-not (Test-Path $MiniIdeCand)) { $MiniIdeCand = Join-Path $BuildDir "mini_ide.exe" }
 if (Test-Path $MiniIdeCand) {
@@ -198,9 +199,27 @@ if (-not $SkipSmokeTest) {
     }
 }
 
-# 4. Zip bundle
+# 3b. Auto-build mini_ide.exe with the portable compiler if not already staged
+$StageMiniIde = Join-Path $StageBin "mini_ide.exe"
+$MiniIdeEntry = Join-Path $Root "mini_ide\src\main.np"
+if (-not $SkipMiniIde -and -not (Test-Path $StageMiniIde) -and (Test-Path $MiniIdeEntry)) {
+    Write-Host "=== Building mini_ide.exe with portable toolchain ===" -ForegroundColor Cyan
+    $PortNewpyc = Join-Path $StageBin "newpyc.exe"
+    & $PortNewpyc $MiniIdeEntry -I (Join-Path $Root "mini_ide\src") --windows -Oz --no-trace -o $StageMiniIde
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "mini_ide.exe build failed (exit $LASTEXITCODE); continuing without mini_ide.exe"
+    } else {
+        Write-Host "  [OK] Built portable mini_ide.exe" -ForegroundColor Green
+    }
+}
+
+# 4. Zip bundle & write SHA256SUMS.txt
 $ZipPath = Join-Path $DistDir "$BundleName.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path $Stage -DestinationPath $ZipPath -CompressionLevel Optimal
+$Hash = (Get-FileHash -Algorithm SHA256 -Path $ZipPath).Hash.ToLower()
+$SumLine = "$Hash  $BundleName.zip"
+Set-Content -LiteralPath (Join-Path $DistDir "SHA256SUMS.txt") -Value $SumLine -Encoding ASCII
 $SizeMB = [Math]::Round((Get-Item $ZipPath).Length / 1MB, 1)
 Write-Host "=== Done: $ZipPath ($SizeMB MB) ===" -ForegroundColor Green
+Write-Host "    SHA256: $Hash" -ForegroundColor Cyan

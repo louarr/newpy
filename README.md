@@ -15,7 +15,7 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 - **Slicing, Tuples & Unpacking**: Pythonic `xs[start:stop:step]` / `s[::-1]`, statically typed tuples (`(a, b)`, `(x,)`, `tuple[int, str]`), multiple return values (`return q, r`), tuple unpacking (`a, b = b, a`), `enumerate()`, `zip()`, and `dict.items()`.
 - **String & List Methods**: `strip`, `split`, `join`, `replace`, `upper`, `lower`, `startswith`, `endswith`, `find`, plus `reverse`, `clear`, `copy`, `extend`, and list `+` concatenation.
 - **Multi-File `import` System & File I/O**: `import mod [as alias]` and `from pkg.mod import sym [as alias]` with per-module symbol isolation, plus built-ins `args()`, `input([prompt])`, `read_file()`, `write_file()`, `file_exists()`, and `exit([code])`.
-- **Class Dunder Methods & Return-Path Checks**: `__init__`, `__str__`, `__eq__`, arithmetic (`__add__`, `__sub__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`, unary `__neg__`), ordering (`__lt__`, `__le__`, `__gt__`, `__ge__`), indexing (`__getitem__`, `__setitem__` with augmented `obj[i] += val`), and context managers (`__enter__`, `__exit__`), plus compile-time verification that all control-flow paths in non-void functions return a value.
+- **Class Dunder Methods & Return-Path Checks**: `__init__`, `__str__`, `__eq__`, arithmetic (`__add__`, `__sub__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`, unary `__neg__`), ordering (`__lt__`, `__le__`, `__gt__`, `__ge__`), reverse operators (`__radd__`, `__rsub__`, `__rmul__`, `__rtruediv__`, `__rfloordiv__`, `__rmod__`), indexing (`__getitem__`/`__setitem__` and 2D multi-index `obj[r, c]` via `__getitem2__`/`__setitem2__`, including augmented `obj[r, c] += val`), and context managers (`__enter__`, `__exit__`), plus compile-time verification that all control-flow paths in non-void functions return a value.
 - **Static typing with type inference**:
   - Local/global variable types inferred from initializers (`x = 42`, `pi = 3.14`, `nums = [1, 2, 3]`, `scores = {"alice": 10}`).
   - Optional explicit annotations (`x: int = 42`, `xs: list[int] = []`, `d: dict[str, int] = {}`, `def fib(n: int) -> int`).
@@ -38,7 +38,7 @@ A statically typed, type-inferred programming language implemented in **C++20** 
 
 ## Example
 
-```ruby
+``ruby
 def add(a, b)
     return a + b
 end
@@ -59,22 +59,22 @@ print("sum =", add(10, 32))
 print("str =", add("Hello, ", "NewPy!"))
 print("fib(12) =", fib(12))
 print("squares =", nums)
-```
+``
 
 ## Building the Compiler (MSVC + CMake)
 
 From a Visual Studio x64 Developer Command Prompt (or after calling `vcvars64.bat`):
 
-```powershell
+``powershell
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 cmake --build build
-```
+``
 
 This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 
 ## Usage
 
-```powershell
+``powershell
 # Quick-run a single .np file (compiles to temp dir without cluttering source dir)
 .\build\newpyc.exe run examples\hello.np
 
@@ -144,17 +144,17 @@ This builds `build\newpyc.exe` and `build\newpy_rt.lib`.
 # Build a native Windows DLL (+ import .lib) from NewPy and call it from a host executable
 .\build\newpyc.exe examples\dll_plugin.np --shared -o examples\dll_plugin.dll
 .\build\newpyc.exe examples\dll_host.np -o examples\dll_host.exe -L examples --run
-```
+``
 
 ## Running Tests
 
-```powershell
+``powershell
 # Run full end-to-end test suite
 pwsh -File tests\run_tests.ps1
 
 # Run a filtered subset of tests
 pwsh -File tests\run_tests.ps1 -Filter match
-```
+``
 
 ## Documentation
 
@@ -167,8 +167,8 @@ pwsh -File tests\run_tests.ps1 -Filter match
 ## Portable Windows Distribution (Unzip-and-Go)
 Build a zero-prerequisite Windows zip (bundled `llvm-mingw` UCRT + `lld` + `libnewpy_rt.a` + `std/` + `install.cmd`/`uninstall.ps1`):
 
-```powershell
+``powershell
 pwsh -File scripts\package_portable.ps1 -LlvmMingwDir C:\tools\llvm-mingw
-```
+``
 
-Teammates unzip `dist\newpy-<ver>-win64-portable.zip` and double-click `install.cmd` — no Visual Studio Build Tools or LLVM install required.
+Teammates unzip `dist\newpy-<ver>-win64-portable.zip` and double-click `install.cmd` — no Visual Studio Build Tools or LLVM install required. See [`docs/TEAM_ONBOARDING.md`](docs/TEAM_ONBOARDING.md) for the 1-page team quickstart.

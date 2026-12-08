@@ -2,6 +2,8 @@
 # Supports f64, f32, and u8 dtypes with zero-copy reshape/transpose/slice views
 # and automatic dynamic OpenBLAS acceleration when libopenblas is available.
 
+from err import Result
+
 extern
     def np_nd_has_blas() -> int
     def np_nd_new(shape_csv: str, dtype: int, fill_val: f64) -> ptr
@@ -9,6 +11,7 @@ extern
     def np_nd_linspace(start: f64, stop: f64, n: int) -> ptr
     def np_nd_eye(n: int, dtype: int) -> ptr
     def np_nd_from_bytes(data: ptr, nbytes: int, shape_csv: str, dtype: int) -> ptr
+    def np_nd_seed(s: int) -> void
     def np_nd_rand(shape_csv: str, is_gauss: int) -> ptr
 
     def np_nd_ndim(h: ptr) -> int
@@ -35,9 +38,11 @@ extern
 
     def np_nd_binop(a: ptr, b: ptr, op: int) -> ptr
     def np_nd_scalar_op(a: ptr, s: f64, op: int) -> ptr
+    def np_nd_rscalar_op(a: ptr, s: f64, op: int) -> ptr
     def np_nd_unary(a: ptr, op: int) -> ptr
     def np_nd_clip(a: ptr, lo: f64, hi: f64) -> ptr
     def np_nd_eq(a: ptr, b: ptr) -> int
+    def np_nd_allclose(a: ptr, b: ptr, rtol: f64, atol: f64) -> int
 
     def np_nd_reduce(a: ptr, op: int) -> f64
     def np_nd_argreduce(a: ptr, is_max: int) -> int
@@ -131,6 +136,14 @@ class NdArray
         np_nd_set_flat(self.handle, idx, val)
     end
 
+    def __getitem2__(self, r: int, c: int) -> float
+        return np_nd_get_2d(self.handle, r, c)
+    end
+
+    def __setitem2__(self, r: int, c: int, val: float) -> void
+        np_nd_set_2d(self.handle, r, c, val)
+    end
+
     def at(self, r: int, c: int) -> float
         return np_nd_get_2d(self.handle, r, c)
     end
@@ -185,6 +198,22 @@ class NdArray
 
     def __truediv__(self, other: NdArray) -> NdArray
         return NdArray(np_nd_binop(self.handle, other.handle, 3))
+    end
+
+    def __radd__(self, s: float) -> NdArray
+        return NdArray(np_nd_rscalar_op(self.handle, s, 0))
+    end
+
+    def __rsub__(self, s: float) -> NdArray
+        return NdArray(np_nd_rscalar_op(self.handle, s, 1))
+    end
+
+    def __rmul__(self, s: float) -> NdArray
+        return NdArray(np_nd_rscalar_op(self.handle, s, 2))
+    end
+
+    def __rtruediv__(self, s: float) -> NdArray
+        return NdArray(np_nd_rscalar_op(self.handle, s, 3))
     end
 
     def __neg__(self) -> NdArray
@@ -413,4 +442,124 @@ end
 
 def inv(a: NdArray) -> NdArray
     return NdArray(np_nd_inv(a.handle))
+end
+
+def seed(s: int) -> void
+    np_nd_seed(s)
+end
+
+def allclose(a: NdArray, b: NdArray, rtol: float = 0.00001, atol: float = 0.00000001) -> bool
+    return np_nd_allclose(a.handle, b.handle, rtol, atol) != 0
+end
+
+def hstack(arrays: list[NdArray]) -> NdArray
+    if len(arrays) == 0
+        raise "ValueError: hstack() requires at least one array"
+    end
+    first = arrays[0]
+    nd = first.ndim()
+    if nd == 1
+        total = 0
+        for a in arrays
+            if a.ndim() != 1
+                raise "ValueError: hstack() requires all arrays to have the same ndim"
+            end
+            total += a.size()
+        end
+        out = zeros([total], first.dtype())
+        pos = 0
+        for a in arrays
+            n = a.size()
+            for i in range(n)
+                out[pos] = a[i]
+                pos += 1
+            end
+        end
+        return out
+    end
+    if nd == 2
+        rows = first.shape()[0]
+        total_cols = 0
+        for a in arrays
+            if a.ndim() != 2 or a.shape()[0] != rows
+                raise "ValueError: hstack() requires 2D arrays with matching row count"
+            end
+            total_cols += a.shape()[1]
+        end
+        out = zeros([rows, total_cols], first.dtype())
+        col_off = 0
+        for a in arrays
+            c_cnt = a.shape()[1]
+            for r in range(rows)
+                for c in range(c_cnt)
+                    out[r, col_off + c] = a[r, c]
+                end
+            end
+            col_off += c_cnt
+        end
+        return out
+    end
+    raise f"ValueError: hstack() supports 1D and 2D arrays, got {nd}D"
+end
+
+def vstack(arrays: list[NdArray]) -> NdArray
+    if len(arrays) == 0
+        raise "ValueError: vstack() requires at least one array"
+    end
+    first = arrays[0]
+    nd = first.ndim()
+    if nd == 1
+        cols = first.size()
+        rows = len(arrays)
+        out = zeros([rows, cols], first.dtype())
+        for r in range(rows)
+            a = arrays[r]
+            if a.ndim() != 1 or a.size() != cols
+                raise "ValueError: vstack() requires 1D arrays of equal length"
+            end
+            for c in range(cols)
+                out[r, c] = a[c]
+            end
+        end
+        return out
+    end
+    if nd == 2
+        cols = first.shape()[1]
+        total_rows = 0
+        for a in arrays
+            if a.ndim() != 2 or a.shape()[1] != cols
+                raise "ValueError: vstack() requires 2D arrays with matching column count"
+            end
+            total_rows += a.shape()[0]
+        end
+        out = zeros([total_rows, cols], first.dtype())
+        row_off = 0
+        for a in arrays
+            r_cnt = a.shape()[0]
+            for r in range(r_cnt)
+                for c in range(cols)
+                    out[row_off + r, c] = a[r, c]
+                end
+            end
+            row_off += r_cnt
+        end
+        return out
+    end
+    raise f"ValueError: vstack() supports 1D and 2D arrays, got {nd}D"
+end
+
+def try_solve(a: NdArray, b: NdArray) -> Result[NdArray, str]
+    try
+        return Result[NdArray, str].Ok(solve(a, b))
+    catch e
+        return Result[NdArray, str].Err(e)
+    end
+end
+
+def try_inv(a: NdArray) -> Result[NdArray, str]
+    try
+        return Result[NdArray, str].Ok(inv(a))
+    catch e
+        return Result[NdArray, str].Err(e)
+    end
 end

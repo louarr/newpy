@@ -129,7 +129,8 @@ struct BinaryExpr {
     BinOp op;
     ExprPtr lhs;
     ExprPtr rhs;
-    std::string dunder_symbol; // set when operator dispatches to __add__/__sub__/__mul__/__truediv__/__floordiv__/__mod__/__lt__/__le__/__gt__/__ge__
+    std::string dunder_symbol = ""; // set when operator dispatches to forward/reverse dunder
+    bool dunder_swap_args = false;  // true for reverse dunders (__radd__, __rmul__, etc.)
 };
 
 enum class CallingConv {
@@ -180,7 +181,8 @@ struct IndexExpr {
     ExprPtr object;
     ExprPtr index;
     int resolved_tuple_index = -1;
-    std::string getitem_symbol = ""; // set when obj[idx] dispatches to __getitem__
+    std::string getitem_symbol = ""; // set when obj[idx] dispatches to __getitem__ or __getitem2__
+    bool getitem_unpack2 = false;    // true when dispatching (r, c) to __getitem2__(self, r, c)
 };
 
 struct SliceExpr {
@@ -340,6 +342,7 @@ struct AssignStmt {
     TypePtr var_type;
     std::string setitem_symbol; // set when obj[idx] = val dispatches to __setitem__
     std::string getitem_symbol = ""; // set when obj[idx] op= val also dispatches to __getitem__
+    bool setitem_unpack2 = false; // set when obj[r, c] = val dispatches to __setitem2__(self, r, c, val)
 };
 
 struct UnpackAssignStmt {

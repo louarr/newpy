@@ -101,18 +101,61 @@ void CodeGen::emit_stmt(const Stmt& stmt) {
                 if (!n.setitem_symbol.empty()) {
                     std::string val_to_store = rhs;
                     TypePtr store_ty = n.value->inferred_type;
-                    if (n.aug_op.has_value()) {
-                        std::string cur = next_reg("dcur");
-                        emit(cur + " = call " + llvm_type(n.target->inferred_type) + " @" + n.getitem_symbol + "(" +
+                    if (n.setitem_unpack2) {
+                        TypePtr k0 = idx->index->inferred_type->tuple_elems[0];
+                        TypePtr k1 = idx->index->inferred_type->tuple_elems[1];
+                        std::string p0 = next_reg("s2p0"), r0 = next_reg("s2r0");
+                        std::string p1 = next_reg("s2p1"), r1 = next_reg("s2r1");
+                        emit(p0 + " = getelementptr inbounds i64, ptr " + idx_val + ", i64 0");
+                        emit(r0 + " = load i64, ptr " + p0);
+                        emit(p1 + " = getelementptr inbounds i64, ptr " + idx_val + ", i64 1");
+                        emit(r1 + " = load i64, ptr " + p1);
+                        std::string u0 = unpack_from_i64(r0, k0);
+                        std::string u1 = unpack_from_i64(r1, k1);
+                        if (n.aug_op.has_value()) {
+                            std::string cur = next_reg("dcur2");
+                            emit(cur + " = call " + llvm_type(n.target->inferred_type) + " @" + n.getitem_symbol + "(" +
+                                 llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
+                                 llvm_type(k0) + " " + u0 + ", " + llvm_type(k1) + " " + u1 + ")");
+                            val_to_store = emit_aug_op(*n.aug_op, cur, n.target->inferred_type, rhs, n.value->inferred_type);
+                            store_ty = n.target->inferred_type;
+                        }
+                        for (const auto& fn : prog_->functions) {
+                            if (fn.symbol == n.setitem_symbol && fn.params.size() == 4) {
+                                if (fn.params[3].type->kind == TypeKind::Float && store_ty->kind == TypeKind::Int) {
+                                    val_to_store = to_double(val_to_store, store_ty);
+                                    store_ty = fn.params[3].type;
+                                }
+                                break;
+                            }
+                        }
+                        emit("call void @" + n.setitem_symbol + "(" +
                              llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
-                             llvm_type(idx->index->inferred_type) + " " + idx_val + ")");
-                        val_to_store = emit_aug_op(*n.aug_op, cur, n.target->inferred_type, rhs, n.value->inferred_type);
-                        store_ty = n.target->inferred_type;
+                             llvm_type(k0) + " " + u0 + ", " + llvm_type(k1) + " " + u1 + ", " +
+                             llvm_type(store_ty) + " " + val_to_store + ")");
+                    } else {
+                        if (n.aug_op.has_value()) {
+                            std::string cur = next_reg("dcur");
+                            emit(cur + " = call " + llvm_type(n.target->inferred_type) + " @" + n.getitem_symbol + "(" +
+                                 llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
+                                 llvm_type(idx->index->inferred_type) + " " + idx_val + ")");
+                            val_to_store = emit_aug_op(*n.aug_op, cur, n.target->inferred_type, rhs, n.value->inferred_type);
+                            store_ty = n.target->inferred_type;
+                        }
+                        for (const auto& fn : prog_->functions) {
+                            if (fn.symbol == n.setitem_symbol && fn.params.size() == 3) {
+                                if (fn.params[2].type->kind == TypeKind::Float && store_ty->kind == TypeKind::Int) {
+                                    val_to_store = to_double(val_to_store, store_ty);
+                                    store_ty = fn.params[2].type;
+                                }
+                                break;
+                            }
+                        }
+                        emit("call void @" + n.setitem_symbol + "(" +
+                             llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
+                             llvm_type(idx->index->inferred_type) + " " + idx_val + ", " +
+                             llvm_type(store_ty) + " " + val_to_store + ")");
                     }
-                    emit("call void @" + n.setitem_symbol + "(" +
-                         llvm_type(idx->object->inferred_type) + " " + obj_ptr + ", " +
-                         llvm_type(idx->index->inferred_type) + " " + idx_val + ", " +
-                         llvm_type(store_ty) + " " + val_to_store + ")");
                 } else if (idx->object->inferred_type->kind == TypeKind::Dict) {
                     TypePtr val_ty = idx->object->inferred_type->val_type;
                     std::string pkey = pack_to_i64(idx_val, idx->index->inferred_type);

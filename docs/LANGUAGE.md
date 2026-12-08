@@ -58,7 +58,7 @@ From highest to lowest:
 
 ## 6. `class`, `struct`, `enum`, `impl`, `trait`
 
-- **`class`**: GC-managed reference type with fields, automatic positional constructor, methods (`self`), and dunders (`__init__`, `__str__`, `__eq__`, `__lt__`/`__le__`/`__gt__`/`__ge__`, `__add__`/`__sub__`/`__mul__`/`__truediv__`/`__floordiv__`/`__mod__`/`__neg__`, `__getitem__`/`__setitem__`, `__enter__`/`__exit__`).
+- **`class`**: GC-managed reference type with fields, automatic positional constructor, methods (`self`), and dunders (`__init__`, `__str__`, `__eq__`, `__lt__`/`__le__`/`__gt__`/`__ge__`, `__add__`/`__sub__`/`__mul__`/`__truediv__`/`__floordiv__`/`__mod__`/`__neg__`, `__radd__`/`__rsub__`/`__rmul__`/`__rtruediv__`/`__rfloordiv__`/`__rmod__`, `__getitem__`/`__setitem__`, `__getitem2__`/`__setitem2__` for `obj[r, c]`, `__enter__`/`__exit__`).
 - **`struct`**: C-ABI value layout with exact alignment/padding, fixed arrays `T[N]`, `sizeof()`, `addr_of()`, `.from_ptr(p)`, `.write_to(p)`, `.copy()`.
 - **`impl`**: Attach methods (including `__str__` and `__eq__`) to any `struct` or `enum` (including generic enums like `impl Result[T, E]`).
 - **`trait`**: Declare structural method contracts enforced on generic bounds (`def show[T: Printable](x: T)`).

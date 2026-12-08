@@ -254,6 +254,36 @@ void TypeChecker::check_stmt(
                     }
                     n.target->inferred_type = elem_ty;
                     n.var_type = elem_ty;
+                } else if (obj_ty->kind == TypeKind::Class &&
+                           idx_ty->kind == TypeKind::Tuple && idx_ty->tuple_elems.size() == 2 &&
+                           class_methods_[obj_ty->class_name].count("__setitem2__")) {
+                    const FuncDecl* s2 = class_methods_[obj_ty->class_name].at("__setitem2__");
+                    TypePtr k0 = te_.resolve(idx_ty->tuple_elems[0]);
+                    TypePtr k1 = te_.resolve(idx_ty->tuple_elems[1]);
+                    TypePtr rhs_ty = te_.resolve(check_expr(*n.value, scope));
+                    if (n.aug_op.has_value()) {
+                        if (!class_methods_[obj_ty->class_name].count("__getitem2__")) {
+                            throw CompileError(stmt.loc, "augmented 2D index assignment requires both '__getitem2__' and '__setitem2__'");
+                        }
+                        const FuncDecl* g2 = class_methods_[obj_ty->class_name].at("__getitem2__");
+                        FuncSig gsig = instantiate_function(*g2, class_owner_mod_[obj_ty->class_name], {obj_ty, k0, k1}, stmt.loc);
+                        TypePtr elem_ty = te_.resolve(gsig.return_type);
+                        if (!TypeEngine::is_numeric(elem_ty) || !TypeEngine::is_numeric(rhs_ty)) {
+                            throw CompileError(stmt.loc, "invalid augmented assignment on 2D indexed element");
+                        }
+                        FuncSig ssig = instantiate_function(*s2, class_owner_mod_[obj_ty->class_name], {obj_ty, k0, k1, elem_ty}, stmt.loc);
+                        n.getitem_symbol = gsig.symbol;
+                        n.setitem_symbol = ssig.symbol;
+                        n.setitem_unpack2 = true;
+                        n.target->inferred_type = elem_ty;
+                        n.var_type = elem_ty;
+                    } else {
+                        FuncSig ssig = instantiate_function(*s2, class_owner_mod_[obj_ty->class_name], {obj_ty, k0, k1, rhs_ty}, stmt.loc);
+                        n.setitem_symbol = ssig.symbol;
+                        n.setitem_unpack2 = true;
+                        n.target->inferred_type = rhs_ty;
+                        n.var_type = rhs_ty;
+                    }
                 } else if (obj_ty->kind == TypeKind::Class && class_methods_[obj_ty->class_name].count("__setitem__")) {
                     const FuncDecl* sdecl = class_methods_[obj_ty->class_name].at("__setitem__");
                     TypePtr rhs_ty = te_.resolve(check_expr(*n.value, scope));
