@@ -518,6 +518,7 @@ class Toolbar
   handle: ptr
   def set_image_list(self, il: ImageList) -> void
   def add_button(self, text: str, icon_idx: int = -1, on_click: ptr = fn_ptr(_noop_click)) -> void
+  def add_button_fn(self, text: str, icon_idx: int, on_click: () -> void) -> void
   def add_separator(self) -> void
 
 class StatusBar
@@ -525,6 +526,11 @@ class StatusBar
   def set_text(self, text: str, part: int = 0) -> void
   def set_parts(self, p0: int, p1: int, p2: int) -> void
 def set_clipboard(text: str) -> void
+def get_clipboard() -> str
+def prompt_text(owner: Window, title: str, message: str, default: str = "") -> str?
+def prompt_choice(owner: Window, title: str, message: str, options: list[str]) -> str?
+def is_system_dark_mode() -> bool
+def set_font(ctrl_hwnd: ptr, family: str, pt_size: int = 10, bold: bool = False, italic: bool = False) -> void
 def alert(title: str, message: str) -> void
 def clipboard_set(text: str) -> void
 def clipboard_get() -> str

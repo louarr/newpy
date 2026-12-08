@@ -401,7 +401,7 @@ static void np_gui_dock_redock_pane(NpGuiDockPane* p, HWND float_hwnd, int targe
     dh->zones[p->side].active_pane = p->index;
     if (float_hwnd) DestroyWindow(float_hwnd);
     np_gui_dock_layout(dh);
-    if (dh->on_tab_change) dh->on_tab_change((int64_t)p->index);
+    if (dh->on_tab_change) np_gui_invoke_click_cb((void*)dh->on_tab_change, (int64_t)p->index);
 }
 
 static LRESULT CALLBACK np_gui_float_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -616,7 +616,7 @@ static LRESULT CALLBACK np_gui_dock_tabbar_wndproc(HWND hwnd, UINT msg, WPARAM w
                     if (z->active_pane != pi) {
                         z->active_pane = pi;
                         np_gui_dock_layout(z->host);
-                        if (z->host->on_tab_change) z->host->on_tab_change((int64_t)pi);
+                        if (z->host->on_tab_change) np_gui_invoke_click_cb((void*)z->host->on_tab_change, (int64_t)pi);
                     }
                     z->drag_pending = 1;
                     z->drag_pane_idx = pi;
@@ -1027,7 +1027,7 @@ void np_gui_dock_select_pane(void* dhh, int64_t idx) {
     } else {
         dh->zones[p->side].active_pane = p->index;
         np_gui_dock_layout(dh);
-        if (dh->on_tab_change) dh->on_tab_change(idx);
+        if (dh->on_tab_change) np_gui_invoke_click_cb((void*)dh->on_tab_change, idx);
     }
 }
 

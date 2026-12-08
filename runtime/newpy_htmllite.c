@@ -169,6 +169,7 @@ typedef struct HlAnchor {
 } HlAnchor;
 
 typedef void (*HlLinkFn)(const char*);
+extern void np_gui_invoke_str_cb(void* cb, const char* arg);
 
 #define HL_FONT_CACHE_MAX 32
 typedef struct HlFontCacheEntry {
@@ -1767,7 +1768,7 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                         hl_scroll_to_anchor_impl(hl, href + 1);
                     }
                     if (hl->on_link) {
-                        hl->on_link(hl_strdup_gc(href));
+                        np_gui_invoke_str_cb((void*)hl->on_link, hl_strdup_gc(href));
                     }
                     return 0;
                 }
@@ -1814,7 +1815,7 @@ static LRESULT CALLBACK np_gui_htmllite_wndproc(HWND hwnd, UINT msg, WPARAM wp, 
                 if (changed) {
                     free(hl->hovered_href);
                     hl->hovered_href = href ? _strdup(href) : NULL;
-                    hl->on_hover_link(hl_strdup_gc(href ? href : ""));
+                    np_gui_invoke_str_cb((void*)hl->on_hover_link, hl_strdup_gc(href ? href : ""));
                 }
             }
             return 0;

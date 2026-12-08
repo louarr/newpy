@@ -1,0 +1,497 @@
+import gui
+import thread
+import time
+
+def main() -> void
+    is_dark = gui.is_system_dark_mode()
+    dark_box: list[bool] = [is_dark]
+    row_seq: list[int] = [4]
+    lb_seq: list[int] = [4]
+    anim_box: list[bool] = [False]
+    anim_phase: list[float] = [0.0]
+    pts_x: list[int] = []
+    pts_y: list[int] = []
+    async_running: list[bool] = [False]
+
+    win = gui.Window("NewPy GUI Controls Showcase", 1040, 720)
+    win.set_min_size(860, 600)
+    win.center_on_screen()
+    if is_dark
+        win.set_theme("dark")
+        win.set_dark_titlebar(True)
+    else
+        win.set_theme("light")
+        win.set_dark_titlebar(False)
+    end
+
+    sb = win.statusbar()
+    sb.set_parts(320, 680, -1)
+    sb.set_text("Ready", 0)
+    sb.set_text("Tab: Inputs & Form", 1)
+    sb.set_text(f"DPI {win.dpi_scale():.2f}x", 2)
+
+    # Tabs (positioned between toolbar and statusbar in on_resize_fn)
+    tab_names = ["Inputs & Form", "Data & Lists", "Rich & Canvas", "Editor & Inspector", "Dialogs & Async"]
+    tabs = win.tabs(tab_names, 0, 34, 1024, 610)
+
+    on_tab_change = fn(idx: int) -> void
+        if idx >= 0 and idx < len(tab_names)
+            sb.set_text(f"Tab: {tab_names[idx]}", 1)
+        end
+    end
+    tabs.on_change_fn(on_tab_change)
+
+    # Helper to toggle theme
+    m_view = win.menu("View")
+    m_dark_id: list[int] = [0]
+
+    toggle_theme = fn() -> void
+        dark_box[0] = not dark_box[0]
+        if dark_box[0]
+            win.set_theme("dark")
+            win.set_dark_titlebar(True)
+            sb.set_text("Theme: Dark", 0)
+        else
+            win.set_theme("light")
+            win.set_dark_titlebar(False)
+            sb.set_text("Theme: Light", 0)
+        end
+        m_view.set_checked(m_dark_id[0], dark_box[0])
+    end
+
+    # Menu bar
+    m_file = win.menu("File")
+    m_file.item_fn("Prompt Text...\tCtrl+T", fn() -> void
+        if let res = gui.prompt_text(win, "Prompt Text", "Enter a greeting:", "Hello NewPy!")
+            sb.set_text(f"Prompted: {res}", 0)
+        end
+    end)
+    m_file.item_fn("Prompt Choice...", fn() -> void
+        if let res = gui.prompt_choice(win, "Prompt Choice", "Pick a target:", ["Windows x64", "Linux x64", "macOS arm64"])
+            sb.set_text(f"Chosen: {res}", 0)
+        end
+    end)
+    m_file.separator()
+    m_file.item_fn("Exit\tCtrl+Q", fn() -> void => win.close())
+
+    m_dark_id[0] = m_view.item_fn("Dark Mode\tCtrl+D", toggle_theme)
+    m_view.set_checked(m_dark_id[0], is_dark)
+
+    m_help = win.menu("Help")
+    m_help.item_fn("About", fn() -> void => gui.alert("NewPy GUI Showcase", "Comprehensive native Win32 GUI controls demo."))
+
+    # Toolbar
+    tb = win.toolbar()
+    tb.add_button_fn("Prompt", -1, fn() -> void
+        if let res = gui.prompt_text(win, "Quick Prompt", "Type something:", "")
+            sb.set_text(f"Toolbar prompt: {res}", 0)
+        end
+    end)
+    tb.add_button_fn("Toggle Theme", -1, toggle_theme)
+    tb.add_separator()
+    tb.add_button_fn("Tray Notify", -1, fn() -> void
+        sb.set_text("Tray notification sent", 0)
+    end)
+
+    # Shortcuts
+    win.bind_shortcut("Ctrl+D", toggle_theme)
+    win.bind_shortcut("Ctrl+Q", fn() -> void => win.close())
+    win.bind_shortcut("Ctrl+T", fn() -> void
+        if let res = gui.prompt_text(win, "Shortcut Prompt", "Triggered via Ctrl+T:", "NewPy")
+            sb.set_text(f"Ctrl+T: {res}", 0)
+        end
+    end)
+
+    # TrayIcon
+    tray = win.tray_icon("NewPy GUI Controls Showcase")
+    tray_menu = win.popup_menu()
+    tray_menu.item_fn("Toggle Theme", toggle_theme)
+    tray_menu.separator()
+    tray_menu.item_fn("Exit", fn() -> void => win.close())
+    tray.set_menu(tray_menu)
+    tray.on_click_fn(fn() -> void => sb.set_text("Tray icon clicked", 0))
+    win.on_close_fn(fn() -> void => tray.remove())
+
+    # =========================================================================
+    # Tab 0: Inputs & Form (ScrollPanel + VBox)
+    # =========================================================================
+    p0 = tabs.page(0)
+    sp0 = p0.scroll_panel(0, 0, 980, 560, 620)
+    p0_vb = gui.VBox(padding=0, gap=0)
+    p0_vb.add(sp0.hwnd())
+    p0.set_vbox(p0_vb)
+
+    sc0 = sp0.content()
+    lbl_h0 = sc0.label("Inputs, Toggles, Ranges & Pickers", 0, 0, 400, 28)
+    gui.set_font(lbl_h0.hwnd(), "Segoe UI", 12, True, False)
+
+    inp = sc0.input("", 0, 0, 260, 26)
+    inp.set_placeholder("Type here and press Enter...")
+    inp.on_change_fn(fn() -> void => sb.set_text(f"Input: {inp.value()}", 0))
+    inp.on_submit_fn(fn() -> void => sb.set_text(f"Submitted: {inp.value()}", 0))
+
+    sel = sc0.select(["Option Alpha", "Option Beta", "Option Gamma|Pipe"], 0, 0, 200, 26)
+    sel.on_change_fn(fn() -> void => sb.set_text(f"Select[{sel.selected_index()}]: {sel.value()}", 0))
+
+    chk = sc0.checkbox("Enable feature flag", 0, 0, 180, 24, True)
+    on_chk_change = fn() -> void
+        state = "ON" if chk.is_checked() else "OFF"
+        sb.set_text(f"Checkbox: {state}", 0)
+    end
+    chk.on_change_fn(on_chk_change)
+
+    rb1 = sc0.radio("Small", 0, 0, 80, 24, False, True)
+    rb2 = sc0.radio("Medium", 0, 0, 90, 24, True, False)
+    rb3 = sc0.radio("Large", 0, 0, 80, 24, False, False)
+    rb1.on_change_fn(fn() -> void => sb.set_text("Size: Small", 0))
+    rb2.on_change_fn(fn() -> void => sb.set_text("Size: Medium", 0))
+    rb3.on_change_fn(fn() -> void => sb.set_text("Size: Large", 0))
+
+    spin = sc0.spinbox(0, 0, 90, 26, 0, 100, 40)
+    prog = sc0.progress(0, 0, 240, 20, 40)
+    sl_box: list[gui.Slider] = []
+    sl_on_change = fn() -> void
+        if len(sl_box) > 0
+            v = sl_box[0].value()
+            spin.set_value(v)
+            prog.set_value(v)
+            sb.set_text(f"Value: {v}%", 0)
+        end
+    end
+    sl = sc0.slider_fn(0, 0, 240, 28, 0, 100, 40, sl_on_change)
+    sl_box.append(sl)
+    on_spin_change = fn() -> void
+        v = spin.value()
+        sl.set_value(v)
+        prog.set_value(v)
+    end
+    spin.on_change_fn(on_spin_change)
+
+    dp = sc0.datepicker(0, 0, 150, 26)
+    dp.set_value(2026, 12, 8)
+    dp.on_change_fn(fn(d: str) -> void => sb.set_text(f"Date: {d}", 0))
+
+    sep0 = sc0.separator(0, 0, 400, 2, False)
+    hl0 = sc0.hyperlink("Visit <a href=\"https://newpy.dev\">NewPy Docs</a>", 0, 0, 220, 24)
+    hl0.on_click_fn(fn(u: str) -> void => sb.set_text(f"Link clicked: {u}", 0))
+
+    ta0 = sc0.textarea("Multiline notes...\nUse Copy / Paste below.", 0, 0, 480, 100)
+    on_copy = fn() -> void
+        gui.set_clipboard(ta0.value())
+        sb.set_text("Copied to clipboard", 0)
+    end
+    btn_copy = sc0.button_fn("Copy", 0, 0, 90, 28, on_copy)
+    on_paste = fn() -> void
+        ta0.set_value(gui.get_clipboard())
+        sb.set_text("Pasted from clipboard", 0)
+    end
+    btn_paste = sc0.button_fn("Paste", 0, 0, 90, 28, on_paste)
+
+    f_vb = gui.VBox(padding=16, gap=10)
+    f_vb.add(lbl_h0.hwnd(), height=28)
+
+    r1 = gui.HBox(padding=0, gap=10)
+    r1.add(inp.hwnd(), width=260, height=26)
+    r1.add(sel.hwnd(), width=200, height=26)
+    f_vb.add_hbox(r1, height=28)
+
+    r2 = gui.HBox(padding=0, gap=12)
+    r2.add(chk.hwnd(), width=180, height=24)
+    r2.add(rb1.hwnd(), width=80, height=24)
+    r2.add(rb2.hwnd(), width=90, height=24)
+    r2.add(rb3.hwnd(), width=80, height=24)
+    f_vb.add_hbox(r2, height=26)
+
+    r3 = gui.HBox(padding=0, gap=12)
+    r3.add(spin.hwnd(), width=90, height=26)
+    r3.add(sl.hwnd(), width=240, height=28)
+    r3.add(prog.hwnd(), width=240, height=20)
+    f_vb.add_hbox(r3, height=30)
+
+    r4 = gui.HBox(padding=0, gap=16)
+    r4.add(dp.hwnd(), width=150, height=26)
+    r4.add(hl0.hwnd(), width=220, height=24)
+    f_vb.add_hbox(r4, height=28)
+
+    f_vb.add(sep0, height=2)
+    f_vb.add(ta0.hwnd(), height=110)
+
+    r5 = gui.HBox(padding=0, gap=10)
+    r5.add(btn_copy.hwnd(), width=90, height=28)
+    r5.add(btn_paste.hwnd(), width=90, height=28)
+    f_vb.add_hbox(r5, height=30)
+    sc0.set_vbox(f_vb)
+
+    # =========================================================================
+    # Tab 1: Data & Lists (Table + TreeView + ListBox)
+    # =========================================================================
+    p1 = tabs.page(1)
+    tbl = p1.table(["Name", "Role", "Score"], 0, 0, 300, 300)
+    tbl.add_row(["Alice", "Compiler", "98"])
+    tbl.add_row(["Bob", "Runtime", "92"])
+    tbl.add_row(["Carol", "Stdlib", "95"])
+    tbl.set_sortable(True)
+    tbl.on_select_fn(fn(r: int) -> void => sb.set_text(f"Table row {r}: {tbl.get_cell(r, 0)}", 0))
+    tbl.on_double_click_fn(fn(r: int) -> void => sb.set_text(f"Table dbl-click row {r}", 0))
+    tbl.add_context_item_fn("Inspect Row", fn(r: int) -> void => sb.set_text(f"Context row {r}", 0))
+
+    on_t_add = fn() -> void
+        n = row_seq[0]
+        row_seq[0] = n + 1
+        tbl.add_row([f"User {n}", "QA", f"{80 + (n % 20)}"])
+    end
+    btn_t_add = p1.button_fn("Add Row", 0, 0, 80, 26, on_t_add)
+    btn_t_sort = p1.button_fn("Sort Name", 0, 0, 85, 26, fn() -> void => tbl.sort_by_column(0, True))
+    on_t_rem = fn() -> void
+        sel_r = tbl.selected_row()
+        if sel_r >= 0
+            tbl.remove_row(sel_r)
+        end
+    end
+    btn_t_rem = p1.button_fn("Remove", 0, 0, 75, 26, on_t_rem)
+
+    tv = p1.treeview(0, 0, 260, 300)
+    root_node = tv.add_root("Workspace")
+    src_node = tv.add_child(root_node, "src")
+    tv.add_child(src_node, "main.np")
+    tv.add_child(src_node, "gui.np")
+    tv.add_child(root_node, "tests")
+    tv.expand(root_node)
+    tv.expand(src_node)
+    tv.on_select_fn(fn(txt: str) -> void => sb.set_text(f"Tree: {txt}", 0))
+    tv.on_double_click_fn(fn(txt: str) -> void => sb.set_text(f"Tree dbl-click: {txt}", 0))
+    tv.add_context_item_fn("Open Node", fn(txt: str) -> void => sb.set_text(f"Tree ctx: {txt}", 0))
+
+    btn_tv_exp = p1.button_fn("Expand", 0, 0, 80, 26, fn() -> void => tv.expand(root_node))
+    btn_tv_col = p1.button_fn("Collapse", 0, 0, 80, 26, fn() -> void => tv.collapse(root_node))
+
+    lb = p1.listbox(0, 0, 220, 300)
+    lb.add_item("Item 1")
+    lb.add_item("Item 2")
+    lb.add_item("Item 3")
+    lb.on_select_fn(fn(i: int) -> void => sb.set_text(f"ListBox[{i}]: {lb.item_text(i)}", 0))
+    lb.on_double_click_fn(fn(i: int) -> void => sb.set_text(f"ListBox dbl-click: {i}", 0))
+
+    on_lb_add = fn() -> void
+        n = lb_seq[0]
+        lb_seq[0] = n + 1
+        lb.add_item(f"Item {n}")
+    end
+    btn_lb_add = p1.button_fn("Add", 0, 0, 70, 26, on_lb_add)
+    on_lb_rem = fn() -> void
+        idx = lb.selected_index()
+        if idx >= 0
+            lb.remove_item(idx)
+        end
+    end
+    btn_lb_rem = p1.button_fn("Remove", 0, 0, 75, 26, on_lb_rem)
+
+    p1_hb = gui.HBox(padding=12, gap=12)
+    c1 = gui.VBox(padding=0, gap=8)
+    c1.add(tbl.hwnd())
+    c1_b = gui.HBox(padding=0, gap=6)
+    c1_b.add(btn_t_add.hwnd(), width=80, height=26)
+    c1_b.add(btn_t_sort.hwnd(), width=85, height=26)
+    c1_b.add(btn_t_rem.hwnd(), width=75, height=26)
+    c1.add_hbox(c1_b, height=28)
+
+    c2 = gui.VBox(padding=0, gap=8)
+    c2.add(tv.hwnd())
+    c2_b = gui.HBox(padding=0, gap=6)
+    c2_b.add(btn_tv_exp.hwnd(), width=80, height=26)
+    c2_b.add(btn_tv_col.hwnd(), width=80, height=26)
+    c2.add_hbox(c2_b, height=28)
+
+    c3 = gui.VBox(padding=0, gap=8)
+    c3.add(lb.hwnd())
+    c3_b = gui.HBox(padding=0, gap=6)
+    c3_b.add(btn_lb_add.hwnd(), width=70, height=26)
+    c3_b.add(btn_lb_rem.hwnd(), width=75, height=26)
+    c3.add_hbox(c3_b, height=28)
+
+    p1_hb.add_vbox(c1, weight=2)
+    p1_hb.add_vbox(c2, weight=1)
+    p1_hb.add_vbox(c3, weight=1)
+    p1.set_hbox(p1_hb)
+
+    # =========================================================================
+    # Tab 2: Rich & Canvas (HtmlLite + Interactive Canvas)
+    # =========================================================================
+    p2 = tabs.page(2)
+    hl = p2.html_lite(0, 0, 360, 400)
+    hl.set_html("<h2>HtmlLite Viewer</h2><p>Native GDI+ rich HTML rendering with <b>zero WebView2</b>.</p><ul><li>Fast layout</li><li>Clickable <a href='action://hello'>links</a></li><li>Hover callbacks</li></ul>")
+    hl.on_link_fn(fn(href: str) -> void => sb.set_text(f"HtmlLite link: {href}", 0))
+    on_hl_hover = fn(href: str) -> void
+        if href != ""
+            sb.set_text(f"Hover: {href}", 0)
+        end
+    end
+    hl.on_hover_link_fn(on_hl_hover)
+
+    cv = p2.canvas(0, 0, 500, 400)
+    cv_paint = fn(w: int, h: int) -> void
+        cv.clear(gui.rgb(24, 28, 36))
+        cv.set_fill(gui.rgb(45, 95, 180))
+        cv.rect(0.0, 0.0, float(w), 48.0, True, False)
+        cv.set_font("Segoe UI", 13.0, True, False)
+        cv.text("Interactive Canvas (Click to place circles)", 14.0, 14.0, gui.rgb(255, 255, 255))
+
+        cv.set_fill(gui.rgba(72, 180, 255, 220))
+        i = 0
+        while i < len(pts_x)
+            cv.circle(float(pts_x[i]), float(pts_y[i]), 10.0, True, False)
+            i += 1
+        end
+    end
+    cv.on_paint_fn(cv_paint)
+    on_cv_down = fn(x: int, y: int, b: int) -> void
+        pts_x.append(x)
+        pts_y.append(y)
+        cv.invalidate()
+        sb.set_text(f"Canvas click ({x}, {y}) btn={b}", 0)
+    end
+    cv.on_mouse_down_fn(on_cv_down)
+
+    on_anim_tick = fn(dt: int) -> void
+        anim_phase[0] = anim_phase[0] + float(dt) * 0.005
+    end
+    on_cv_anim = fn() -> void
+        if not anim_box[0]
+            anim_box[0] = True
+            cv.start_animation_fn(30, on_anim_tick)
+            sb.set_text("Canvas animation started", 0)
+        else
+            anim_box[0] = False
+            cv.stop_animation()
+            sb.set_text("Canvas animation stopped", 0)
+        end
+    end
+    btn_cv_anim = p2.button_fn("Animate", 0, 0, 90, 28, on_cv_anim)
+    on_cv_clr = fn() -> void
+        pts_x.clear()
+        pts_y.clear()
+        cv.invalidate()
+    end
+    btn_cv_clr = p2.button_fn("Clear", 0, 0, 80, 28, on_cv_clr)
+
+    p2_hb = gui.HBox(padding=12, gap=12)
+    p2_hb.add(hl.hwnd(), weight=1)
+    cv_vb = gui.VBox(padding=0, gap=8)
+    cv_vb.add(cv.hwnd())
+    cv_btns = gui.HBox(padding=0, gap=8)
+    cv_btns.add(btn_cv_anim.hwnd(), width=90, height=28)
+    cv_btns.add(btn_cv_clr.hwnd(), width=80, height=28)
+    cv_vb.add_hbox(cv_btns, height=30)
+    p2_hb.add_vbox(cv_vb, weight=2)
+    p2.set_hbox(p2_hb)
+
+    # =========================================================================
+    # Tab 3: Editor & Inspector (CodeEditor + PropertyGrid)
+    # =========================================================================
+    p3 = tabs.page(3)
+    ed = p3.code_editor(0, 0, 600, 400)
+    ed.set_language("newpy")
+    ed.set_text("import gui\n\ndef greet(name: str) -> str\n    return f\"Hello, {name}!\"\nend\n")
+    ed.on_cursor_fn(fn(ln: int, col: int) -> void => sb.set_text(f"Editor Ln {ln}, Col {col}", 0))
+    ed.on_save_fn(fn() -> void => sb.set_text("Editor Ctrl+S saved", 0))
+    ed.add_context_item_fn("Clear Editor", fn() -> void => ed.set_text(""))
+
+    pg = p3.propgrid(0, 0, 260, 400)
+    pg.add_category("Appearance")
+    pg.add_text("Title", "NewPy App")
+    pg.add_choice("Theme", ["Light", "Dark", "System"], "System")
+    pg.add_bool("Line Numbers", True)
+    pg.on_change_str_fn(fn(msg: str) -> void => sb.set_text(f"PropertyGrid: {msg}", 0))
+
+    p3_hb = gui.HBox(padding=12, gap=12)
+    p3_hb.add(ed.hwnd(), weight=2)
+    p3_hb.add(pg.hwnd(), width=260)
+    p3.set_hbox(p3_hb)
+
+    # =========================================================================
+    # Tab 4: Dialogs & Async (prompt_text, prompt_choice, thread + post_fn)
+    # =========================================================================
+    p4 = tabs.page(4)
+    async_prog = p4.progress(0, 0, 400, 22, 0)
+    async_log = p4.textarea("Click 'Run Background Worker' to test thread.spawn_fn + win.post_fn().\n", 0, 0, 600, 260)
+
+    on_d_txt = fn() -> void
+        if let v = gui.prompt_text(win, "Prompt Text", "Enter value:", "NewPy")
+            async_log.set_value(async_log.value() + f"prompt_text -> {v}\n")
+        end
+    end
+    btn_d_txt = p4.button_fn("Prompt Text", 0, 0, 110, 28, on_d_txt)
+    on_d_chc = fn() -> void
+        if let v = gui.prompt_choice(win, "Prompt Choice", "Select option:", ["Alpha", "Beta", "Gamma"])
+            async_log.set_value(async_log.value() + f"prompt_choice -> {v}\n")
+        end
+    end
+    btn_d_chc = p4.button_fn("Prompt Choice", 0, 0, 115, 28, on_d_chc)
+    on_d_clr = fn() -> void
+        if let c = gui.color_dialog(gui.rgb(64, 128, 255))
+            async_log.set_value(async_log.value() + f"color_dialog -> {c}\n")
+        end
+    end
+    btn_d_clr = p4.button_fn("Color Picker", 0, 0, 105, 28, on_d_clr)
+    on_to_fired = fn() -> void
+        async_log.set_value(async_log.value() + "set_timeout_fn fired once (250ms)\n")
+    end
+    on_d_to = fn() -> void
+        win.set_timeout_fn(250, on_to_fired)
+    end
+    btn_d_to = p4.button_fn("One-Shot Timeout", 0, 0, 130, 28, on_d_to)
+    on_worker_btn = fn() -> void
+        if async_running[0]
+            return
+        end
+        async_running[0] = True
+        async_prog.set_value(0)
+        worker = fn() -> void
+            step = 1
+            while step <= 10
+                time.sleep_ms(60)
+                pct = step * 10
+                cb = fn() -> void
+                    async_prog.set_value(pct)
+                    if pct == 100
+                        async_running[0] = False
+                        async_log.set_value(async_log.value() + "Background worker finished (100%)\n")
+                    end
+                end
+                win.post_fn(cb)
+                step += 1
+            end
+        end
+        thread.spawn_fn(worker)
+    end
+    btn_worker = p4.button_fn("Run Background Worker", 0, 0, 175, 28, on_worker_btn)
+
+    p4_vb = gui.VBox(padding=16, gap=12)
+    p4_row = gui.HBox(padding=0, gap=10)
+    p4_row.add(btn_d_txt.hwnd(), width=110, height=28)
+    p4_row.add(btn_d_chc.hwnd(), width=115, height=28)
+    p4_row.add(btn_d_clr.hwnd(), width=105, height=28)
+    p4_row.add(btn_d_to.hwnd(), width=130, height=28)
+    p4_row.add(btn_worker.hwnd(), width=175, height=28)
+    p4_vb.add_hbox(p4_row, height=30)
+    p4_vb.add(async_prog.hwnd(), height=22)
+    p4_vb.add(async_log.hwnd())
+    p4.set_vbox(p4_vb)
+
+    # Keep Tabs sized between toolbar (34px) and statusbar (24px)
+    on_win_resize = fn(cw: int, ch: int) -> void
+        th = ch - 34 - 24
+        if th < 60
+            th = 60
+        end
+        gui.np_gui_ctrl_set_bounds(tabs.hwnd(), 0, 34, cw, th)
+    end
+    win.on_resize_fn(on_win_resize)
+    cw0 = win.client_width()
+    ch0 = win.client_height()
+    if cw0 > 0 and ch0 > 58
+        gui.np_gui_ctrl_set_bounds(tabs.hwnd(), 0, 34, cw0, ch0 - 58)
+    end
+
+    win.run()
+end

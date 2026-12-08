@@ -50,6 +50,10 @@ typedef struct {
 } CvGdipInput;
 
 typedef int (WINAPI *CvStartupFn)(ULONG_PTR*, const CvGdipInput*, void*);
+extern void np_gui_invoke_void_cb(void* cb);
+extern void np_gui_invoke_int_cb(void* cb, int64_t arg);
+extern void np_gui_invoke_int2_cb(void* cb, int64_t a, int64_t b);
+extern void np_gui_invoke_int3_cb(void* cb, int64_t a, int64_t b, int64_t c);
 typedef int (WINAPI *CvFromHdcFn)(HDC, void**);
 typedef int (WINAPI *CvDelGfxFn)(void*);
 typedef int (WINAPI *CvSetIntFn)(void*, int);
@@ -445,7 +449,7 @@ static int cv_render_to_backbuffer(NpCanvas* cv, HDC ref_dc, int cw, int ch) {
     cv->gfx = gfx;
     cv->state_sp = 0;
     if (cv->on_paint) {
-        cv->on_paint((int64_t)cw, (int64_t)ch);
+        np_gui_invoke_int2_cb((void*)cv->on_paint, (int64_t)cw, (int64_t)ch);
     }
     cv->gfx = NULL;
     g_cv.del_gfx(gfx);
@@ -463,35 +467,35 @@ static LRESULT CALLBACK np_gui_canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
         case WM_LBUTTONDOWN:
             SetFocus(hwnd);
             SetCapture(hwnd);
-            if (cv && cv->on_mouse_down) cv->on_mouse_down((short)LOWORD(lp), (short)HIWORD(lp), 0);
+            if (cv && cv->on_mouse_down) np_gui_invoke_int3_cb((void*)cv->on_mouse_down, (short)LOWORD(lp), (short)HIWORD(lp), 0);
             return 0;
         case WM_RBUTTONDOWN:
             SetFocus(hwnd);
             SetCapture(hwnd);
-            if (cv && cv->on_mouse_down) cv->on_mouse_down((short)LOWORD(lp), (short)HIWORD(lp), 1);
+            if (cv && cv->on_mouse_down) np_gui_invoke_int3_cb((void*)cv->on_mouse_down, (short)LOWORD(lp), (short)HIWORD(lp), 1);
             return 0;
         case WM_MBUTTONDOWN:
             SetFocus(hwnd);
             SetCapture(hwnd);
-            if (cv && cv->on_mouse_down) cv->on_mouse_down((short)LOWORD(lp), (short)HIWORD(lp), 2);
+            if (cv && cv->on_mouse_down) np_gui_invoke_int3_cb((void*)cv->on_mouse_down, (short)LOWORD(lp), (short)HIWORD(lp), 2);
             return 0;
         case WM_LBUTTONUP:
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (cv && cv->on_mouse_up) cv->on_mouse_up((short)LOWORD(lp), (short)HIWORD(lp), 0);
+            if (cv && cv->on_mouse_up) np_gui_invoke_int3_cb((void*)cv->on_mouse_up, (short)LOWORD(lp), (short)HIWORD(lp), 0);
             return 0;
         case WM_RBUTTONUP:
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (cv && cv->on_mouse_up) cv->on_mouse_up((short)LOWORD(lp), (short)HIWORD(lp), 1);
+            if (cv && cv->on_mouse_up) np_gui_invoke_int3_cb((void*)cv->on_mouse_up, (short)LOWORD(lp), (short)HIWORD(lp), 1);
             return 0;
         case WM_MBUTTONUP:
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (cv && cv->on_mouse_up) cv->on_mouse_up((short)LOWORD(lp), (short)HIWORD(lp), 2);
+            if (cv && cv->on_mouse_up) np_gui_invoke_int3_cb((void*)cv->on_mouse_up, (short)LOWORD(lp), (short)HIWORD(lp), 2);
             return 0;
         case WM_LBUTTONDBLCLK:
-            if (cv && cv->on_dbl_click) cv->on_dbl_click((short)LOWORD(lp), (short)HIWORD(lp), 0);
+            if (cv && cv->on_dbl_click) np_gui_invoke_int3_cb((void*)cv->on_dbl_click, (short)LOWORD(lp), (short)HIWORD(lp), 0);
             return 0;
         case WM_RBUTTONDBLCLK:
-            if (cv && cv->on_dbl_click) cv->on_dbl_click((short)LOWORD(lp), (short)HIWORD(lp), 1);
+            if (cv && cv->on_dbl_click) np_gui_invoke_int3_cb((void*)cv->on_dbl_click, (short)LOWORD(lp), (short)HIWORD(lp), 1);
             return 0;
         case WM_MOUSEMOVE:
             if (cv) {
@@ -509,41 +513,41 @@ static LRESULT CALLBACK np_gui_canvas_wndproc(HWND hwnd, UINT msg, WPARAM wp, LP
                     if (wp & MK_LBUTTON) btns |= 1;
                     if (wp & MK_RBUTTON) btns |= 2;
                     if (wp & MK_MBUTTON) btns |= 4;
-                    cv->on_mouse_move((short)LOWORD(lp), (short)HIWORD(lp), btns);
+                    np_gui_invoke_int3_cb((void*)cv->on_mouse_move, (short)LOWORD(lp), (short)HIWORD(lp), btns);
                 }
             }
             return 0;
         case WM_MOUSELEAVE:
             if (cv) {
                 cv->tracking_leave = 0;
-                if (cv->on_mouse_leave) cv->on_mouse_leave();
+                if (cv->on_mouse_leave) np_gui_invoke_void_cb((void*)cv->on_mouse_leave);
             }
             return 0;
         case WM_MOUSEWHEEL:
             if (cv && cv->on_mouse_wheel) {
                 POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
                 ScreenToClient(hwnd, &pt);
-                cv->on_mouse_wheel(pt.x, pt.y, (int64_t)GET_WHEEL_DELTA_WPARAM(wp));
+                np_gui_invoke_int3_cb((void*)cv->on_mouse_wheel, pt.x, pt.y, (int64_t)GET_WHEEL_DELTA_WPARAM(wp));
             }
             return 0;
         case WM_KEYDOWN:
-            if (cv && cv->on_key_down) cv->on_key_down((int64_t)wp);
+            if (cv && cv->on_key_down) np_gui_invoke_int_cb((void*)cv->on_key_down, (int64_t)wp);
             return 0;
         case WM_KEYUP:
-            if (cv && cv->on_key_up) cv->on_key_up((int64_t)wp);
+            if (cv && cv->on_key_up) np_gui_invoke_int_cb((void*)cv->on_key_up, (int64_t)wp);
             return 0;
         case WM_TIMER:
             if (cv && wp == CV_ANIM_TIMER_ID && cv->anim_running) {
                 DWORD now = GetTickCount();
                 DWORD dt = now - cv->anim_last_tick;
                 cv->anim_last_tick = now;
-                if (cv->on_tick) cv->on_tick((int64_t)dt);
+                if (cv->on_tick) np_gui_invoke_int_cb((void*)cv->on_tick, (int64_t)dt);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         case WM_SIZE:
             if (cv && cv->on_resize) {
-                cv->on_resize((int64_t)LOWORD(lp), (int64_t)HIWORD(lp));
+                np_gui_invoke_int2_cb((void*)cv->on_resize, (int64_t)LOWORD(lp), (int64_t)HIWORD(lp));
             }
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;

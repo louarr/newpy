@@ -3323,6 +3323,17 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $CanvasExe)) {
     $Failed++
 }
 
+$GuiDemo = Join-Path $Root "examples\gui_controls_demo.np"
+$GuiDemoExe = Join-Path $TmpDir "gui_controls_demo.exe"
+& $Compiler $GuiDemo -o $GuiDemoExe
+if ($LASTEXITCODE -eq 0 -and (Test-Path $GuiDemoExe)) {
+    Write-Host "[PASS] example: gui_controls_demo.np (compiles cleanly)" -ForegroundColor Green
+    $Passed++
+} else {
+    Write-Host "[FAIL] example: gui_controls_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
+
 # Polished std/net end-to-end test
 Run-Inline "stdlib_net_polished" @"
 import net
@@ -4951,6 +4962,325 @@ win.close()
 print("gui_dialogs_ok")
 "@ @(
     "gui_dialogs_ok"
+)
+
+Run-Inline "stdlib_gui_hardening_and_parity" @"
+import gui
+
+win = gui.Window("Hardening Test", 420, 320)
+assert(win.dpi_scale() > 0.0)
+
+# rgba channel clamping
+c1 = gui.rgba(-10, 300, 128, 999)
+c2 = gui.rgba(0, 255, 128, 255)
+assert(c1 == c2)
+
+# Table with '|' in column/cell text (\x1f packing)
+tbl = win.table(["A|B", "C|D"], 10, 10, 380, 120)
+tbl.add_row(["1|2", "3|4"])
+assert(tbl.row_count() == 1)
+tbl.select_row(0)
+tbl.set_cell(0, 1, "updated|val")
+assert(tbl.selected_row() == 0)
+
+# Select with '|' in options
+sel = win.select(["x|1", "y|2"], 10, 135, 160, 26)
+assert(sel.selected_index() == 0)
+sel.set_selected_index(1)
+assert(sel.selected_index() == 1)
+sel.set_options(["a|b", "c|d"])
+assert(sel.selected_index() == 0)
+
+# Slider & Checkbox parity
+cb = win.checkbox("Check", 10, 170, 100, 24, False)
+cb.set_text("Updated")
+assert(cb.text() == "Updated")
+cb.set_checked(True)
+assert(cb.is_checked())
+
+sl = win.slider(10, 200, 150, 24, 0, 100, 25)
+assert(sl.value() == 25)
+sl.set_value(75)
+assert(sl.value() == 75)
+
+# Timer set + kill
+tid = win.set_timer_fn(500, fn() -> void
+    assert(True)
+end)
+assert(tid > 0)
+win.kill_timer(tid)
+
+# Layout: remainder distribution, explicit cross-axis width, nested tag visibility, GridLayout.add_grid
+dist = gui._layout_distribute(100, [0, 0, 0], [1, 1, 1], [0, 0, 0], [0, 0, 0])
+assert(dist[0] == 34 and dist[1] == 33 and dist[2] == 33)
+
+vb = gui.VBox()
+vb.add(cb.hwnd(), height=24, width=90, tag="c")
+sub_hb = gui.HBox()
+sub_hb.add(sl.hwnd(), width=100, tag="s")
+vb.add_hbox(sub_hb, height=30, tag="grp")
+vb.apply(0, 0, 300, 200, False)
+if let rc = vb.rect_of("c")
+    assert(rc.w == 90)
+end
+vb.set_visible("grp", False)
+vb.apply(0, 0, 300, 200, False)
+if let rs = vb.rect_of("s")
+    assert(rs.w == 0 and rs.h == 0)
+end
+
+outer_g = gui.GridLayout(1, 1)
+outer_g.set_padding(0, 0, 0, 0)
+inner_g = gui.GridLayout(1, 1)
+outer_g.add_grid(inner_g, 0, 0, tag="ig")
+outer_g.apply(0, 0, 100, 100, False)
+if let rig = outer_g.rect_of("ig")
+    assert(rig.w == 100 and rig.h == 100)
+end
+
+win.close()
+print("gui_hardening_ok")
+"@ @(
+    "gui_hardening_ok"
+)
+
+Run-Inline "stdlib_gui_batch1_closures_and_events" @"
+import gui
+
+win = gui.Window("Batch 1 Test", 480, 360)
+dlg = win.dialog("Modal Batch 1", 320, 220)
+
+# One-shot timeout inside modal dialog + second timeout to end modal
+timeout_count = 0
+dlg.set_timeout_fn(15, fn() -> void
+    timeout_count += 1
+end)
+dlg.set_timeout_fn(50, fn() -> void
+    dlg.end_modal(7)
+end)
+
+# Wire *_fn handlers on dialog-owned controls
+tb = dlg.toolbar()
+tb.add_button_fn("Run", -1, fn() -> void => assert(True))
+
+cb = dlg.checkbox("Check", 10, 40, 100, 24, False)
+cb.on_change_fn(fn() -> void => assert(True))
+
+inp = dlg.input("hello", 10, 70, 140, 24)
+inp.on_change_fn(fn() -> void => assert(True))
+inp.on_key_fn(fn(vk: int) -> void => assert(vk >= 0))
+
+tabs = dlg.tabs(["A", "B"], 10, 100, 140, 60)
+tabs.on_change_fn(fn(idx: int) -> void => assert(idx >= 0))
+
+tbl = dlg.table(["Col"], 160, 40, 140, 60)
+tbl.on_select_fn(fn(row: int) -> void => assert(row >= 0))
+tbl.add_context_item_fn("Inspect", fn(row: int) -> void => assert(row >= 0))
+
+tv = dlg.treeview(160, 105, 140, 55)
+tv.on_select_fn(fn(txt: str) -> void => assert(len(txt) >= 0))
+tv.add_context_item_fn("Open", fn(txt: str) -> void => assert(len(txt) >= 0))
+
+pg = dlg.propgrid(10, 165, 140, 40)
+pg.on_change_str_fn(fn(msg: str) -> void => assert(len(msg) >= 0))
+
+ed = dlg.code_editor(160, 165, 140, 40)
+ed.on_cursor_fn(fn(ln: int, col: int) -> void => assert(ln >= 0 and col >= 0))
+ed.on_gutter_click_fn(fn(ln: int) -> void => assert(ln >= 0))
+ed.on_save_fn(fn() -> void => assert(True))
+ed.on_hover_fn(fn(ln: int, col: int) -> void => assert(ln >= 0 and col >= 0))
+ed.add_context_item_fn("Fmt", fn() -> void => assert(True))
+
+hl = dlg.html_lite(10, 165, 10, 10)
+hl.on_link_fn(fn(href: str) -> void => assert(len(href) >= 0))
+hl.on_hover_link_fn(fn(href: str) -> void => assert(len(href) >= 0))
+
+cv = dlg.canvas(20, 165, 20, 20)
+cv.on_paint_fn(fn(w: int, h: int) -> void => assert(w >= 0 and h >= 0))
+cv.on_mouse_down_fn(fn(x: int, y: int, b: int) -> void => assert(b >= 0))
+cv.on_key_down_fn(fn(vk: int) -> void => assert(vk >= 0))
+cv.on_resize_fn(fn(w: int, h: int) -> void => assert(w >= 0 and h >= 0))
+
+rc = dlg.show_modal()
+assert(rc == 7)
+assert(timeout_count == 1)
+assert(len(gui._gui_int_free) > 0)
+assert(len(gui._gui_int2_free) > 0)
+assert(len(gui._gui_int3_free) > 0)
+
+win.close()
+print("gui_batch1_ok")
+"@ @(
+    "gui_batch1_ok"
+)
+
+Run-Inline "stdlib_gui_batch2_and_3" @"
+import gui
+import thread
+
+win = gui.Window("Batch 2 & 3 Test", 480, 360)
+assert(win.dp(100) >= 100)
+
+# String shortcut parsing
+assert(win.bind_shortcut("Ctrl+Shift+P", fn() -> void => assert(True)))
+assert(not win.bind_shortcut("Ctrl+NotAKey", fn() -> void => assert(True)))
+
+# Menu item IDs & state
+pm = win.popup_menu()
+id1 = pm.item_fn("Open", fn() -> void => assert(True))
+assert(id1 > 0)
+assert(pm.is_enabled(id1))
+pm.set_enabled(id1, False)
+assert(not pm.is_enabled(id1))
+assert(not pm.is_checked(id1))
+pm.set_checked(id1, True)
+assert(pm.is_checked(id1))
+pm.set_text(id1, "Open File...")
+
+# Panel layouts & client rect
+p = win.panel(10, 10, 200, 120)
+assert(p.client_width() > 0 and p.client_height() > 0)
+p_lbl = p.label("Inside", 0, 0, 80, 24)
+p_vb = gui.VBox()
+p_vb.set_padding(0, 0, 0, 0)
+p_vb.add(p_lbl.hwnd(), height=24, margin_l=4, margin_t=2, margin_r=6, margin_b=8, tag="pl")
+p.set_vbox(p_vb)
+if let r = p_vb.rect_of("pl")
+    assert(r.x == 4 and r.y == 2)
+end
+
+# ScrollPanel
+sp = win.scroll_panel(10, 140, 200, 100, 500)
+sp_c = sp.content()
+sp_c.label("Scrolled", 10, 300, 100, 24)
+sp.set_content_height(800)
+sp.scroll_to(120)
+assert(sp.scroll_y() == 120)
+
+# Cross-thread post_fn into modal dialog
+dlg = win.dialog("Post Test", 260, 120)
+posted = 0
+worker = fn() -> void
+    cb_post = fn() -> void
+        posted += 1
+        dlg.end_modal(99)
+    end
+    dlg.post_fn(cb_post)
+end
+t = thread.spawn_fn(worker)
+rc = dlg.show_modal()
+t.join()
+assert(rc == 99 and posted == 1)
+
+# Typecheck reference to prompt_text and prompt_choice
+pt_fn = gui.prompt_text
+pc_fn = gui.prompt_choice
+
+win.close()
+print("gui_batch2_3_ok")
+"@ @(
+    "gui_batch2_3_ok"
+)
+
+Run-Inline "stdlib_gui_batch4_controls_and_theming" @"
+import gui
+
+_dm = gui.is_system_dark_mode()
+
+win = gui.Window("Batch 4 Test", 560, 420)
+
+# Table upgrades: get_cell, sort_by_column, set_sortable, remove_row, on_double_click_fn
+tbl = win.table(["Name", "Score"], 10, 10, 250, 100)
+tbl.add_row(["Zed", "10"])
+tbl.add_row(["Alpha", "20"])
+tbl.set_sortable(True)
+tbl.sort_by_column(0, True)
+assert(tbl.get_cell(0, 0) == "Alpha")
+tbl.remove_row(1)
+assert(tbl.row_count() == 1)
+tbl.on_double_click_fn(fn(r: int) -> void => assert(r >= 0))
+
+# TreeView upgrades: item_text, set_item_text, collapse, remove_item, on_double_click_fn
+tv = win.treeview(270, 10, 250, 100)
+r1 = tv.add_root("Root")
+c1 = tv.add_child(r1, "Child")
+tv.expand(r1)
+assert(tv.item_text(c1) == "Child")
+tv.set_item_text(c1, "Renamed")
+assert(tv.item_text(c1) == "Renamed")
+tv.collapse(r1)
+tv.remove_item(c1)
+tv.on_double_click_fn(fn(s: str) -> void => assert(len(s) >= 0))
+
+# Tabs upgrades: tab_count, selected_index, select_tab, add_tab, set_tab_title, remove_tab
+tabs = win.tabs(["One", "Two"], 10, 120, 250, 80)
+assert(tabs.tab_count() == 2)
+assert(tabs.selected_index() == 0)
+tabs.select_tab(1)
+assert(tabs.selected_index() == 1)
+p3 = tabs.add_tab("Three")
+assert(tabs.tab_count() == 3)
+tabs.set_tab_title(2, "3rd")
+tabs.remove_tab(2)
+assert(tabs.tab_count() == 2)
+
+# ListBox
+lb = win.listbox(270, 120, 250, 80)
+lb.add_item("First")
+lb.add_item("Second")
+assert(lb.count() == 2)
+assert(lb.item_text(1) == "Second")
+lb.set_selected_index(1)
+assert(lb.selected_index() == 1)
+assert(lb.selected_text() == "Second")
+lb.on_select_fn(fn(i: int) -> void => assert(i >= 0))
+lb.on_double_click_fn(fn(i: int) -> void => assert(i >= 0))
+lb.remove_item(0)
+assert(lb.count() == 1)
+lb.clear()
+assert(lb.count() == 0)
+
+# SpinBox, RadioButton, Separator, Hyperlink, DatePicker, set_font
+sb = win.spinbox(10, 210, 100, 26, 0, 100, 15)
+assert(sb.value() == 15)
+sb.set_value(42)
+assert(sb.value() == 42)
+sb.set_range(0, 200)
+sb.on_change_fn(fn() -> void => assert(True))
+
+rb1 = win.radio("Opt A", 120, 210, 80, 24, True, True)
+rb2 = win.radio("Opt B", 210, 210, 80, 24, False, False)
+assert(rb1.is_selected())
+rb2.set_selected(True)
+assert(rb2.is_selected())
+rb1.set_text("Opt A2")
+assert(rb1.text() == "Opt A2")
+rb1.on_change_fn(fn() -> void => assert(True))
+
+sep = win.separator(10, 244, 510, 2, False)
+gui.set_font(rb1.hwnd(), "Segoe UI", 10, True, False)
+
+hl = win.hyperlink("<a>Click</a>", 10, 254, 120, 24)
+hl.on_click_fn(fn(u: str) -> void => assert(len(u) >= 0))
+
+dp = win.datepicker(140, 254, 140, 26)
+dp.set_value(2026, 5, 15)
+assert(dp.value() == "2026-05-15")
+dp.on_change_fn(fn(d: str) -> void => assert(len(d) >= 0))
+
+# TrayIcon
+ti = win.tray_icon("NewPy Tray")
+ti.set_tooltip("Updated Tray")
+ti.on_click_fn(fn() -> void => assert(True))
+tm = win.popup_menu()
+tm.item_fn("Exit", fn() -> void => assert(True))
+ti.set_menu(tm)
+ti.remove()
+
+win.close()
+print("gui_batch4_ok")
+"@ @(
+    "gui_batch4_ok"
 )
 
 # --- DAP Debugger End-to-End ---

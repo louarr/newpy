@@ -51,6 +51,8 @@ static char* ce_strdup_c(const char* s) {
 
 extern void* np_gui_panel_hwnd(void* ph);
 extern void np_gui_invoke_void_cb(void* cb);
+extern void np_gui_invoke_int_cb(void* cb, int64_t arg);
+extern void np_gui_invoke_int2_cb(void* cb, int64_t a, int64_t b);
 
 static wchar_t* ce_u8_to_w(const char* s, int len_bytes, int* out_wlen) {
     if (!s) s = "";
@@ -697,7 +699,7 @@ static void ce_ensure_caret_visible(CeEditor* ed) {
 
 static void ce_notify_cursor(CeEditor* ed) {
     if (!ed->suppress_callbacks && ed->on_cursor) {
-        ed->on_cursor((int64_t)(ed->cur_line + 1), (int64_t)(ed->cur_col + 1));
+        np_gui_invoke_int2_cb((void*)ed->on_cursor, (int64_t)(ed->cur_line + 1), (int64_t)(ed->cur_col + 1));
     }
 }
 
@@ -1498,7 +1500,7 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     ed->hover_pending = 0;
                     int ln, col;
                     ce_point_to_pos(ed, ed->hover_x, ed->hover_y, &ln, &col);
-                    ed->on_hover((int64_t)(ln + 1), (int64_t)(col + 1));
+                    np_gui_invoke_int2_cb((void*)ed->on_hover, (int64_t)(ln + 1), (int64_t)(col + 1));
                 }
                 return 0;
             }
@@ -1578,7 +1580,7 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     int ln = ed->scroll_y + py / ed->line_h;
                     if (ln >= 0 && ln < ed->line_count) {
                         ed->lines[ln].marker = ed->lines[ln].marker ? 0 : 1;
-                        if (ed->on_gutter_click) ed->on_gutter_click((int64_t)(ln + 1));
+                        if (ed->on_gutter_click) np_gui_invoke_int_cb((void*)ed->on_gutter_click, (int64_t)(ln + 1));
                         InvalidateRect(hwnd, NULL, FALSE);
                     }
                     return 0;
@@ -1695,7 +1697,7 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int px = GET_X_LPARAM(lp), py = GET_Y_LPARAM(lp);
                 int ln, col;
                 ce_point_to_pos(ed, px, py, &ln, &col);
-                ed->on_hover((int64_t)(ln + 1), (int64_t)(col + 1));
+                np_gui_invoke_int2_cb((void*)ed->on_hover, (int64_t)(ln + 1), (int64_t)(col + 1));
             }
             return 0;
         case WM_LBUTTONUP:
@@ -1800,7 +1802,7 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (wp == 'Z') { if (shift) ce_do_redo(ed); else ce_do_undo(ed); return 0; }
                     if (wp == 'Y') { ce_do_redo(ed); return 0; }
                     if (wp == 'D') { ce_duplicate_line(ed); return 0; }
-                    if (wp == 'S') { if (ed->on_save) ed->on_save(); return 0; }
+                    if (wp == 'S') { if (ed->on_save) np_gui_invoke_void_cb((void*)ed->on_save); return 0; }
                     if (wp == VK_OEM_2) { ce_toggle_comment(ed); return 0; }
                 }
 
@@ -2040,7 +2042,7 @@ static LRESULT CALLBACK ce_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         InvalidateRect(hwnd, NULL, FALSE);
                     } else if (cmd >= 2000 && (int)(cmd - 2000) < ed->ctx_count) {
                         CeVoidCb cb = ed->ctx_cbs[cmd - 2000];
-                        if (cb) cb();
+                        if (cb) np_gui_invoke_void_cb((void*)cb);
                     }
                 }
             }

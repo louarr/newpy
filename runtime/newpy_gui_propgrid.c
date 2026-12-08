@@ -245,11 +245,12 @@ void np_gui_pg_add_choice(void* pgh, const char* key, const char* opts_pipe, con
     if (pg->font) SendMessageW(it->editor, WM_SETFONT, (WPARAM)pg->font, TRUE);
     int sel_idx = 0;
     if (opts_pipe && opts_pipe[0]) {
+        char sep = (opts_pipe[0] == '\x1f') ? '\x1f' : '|';
         char* copy = _strdup(opts_pipe);
-        char* tok = copy;
+        char* tok = (sep == '\x1f') ? (copy + 1) : copy;
         int idx = 0;
         while (tok) {
-            char* bar = strchr(tok, '|');
+            char* bar = strchr(tok, sep);
             if (bar) *bar = '\0';
             wchar_t* wo = np_gui_u8_to_w(tok);
             SendMessageW(it->editor, CB_ADDSTRING, 0, (LPARAM)wo);

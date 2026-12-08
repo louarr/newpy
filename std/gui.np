@@ -12,6 +12,9 @@ extern
     def np_gui_window_set_timer(win: ptr, ms: int, cb: ptr) -> int
     def np_gui_window_kill_timer(win: ptr, timer_id: int) -> void
     def np_gui_window_center(win: ptr) -> void
+    def np_gui_window_root(win: ptr) -> ptr
+    def np_gui_window_client_rect(win: ptr, which: int) -> int
+    def np_gui_dpi_scale(win: ptr) -> float
     def np_gui_window_set_min_size(win: ptr, min_w: int, min_h: int) -> void
     def np_gui_window_maximize(win: ptr) -> void
     def np_gui_window_minimize(win: ptr) -> void
@@ -51,6 +54,20 @@ extern
     def np_gui_make_resize_closure_token(id: int) -> ptr
     def np_gui_set_str_closure_dispatcher(dispatch_fn: ptr) -> void
     def np_gui_make_str_closure_token(id: int) -> ptr
+    def np_gui_set_int_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_int_closure_token(id: int) -> ptr
+    def np_gui_set_int2_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_int2_closure_token(id: int) -> ptr
+    def np_gui_set_int3_closure_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_make_int3_closure_token(id: int) -> ptr
+    def np_gui_set_destroy_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_set_post_dispatcher(dispatch_fn: ptr) -> void
+    def np_gui_post_lock() -> void
+    def np_gui_post_unlock() -> void
+    def np_gui_window_post(win: ptr, slot: int) -> int
+    def np_gui_ctrl_owner_window(ctrl_hwnd: ptr) -> ptr
+    def np_gui_ctrl_on_change(ctrl_hwnd: ptr, cb: ptr) -> void
+    def np_gui_tabs_on_change(tabs: ptr, cb: ptr) -> void
 
     def np_gui_label(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_button(win: ptr, text: str, x: int, y: int, w: int, h: int, on_click: ptr) -> ptr
@@ -67,6 +84,14 @@ extern
     def np_gui_table(win: ptr, x: int, y: int, w: int, h: int, cols_pipe: str) -> ptr
     def np_gui_table_add_row(tbl: ptr, cells_pipe: str) -> void
     def np_gui_table_clear(tbl: ptr) -> void
+    def np_gui_table_select_row(tbl: ptr, row: int) -> void
+    def np_gui_table_row_count(tbl: ptr) -> int
+    def np_gui_table_set_cell(tbl: ptr, row: int, col: int, text: str) -> void
+    def np_gui_table_get_cell(tbl: ptr, row: int, col: int) -> str
+    def np_gui_table_remove_row(tbl: ptr, row: int) -> void
+    def np_gui_table_sort(tbl: ptr, col: int, ascending: int) -> void
+    def np_gui_table_on_dbl_click(win: ptr, tbl: ptr, cb: ptr) -> void
+    def np_gui_table_set_sortable(win: ptr, tbl: ptr, enabled: int) -> void
 
     def np_gui_treeview(win: ptr, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_tree_add_root(tv: ptr, text: str) -> ptr
@@ -74,12 +99,22 @@ extern
     def np_gui_tree_expand(tv: ptr, item: ptr) -> void
     def np_gui_tree_clear(tv: ptr) -> void
     def np_gui_tree_on_select(win: ptr, tv: ptr, cb: ptr) -> void
+    def np_gui_tree_selected_item(tv: ptr) -> ptr
+    def np_gui_tree_item_text(tv: ptr, item: ptr) -> str
+    def np_gui_tree_set_item_text(tv: ptr, item: ptr, text: str) -> void
+    def np_gui_tree_collapse(tv: ptr, item: ptr) -> void
+    def np_gui_tree_remove_item(tv: ptr, item: ptr) -> void
+    def np_gui_tree_on_dbl_click(win: ptr, tv: ptr, cb: ptr) -> void
     def np_gui_table_on_select(win: ptr, tbl: ptr, cb: ptr) -> void
     def np_gui_table_selected(tbl: ptr) -> int
     def np_gui_textarea(win: ptr, text: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_select(win: ptr, x: int, y: int, w: int, h: int, opts_pipe: str) -> ptr
+    def np_gui_select_get_index(ctrl: ptr) -> int
+    def np_gui_select_set_index(ctrl: ptr, idx: int) -> void
+    def np_gui_select_set_options(ctrl: ptr, opts_pipe: str) -> void
     def np_gui_slider(win: ptr, x: int, y: int, w: int, h: int, min_v: int, max_v: int, val: int, cb: ptr) -> ptr
     def np_gui_slider_get(ctrl: ptr) -> int
+    def np_gui_slider_set(ctrl: ptr, val: int) -> void
     def np_gui_set_enabled(ctrl: ptr, en: int) -> void
     def np_gui_set_visible(ctrl: ptr, vis: int) -> void
     def np_gui_set_anchor(win: ptr, ctrl: ptr, flags: int) -> void
@@ -90,7 +125,12 @@ extern
     def np_gui_ctx_add_sep(key: ptr) -> void
     def np_gui_ctx_clear(key: ptr) -> void
     def np_gui_menu_add_popup(win: ptr, title: str) -> ptr
-    def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> void
+    def np_gui_menu_add_item(win: ptr, popup: ptr, label: str, cb: ptr) -> int
+    def np_gui_menu_set_item_enabled(popup: ptr, item_id: int, enabled: int) -> void
+    def np_gui_menu_set_item_checked(popup: ptr, item_id: int, checked: int) -> void
+    def np_gui_menu_is_item_enabled(popup: ptr, item_id: int) -> int
+    def np_gui_menu_is_item_checked(popup: ptr, item_id: int) -> int
+    def np_gui_menu_set_item_text(win: ptr, popup: ptr, item_id: int, text: str) -> void
     def np_gui_menu_add_sep(popup: ptr) -> void
 
     def np_gui_load_icon(path: str, size: int) -> ptr
@@ -98,7 +138,7 @@ extern
     def np_gui_stock_icon(name: str) -> ptr
     def np_gui_action_bitmap(name: str) -> ptr
     def np_gui_imagelist_add_bitmap(il: ptr, bmp: ptr) -> int
-    def np_gui_menu_add_item_icon(win: ptr, popup: ptr, label: str, icon: str, fn_ptr: ptr) -> void
+    def np_gui_menu_add_item_icon(win: ptr, popup: ptr, label: str, icon: str, fn_ptr: ptr) -> int
     def np_gui_window_set_icon(win: ptr, icon: ptr) -> void
     def np_gui_imagelist_new(size: int) -> ptr
     def np_gui_imagelist_add_icon(il: ptr, icon: ptr) -> int
@@ -121,6 +161,12 @@ extern
 
     def np_gui_groupbox(win: ptr, title: str, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_panel_new(win: ptr, x: int, y: int, w: int, h: int, border: int) -> ptr
+    def np_gui_scroll_panel_new(win: ptr, x: int, y: int, w: int, h: int, content_h: int) -> ptr
+    def np_gui_scroll_panel_content(sp: ptr) -> ptr
+    def np_gui_scroll_panel_hwnd(sp: ptr) -> ptr
+    def np_gui_scroll_panel_set_content_height(sp: ptr, content_h: int) -> void
+    def np_gui_scroll_panel_scroll_to(sp: ptr, y: int) -> void
+    def np_gui_scroll_panel_scroll_y(sp: ptr) -> int
     def np_gui_panel_hwnd(p: ptr) -> ptr
     def np_gui_splitter_new(win: ptr, x: int, y: int, w: int, h: int, vertical: int, split_pos: int) -> ptr
     def np_gui_splitter_pane1(sp: ptr) -> ptr
@@ -129,6 +175,45 @@ extern
     def np_gui_tabs_new(win: ptr, x: int, y: int, w: int, h: int, names_pipe: str) -> ptr
     def np_gui_tabs_page(tb: ptr, idx: int) -> ptr
     def np_gui_tabs_hwnd(tb: ptr) -> ptr
+    def np_gui_tabs_selected(tb: ptr) -> int
+    def np_gui_tabs_select(tb: ptr, idx: int) -> void
+    def np_gui_tabs_count(tb: ptr) -> int
+    def np_gui_tabs_add_tab(tb: ptr, name: str) -> ptr
+    def np_gui_tabs_remove_tab(tb: ptr, idx: int) -> void
+    def np_gui_tabs_set_title(tb: ptr, idx: int, name: str) -> void
+    def np_gui_is_system_dark_mode() -> int
+    def np_gui_set_font(ctrl: ptr, family: str, pt_size: int, bold: int, italic: int) -> void
+    def np_gui_listbox(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_listbox_add(lb: ptr, text: str) -> void
+    def np_gui_listbox_clear(lb: ptr) -> void
+    def np_gui_listbox_count(lb: ptr) -> int
+    def np_gui_listbox_get(lb: ptr, idx: int) -> str
+    def np_gui_listbox_remove(lb: ptr, idx: int) -> void
+    def np_gui_listbox_selected(lb: ptr) -> int
+    def np_gui_listbox_select(lb: ptr, idx: int) -> void
+    def np_gui_listbox_on_dbl_click(lb: ptr, cb: ptr) -> void
+    def np_gui_spinbox(win: ptr, x: int, y: int, w: int, h: int, min_v: int, max_v: int, val: int) -> ptr
+    def np_gui_spinbox_get(sb: ptr) -> int
+    def np_gui_spinbox_set(sb: ptr, val: int) -> void
+    def np_gui_spinbox_set_range(sb: ptr, min_v: int, max_v: int) -> void
+    def np_gui_spinbox_hwnd(sb: ptr) -> ptr
+    def np_gui_spinbox_set_bounds(sb: ptr, x: int, y: int, w: int, h: int) -> void
+    def np_gui_spinbox_set_visible(sb: ptr, vis: int) -> void
+    def np_gui_spinbox_set_enabled(sb: ptr, en: int) -> void
+    def np_gui_radio(win: ptr, text: str, x: int, y: int, w: int, h: int, checked: int, group_start: int) -> ptr
+    def np_gui_separator(win: ptr, x: int, y: int, w: int, h: int, vertical: int) -> ptr
+    def np_gui_hyperlink(win: ptr, markup: str, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_hyperlink_on_click(hl: ptr, cb: ptr) -> void
+    def np_gui_datepicker(win: ptr, x: int, y: int, w: int, h: int) -> ptr
+    def np_gui_datepicker_get(dp: ptr) -> str
+    def np_gui_datepicker_set(dp: ptr, year: int, month: int, day: int) -> void
+    def np_gui_datepicker_on_change(dp: ptr, cb: ptr) -> void
+    def np_gui_tray_new(win: ptr, tooltip: str, icon: ptr) -> ptr
+    def np_gui_tray_set_tooltip(ti: ptr, tooltip: str) -> void
+    def np_gui_tray_show_balloon(ti: ptr, title: str, msg: str) -> void
+    def np_gui_tray_on_click(ti: ptr, cb: ptr) -> void
+    def np_gui_tray_set_menu(ti: ptr, hmenu: ptr) -> void
+    def np_gui_tray_remove(ti: ptr) -> void
 
     def np_gui_dock_new(win: ptr, x: int, y: int, w: int, h: int) -> ptr
     def np_gui_dock_add_pane(dh: ptr, title: str, side: str, size: int) -> ptr
@@ -352,6 +437,10 @@ class Toolbar
         np_gui_toolbar_add_btn(self.win_handle, self.handle, text, icon_idx, on_click)
     end
 
+    def add_button_fn(self, text: str, icon_idx: int, on_click: () -> void) -> void
+        np_gui_toolbar_add_btn(self.win_handle, self.handle, text, icon_idx, _gui_register_fn_owned(np_gui_window_root(self.win_handle), on_click))
+    end
+
     def add_separator(self) -> void
         np_gui_toolbar_add_sep(self.handle)
     end
@@ -371,6 +460,26 @@ end
 
 def set_clipboard(text: str) -> void
     np_gui_clipboard_set(text)
+end
+
+def get_clipboard() -> str
+    return np_gui_clipboard_get()
+end
+
+def is_system_dark_mode() -> bool
+    return np_gui_is_system_dark_mode() != 0
+end
+
+def set_font(ctrl_hwnd: ptr, family: str, pt_size: int = 10, bold: bool = False, italic: bool = False) -> void
+    np_gui_set_font(ctrl_hwnd, family, pt_size, 1 if bold else 0, 1 if italic else 0)
+end
+
+def _pack_items(items: list[str]) -> str
+    if len(items) == 0
+        return ""
+    end
+    sep = chr(31)
+    return sep + sep.join(items)
 end
 
 def alert(title: str, message: str) -> void
@@ -509,11 +618,23 @@ class Input
     end
 
     def on_submit_fn(self, cb: () -> void) -> void
-        np_gui_input_on_submit(self.handle, _gui_register_fn(cb))
+        np_gui_input_on_submit(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.handle), cb))
     end
 
     def on_key(self, cb: ptr) -> void
         np_gui_input_on_key(self.handle, cb)
+    end
+
+    def on_key_fn(self, cb: (int) -> void) -> void
+        np_gui_input_on_key(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_gui_ctrl_on_change(self.handle, cb)
+    end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_ctrl_on_change(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.handle), cb))
     end
 
     def move_caret_end(self) -> void
@@ -547,10 +668,26 @@ class Input
     def scroll_to_end(self) -> void
         np_gui_textarea_scroll_end(self.handle)
     end
+
+    def selected_index(self) -> int
+        return np_gui_select_get_index(self.handle)
+    end
+
+    def set_selected_index(self, idx: int) -> void
+        np_gui_select_set_index(self.handle, idx)
+    end
+
+    def set_options(self, options: list[str]) -> void
+        np_gui_select_set_options(self.handle, _pack_items(options))
+    end
 end
 
 class Checkbox
     handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
 
     def is_checked(self) -> bool
         return np_gui_is_checked(self.handle) != 0
@@ -563,21 +700,117 @@ class Checkbox
         end
         np_gui_set_checked(self.handle, v)
     end
+
+    def text(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+
+    def set_text(self, text: str) -> void
+        np_gui_set_text(self.handle, text)
+    end
+
+    def set_enabled(self, en: bool) -> void
+        v = 0
+        if en
+            v = 1
+        end
+        np_gui_ctrl_set_enabled(self.handle, v)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        v = 0
+        if vis
+            v = 1
+        end
+        np_gui_ctrl_set_visible(self.handle, v)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_gui_ctrl_on_change(self.handle, cb)
+    end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_ctrl_on_change(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.handle), cb))
+    end
 end
 
 class Progress
     handle: ptr
 
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
     def set_value(self, pct: int) -> void
         np_gui_progress_set(self.handle, pct)
+    end
+
+    def set_enabled(self, en: bool) -> void
+        v = 0
+        if en
+            v = 1
+        end
+        np_gui_ctrl_set_enabled(self.handle, v)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        v = 0
+        if vis
+            v = 1
+        end
+        np_gui_ctrl_set_visible(self.handle, v)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
     end
 end
 
 class Slider
     handle: ptr
 
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
     def value(self) -> int
         return np_gui_slider_get(self.handle)
+    end
+
+    def set_value(self, val: int) -> void
+        np_gui_slider_set(self.handle, val)
+    end
+
+    def set_enabled(self, en: bool) -> void
+        v = 0
+        if en
+            v = 1
+        end
+        np_gui_ctrl_set_enabled(self.handle, v)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        v = 0
+        if vis
+            v = 1
+        end
+        np_gui_ctrl_set_visible(self.handle, v)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
     end
 end
 
@@ -585,8 +818,12 @@ class Table
     win_handle: ptr
     handle: ptr
 
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
     def add_row(self, cells: list[str]) -> void
-        np_gui_table_add_row(self.handle, "|".join(cells))
+        np_gui_table_add_row(self.handle, _pack_items(cells))
     end
 
     def clear(self) -> void
@@ -597,12 +834,52 @@ class Table
         return np_gui_table_selected(self.handle)
     end
 
+    def select_row(self, row: int) -> void
+        np_gui_table_select_row(self.handle, row)
+    end
+
+    def row_count(self) -> int
+        return np_gui_table_row_count(self.handle)
+    end
+
+    def set_cell(self, row: int, col: int, text: str) -> void
+        np_gui_table_set_cell(self.handle, row, col, text)
+    end
+
+    def get_cell(self, row: int, col: int) -> str
+        return np_gui_table_get_cell(self.handle, row, col)
+    end
+
+    def remove_row(self, row: int) -> void
+        np_gui_table_remove_row(self.handle, row)
+    end
+
+    def sort_by_column(self, col: int, ascending: bool = True) -> void
+        np_gui_table_sort(self.handle, col, 1 if ascending else 0)
+    end
+
+    def set_sortable(self, enabled: bool = True) -> void
+        np_gui_table_set_sortable(self.win_handle, self.handle, 1 if enabled else 0)
+    end
+
+    def on_double_click(self, cb: ptr) -> void
+        np_gui_table_on_dbl_click(self.win_handle, self.handle, cb)
+    end
+
+    def on_double_click_fn(self, cb: (int) -> void) -> void
+        np_gui_table_on_dbl_click(self.win_handle, self.handle, _gui_register_int_fn(np_gui_window_root(self.win_handle), cb))
+    end
+
     def set_col_width(self, col: int, width: int) -> void
         np_gui_table_set_col_width(self.handle, col, width)
     end
 
     def add_context_item(self, label: str, cb: ptr) -> void
         np_gui_ctx_add_item(self.handle, label, cb, 0)
+    end
+
+    def add_context_item_fn(self, label: str, cb: (int) -> void) -> void
+        np_gui_ctx_add_item(self.handle, label, _gui_register_int_fn(np_gui_window_root(self.win_handle), cb), 0)
     end
 
     def add_context_separator(self) -> void
@@ -612,11 +889,43 @@ class Table
     def on_select(self, cb: ptr) -> void
         np_gui_table_on_select(self.win_handle, self.handle, cb)
     end
+
+    def on_select_fn(self, cb: (int) -> void) -> void
+        np_gui_table_on_select(self.win_handle, self.handle, _gui_register_int_fn(np_gui_window_root(self.win_handle), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        v = 0
+        if en
+            v = 1
+        end
+        np_gui_ctrl_set_enabled(self.handle, v)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        v = 0
+        if vis
+            v = 1
+        end
+        np_gui_ctrl_set_visible(self.handle, v)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
 end
 
 class TreeView
     win_handle: ptr
     handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
 
     def set_image_list(self, il: ImageList) -> void
         np_gui_tree_set_imagelist(self.handle, il.handle)
@@ -640,6 +949,34 @@ class TreeView
         np_gui_tree_expand(self.handle, item)
     end
 
+    def collapse(self, item: ptr) -> void
+        np_gui_tree_collapse(self.handle, item)
+    end
+
+    def selected_item(self) -> ptr
+        return np_gui_tree_selected_item(self.handle)
+    end
+
+    def item_text(self, item: ptr) -> str
+        return np_gui_tree_item_text(self.handle, item)
+    end
+
+    def set_item_text(self, item: ptr, text: str) -> void
+        np_gui_tree_set_item_text(self.handle, item, text)
+    end
+
+    def remove_item(self, item: ptr) -> void
+        np_gui_tree_remove_item(self.handle, item)
+    end
+
+    def on_double_click(self, cb: ptr) -> void
+        np_gui_tree_on_dbl_click(self.win_handle, self.handle, cb)
+    end
+
+    def on_double_click_fn(self, cb: (str) -> void) -> void
+        np_gui_tree_on_dbl_click(self.win_handle, self.handle, _gui_register_str_fn(np_gui_window_root(self.win_handle), cb))
+    end
+
     def clear(self) -> void
         np_gui_tree_clear(self.handle)
     end
@@ -648,12 +985,44 @@ class TreeView
         np_gui_tree_on_select(self.win_handle, self.handle, cb)
     end
 
+    def on_select_fn(self, cb: (str) -> void) -> void
+        np_gui_tree_on_select(self.win_handle, self.handle, _gui_register_str_fn(np_gui_window_root(self.win_handle), cb))
+    end
+
     def add_context_item(self, label: str, cb: ptr) -> void
         np_gui_ctx_add_item(self.handle, label, cb, 1)
     end
 
+    def add_context_item_fn(self, label: str, cb: (str) -> void) -> void
+        np_gui_ctx_add_item(self.handle, label, _gui_register_str_fn(np_gui_window_root(self.win_handle), cb), 1)
+    end
+
     def add_context_separator(self) -> void
         np_gui_ctx_add_sep(self.handle)
+    end
+
+    def set_enabled(self, en: bool) -> void
+        v = 0
+        if en
+            v = 1
+        end
+        np_gui_ctrl_set_enabled(self.handle, v)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        v = 0
+        if vis
+            v = 1
+        end
+        np_gui_ctrl_set_visible(self.handle, v)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
     end
 end
 
@@ -685,8 +1054,13 @@ def _gui_fn_run(idx: int) -> void
     end
 end
 
-def _gui_register_fn_owned(owner: ptr, cb: () -> void) -> ptr
+_gui_timer_owners: list[ptr] = []
+_gui_timer_ids: list[int] = []
+_gui_timer_slots: list[int] = []
+
+def _gui_register_fn_slot(owner: ptr, cb: () -> void) -> int
     global _gui_fn_init
+    _gui_ensure_destroy_dispatch()
     if not _gui_fn_init
         np_gui_set_closure_dispatcher(fn_ptr(_gui_fn_run))
         _gui_fn_init = True
@@ -695,12 +1069,24 @@ def _gui_register_fn_owned(owner: ptr, cb: () -> void) -> ptr
         idx = _gui_fn_free.pop()
         _gui_fn_cbs[idx] = cb
         _gui_fn_owners[idx] = owner
-        return np_gui_make_closure_token(idx)
+        return idx
     end
     idx = len(_gui_fn_cbs)
     _gui_fn_cbs.append(cb)
     _gui_fn_owners.append(owner)
-    return np_gui_make_closure_token(idx)
+    return idx
+end
+
+def _gui_release_fn_slot(idx: int) -> void
+    if idx >= 0 and idx < len(_gui_fn_cbs)
+        _gui_fn_owners[idx] = null_ptr()
+        _gui_fn_cbs[idx] = _gui_noop
+        _gui_fn_free.append(idx)
+    end
+end
+
+def _gui_register_fn_owned(owner: ptr, cb: () -> void) -> ptr
+    return np_gui_make_closure_token(_gui_register_fn_slot(owner, cb))
 end
 
 def _gui_register_fn(cb: () -> void) -> ptr
@@ -725,6 +1111,7 @@ end
 
 def _gui_register_close_fn(owner: ptr, cb: () -> bool) -> ptr
     global _gui_close_init
+    _gui_ensure_destroy_dispatch()
     if not _gui_close_init
         np_gui_set_close_closure_dispatcher(fn_ptr(_gui_close_run))
         _gui_close_init = True
@@ -754,6 +1141,108 @@ _gui_str_owners: list[ptr] = []
 _gui_str_free: list[int] = []
 _gui_str_init: bool = False
 
+def _gui_noop_int(a: int) -> void
+end
+
+def _gui_noop_int2(a: int, b: int) -> void
+end
+
+def _gui_noop_int3(a: int, b: int, c: int) -> void
+end
+
+_gui_int_cbs: list[(int) -> void] = []
+_gui_int_owners: list[ptr] = []
+_gui_int_free: list[int] = []
+_gui_int_init: bool = False
+
+def _gui_int_run(idx: int, a: int) -> void
+    if idx >= 0 and idx < len(_gui_int_cbs)
+        f = _gui_int_cbs[idx]
+        f(a)
+    end
+end
+
+def _gui_register_int_fn(owner: ptr, cb: (int) -> void) -> ptr
+    global _gui_int_init
+    _gui_ensure_destroy_dispatch()
+    if not _gui_int_init
+        np_gui_set_int_closure_dispatcher(fn_ptr(_gui_int_run))
+        _gui_int_init = True
+    end
+    if len(_gui_int_free) > 0
+        idx = _gui_int_free.pop()
+        _gui_int_cbs[idx] = cb
+        _gui_int_owners[idx] = owner
+        return np_gui_make_int_closure_token(idx)
+    end
+    idx = len(_gui_int_cbs)
+    _gui_int_cbs.append(cb)
+    _gui_int_owners.append(owner)
+    return np_gui_make_int_closure_token(idx)
+end
+
+_gui_int2_cbs: list[(int, int) -> void] = []
+_gui_int2_owners: list[ptr] = []
+_gui_int2_free: list[int] = []
+_gui_int2_init: bool = False
+
+def _gui_int2_run(idx: int, a: int, b: int) -> void
+    if idx >= 0 and idx < len(_gui_int2_cbs)
+        f = _gui_int2_cbs[idx]
+        f(a, b)
+    end
+end
+
+def _gui_register_int2_fn(owner: ptr, cb: (int, int) -> void) -> ptr
+    global _gui_int2_init
+    _gui_ensure_destroy_dispatch()
+    if not _gui_int2_init
+        np_gui_set_int2_closure_dispatcher(fn_ptr(_gui_int2_run))
+        _gui_int2_init = True
+    end
+    if len(_gui_int2_free) > 0
+        idx = _gui_int2_free.pop()
+        _gui_int2_cbs[idx] = cb
+        _gui_int2_owners[idx] = owner
+        return np_gui_make_int2_closure_token(idx)
+    end
+    idx = len(_gui_int2_cbs)
+    _gui_int2_cbs.append(cb)
+    _gui_int2_owners.append(owner)
+    return np_gui_make_int2_closure_token(idx)
+end
+
+_gui_int3_cbs: list[(int, int, int) -> void] = []
+_gui_int3_owners: list[ptr] = []
+_gui_int3_free: list[int] = []
+_gui_int3_init: bool = False
+
+def _gui_int3_run(idx: int, a: int, b: int, c: int) -> void
+    if idx >= 0 and idx < len(_gui_int3_cbs)
+        f = _gui_int3_cbs[idx]
+        f(a, b, c)
+    end
+end
+
+def _gui_register_int3_fn(owner: ptr, cb: (int, int, int) -> void) -> ptr
+    global _gui_int3_init
+    _gui_ensure_destroy_dispatch()
+    if not _gui_int3_init
+        np_gui_set_int3_closure_dispatcher(fn_ptr(_gui_int3_run))
+        _gui_int3_init = True
+    end
+    if len(_gui_int3_free) > 0
+        idx = _gui_int3_free.pop()
+        _gui_int3_cbs[idx] = cb
+        _gui_int3_owners[idx] = owner
+        return np_gui_make_int3_closure_token(idx)
+    end
+    idx = len(_gui_int3_cbs)
+    _gui_int3_cbs.append(cb)
+    _gui_int3_owners.append(owner)
+    return np_gui_make_int3_closure_token(idx)
+end
+
 def _gui_str_run(idx: int, s: str) -> void
     if idx >= 0 and idx < len(_gui_str_cbs)
         f = _gui_str_cbs[idx]
@@ -763,6 +1252,7 @@ end
 
 def _gui_register_str_fn(owner: ptr, cb: (str) -> void) -> ptr
     global _gui_str_init
+    _gui_ensure_destroy_dispatch()
     if not _gui_str_init
         np_gui_set_str_closure_dispatcher(fn_ptr(_gui_str_run))
         _gui_str_init = True
@@ -792,6 +1282,7 @@ end
 
 def _gui_register_resize_fn(owner: ptr, cb: (int, int) -> void) -> ptr
     global _gui_resize_init
+    _gui_ensure_destroy_dispatch()
     if not _gui_resize_init
         np_gui_set_resize_closure_dispatcher(fn_ptr(_gui_resize_run))
         _gui_resize_init = True
@@ -870,22 +1361,207 @@ def _gui_release_owner_fns(owner: ptr) -> void
         end
         k += 1
     end
+    ti = 0
+    while ti < len(_gui_timer_owners)
+        if _gui_timer_owners[ti] == owner
+            _gui_timer_owners[ti] = null_ptr()
+            _gui_timer_ids[ti] = 0
+            _gui_timer_slots[ti] = -1
+        end
+        ti += 1
+    end
+    i1 = 0
+    while i1 < len(_gui_int_owners)
+        if _gui_int_owners[i1] == owner
+            _gui_int_owners[i1] = null_ptr()
+            _gui_int_cbs[i1] = _gui_noop_int
+            _gui_int_free.append(i1)
+        end
+        i1 += 1
+    end
+    i2 = 0
+    while i2 < len(_gui_int2_owners)
+        if _gui_int2_owners[i2] == owner
+            _gui_int2_owners[i2] = null_ptr()
+            _gui_int2_cbs[i2] = _gui_noop_int2
+            _gui_int2_free.append(i2)
+        end
+        i2 += 1
+    end
+    i3 = 0
+    while i3 < len(_gui_int3_owners)
+        if _gui_int3_owners[i3] == owner
+            _gui_int3_owners[i3] = null_ptr()
+            _gui_int3_cbs[i3] = _gui_noop_int3
+            _gui_int3_free.append(i3)
+        end
+        i3 += 1
+    end
+end
+
+_gui_destroy_dispatch_init = False
+
+def _gui_on_destroy(owner: ptr) -> void
+    _gui_release_resize_fn(owner)
+    _gui_release_owner_fns(owner)
+end
+
+def _gui_ensure_destroy_dispatch() -> void
+    global _gui_destroy_dispatch_init
+    if not _gui_destroy_dispatch_init
+        _gui_destroy_dispatch_init = True
+        np_gui_set_destroy_dispatcher(fn_ptr(_gui_on_destroy))
+    end
+end
+
+_gui_post_cbs: list[() -> void] = []
+_gui_post_free: list[int] = []
+_gui_post_init: bool = False
+
+def _gui_post_run(slot: int) -> void
+    np_gui_post_lock()
+    cb: () -> void = _gui_noop
+    if slot >= 0 and slot < len(_gui_post_cbs)
+        cb = _gui_post_cbs[slot]
+        _gui_post_cbs[slot] = _gui_noop
+        _gui_post_free.append(slot)
+    end
+    np_gui_post_unlock()
+    cb()
+end
+
+def _parse_shortcut(spec: str) -> tuple[bool, bool, bool, int]
+    ctrl = False
+    shift = False
+    alt = False
+    vk = 0
+    parts = spec.split("+")
+    i = 0
+    while i < len(parts)
+        p = parts[i].strip().lower()
+        if p == "ctrl" or p == "control"
+            ctrl = True
+        elif p == "shift"
+            shift = True
+        elif p == "alt"
+            alt = True
+        elif len(p) == 1
+            ch = ord(p)
+            if ch >= 97 and ch <= 122
+                vk = ch - 32
+            elif ch >= 48 and ch <= 57
+                vk = ch
+            elif p == "="
+                vk = 0xBB
+            elif p == "-"
+                vk = 0xBD
+            elif p == ","
+                vk = 0xBC
+            elif p == "."
+                vk = 0xBE
+            elif p == "/"
+                vk = 0xBF
+            end
+        elif p == "enter" or p == "return"
+            vk = 0x0D
+        elif p == "esc" or p == "escape"
+            vk = 0x1B
+        elif p == "tab"
+            vk = 0x09
+        elif p == "space"
+            vk = 0x20
+        elif p == "backspace" or p == "bs"
+            vk = 0x08
+        elif p == "delete" or p == "del"
+            vk = 0x2E
+        elif p == "insert" or p == "ins"
+            vk = 0x2D
+        elif p == "home"
+            vk = 0x24
+        elif p == "end"
+            vk = 0x23
+        elif p == "pageup" or p == "pgup"
+            vk = 0x21
+        elif p == "pagedown" or p == "pgdn"
+            vk = 0x22
+        elif p == "left"
+            vk = 0x25
+        elif p == "up"
+            vk = 0x26
+        elif p == "right"
+            vk = 0x27
+        elif p == "down"
+            vk = 0x28
+        elif p == "plus"
+            vk = 0xBB
+        elif p == "minus"
+            vk = 0xBD
+        elif p.startswith("f") and len(p) >= 2
+            if p == "f1"
+                vk = 0x70
+            elif p == "f2"
+                vk = 0x71
+            elif p == "f3"
+                vk = 0x72
+            elif p == "f4"
+                vk = 0x73
+            elif p == "f5"
+                vk = 0x74
+            elif p == "f6"
+                vk = 0x75
+            elif p == "f7"
+                vk = 0x76
+            elif p == "f8"
+                vk = 0x77
+            elif p == "f9"
+                vk = 0x78
+            elif p == "f10"
+                vk = 0x79
+            elif p == "f11"
+                vk = 0x7A
+            elif p == "f12"
+                vk = 0x7B
+            end
+        end
+        i += 1
+    end
+    return (ctrl, shift, alt, vk)
 end
 
 class Menu
     win_handle: ptr
     handle: ptr
 
-    def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> void
-        np_gui_menu_add_item(self.win_handle, self.handle, label, on_click)
+    def item(self, label: str, on_click: ptr = fn_ptr(_noop_click)) -> int
+        return np_gui_menu_add_item(self.win_handle, self.handle, label, on_click)
     end
 
-    def item_icon(self, label: str, icon: str, on_click: ptr = fn_ptr(_noop_click)) -> void
-        np_gui_menu_add_item_icon(self.win_handle, self.handle, label, icon, on_click)
+    def item_icon(self, label: str, icon: str, on_click: ptr = fn_ptr(_noop_click)) -> int
+        return np_gui_menu_add_item_icon(self.win_handle, self.handle, label, icon, on_click)
     end
 
-    def item_fn(self, label: str, on_click: () -> void) -> void
-        np_gui_menu_add_item(self.win_handle, self.handle, label, _gui_register_fn(on_click))
+    def item_fn(self, label: str, on_click: () -> void) -> int
+        return np_gui_menu_add_item(self.win_handle, self.handle, label, _gui_register_fn_owned(np_gui_window_root(self.win_handle), on_click))
+    end
+
+    def set_enabled(self, item_id: int, enabled: bool) -> void
+        np_gui_menu_set_item_enabled(self.handle, item_id, 1 if enabled else 0)
+    end
+
+    def set_checked(self, item_id: int, checked: bool) -> void
+        np_gui_menu_set_item_checked(self.handle, item_id, 1 if checked else 0)
+    end
+
+    def is_enabled(self, item_id: int) -> bool
+        return np_gui_menu_is_item_enabled(self.handle, item_id) != 0
+    end
+
+    def is_checked(self, item_id: int) -> bool
+        return np_gui_menu_is_item_checked(self.handle, item_id) != 0
+    end
+
+    def set_text(self, item_id: int, text: str) -> void
+        np_gui_menu_set_item_text(self.win_handle, self.handle, item_id, text)
     end
 
     def separator(self) -> void
@@ -1055,10 +1731,16 @@ def _layout_distribute(total: int, fixed: list[int], weights: list[int], mins: l
             end
             if last_flex >= 0 and assigned < rem
                 extra = rem - assigned
-                if maxs[last_flex] > 0 and (sizes[last_flex] + extra) > maxs[last_flex]
-                    sizes[last_flex] = maxs[last_flex]
-                else
-                    sizes[last_flex] += extra
+                k = 0
+                while k < n and extra > 0
+                    if not frozen[k]
+                        cap = maxs[k]
+                        if cap <= 0 or sizes[k] < cap
+                            sizes[k] += 1
+                            extra -= 1
+                        end
+                    end
+                    k += 1
                 end
             end
             break
@@ -1219,8 +1901,21 @@ class VBox
         return self
     end
 
-    def add(self, ctrl: ptr, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, width: int = 0, align: str = "", margin: int = 0, tag: str = "") -> VBox
-        self.items.append(_LayoutItem(0, ctrl, tag, height, weight, min_height, max_height, width, align, margin))
+    def add(self, ctrl: ptr, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, width: int = 0, align: str = "", margin: int = 0, tag: str = "", margin_l: int = -1, margin_t: int = -1, margin_r: int = -1, margin_b: int = -1) -> VBox
+        it = _LayoutItem(0, ctrl, tag, height, weight, min_height, max_height, width, align, margin)
+        if margin_l >= 0
+            it.margin_l = margin_l
+        end
+        if margin_t >= 0
+            it.margin_t = margin_t
+        end
+        if margin_r >= 0
+            it.margin_r = margin_r
+        end
+        if margin_b >= 0
+            it.margin_b = margin_b
+        end
+        self.items.append(it)
         return self
     end
 
@@ -1229,22 +1924,22 @@ class VBox
         return self
     end
 
-    def add_vbox(self, child: VBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
-        it = _LayoutItem(2, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+    def add_vbox(self, child: VBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0, tag: str = "") -> VBox
+        it = _LayoutItem(2, null_ptr(), tag, height, weight, min_height, max_height, 0, "stretch", margin)
         it.vbox_child = child
         self.items.append(it)
         return self
     end
 
-    def add_hbox(self, child: HBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
-        it = _LayoutItem(3, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+    def add_hbox(self, child: HBox, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0, tag: str = "") -> VBox
+        it = _LayoutItem(3, null_ptr(), tag, height, weight, min_height, max_height, 0, "stretch", margin)
         it.hbox_child = child
         self.items.append(it)
         return self
     end
 
-    def add_grid(self, child: GridLayout, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0) -> VBox
-        it = _LayoutItem(4, null_ptr(), "", height, weight, min_height, max_height, 0, "stretch", margin)
+    def add_grid(self, child: GridLayout, height: int = 0, weight: int = 1, min_height: int = 0, max_height: int = 0, margin: int = 0, tag: str = "") -> VBox
+        it = _LayoutItem(4, null_ptr(), tag, height, weight, min_height, max_height, 0, "stretch", margin)
         it.grid_child = child
         self.items.append(it)
         return self
@@ -1272,6 +1967,27 @@ class VBox
         return self
     end
 
+    def _hide_all(self, apply_bounds: bool = True) -> void
+        for it in self.items
+            it.rect = LayoutRect(0, 0, 0, 0)
+            if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                np_gui_ctrl_set_visible(it.ctrl, 0)
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc._hide_all(apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc._hide_all(apply_bounds)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc._hide_all(apply_bounds)
+                end
+            end
+        end
+    end
+
     def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
         vis_items: list[_LayoutItem] = []
         for it in self.items
@@ -1281,6 +1997,18 @@ class VBox
                 it.rect = LayoutRect(0, 0, 0, 0)
                 if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
                     np_gui_ctrl_set_visible(it.ctrl, 0)
+                elif it.kind == 2
+                    if let vc = it.vbox_child
+                        vc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 3
+                    if let hc = it.hbox_child
+                        hc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 4
+                    if let gc = it.grid_child
+                        gc._hide_all(apply_bounds)
+                    end
                 end
             end
         end
@@ -1325,6 +2053,9 @@ class VBox
             it = vis_items[i]
             ih = heights[i]
             eff_align = it.align if it.align != "" else self.align_items
+            if it.cross_size > 0 and it.align == "" and self.align_items == "stretch"
+                eff_align = "start"
+            end
             cx, cw = _layout_cross(inner_x, inner_w, it.cross_size, eff_align)
             rx = cx + it.margin_l
             ry = cur_y + it.margin_t
@@ -1433,8 +2164,21 @@ class HBox
         return self
     end
 
-    def add(self, ctrl: ptr, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, height: int = 0, align: str = "", margin: int = 0, tag: str = "") -> HBox
-        self.items.append(_LayoutItem(0, ctrl, tag, width, weight, min_width, max_width, height, align, margin))
+    def add(self, ctrl: ptr, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, height: int = 0, align: str = "", margin: int = 0, tag: str = "", margin_l: int = -1, margin_t: int = -1, margin_r: int = -1, margin_b: int = -1) -> HBox
+        it = _LayoutItem(0, ctrl, tag, width, weight, min_width, max_width, height, align, margin)
+        if margin_l >= 0
+            it.margin_l = margin_l
+        end
+        if margin_t >= 0
+            it.margin_t = margin_t
+        end
+        if margin_r >= 0
+            it.margin_r = margin_r
+        end
+        if margin_b >= 0
+            it.margin_b = margin_b
+        end
+        self.items.append(it)
         return self
     end
 
@@ -1443,22 +2187,22 @@ class HBox
         return self
     end
 
-    def add_vbox(self, child: VBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
-        it = _LayoutItem(2, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+    def add_vbox(self, child: VBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0, tag: str = "") -> HBox
+        it = _LayoutItem(2, null_ptr(), tag, width, weight, min_width, max_width, 0, "stretch", margin)
         it.vbox_child = child
         self.items.append(it)
         return self
     end
 
-    def add_hbox(self, child: HBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
-        it = _LayoutItem(3, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+    def add_hbox(self, child: HBox, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0, tag: str = "") -> HBox
+        it = _LayoutItem(3, null_ptr(), tag, width, weight, min_width, max_width, 0, "stretch", margin)
         it.hbox_child = child
         self.items.append(it)
         return self
     end
 
-    def add_grid(self, child: GridLayout, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0) -> HBox
-        it = _LayoutItem(4, null_ptr(), "", width, weight, min_width, max_width, 0, "stretch", margin)
+    def add_grid(self, child: GridLayout, width: int = 0, weight: int = 1, min_width: int = 0, max_width: int = 0, margin: int = 0, tag: str = "") -> HBox
+        it = _LayoutItem(4, null_ptr(), tag, width, weight, min_width, max_width, 0, "stretch", margin)
         it.grid_child = child
         self.items.append(it)
         return self
@@ -1486,6 +2230,27 @@ class HBox
         return self
     end
 
+    def _hide_all(self, apply_bounds: bool = True) -> void
+        for it in self.items
+            it.rect = LayoutRect(0, 0, 0, 0)
+            if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                np_gui_ctrl_set_visible(it.ctrl, 0)
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc._hide_all(apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc._hide_all(apply_bounds)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc._hide_all(apply_bounds)
+                end
+            end
+        end
+    end
+
     def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
         vis_items: list[_LayoutItem] = []
         for it in self.items
@@ -1495,6 +2260,18 @@ class HBox
                 it.rect = LayoutRect(0, 0, 0, 0)
                 if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
                     np_gui_ctrl_set_visible(it.ctrl, 0)
+                elif it.kind == 2
+                    if let vc = it.vbox_child
+                        vc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 3
+                    if let hc = it.hbox_child
+                        hc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 4
+                    if let gc = it.grid_child
+                        gc._hide_all(apply_bounds)
+                    end
                 end
             end
         end
@@ -1539,6 +2316,9 @@ class HBox
             it = vis_items[i]
             iw = widths[i]
             eff_align = it.align if it.align != "" else self.align_items
+            if it.cross_size > 0 and it.align == "" and self.align_items == "stretch"
+                eff_align = "start"
+            end
             cy, ch = _layout_cross(inner_y, inner_h, it.cross_size, eff_align)
             rx = cur_x + it.margin_l
             ry = cy + it.margin_t
@@ -1730,7 +2510,7 @@ class GridLayout
         return self
     end
 
-    def add(self, ctrl: ptr, row: int, col: int, row_span: int = 1, col_span: int = 1, width: int = 0, height: int = 0, halign: str = "stretch", valign: str = "stretch", margin: int = 0, tag: str = "") -> GridLayout
+    def add(self, ctrl: ptr, row: int, col: int, row_span: int = 1, col_span: int = 1, width: int = 0, height: int = 0, halign: str = "stretch", valign: str = "stretch", margin: int = 0, tag: str = "", margin_l: int = -1, margin_t: int = -1, margin_r: int = -1, margin_b: int = -1) -> GridLayout
         it = _LayoutItem(0, ctrl, tag, width, 1, 0, 0, height, "stretch", margin)
         it.halign = halign
         it.valign = valign
@@ -1738,12 +2518,24 @@ class GridLayout
         it.col = col
         it.row_span = row_span
         it.col_span = col_span
+        if margin_l >= 0
+            it.margin_l = margin_l
+        end
+        if margin_t >= 0
+            it.margin_t = margin_t
+        end
+        if margin_r >= 0
+            it.margin_r = margin_r
+        end
+        if margin_b >= 0
+            it.margin_b = margin_b
+        end
         self.items.append(it)
         return self
     end
 
-    def add_vbox(self, child: VBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
-        it = _LayoutItem(2, null_ptr(), "", 0, 1, 0, 0, 0, "stretch", margin)
+    def add_vbox(self, child: VBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0, tag: str = "") -> GridLayout
+        it = _LayoutItem(2, null_ptr(), tag, 0, 1, 0, 0, 0, "stretch", margin)
         it.vbox_child = child
         it.row = row
         it.col = col
@@ -1753,9 +2545,20 @@ class GridLayout
         return self
     end
 
-    def add_hbox(self, child: HBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0) -> GridLayout
-        it = _LayoutItem(3, null_ptr(), "", 0, 1, 0, 0, 0, "stretch", margin)
+    def add_hbox(self, child: HBox, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0, tag: str = "") -> GridLayout
+        it = _LayoutItem(3, null_ptr(), tag, 0, 1, 0, 0, 0, "stretch", margin)
         it.hbox_child = child
+        it.row = row
+        it.col = col
+        it.row_span = row_span
+        it.col_span = col_span
+        self.items.append(it)
+        return self
+    end
+
+    def add_grid(self, child: GridLayout, row: int, col: int, row_span: int = 1, col_span: int = 1, margin: int = 0, tag: str = "") -> GridLayout
+        it = _LayoutItem(4, null_ptr(), tag, 0, 1, 0, 0, 0, "stretch", margin)
+        it.grid_child = child
         it.row = row
         it.col = col
         it.row_span = row_span
@@ -1777,9 +2580,34 @@ class GridLayout
                 if let hc = it.hbox_child
                     hc.set_visible(tag, visible)
                 end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.set_visible(tag, visible)
+                end
             end
         end
         return self
+    end
+
+    def _hide_all(self, apply_bounds: bool = True) -> void
+        for it in self.items
+            it.rect = LayoutRect(0, 0, 0, 0)
+            if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
+                np_gui_ctrl_set_visible(it.ctrl, 0)
+            elif it.kind == 2
+                if let vc = it.vbox_child
+                    vc._hide_all(apply_bounds)
+                end
+            elif it.kind == 3
+                if let hc = it.hbox_child
+                    hc._hide_all(apply_bounds)
+                end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc._hide_all(apply_bounds)
+                end
+            end
+        end
     end
 
     def apply(self, x: int, y: int, w: int, h: int, apply_bounds: bool = True) -> void
@@ -1819,6 +2647,18 @@ class GridLayout
                 it.rect = LayoutRect(0, 0, 0, 0)
                 if apply_bounds and it.kind == 0 and it.ctrl != null_ptr()
                     np_gui_ctrl_set_visible(it.ctrl, 0)
+                elif it.kind == 2
+                    if let vc = it.vbox_child
+                        vc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 3
+                    if let hc = it.hbox_child
+                        hc._hide_all(apply_bounds)
+                    end
+                elif it.kind == 4
+                    if let gc = it.grid_child
+                        gc._hide_all(apply_bounds)
+                    end
                 end
                 continue
             end
@@ -1877,6 +2717,10 @@ class GridLayout
                 if let hc = it.hbox_child
                     hc.apply(rx, ry, rw, rh, apply_bounds)
                 end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    gc.apply(rx, ry, rw, rh, apply_bounds)
+                end
             end
         end
     end
@@ -1898,6 +2742,12 @@ class GridLayout
                         return r
                     end
                 end
+            elif it.kind == 4
+                if let gc = it.grid_child
+                    if let r = gc.rect_of(tag)
+                        return r
+                    end
+                end
             end
         end
         return None
@@ -1916,7 +2766,7 @@ class PropertyGrid
     end
 
     def add_choice(self, key: str, options: list[str], selected: str = "") -> void
-        np_gui_pg_add_choice(self.handle, key, "|".join(options), selected)
+        np_gui_pg_add_choice(self.handle, key, _pack_items(options), selected)
     end
 
     def add_bool(self, key: str, value: bool = False) -> void
@@ -1936,7 +2786,11 @@ class PropertyGrid
     end
 
     def on_change_fn(self, cb: () -> void) -> void
-        np_gui_pg_on_change(self.handle, _gui_register_fn(cb))
+        np_gui_pg_on_change(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
+    def on_change_str_fn(self, cb: (str) -> void) -> void
+        np_gui_pg_on_change(self.handle, _gui_register_str_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def hwnd(self) -> ptr
@@ -1987,8 +2841,16 @@ class HtmlLite
         np_gui_htmllite_on_link(self.handle, cb)
     end
 
+    def on_link_fn(self, cb: (str) -> void) -> void
+        np_gui_htmllite_on_link(self.handle, _gui_register_str_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_hover_link(self, cb: ptr) -> void
         np_gui_htmllite_on_hover_link(self.handle, cb)
+    end
+
+    def on_hover_link_fn(self, cb: (str) -> void) -> void
+        np_gui_htmllite_on_hover_link(self.handle, _gui_register_str_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def set_zoom(self, scale: float) -> void
@@ -2024,8 +2886,18 @@ class HtmlLite
     end
 end
 
+def _clamp_u8(v: int) -> int
+    if v < 0
+        return 0
+    end
+    if v > 255
+        return 255
+    end
+    return v
+end
+
 def rgba(r: int, g: int, b: int, a: int = 255) -> int
-    return ((a % 256) * 16777216) + ((r % 256) * 65536) + ((g % 256) * 256) + (b % 256)
+    return (_clamp_u8(a) * 16777216) + (_clamp_u8(r) * 65536) + (_clamp_u8(g) * 256) + _clamp_u8(b)
 end
 
 def rgb(r: int, g: int, b: int) -> int
@@ -2063,44 +2935,88 @@ class Canvas
         np_gui_canvas_on_paint(self.handle, cb)
     end
 
+    def on_paint_fn(self, cb: (int, int) -> void) -> void
+        np_gui_canvas_on_paint(self.handle, _gui_register_int2_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_mouse_down(self, cb: ptr) -> void
         np_gui_canvas_on_mouse_down(self.handle, cb)
+    end
+
+    def on_mouse_down_fn(self, cb: (int, int, int) -> void) -> void
+        np_gui_canvas_on_mouse_down(self.handle, _gui_register_int3_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_mouse_up(self, cb: ptr) -> void
         np_gui_canvas_on_mouse_up(self.handle, cb)
     end
 
+    def on_mouse_up_fn(self, cb: (int, int, int) -> void) -> void
+        np_gui_canvas_on_mouse_up(self.handle, _gui_register_int3_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_mouse_move(self, cb: ptr) -> void
         np_gui_canvas_on_mouse_move(self.handle, cb)
+    end
+
+    def on_mouse_move_fn(self, cb: (int, int, int) -> void) -> void
+        np_gui_canvas_on_mouse_move(self.handle, _gui_register_int3_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_mouse_wheel(self, cb: ptr) -> void
         np_gui_canvas_on_mouse_wheel(self.handle, cb)
     end
 
+    def on_mouse_wheel_fn(self, cb: (int, int, int) -> void) -> void
+        np_gui_canvas_on_mouse_wheel(self.handle, _gui_register_int3_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_double_click(self, cb: ptr) -> void
         np_gui_canvas_on_dbl_click(self.handle, cb)
+    end
+
+    def on_double_click_fn(self, cb: (int, int, int) -> void) -> void
+        np_gui_canvas_on_dbl_click(self.handle, _gui_register_int3_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_mouse_leave(self, cb: ptr) -> void
         np_gui_canvas_on_mouse_leave(self.handle, cb)
     end
 
+    def on_mouse_leave_fn(self, cb: () -> void) -> void
+        np_gui_canvas_on_mouse_leave(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_key_down(self, cb: ptr) -> void
         np_gui_canvas_on_key_down(self.handle, cb)
+    end
+
+    def on_key_down_fn(self, cb: (int) -> void) -> void
+        np_gui_canvas_on_key_down(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_key_up(self, cb: ptr) -> void
         np_gui_canvas_on_key_up(self.handle, cb)
     end
 
+    def on_key_up_fn(self, cb: (int) -> void) -> void
+        np_gui_canvas_on_key_up(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_resize(self, cb: ptr) -> void
         np_gui_canvas_on_resize(self.handle, cb)
     end
 
+    def on_resize_fn(self, cb: (int, int) -> void) -> void
+        np_gui_canvas_on_resize(self.handle, _gui_register_int2_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def start_animation(self, fps: int, on_tick: ptr) -> void
         np_gui_canvas_start_anim(self.handle, fps, on_tick)
+    end
+
+    def start_animation_fn(self, fps: int, on_tick: (int) -> void) -> void
+        np_gui_canvas_start_anim(self.handle, fps, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), on_tick))
     end
 
     def stop_animation(self) -> void
@@ -2515,23 +3431,39 @@ class CodeEditor
     end
 
     def on_change_fn(self, cb: () -> void) -> void
-        np_gui_codeedit_on_change(self.handle, _gui_register_fn(cb))
+        np_gui_codeedit_on_change(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_cursor(self, cb: ptr) -> void
         np_gui_codeedit_on_cursor(self.handle, cb)
     end
 
+    def on_cursor_fn(self, cb: (int, int) -> void) -> void
+        np_gui_codeedit_on_cursor(self.handle, _gui_register_int2_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_gutter_click(self, cb: ptr) -> void
         np_gui_codeedit_on_gutter_click(self.handle, cb)
+    end
+
+    def on_gutter_click_fn(self, cb: (int) -> void) -> void
+        np_gui_codeedit_on_gutter_click(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def on_save(self, cb: ptr) -> void
         np_gui_codeedit_on_save(self.handle, cb)
     end
 
+    def on_save_fn(self, cb: () -> void) -> void
+        np_gui_codeedit_on_save(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def on_hover(self, cb: ptr) -> void
         np_gui_codeedit_on_hover(self.handle, cb)
+    end
+
+    def on_hover_fn(self, cb: (int, int) -> void) -> void
+        np_gui_codeedit_on_hover(self.handle, _gui_register_int2_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def show_tooltip(self, text: str) -> void
@@ -2544,6 +3476,10 @@ class CodeEditor
 
     def add_context_item(self, label: str, cb: ptr) -> void
         np_gui_codeedit_add_context_item(self.handle, label, cb)
+    end
+
+    def add_context_item_fn(self, label: str, cb: () -> void) -> void
+        np_gui_codeedit_add_context_item(self.handle, label, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
     end
 
     def add_context_separator(self) -> void
@@ -2561,6 +3497,18 @@ class CodeEditor
     def invalidate(self) -> void
         np_gui_invalidate(self.hwnd())
     end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.hwnd(), x, y, w, h)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(self.hwnd(), 1 if visible else 0)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.hwnd(), 1 if enabled else 0)
+    end
 end
 
 class Panel
@@ -2574,6 +3522,94 @@ class Panel
         np_gui_ctrl_set_visible(np_gui_panel_hwnd(self.handle), 1 if visible else 0)
     end
 
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.hwnd(), x, y, w, h)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.hwnd(), 1 if enabled else 0)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.hwnd())
+    end
+
+    def client_width(self) -> int
+        return np_gui_window_client_rect(self.handle, 0)
+    end
+
+    def client_height(self) -> int
+        return np_gui_window_client_rect(self.handle, 1)
+    end
+
+    def on_resize(self, cb: ptr) -> void
+        np_gui_window_on_resize(self.handle, cb)
+    end
+
+    def on_resize_fn(self, cb: (int, int) -> void) -> void
+        np_gui_window_on_resize(self.handle, _gui_register_resize_fn(self.handle, cb))
+    end
+
+    def clear_resize(self) -> void
+        np_gui_window_on_resize(self.handle, null_ptr())
+        _gui_release_resize_fn(self.handle)
+    end
+
+    def set_vbox(self, layout: VBox) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
+    end
+
+    def set_hbox(self, layout: HBox) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
+    end
+
+    def set_grid(self, layout: GridLayout) -> void
+        self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
+    end
+
+    def scroll_panel(self, x: int, y: int, w: int, h: int, content_h: int = 600) -> ScrollPanel
+        return ScrollPanel(np_gui_scroll_panel_new(self.handle, x, y, w, h, content_h))
+    end
+
+    def listbox(self, x: int, y: int, w: int = 180, h: int = 120) -> ListBox
+        return ListBox(np_gui_listbox(self.handle, x, y, w, h))
+    end
+
+    def spinbox(self, x: int, y: int, w: int = 100, h: int = 26, min_val: int = 0, max_val: int = 100, value: int = 0) -> SpinBox
+        return SpinBox(np_gui_spinbox(self.handle, x, y, w, h, min_val, max_val, value))
+    end
+
+    def radio(self, text: str, x: int, y: int, w: int = 140, h: int = 24, checked: bool = False, group_start: bool = False) -> RadioButton
+        return RadioButton(np_gui_radio(self.handle, text, x, y, w, h, 1 if checked else 0, 1 if group_start else 0))
+    end
+
+    def separator(self, x: int, y: int, w: int, h: int = 2, vertical: bool = False) -> ptr
+        return np_gui_separator(self.handle, x, y, w, h, 1 if vertical else 0)
+    end
+
+    def hyperlink(self, markup: str, x: int, y: int, w: int = 200, h: int = 22) -> Hyperlink
+        return Hyperlink(np_gui_hyperlink(self.handle, markup, x, y, w, h))
+    end
+
+    def datepicker(self, x: int, y: int, w: int = 140, h: int = 26) -> DatePicker
+        return DatePicker(np_gui_datepicker(self.handle, x, y, w, h))
+    end
+
     def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
         return Label(np_gui_label(self.handle, text, x, y, w, h))
     end
@@ -2583,7 +3619,7 @@ class Panel
     end
 
     def button_fn(self, text: str, x: int, y: int, w: int, h: int, on_click: () -> void) -> Button
-        return Button(np_gui_button(self.handle, text, x, y, w, h, _gui_register_fn(on_click)))
+        return Button(np_gui_button(self.handle, text, x, y, w, h, _gui_register_fn_owned(np_gui_window_root(self.handle), on_click)))
     end
 
     def input(self, text: str = "", x: int = 16, y: int = 16, w: int = 220, h: int = 26) -> Input
@@ -2595,7 +3631,7 @@ class Panel
     end
 
     def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
-        return Input(np_gui_select(self.handle, x, y, w, h, "|".join(options)))
+        return Input(np_gui_select(self.handle, x, y, w, h, _pack_items(options)))
     end
 
     def checkbox(self, text: str, x: int, y: int, w: int = 160, h: int = 24, checked: bool = False) -> Checkbox
@@ -2612,11 +3648,11 @@ class Panel
     end
 
     def slider_fn(self, x: int, y: int, w: int, h: int, min_val: int, max_val: int, value: int, on_change: () -> void) -> Slider
-        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn(on_change)))
+        return Slider(np_gui_slider(self.handle, x, y, w, h, min_val, max_val, value, _gui_register_fn_owned(np_gui_window_root(self.handle), on_change)))
     end
 
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
-        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
+        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, _pack_items(columns)))
     end
 
     def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
@@ -2633,7 +3669,7 @@ class Panel
     end
 
     def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
-        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
+        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, _pack_items(names)))
     end
 
     def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
@@ -2679,6 +3715,42 @@ class Panel
     end
 end
 
+class ScrollPanel
+    handle: ptr
+
+    def content(self) -> Panel
+        return Panel(np_gui_scroll_panel_content(self.handle))
+    end
+
+    def hwnd(self) -> ptr
+        return np_gui_scroll_panel_hwnd(self.handle)
+    end
+
+    def set_content_height(self, content_h: int) -> void
+        np_gui_scroll_panel_set_content_height(self.handle, content_h)
+    end
+
+    def scroll_to(self, y: int) -> void
+        np_gui_scroll_panel_scroll_to(self.handle, y)
+    end
+
+    def scroll_y(self) -> int
+        return np_gui_scroll_panel_scroll_y(self.handle)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.hwnd(), x, y, w, h)
+    end
+
+    def set_visible(self, visible: bool) -> void
+        np_gui_ctrl_set_visible(self.hwnd(), 1 if visible else 0)
+    end
+
+    def set_enabled(self, enabled: bool) -> void
+        np_gui_ctrl_set_enabled(self.hwnd(), 1 if enabled else 0)
+    end
+end
+
 class Splitter
     handle: ptr
 
@@ -2712,6 +3784,275 @@ class Tabs
 
     def hwnd(self) -> ptr
         return np_gui_tabs_hwnd(self.handle)
+    end
+
+    def on_change(self, cb: ptr) -> void
+        np_gui_tabs_on_change(self.handle, cb)
+    end
+
+    def on_change_fn(self, cb: (int) -> void) -> void
+        np_gui_tabs_on_change(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
+    def selected_index(self) -> int
+        return np_gui_tabs_selected(self.handle)
+    end
+
+    def select_tab(self, idx: int) -> void
+        np_gui_tabs_select(self.handle, idx)
+    end
+
+    def tab_count(self) -> int
+        return np_gui_tabs_count(self.handle)
+    end
+
+    def add_tab(self, name: str) -> Panel
+        return Panel(np_gui_tabs_add_tab(self.handle, name))
+    end
+
+    def remove_tab(self, idx: int) -> void
+        np_gui_tabs_remove_tab(self.handle, idx)
+    end
+
+    def set_tab_title(self, idx: int, name: str) -> void
+        np_gui_tabs_set_title(self.handle, idx, name)
+    end
+end
+
+class ListBox
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def add_item(self, text: str) -> void
+        np_gui_listbox_add(self.handle, text)
+    end
+
+    def clear(self) -> void
+        np_gui_listbox_clear(self.handle)
+    end
+
+    def count(self) -> int
+        return np_gui_listbox_count(self.handle)
+    end
+
+    def item_text(self, idx: int) -> str
+        return np_gui_listbox_get(self.handle, idx)
+    end
+
+    def remove_item(self, idx: int) -> void
+        np_gui_listbox_remove(self.handle, idx)
+    end
+
+    def selected_index(self) -> int
+        return np_gui_listbox_selected(self.handle)
+    end
+
+    def selected_text(self) -> str
+        idx = self.selected_index()
+        if idx < 0
+            return ""
+        end
+        return self.item_text(idx)
+    end
+
+    def set_selected_index(self, idx: int) -> void
+        np_gui_listbox_select(self.handle, idx)
+    end
+
+    def on_select_fn(self, cb: (int) -> void) -> void
+        np_gui_ctrl_on_change(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def on_double_click_fn(self, cb: (int) -> void) -> void
+        np_gui_listbox_on_dbl_click(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if en else 0)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if vis else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
+end
+
+class SpinBox
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return np_gui_spinbox_hwnd(self.handle)
+    end
+
+    def value(self) -> int
+        return np_gui_spinbox_get(self.handle)
+    end
+
+    def set_value(self, val: int) -> void
+        np_gui_spinbox_set(self.handle, val)
+    end
+
+    def set_range(self, min_val: int, max_val: int) -> void
+        np_gui_spinbox_set_range(self.handle, min_val, max_val)
+    end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_ctrl_on_change(self.hwnd(), _gui_register_fn_owned(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        np_gui_spinbox_set_enabled(self.handle, 1 if en else 0)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        np_gui_spinbox_set_visible(self.handle, 1 if vis else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_spinbox_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.hwnd())
+    end
+end
+
+class RadioButton
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def is_selected(self) -> bool
+        return np_gui_is_checked(self.handle) != 0
+    end
+
+    def set_selected(self, selected: bool) -> void
+        np_gui_set_checked(self.handle, 1 if selected else 0)
+    end
+
+    def text(self) -> str
+        return np_gui_get_text(self.handle)
+    end
+
+    def set_text(self, text: str) -> void
+        np_gui_set_text(self.handle, text)
+    end
+
+    def on_change_fn(self, cb: () -> void) -> void
+        np_gui_ctrl_on_change(self.handle, _gui_register_fn_owned(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if en else 0)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if vis else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
+end
+
+class Hyperlink
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def on_click_fn(self, cb: (str) -> void) -> void
+        np_gui_hyperlink_on_click(self.handle, _gui_register_str_fn(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if en else 0)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if vis else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+end
+
+class DatePicker
+    handle: ptr
+
+    def hwnd(self) -> ptr
+        return self.handle
+    end
+
+    def value(self) -> str
+        return np_gui_datepicker_get(self.handle)
+    end
+
+    def set_value(self, year: int, month: int, day: int) -> void
+        np_gui_datepicker_set(self.handle, year, month, day)
+    end
+
+    def on_change_fn(self, cb: (str) -> void) -> void
+        np_gui_datepicker_on_change(self.handle, _gui_register_str_fn(np_gui_ctrl_owner_window(self.handle), cb))
+    end
+
+    def set_enabled(self, en: bool) -> void
+        np_gui_ctrl_set_enabled(self.handle, 1 if en else 0)
+    end
+
+    def set_visible(self, vis: bool) -> void
+        np_gui_ctrl_set_visible(self.handle, 1 if vis else 0)
+    end
+
+    def set_bounds(self, x: int, y: int, w: int, h: int) -> void
+        np_gui_ctrl_set_bounds(self.handle, x, y, w, h)
+    end
+
+    def focus(self) -> void
+        np_gui_ctrl_focus(self.handle)
+    end
+end
+
+class TrayIcon
+    win_handle: ptr
+    handle: ptr
+
+    def set_tooltip(self, tooltip: str) -> void
+        np_gui_tray_set_tooltip(self.handle, tooltip)
+    end
+
+    def show_balloon(self, title: str, message: str) -> void
+        np_gui_tray_show_balloon(self.handle, title, message)
+    end
+
+    def on_click_fn(self, cb: () -> void) -> void
+        np_gui_tray_on_click(self.handle, _gui_register_fn_owned(np_gui_window_root(self.win_handle), cb))
+    end
+
+    def set_menu(self, menu: Menu) -> void
+        np_gui_tray_set_menu(self.handle, menu.handle)
+    end
+
+    def remove(self) -> void
+        np_gui_tray_remove(self.handle)
     end
 end
 
@@ -2770,8 +4111,16 @@ class DockHost
         np_gui_dock_on_tab_change(self.handle, cb)
     end
 
+    def on_tab_change_fn(self, cb: (int) -> void) -> void
+        np_gui_dock_on_tab_change(self.handle, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb))
+    end
+
     def add_tab_context_item(self, label: str, cb: ptr) -> void
         np_gui_ctx_add_item(self.handle, label, cb, 0)
+    end
+
+    def add_tab_context_item_fn(self, label: str, cb: (int) -> void) -> void
+        np_gui_ctx_add_item(self.handle, label, _gui_register_int_fn(np_gui_ctrl_owner_window(self.hwnd()), cb), 0)
     end
 
     def add_tab_context_separator(self) -> void
@@ -2826,6 +4175,14 @@ class Window
         np_gui_window_set_rect(self.handle, x, y, w, h)
     end
 
+    def client_width(self) -> int
+        return np_gui_window_client_rect(self.handle, 0)
+    end
+
+    def client_height(self) -> int
+        return np_gui_window_client_rect(self.handle, 1)
+    end
+
     def on_resize(self, cb: ptr) -> void
         np_gui_window_on_resize(self.handle, cb)
     end
@@ -2841,14 +4198,29 @@ class Window
 
     def set_vbox(self, layout: VBox) -> void
         self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
     end
 
     def set_hbox(self, layout: HBox) -> void
         self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
     end
 
     def set_grid(self, layout: GridLayout) -> void
         self.on_resize_fn(fn(cw: int, ch: int) -> void => layout.apply(0, 0, cw, ch))
+        cw = self.client_width()
+        ch = self.client_height()
+        if cw > 0 and ch > 0
+            layout.apply(0, 0, cw, ch)
+        end
     end
 
     def label(self, text: str, x: int, y: int, w: int = 200, h: int = 24) -> Label
@@ -2884,7 +4256,7 @@ class Window
     end
 
     def select(self, options: list[str], x: int, y: int, w: int = 160, h: int = 26) -> Input
-        return Input(np_gui_select(self.handle, x, y, w, h, "|".join(options)))
+        return Input(np_gui_select(self.handle, x, y, w, h, _pack_items(options)))
     end
 
     def slider(self, x: int, y: int, w: int = 200, h: int = 28, min_val: int = 0, max_val: int = 100, value: int = 50, on_change: ptr = fn_ptr(_noop_click)) -> Slider
@@ -2896,7 +4268,7 @@ class Window
     end
 
     def table(self, columns: list[str], x: int, y: int, w: int, h: int) -> Table
-        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, "|".join(columns)))
+        return Table(self.handle, np_gui_table(self.handle, x, y, w, h, _pack_items(columns)))
     end
 
     def treeview(self, x: int, y: int, w: int, h: int) -> TreeView
@@ -2935,7 +4307,7 @@ class Window
     end
 
     def tabs(self, names: list[str], x: int, y: int, w: int, h: int) -> Tabs
-        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, "|".join(names)))
+        return Tabs(np_gui_tabs_new(self.handle, x, y, w, h, _pack_items(names)))
     end
 
     def propgrid(self, x: int, y: int, w: int, h: int) -> PropertyGrid
@@ -3001,11 +4373,46 @@ class Window
     end
 
     def set_timer_fn(self, interval_ms: int, cb: () -> void) -> int
-        return np_gui_window_set_timer(self.handle, interval_ms, _gui_register_fn_owned(self.handle, cb))
+        slot = _gui_register_fn_slot(self.handle, cb)
+        tid = np_gui_window_set_timer(self.handle, interval_ms, np_gui_make_closure_token(slot))
+        if tid == 0
+            _gui_release_fn_slot(slot)
+            return 0
+        end
+        _gui_timer_owners.append(self.handle)
+        _gui_timer_ids.append(tid)
+        _gui_timer_slots.append(slot)
+        return tid
+    end
+
+    def set_timeout_fn(self, delay_ms: int, cb: () -> void) -> int
+        tid_box: list[int] = [0]
+        win = self
+        once_cb = fn() -> void
+            t = tid_box[0]
+            if t != 0
+                tid_box[0] = 0
+                win.kill_timer(t)
+            end
+            cb()
+        end
+        tid = self.set_timer_fn(delay_ms, once_cb)
+        tid_box[0] = tid
+        return tid
     end
 
     def kill_timer(self, timer_id: int) -> void
         np_gui_window_kill_timer(self.handle, timer_id)
+        i = 0
+        while i < len(_gui_timer_owners)
+            if _gui_timer_owners[i] == self.handle and _gui_timer_ids[i] == timer_id
+                _gui_release_fn_slot(_gui_timer_slots[i])
+                _gui_timer_owners[i] = null_ptr()
+                _gui_timer_ids[i] = 0
+                _gui_timer_slots[i] = -1
+            end
+            i += 1
+        end
     end
 
     def center_on_screen(self) -> void
@@ -3060,6 +4467,10 @@ class Window
         np_gui_window_add_shortcut(self.handle, 1 if ctrl else 0, 1 if shift else 0, 1 if alt else 0, vk, cb)
     end
 
+    def add_shortcut_fn(self, vk: int, cb: () -> void, ctrl: bool = False, shift: bool = False, alt: bool = False) -> void
+        np_gui_window_add_shortcut(self.handle, 1 if ctrl else 0, 1 if shift else 0, 1 if alt else 0, vk, _gui_register_fn_owned(self.handle, cb))
+    end
+
     def popup_menu(self) -> Menu
         return Menu(self.handle, np_gui_popup_menu_new(self.handle))
     end
@@ -3086,8 +4497,9 @@ class Window
     end
 
     def show_modal(self) -> int
+        _gui_ensure_destroy_dispatch()
         res = np_gui_dialog_show_modal(self.handle)
-        self.clear_resize()
+        self.release_callbacks()
         return res
     end
 
@@ -3101,8 +4513,81 @@ class Window
     end
 
     def close(self) -> void
-        self.release_callbacks()
+        _gui_ensure_destroy_dispatch()
         np_gui_window_close(self.handle)
+    end
+
+    def dpi_scale(self) -> float
+        return np_gui_dpi_scale(self.handle)
+    end
+
+    def dp(self, px: int) -> int
+        return int(float(px) * self.dpi_scale() + 0.5)
+    end
+
+    def post_fn(self, cb: () -> void) -> bool
+        global _gui_post_init
+        np_gui_post_lock()
+        if not _gui_post_init
+            np_gui_set_post_dispatcher(fn_ptr(_gui_post_run))
+            _gui_post_init = True
+        end
+        slot = -1
+        if len(_gui_post_free) > 0
+            slot = _gui_post_free.pop()
+            _gui_post_cbs[slot] = cb
+        else
+            slot = len(_gui_post_cbs)
+            _gui_post_cbs.append(cb)
+        end
+        np_gui_post_unlock()
+        ok = np_gui_window_post(self.handle, slot) != 0
+        if not ok
+            np_gui_post_lock()
+            if slot >= 0 and slot < len(_gui_post_cbs)
+                _gui_post_cbs[slot] = _gui_noop
+                _gui_post_free.append(slot)
+            end
+            np_gui_post_unlock()
+        end
+        return ok
+    end
+
+    def bind_shortcut(self, spec: str, cb: () -> void) -> bool
+        ctrl, shift, alt, vk = _parse_shortcut(spec)
+        if vk == 0
+            return False
+        end
+        self.add_shortcut_fn(vk, cb, ctrl, shift, alt)
+        return True
+    end
+
+    def scroll_panel(self, x: int, y: int, w: int, h: int, content_h: int = 600) -> ScrollPanel
+        return ScrollPanel(np_gui_scroll_panel_new(self.handle, x, y, w, h, content_h))
+    end
+
+    def listbox(self, x: int, y: int, w: int = 180, h: int = 120) -> ListBox
+        return ListBox(np_gui_listbox(self.handle, x, y, w, h))
+    end
+
+    def spinbox(self, x: int, y: int, w: int = 100, h: int = 26, min_val: int = 0, max_val: int = 100, value: int = 0) -> SpinBox
+        return SpinBox(np_gui_spinbox(self.handle, x, y, w, h, min_val, max_val, value))
+    end
+
+    def radio(self, text: str, x: int, y: int, w: int = 140, h: int = 24, checked: bool = False, group_start: bool = False) -> RadioButton
+        return RadioButton(np_gui_radio(self.handle, text, x, y, w, h, 1 if checked else 0, 1 if group_start else 0))
+    end
+
+    def separator(self, x: int, y: int, w: int, h: int = 2, vertical: bool = False) -> ptr
+        return np_gui_separator(self.handle, x, y, w, h, 1 if vertical else 0)
+    end
+
+    def hyperlink(self, markup: str, x: int, y: int, w: int = 200, h: int = 22) -> Hyperlink
+        return Hyperlink(np_gui_hyperlink(self.handle, markup, x, y, w, h))
+    end
+
+    def datepicker(self, x: int, y: int, w: int = 140, h: int = 26) -> DatePicker
+        return DatePicker(np_gui_datepicker(self.handle, x, y, w, h))
     end
 
     def on_command(self, ctrl_hwnd: ptr, code: int, cb: ptr) -> void
@@ -3116,4 +4601,40 @@ class Window
     def run(self) -> void
         np_gui_window_run(self.handle)
     end
+
+    def tray_icon(self, tooltip: str = "", icon: ptr = null_ptr()) -> TrayIcon
+        return TrayIcon(self.handle, np_gui_tray_new(self.handle, tooltip, icon))
+    end
+end
+
+def prompt_text(owner: Window, title: str, message: str, default: str = "") -> str?
+    dlg = owner.dialog(title, 380, 148, resizable=False)
+    lbl = dlg.label(message, 16, 14, 348, 22)
+    inp = dlg.input(default, 16, 42, 348, 26)
+    ok_btn = dlg.button_fn("OK", 196, 84, 80, 28, fn() -> void => dlg.end_modal(1))
+    cancel_btn = dlg.button_fn("Cancel", 284, 84, 80, 28, fn() -> void => dlg.end_modal(0))
+    inp.on_submit_fn(fn() -> void => dlg.end_modal(1))
+    inp.focus()
+    inp.select_all()
+    rc = dlg.show_modal()
+    if rc == 1
+        return inp.value()
+    end
+    return None
+end
+
+def prompt_choice(owner: Window, title: str, message: str, options: list[str]) -> str?
+    if len(options) == 0
+        return None
+    end
+    dlg = owner.dialog(title, 380, 148, resizable=False)
+    lbl = dlg.label(message, 16, 14, 348, 22)
+    sel = dlg.select(options, 16, 42, 348, 26)
+    ok_btn = dlg.button_fn("OK", 196, 84, 80, 28, fn() -> void => dlg.end_modal(1))
+    cancel_btn = dlg.button_fn("Cancel", 284, 84, 80, 28, fn() -> void => dlg.end_modal(0))
+    rc = dlg.show_modal()
+    if rc == 1
+        return sel.value()
+    end
+    return None
 end
