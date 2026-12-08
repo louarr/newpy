@@ -4242,6 +4242,129 @@ print("soup_p2_3_ok")
     "soup_p2_3_ok"
 )
 
+# Polish: std/soup fixes (script/style in DOM, literal <, XML/CDATA, deduplication, quoted selectors, sibling/pseudo, try_parse_file)
+Run-Inline "stdlib_soup_fixes_and_xml_selectors" @"
+import soup
+import fs
+import os
+import path
+
+# 1. <script>/<style> kept in DOM, excluded from .text(), raw inner_html, self-closing, tag boundary
+h1 = "<html><head><style>body{color:red}</style><script src=\"a.js\" /><script>if (a < b && \"</scripting>\" != x) { y = 1; }</script></head><body><p>Hello</p></body></html>"
+d1 = soup.parse(h1)
+assert("color:red" not in d1.text())
+assert("if (a < b" not in d1.text())
+assert("Hello" in d1.text())
+scripts = d1.find_all("script")
+assert(len(scripts) == 2)
+assert(len(d1.select("script[src]")) == 1)
+assert(scripts[1].text() == "")
+assert("a < b" in scripts[1].inner_html())
+assert("</scripting>" in scripts[1].inner_html())
+assert("<script>if (a < b" in scripts[1].outer_html())
+
+# 2. Literal '<', XML PI, CDATA, unquoted attr before /> and unquoted URL
+h2 = "<?xml version=\"1.0\"?><root><p>a < b and price < 10 and <> ok</p><data><![CDATA[1 < 2 && 3 > 2]]></data><div data-x=1/><a href=https://example.com/foo>link</a></root>"
+d2 = soup.parse(h2)
+assert(d2.find("?xml") == None)
+p2 = d2.find("p")
+assert(p2 != None)
+if let pn = p2
+    assert("a < b and price < 10 and <> ok" in pn.text())
+end
+cd = d2.find("data")
+assert(cd != None)
+if let cdn = cd
+    assert(cdn.text() == "1 < 2 && 3 > 2")
+end
+dv = d2.find("div")
+assert(dv != None)
+if let dvn = dv
+    assert(dvn.attr("data-x") == "1")
+end
+lnk = d2.find("a")
+assert(lnk != None)
+if let lnkn = lnk
+    assert(lnkn.attr("href") == "https://example.com/foo")
+end
+
+# 3. Selector deduplication, quoted attr values, combinators, pseudo-classes, siblings
+h3 = "<div class=\"a\n\t  b\"><div><p id=\"x.y\" title=\"a, b > c [1]\">First</p><span class=\"s\">Second</span><span class=\"s\">Third</span></div></div>"
+d3 = soup.parse(h3)
+assert(len(d3.select("div p")) == 1)
+assert(len(d3.select("p, #x.y")) == 1)
+assert(len(d3.select("p[title=\"a, b > c [1]\"]")) == 1)
+assert(len(d3.select("div.a.b")) == 1)
+if let d3_div = d3.find("div")
+    assert(not d3_div.has_class(""))
+else
+    assert(False)
+end
+assert(len(d3.select("p[title^=\"\"]")) == 0)
+assert(len(d3.select("#")) == 0)
+assert(len(d3.select("div >")) == 0)
+assert(d3.find_by_id("") == None)
+assert(d3.find_by_id("x.y") != None)
+assert(len(d3.select("p + span")) == 1)
+assert(len(d3.select("p ~ span")) == 2)
+if let s_last = d3.select_one("span:last-child")
+    assert(s_last.text() == "Third")
+else
+    assert(False)
+end
+if let p_first = d3.select_one("p:first-child")
+    assert(p_first.text() == "First")
+else
+    assert(False)
+end
+if let s_2 = d3.select_one("span:nth-child(2)")
+    assert(s_2.text() == "Second")
+else
+    assert(False)
+end
+if let p_node = d3.find("p")
+    assert(p_node.prev_sibling() == None)
+    if let ns = p_node.next_sibling()
+        assert(ns.text() == "Second")
+    else
+        assert(False)
+    end
+    if let par = p_node.parent
+        assert(par.tag == "div")
+    else
+        assert(False)
+    end
+else
+    assert(False)
+end
+
+# 4. Nested tables, surrogate & Latin-1 entities, try_parse_file
+ht = "<table><tr><th>Outer</th></tr><tr><td><table><tr><td>Inner</td></tr></table></td></tr></table>"
+dt = soup.parse(ht)
+trows = dt.table_rows()
+assert(len(trows) == 2 and trows[0][0] == "Outer")
+
+assert(soup.unescape("&#xD800;") == chr(0xFFFD))
+assert(soup.unescape("&eacute;&uuml;&ntilde;") == f"{chr(0x00E9)}{chr(0x00FC)}{chr(0x00F1)}")
+
+tmp_html = path.join(os.temp_dir(), "newpy_soup_try_parse_test.html")
+fs.write_text(tmp_html, "<p>FileOK</p>")
+ok_res = soup.try_parse_file(tmp_html)
+assert(ok_res.is_ok())
+if let p_ok = ok_res.unwrap().find("p")
+    assert(p_ok.text() == "FileOK")
+else
+    assert(False)
+end
+fs.remove(tmp_html)
+err_res = soup.try_parse_file(tmp_html + ".missing")
+assert(err_res.is_err())
+
+print("soup_fixes_ok")
+"@ @(
+    "soup_fixes_ok"
+)
+
 # std/gui Phase 1: clipboard, timers, center/min_size/dark_titlebar/on_close
 Run-Inline "stdlib_gui_phase1_primitives" @"
 import gui

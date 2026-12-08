@@ -1834,10 +1834,13 @@ class Element
   text_val: str
   attrs: dict[str, str]
   children: list[Element]
+  parent: Element?
   def __init__(self, tag: str, text_val: str = "")
   def attr(self, name: str, default_val: str = "") -> str
   def has_attr(self, name: str) -> bool
   def has_class(self, cls: str) -> bool
+  def prev_sibling(self) -> Element?
+  def next_sibling(self) -> Element?
   def text(self) -> str
   def stripped_text(self) -> str
   def element_children(self) -> list[Element]
@@ -1857,6 +1860,7 @@ class Element
 def parse(html: str) -> Element
 def parse_file(path: str) -> Element
 def try_parse(html: str) -> Result[Element, str]
+def try_parse_file(path: str) -> Result[Element, str]
 ```
 
 ## `std/subprocess`
