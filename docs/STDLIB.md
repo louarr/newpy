@@ -569,6 +569,7 @@ def exists(path: str) -> bool
 def file_exists(path: str) -> bool
 def is_file(path: str) -> bool
 def is_dir(path: str) -> bool
+def is_symlink(path: str) -> bool
 def file_size(path: str) -> int
 def mkdir(path: str) -> bool
 def mkdir_all(path: str) -> bool
@@ -576,15 +577,37 @@ def remove(path: str) -> bool
 def rmdir(path: str) -> bool
 def rename(src: str, dst: str) -> bool
 def copy_file(src: str, dst: str) -> bool
+def copy_dir(src: str, dst: str) -> bool
+def move(src: str, dst: str) -> bool
 def listdir(path: str) -> list[str]
+def read_dir(path: str = ".") -> list[DirEntry]
 def read_bytes(path: str) -> bytes
 def write_bytes(path: str, data: bytes) -> void
+def append_bytes(path: str, data: bytes) -> void
+def write_lines(path: str, lines: list[str]) -> void
+def write_text_atomic(path: str, content: str) -> void
+def write_bytes_atomic(path: str, data: bytes) -> void
+def touch(path: str) -> void
 def walk(root: str) -> list[str]
 def walk_files(root: str) -> list[str]
 def remove_all(target: str) -> bool
 def temp_dir() -> str
 def temp_file(prefix: str = "newpy_") -> str
-def glob(root: str, pattern: str) -> list[str]
+def create_temp_file(prefix: str = "np_", suffix: str = ".tmp") -> str
+def create_temp_dir(prefix: str = "np_dir_") -> str
+def glob(root: str, pattern: str) -> list[str]  # supports *, ?, **, [abc]/[a-z]/[!a-z]
+def stat(path: str) -> Stat
+def lstat(path: str) -> Stat
+def try_stat(path: str) -> Result[Stat, str]
+def mtime_ms(path: str) -> int
+def set_readonly(path: str, ro: bool) -> bool
+def chmod(path: str, mode: int) -> bool
+def symlink(target: str, link_path: str) -> bool
+def read_link(path: str) -> str
+def realpath(path: str) -> str
+def open(path: str, mode: str = "r") -> File
+def try_open(path: str, mode: str = "r") -> Result[File, str]
+# File methods: is_open, read, read_line, read_lines, read_bytes, write, write_line, write_bytes, seek, tell, size, truncate, flush, close
 def must_mkdir(path: str) -> void
 def must_remove(path: str) -> void
 def must_rename(src: str, dst: str) -> void

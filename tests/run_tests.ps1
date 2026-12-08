@@ -4941,6 +4941,91 @@ if ($LASTEXITCODE -eq 0 -and $docMdOut -match '## `std/fs`' -and $docMdOut -matc
     $Failed++
 }
 
+Run-Inline "stdlib_fs_hardening_and_batches" @"
+import fs
+
+td = fs.create_temp_dir("np_fs_test_")
+assert(fs.is_dir(td))
+
+# UTF-8 path + atomic writes + touch + write_lines + append_bytes
+u8_file = td + "/café_テスト.txt"
+fs.write_text_atomic(u8_file, "hello")
+assert(fs.read_text(u8_file) == "hello")
+fs.write_text_atomic(u8_file, "world")
+assert(fs.read_text(u8_file) == "world")
+
+lines_file = td + "/lines.txt"
+fs.write_lines(lines_file, ["a", "b", "c"])
+assert(fs.read_lines(lines_file) == ["a", "b", "c"])
+
+bin_file = td + "/data.bin"
+fs.write_bytes_atomic(bin_file, b"AB")
+fs.append_bytes(bin_file, b"CD")
+assert(fs.read_bytes(bin_file) == b"ABCD")
+
+# Same-file copy_file guard
+assert(fs.copy_file(bin_file, bin_file))
+assert(fs.read_bytes(bin_file) == b"ABCD")
+
+# File stream Batch 1
+with fs.open(td + "/stream.txt", "wb+") as f
+    assert(f.is_open())
+    f.write_line("line1")
+    f.write_line("line2")
+    assert(f.size() > 0)
+    f.seek(0, 0)
+    assert(f.tell() == 0)
+    assert(f.read_lines() == ["line1", "line2"])
+    f.seek(0, 0)
+    assert(f.read(5) == "line1")
+    f.truncate(5)
+    assert(f.size() == 5)
+end
+
+res_open = fs.try_open(td + "/missing_no_such_file.txt", "r")
+assert(res_open.is_err())
+
+# Stat + readonly + realpath + read_dir + copy_dir + move + glob (** and [abc])
+st = fs.stat(u8_file)
+assert(st.is_file and not st.is_dir and st.size == 5 and st.mtime_ms > 0)
+assert(fs.mtime_ms(u8_file) == st.mtime_ms)
+assert(fs.try_stat(td + "/nope").is_err())
+
+assert(fs.set_readonly(u8_file, True))
+assert(fs.stat(u8_file).readonly)
+assert(fs.set_readonly(u8_file, False))
+assert(not fs.stat(u8_file).readonly)
+
+sub = td + "/sub/nested"
+assert(fs.mkdir_all(sub))
+fs.touch(sub + "/a1.np")
+fs.touch(sub + "/b2.np")
+fs.touch(sub + "/c3.txt")
+assert(len(fs.glob(td, "**/*.np")) == 2)
+assert(len(fs.glob(td, "**/?[12].np")) == 2)
+assert(len(fs.glob(td, "**/[!a]2.np")) == 1)
+
+entries = fs.read_dir(td)
+assert(len(entries) >= 5)
+
+cp_dir = td + "/sub_copy"
+assert(fs.copy_dir(td + "/sub", cp_dir))
+assert(fs.is_file(cp_dir + "/nested/a1.np"))
+mv_dir = td + "/sub_moved"
+assert(fs.move(cp_dir, mv_dir))
+assert(not fs.exists(cp_dir))
+assert(fs.is_file(mv_dir + "/nested/a1.np"))
+
+assert(len(fs.realpath(u8_file)) > 0)
+tf = fs.create_temp_file("np_t_", ".dat")
+assert(fs.is_file(tf))
+assert(fs.remove(tf))
+assert(fs.remove_all(td))
+print("fs_batches_ok")
+"@ @(
+    "fs_batches_ok"
+)
+
 # Item 2: Match guards (`case x if cond`)
 Run-Inline "match_guards" @"
 def classify(n: int) -> str
@@ -8560,6 +8645,17 @@ foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."
+        if ($mtest -eq "plugins_test.np") {
+            $styleLinterBinDir = Join-Path $Root "mini_ide\plugins\style_linter\bin"
+            New-Item -ItemType Directory -Force -Path $styleLinterBinDir | Out-Null
+            $styleLinterExe = Join-Path $styleLinterBinDir "style_linter.exe"
+            & $Compiler (Join-Path $Root "mini_ide\plugins\style_linter\src\main.np") -O0 -o $styleLinterExe | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host " FAIL (style_linter build failed with exit $LASTEXITCODE)" -ForegroundColor Red
+                $Failed++
+                continue
+            }
+        }
         $mexe = Join-Path $TmpDir ("mini_ide_" + [System.IO.Path]::GetFileNameWithoutExtension($mtest) + ".exe")
         & $Compiler (Join-Path $Root "mini_ide\tests\$mtest") -I (Join-Path $Root "mini_ide\src") -O0 -o $mexe --run | Out-Null
         if ($LASTEXITCODE -eq 0) {
