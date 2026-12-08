@@ -174,7 +174,7 @@ Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-
 
 ---
 
-## Recent Milestones (M32–M85)
+## Recent Milestones (M32–M86)
 
 | Milestone | Target Version | Focus | Status |
 | :--- | :--- | :--- | :--- |
@@ -232,6 +232,7 @@ Run the full end-to-end suite with `pwsh -File tests\run_tests.ps1` (supports `-
 | **M83** | `newpyc 0.44.0` | `std/com` Usability Polish (`impl ComVal` methods + `__str__`, short arg builders `b`/`i`/`f`/`s`/`o`, typed setters `set_str`/`set_int`/`set_float`/`set_bool`/`set_obj`, dotted `get_path`/`obj_path` with intermediate handle cleanup, `try_get`/`try_call`, `get_active`/`try_get_active`, bulk 2D `SAFEARRAY` `get_grid`/`set_grid`, and one-liner `wmi_rows`) | `[x]` Completed |
 | **M84** | `newpyc 0.46.2` | Self-Contained Portable Windows Toolchain (`src/toolchain.cpp` auto-detects bundled `<exe_dir>\toolchain\` MinGW-UCRT + `clang`/`llc` + `ld.lld` + `libnewpy_rt.a` with zero MSVC/LLVM prerequisites and seamless MSVC fallback, `newpyc doctor` portable status, `scripts/package_portable.ps1` with clean-PATH smoke test, `install.cmd`, upgraded `install.ps1`, and `uninstall.ps1`; plus `-Os`/`-Oz` size optimization with `/OPT:REF /OPT:ICF` and `--gc-sections -s` dead-stripping, MSVC `/Gy` on `newpy_rt`, auto-bundled `mini_ide.exe` + `SHA256SUMS.txt`, and `docs/TEAM_ONBOARDING.md`) | `[x]` Completed |
 | **M85** | `newpyc 0.47.0` | Multi-Index & Reverse Operator Dunders (`obj[r, c]`, `obj[r, c] = v`, `obj[r, c] += v` via tuple-key `__getitem__`/`__setitem__` or 2D `__getitem2__`/`__setitem2__`; reverse operators `__radd__`/`__rsub__`/`__rmul__`/`__rtruediv__`/`__rfloordiv__`/`__rmod__`; dogfooded in `std/ndarray` with `A[r, c]`, `2.0 * a`, `seed`, `allclose`, `hstack`, `vstack`, `try_solve`, `try_inv`, and updated `examples/ndarray_linear_regression.np`), plus automated tag-driven GitHub Releases (`.github/workflows/release.yml` + `scripts/package_linux.sh` building Win64 portable zip, Linux tarball, VS Code `.vsix`, and combined `SHA256SUMS.txt`) | `[x]` Completed |
+| **M86** | `newpyc 0.48.0` | External Library Interop (`std/ffi.Handle` GC-finalized + `with` RAII native resource wrapper with `managed_alloc`/`handle`/`free_fn_ptr`/`release`/`close`, plus `newpy.toml` `[native]` section for platform-scoped `libs`/`lib_dirs`/`dlls` auto-linking and automatic runtime DLL/SO staging into `target/`, `target/tests/`, and `install`) | `[x]` Completed |
 
 ### Usability Audit Notes (M51–M53)
 - **M51 (Docs, `doc`, `fmt` & `repl`)** — *Completed in `newpyc 0.16.2`*:

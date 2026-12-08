@@ -6852,6 +6852,85 @@ assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
 print("m85 ok")
 "@ "m85 ok"
 
+# M86: std/ffi.Handle (GC-finalized + with RAII) & newpy.toml [native] auto-linking/DLL staging
+Run-Inline "m86_ffi_handle" @"
+import ffi
+import sys
+
+# 1. managed_alloc + with block RAII
+with ffi.managed_alloc(16, "buf16") as h
+    assert(h.is_open())
+    assert("open" in str(h))
+    ffi.write_i64(h.ptr(), 123456789, 0)
+    ffi.write_i64(h.ptr(), 987654321, 8)
+    assert(ffi.read_i64(h.ptr(), 0) == 123456789)
+    assert(ffi.read_i64(h.ptr(), 8) == 987654321)
+end
+
+# 2. Explicit close is idempotent and closed .ptr() raises FfiError
+h2 = ffi.handle(ffi.alloc(8), ffi.free_fn_ptr(), "manual")
+assert(h2.is_open())
+ffi.write_i64(h2.ptr(), 42, 0)
+assert(ffi.read_i64(h2.ptr(), 0) == 42)
+h2.close()
+h2.close()
+assert(not h2.is_open())
+assert(h2.raw() == null_ptr())
+assert("closed" in str(h2))
+caught = False
+try
+    _ = h2.ptr()
+catch e
+    caught = "FfiError" in e
+end
+assert(caught)
+
+# 3. release() transfers ownership without running dtor
+h3 = ffi.managed_alloc(8, "rel")
+ffi.write_i64(h3.ptr(), 77, 0)
+raw = h3.release()
+assert(not h3.is_open())
+assert(raw != null_ptr())
+assert(ffi.read_i64(raw, 0) == 77)
+ffi.free(raw)
+
+# 4. Unclosed handles are cleaned up by GC finalizer without crashing
+for i in range(64)
+    _tmp = ffi.managed_alloc(64, "gc_tmp")
+end
+sys.gc_collect()
+
+assert(len(sys.VERSION) > 0 and sys.version() == sys.VERSION)
+print("m86 ok")
+"@ "m86 ok"
+
+if (Test-MatchesFilter "m86_native_manifest") {
+    Write-Host -NoNewline "Test: m86_native_manifest ..."
+    $projDir = Join-Path $TmpDir "m86_native_proj"
+    if (Test-Path $projDir) { Remove-Item -Recurse -Force $projDir }
+    New-Item -ItemType Directory -Force -Path (Join-Path $projDir "src"), (Join-Path $projDir "native\bin") | Out-Null
+    Set-Content -LiteralPath (Join-Path $projDir "native\bin\sample_ext.dll") -Value "dummy-dll-payload" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $projDir "src\main.np") -Value "import fs`nprint(`"staged=`" + str(fs.exists(`"target/sample_ext.dll`")))`n" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $projDir "newpy.toml") -Value "[package]`nname = `"natdemo`"`nversion = `"0.1.0`"`nentry = `"src/main.np`"`n`n[native]`ndlls = [`"native/bin/sample_ext.dll`"]`nwindows_libs = [`"kernel32`"]`n" -Encoding UTF8
+    Push-Location $projDir
+    try {
+        $depsOut = (& $Compiler deps) | Out-String
+        $runOut = (& $Compiler run) | Out-String
+        $staged = Test-Path (Join-Path $projDir "target\sample_ext.dll")
+        if ($LASTEXITCODE -eq 0 -and $staged -and $depsOut.Contains("sample_ext.dll") -and $runOut.Contains("staged=True")) {
+            Write-Host " PASS" -ForegroundColor Green
+            $Passed++
+        } else {
+            Write-Host " FAIL" -ForegroundColor Red
+            Write-Host $depsOut
+            Write-Host $runOut
+            $Failed++
+        }
+    } finally {
+        Pop-Location
+    }
+}
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"

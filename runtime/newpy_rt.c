@@ -3470,6 +3470,71 @@ void np_ffi_free(void* p) {
     free(p);
 }
 
+typedef void (*NpFfiDtorFn)(void*);
+
+typedef struct NpFfiHandle {
+    void* raw;
+    NpFfiDtorFn dtor;
+    int closed;
+} NpFfiHandle;
+
+static void np_ffi_handle_finalize(void* mem) {
+    NpFfiHandle* h = (NpFfiHandle*)mem;
+    if (h && !h->closed) {
+        h->closed = 1;
+        void* raw = h->raw;
+        NpFfiDtorFn dtor = h->dtor;
+        h->raw = NULL;
+        h->dtor = NULL;
+        if (raw && dtor) {
+            dtor(raw);
+        }
+    }
+}
+
+void* np_ffi_handle_new(void* raw_ptr, void* dtor_fn) {
+    NpFfiHandle* h = (NpFfiHandle*)np_alloc_finalizable((int64_t)sizeof(NpFfiHandle), np_ffi_handle_finalize);
+    h->raw = raw_ptr;
+    h->dtor = NULL;
+    if (dtor_fn) {
+        memcpy(&h->dtor, &dtor_fn, sizeof(h->dtor));
+    }
+    h->closed = (raw_ptr == NULL) ? 1 : 0;
+    return h;
+}
+
+void* np_ffi_handle_ptr(void* vh) {
+    NpFfiHandle* h = (NpFfiHandle*)vh;
+    if (!h || h->closed) return NULL;
+    return h->raw;
+}
+
+int64_t np_ffi_handle_is_open(void* vh) {
+    NpFfiHandle* h = (NpFfiHandle*)vh;
+    return (h && !h->closed && h->raw != NULL) ? 1 : 0;
+}
+
+void np_ffi_handle_close(void* vh) {
+    np_ffi_handle_finalize(vh);
+}
+
+void* np_ffi_handle_release(void* vh) {
+    NpFfiHandle* h = (NpFfiHandle*)vh;
+    if (!h || h->closed) return NULL;
+    void* raw = h->raw;
+    h->closed = 1;
+    h->raw = NULL;
+    h->dtor = NULL;
+    return raw;
+}
+
+void* np_ffi_free_fn_ptr(void) {
+    NpFfiDtorFn fn = np_ffi_free;
+    void* out = NULL;
+    memcpy(&out, &fn, sizeof(out));
+    return out;
+}
+
 void* np_ffi_ptr_add(void* p, int64_t offset) {
     if (!p) {
         if (offset == 0) return NULL;

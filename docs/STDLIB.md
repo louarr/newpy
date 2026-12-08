@@ -434,6 +434,20 @@ def out_ptr() -> Buffer
 def out_i32() -> Buffer
 def out_i64() -> Buffer
 def out_f64() -> Buffer
+
+class Handle
+  label: str
+  def __init__(self, raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle")
+  def is_open(self) -> bool
+  def ptr(self) -> ptr
+  def raw(self) -> ptr
+  def close(self) -> void
+  def release(self) -> ptr
+  def __exit__(self) -> void
+  def __str__(self) -> str
+def free_fn_ptr() -> ptr
+def handle(raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle") -> Handle
+def managed_alloc(nbytes: int, label: str = "Alloc") -> Handle
 ```
 
 ## `std/fs`

@@ -146,6 +146,7 @@ struct ProjectManifest {
     std::vector<std::string> include_dirs;
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
+    std::vector<std::string> native_dlls;
     std::vector<std::string> flags;
     std::vector<DepSpec> dependencies;
 };
@@ -252,6 +253,39 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
             }
             continue;
         }
+        if (section == "native") {
+            auto resolve_rel = [&](const std::string& pstr) -> std::string {
+                fs::path fp(pstr);
+                if (fp.is_relative() && !manifest_dir.empty()) fp = manifest_dir / fp;
+                return fp.string();
+            };
+            auto append_dirs = [&](const std::vector<std::string>& vals) {
+                for (const auto& v : vals) out.link_dirs.push_back(resolve_rel(v));
+            };
+            auto append_libs = [&](const std::vector<std::string>& vals) {
+                out.link_libs.insert(out.link_libs.end(), vals.begin(), vals.end());
+            };
+            auto append_dlls = [&](const std::vector<std::string>& vals) {
+                for (const auto& v : vals) out.native_dlls.push_back(resolve_rel(v));
+            };
+            if (key == "lib_dirs" || key == "link_dirs") append_dirs(parse_toml_str_list(raw_val));
+            else if (key == "libs" || key == "link_libs") append_libs(parse_toml_str_list(raw_val));
+            else if (key == "dlls" || key == "copy_files" || key == "runtime_libs") append_dlls(parse_toml_str_list(raw_val));
+#ifdef _WIN32
+            else if (key == "windows_lib_dirs") append_dirs(parse_toml_str_list(raw_val));
+            else if (key == "windows_libs") append_libs(parse_toml_str_list(raw_val));
+            else if (key == "windows_dlls") append_dlls(parse_toml_str_list(raw_val));
+#elif defined(__APPLE__)
+            else if (key == "macos_lib_dirs") append_dirs(parse_toml_str_list(raw_val));
+            else if (key == "macos_libs") append_libs(parse_toml_str_list(raw_val));
+            else if (key == "macos_dlls") append_dlls(parse_toml_str_list(raw_val));
+#else
+            else if (key == "linux_lib_dirs") append_dirs(parse_toml_str_list(raw_val));
+            else if (key == "linux_libs") append_libs(parse_toml_str_list(raw_val));
+            else if (key == "linux_dlls") append_dlls(parse_toml_str_list(raw_val));
+#endif
+            continue;
+        }
         if (key == "name" && !val.empty()) out.name = val;
         else if (key == "version" && !val.empty()) out.version = val;
         else if (key == "entry" && !val.empty()) out.entry = val;
@@ -270,6 +304,43 @@ static bool load_project_manifest(const fs::path& path, ProjectManifest& out) {
         else if (key == "flags") out.flags = parse_toml_str_list(raw_val);
     }
     return true;
+}
+
+static void stage_native_dlls(const ProjectManifest& pm, const fs::path& dest_dir) {
+    if (pm.native_dlls.empty()) return;
+    std::error_code ec;
+    fs::create_directories(dest_dir, ec);
+    auto copy_one = [&](const fs::path& src) {
+        std::error_code cec;
+        if (!fs::is_regular_file(src, cec)) return;
+        fs::path dst = dest_dir / src.filename();
+        bool need = !fs::exists(dst, cec);
+        if (!need) {
+            auto s_sz = fs::file_size(src, cec);
+            auto d_sz = fs::file_size(dst, cec);
+            auto s_tm = fs::last_write_time(src, cec);
+            auto d_tm = fs::last_write_time(dst, cec);
+            if (cec || s_sz != d_sz || s_tm > d_tm) need = true;
+        }
+        if (need) {
+            fs::copy_file(src, dst, fs::copy_options::overwrite_existing, cec);
+        }
+    };
+    for (const auto& item : pm.native_dlls) {
+        fs::path sp(item);
+        if (fs::is_directory(sp, ec)) {
+            for (const auto& entry : fs::directory_iterator(sp, ec)) {
+                std::string ext = entry.path().extension().string();
+                if (ext == ".dll" || ext == ".DLL" || ext == ".so" || ext == ".dylib") {
+                    copy_one(entry.path());
+                }
+            }
+        } else if (fs::is_regular_file(sp, ec)) {
+            copy_one(sp);
+        } else {
+            std::cerr << "warning: [native] runtime file not found: " << sp.string() << "\n";
+        }
+    }
 }
 
 static std::string get_self_exe_path(const char* argv0) {
@@ -801,7 +872,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.47.1)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.48.0)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -1459,6 +1530,14 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
             std::cout << "  Link libs:\n";
             for (const auto& lib : pm.link_libs) std::cout << "    -l " << lib << "\n";
         }
+        if (!pm.link_dirs.empty()) {
+            std::cout << "  Link dirs:\n";
+            for (const auto& ld : pm.link_dirs) std::cout << "    -L " << ld << "\n";
+        }
+        if (!pm.native_dlls.empty()) {
+            std::cout << "  Native runtime files:\n";
+            for (const auto& nd : pm.native_dlls) std::cout << "    stage " << nd << "\n";
+        }
         return fetch_failed ? 1 : 0;
     }
 
@@ -1514,6 +1593,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
     if (cmd == "build" || cmd == "run") {
         fs::path target_dir = fs::current_path() / "target";
         fs::create_directories(target_dir);
+        stage_native_dlls(pm, target_dir);
 #ifdef _WIN32
         fs::path out_exe = target_dir / (pm.name + ((pm.kind == "lib") ? ".dll" : ".exe"));
 #else
@@ -1690,6 +1770,7 @@ static int run_subcommand(const std::string& self_exe, const std::string& cmd, i
                     std::error_code ec;
                     fs::create_directories(test_out_dir, ec);
                 }
+                stage_native_dlls(pm, test_out_dir);
 #ifdef _WIN32
                 fs::path out_exe = test_out_dir / (stem + ".exe");
 #else
@@ -1787,7 +1868,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.47.1 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.48.0 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

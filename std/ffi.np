@@ -38,6 +38,12 @@ extern
     def np_ffi_dlopen(path: str) -> ptr
     def np_ffi_dlsym(lib: ptr, name: str) -> ptr
     def np_ffi_dlclose(lib: ptr) -> void
+    def np_ffi_handle_new(raw: ptr, dtor: ptr) -> ptr
+    def np_ffi_handle_ptr(h: ptr) -> ptr
+    def np_ffi_handle_is_open(h: ptr) -> int
+    def np_ffi_handle_close(h: ptr) -> void
+    def np_ffi_handle_release(h: ptr) -> ptr
+    def np_ffi_free_fn_ptr() -> ptr
 end
 
 def alloc(nbytes: int) -> ptr
@@ -459,4 +465,59 @@ end
 
 def out_f64() -> Buffer
     return Buffer(8)
+end
+
+class Handle
+    _box: ptr
+    label: str
+
+    def __init__(self, raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle")
+        self._box = np_ffi_handle_new(raw, dtor)
+        self.label = label
+    end
+
+    def is_open(self) -> bool
+        return np_ffi_handle_is_open(self._box) != 0
+    end
+
+    def ptr(self) -> ptr
+        p = np_ffi_handle_ptr(self._box)
+        if p == null_ptr()
+            raise f"FfiError: Handle '{self.label}' is closed or null"
+        end
+        return p
+    end
+
+    def raw(self) -> ptr
+        return np_ffi_handle_ptr(self._box)
+    end
+
+    def close(self) -> void
+        np_ffi_handle_close(self._box)
+    end
+
+    def release(self) -> ptr
+        return np_ffi_handle_release(self._box)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        st = "open" if self.is_open() else "closed"
+        return f"Handle('{self.label}', {st})"
+    end
+end
+
+def free_fn_ptr() -> ptr
+    return np_ffi_free_fn_ptr()
+end
+
+def handle(raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle") -> Handle
+    return Handle(raw, dtor, label)
+end
+
+def managed_alloc(nbytes: int, label: str = "Alloc") -> Handle
+    return Handle(np_ffi_alloc(nbytes), np_ffi_free_fn_ptr(), label)
 end
