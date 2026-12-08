@@ -5026,6 +5026,90 @@ print("fs_batches_ok")
     "fs_batches_ok"
 )
 
+Run-Inline "stdlib_fs_batch3" @"
+import fs
+
+# RAII TempDir & TempFile
+kept_dir = ""
+auto_dir = ""
+with fs.TempDir("np_b3_") as td
+    auto_dir = td.path()
+    assert(fs.is_dir(auto_dir))
+    assert(fs.is_empty_dir(auto_dir))
+    f1 = auto_dir + "/a.bin"
+    fs.write_bytes(f1, b"0123456789")
+    assert(not fs.is_empty_dir(auto_dir))
+    assert(fs.dir_size(auto_dir) == 10)
+    assert(fs.read_bytes_range(f1, 3, 4) == b"3456")
+
+    # same_file & hard_link
+    assert(fs.same_file(f1, f1))
+    hl = auto_dir + "/a_hl.bin"
+    assert(fs.hard_link(f1, hl))
+    assert(fs.same_file(f1, hl))
+    assert(not fs.same_file(f1, auto_dir))
+
+    # set_times & touch
+    assert(fs.set_times(f1, 1700000000000, 1700000000000))
+    assert(fs.mtime_ms(f1) == 1700000000000)
+    fs.touch(f1)
+    assert(fs.mtime_ms(f1) > 1700000000000)
+
+    # copy_dir self-containment guard
+    assert(not fs.copy_dir(auto_dir, auto_dir + "/nested_self"))
+
+    # ensure_parent_dir, must_mkdir_all, must_move, must_remove_all
+    deep = auto_dir + "/p1/p2/file.txt"
+    assert(fs.ensure_parent_dir(deep))
+    fs.write_text(deep, "hi")
+    fs.must_mkdir_all(auto_dir + "/m1/m2")
+    fs.must_move(deep, auto_dir + "/m1/m2/file.txt")
+    assert(fs.read_text(auto_dir + "/m1/m2/file.txt") == "hi")
+    fs.must_remove_all(auto_dir + "/p1")
+    assert(not fs.exists(auto_dir + "/p1"))
+
+    # File.read_all_bytes, sync, try_lock, unlock
+    with fs.open(f1, "rb+") as fh
+        assert(fh.try_lock(True))
+        fh.seek(2, 0)
+        assert(fh.read_all_bytes() == b"23456789")
+        fh.sync()
+        assert(fh.unlock())
+    end
+
+    # disk_usage
+    du = fs.disk_usage(auto_dir)
+    assert(du.total > 0 and du.free >= 0 and du.used >= 0)
+
+    # Result wrappers
+    assert(fs.try_read_lines(auto_dir + "/missing.txt").is_err())
+    assert(fs.try_listdir(f1).is_err())
+    assert(fs.try_mkdir_all(auto_dir + "/rdir").is_ok())
+    assert(fs.try_copy_file(f1, auto_dir + "/rdir/c.bin").is_ok())
+    assert(fs.try_move(auto_dir + "/rdir/c.bin", auto_dir + "/rdir/m.bin").is_ok())
+    assert(fs.try_remove(auto_dir + "/rdir/m.bin").is_ok())
+end
+assert(not fs.exists(auto_dir))
+
+with fs.TempDir("np_keep_") as kd
+    kept_dir = kd.path()
+    kd.keep()
+end
+assert(fs.is_dir(kept_dir))
+assert(fs.remove_all(kept_dir))
+
+auto_tf = ""
+with fs.TempFile("np_tf_", ".txt") as tf
+    auto_tf = tf.path()
+    assert(fs.is_file(auto_tf))
+end
+assert(not fs.exists(auto_tf))
+
+print("fs_batch3_ok")
+"@ @(
+    "fs_batch3_ok"
+)
+
 # Item 2: Match guards (`case x if cond`)
 Run-Inline "match_guards" @"
 def classify(n: int) -> str

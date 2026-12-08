@@ -17,12 +17,17 @@ extern
     def np_fs_rmdir(path: str) -> bool
     def np_fs_rename(src: str, dst: str) -> bool
     def np_fs_copy_file(src: str, dst: str) -> bool
+    def np_fs_same_file(a: str, b: str) -> bool
+    def np_fs_hard_link(src: str, dst: str) -> bool
+    def np_fs_set_times(path: str, atime_ms: int, mtime_ms: int) -> bool
     def np_fs_listdir_open(path: str) -> ptr
     def np_fs_listdir_len(h: ptr) -> int
     def np_fs_listdir_get(h: ptr, idx: int) -> str
+    def np_fs_listdir_kind(h: ptr, idx: int) -> int
     def np_fs_listdir_close(h: ptr) -> void
     def np_fs_read_into(path: str, dst: ptr, nbytes: int) -> void
     def np_fs_read_all_open(path: str) -> ptr
+    def np_fs_read_range_open(path: str, offset: int, length: int) -> ptr
     def np_fs_read_all_len(h: ptr) -> int
     def np_fs_read_all_copy(h: ptr, dst: ptr) -> void
     def np_fs_read_all_close(h: ptr) -> void
@@ -34,13 +39,31 @@ extern
     def np_file_write(h: ptr, text: str) -> void
     def np_file_write_bytes(h: ptr, src: ptr, nbytes: int) -> void
     def np_file_read_bytes_into(h: ptr, dst: ptr, nbytes: int) -> int
+    def np_file_read_all_open(h: ptr) -> ptr
     def np_file_read_str(h: ptr, nbytes: int) -> str
     def np_file_seek(h: ptr, offset: int, whence: int) -> int
     def np_file_tell(h: ptr) -> int
     def np_file_size(h: ptr) -> int
     def np_file_truncate(h: ptr, size: int) -> void
     def np_file_flush(h: ptr) -> void
+    def np_file_sync(h: ptr) -> void
+    def np_file_lock(h: ptr, exclusive: bool, nonblocking: bool) -> bool
+    def np_file_unlock(h: ptr) -> bool
     def np_file_close(h: ptr) -> void
+    def np_fs_stat_open(path: str, follow_links: bool) -> ptr
+    def np_fs_stat_snap_size(h: ptr) -> int
+    def np_fs_stat_snap_mtime_ms(h: ptr) -> int
+    def np_fs_stat_snap_ctime_ms(h: ptr) -> int
+    def np_fs_stat_snap_atime_ms(h: ptr) -> int
+    def np_fs_stat_snap_mode(h: ptr) -> int
+    def np_fs_stat_snap_is_file(h: ptr) -> bool
+    def np_fs_stat_snap_is_dir(h: ptr) -> bool
+    def np_fs_stat_snap_is_symlink(h: ptr) -> bool
+    def np_fs_stat_snap_readonly(h: ptr) -> bool
+    def np_fs_disk_usage_open(path: str) -> ptr
+    def np_fs_disk_usage_total(h: ptr) -> int
+    def np_fs_disk_usage_free(h: ptr) -> int
+    def np_fs_disk_usage_used(h: ptr) -> int
     def np_fs_stat_mode(path: str, follow_links: bool) -> int
     def np_fs_stat_size(path: str, follow_links: bool) -> int
     def np_fs_stat_mtime_ms(path: str, follow_links: bool) -> int
@@ -175,6 +198,22 @@ def read_bytes(path: str) -> bytes
     return buf
 end
 
+def read_bytes_range(path: str, offset: int, length: int) -> bytes
+    h = np_fs_read_range_open(path, offset, length)
+    sz = np_fs_read_all_len(h)
+    buf = bytes(sz)
+    if sz > 0
+        try
+            np_fs_read_all_copy(h, buf.ptr())
+        catch e
+            np_fs_read_all_close(h)
+            raise e
+        end
+    end
+    np_fs_read_all_close(h)
+    return buf
+end
+
 def write_bytes(path: str, data: bytes) -> void
     np_fs_write_raw(path, data.ptr(), len(data))
 end
@@ -184,23 +223,30 @@ def append_bytes(path: str, data: bytes) -> void
 end
 
 def write_lines(path: str, lines: list[str]) -> void
-    text = ""
-    n = len(lines)
-    for i in range(n)
-        text = text + lines[i]
-        if i + 1 < n
-            text = text + "\n"
-        end
+    if len(lines) == 0
+        write_file(path, "")
+        return
     end
-    if n > 0
-        text = text + "\n"
-    end
-    write_file(path, text)
+    write_file(path, "\n".join(lines) + "\n")
+end
+
+def _atomic_tmp_path(path: str) -> str
+    global _temp_seq
+    _temp_seq = _temp_seq + 1
+    return f"{path}.{os.pid()}.{_temp_seq}.tmp"
 end
 
 def write_text_atomic(path: str, content: str) -> void
-    tmp = path + ".tmp"
-    write_file(tmp, content)
+    tmp = _atomic_tmp_path(path)
+    try
+        f = open(tmp, "wb")
+        f.write(content)
+        f.sync()
+        f.close()
+    catch e
+        np_fs_remove(tmp)
+        raise e
+    end
     if not np_fs_rename(tmp, path)
         np_fs_remove(tmp)
         raise f"IOError: failed atomic write to '{path}'"
@@ -208,8 +254,16 @@ def write_text_atomic(path: str, content: str) -> void
 end
 
 def write_bytes_atomic(path: str, data: bytes) -> void
-    tmp = path + ".tmp"
-    np_fs_write_raw(tmp, data.ptr(), len(data))
+    tmp = _atomic_tmp_path(path)
+    try
+        f = open(tmp, "wb")
+        f.write_bytes(data)
+        f.sync()
+        f.close()
+    catch e
+        np_fs_remove(tmp)
+        raise e
+    end
     if not np_fs_rename(tmp, path)
         np_fs_remove(tmp)
         raise f"IOError: failed atomic write to '{path}'"
@@ -218,8 +272,7 @@ end
 
 def touch(path: str) -> void
     if np_fs_exists(path)
-        f = np_file_open(path, "ab")
-        np_file_close(f)
+        np_fs_set_times(path, -1, -1)
     else
         write_file(path, "")
     end
@@ -449,15 +502,33 @@ def must_mkdir(path: str) -> void
     end
 end
 
+def must_mkdir_all(path: str) -> void
+    if not mkdir_all(path)
+        raise f"IOError: failed to create directory tree '{path}'"
+    end
+end
+
 def must_remove(path: str) -> void
     if not remove(path)
         raise f"IOError: failed to remove file '{path}'"
     end
 end
 
+def must_remove_all(path: str) -> void
+    if not remove_all(path)
+        raise f"IOError: failed to remove '{path}'"
+    end
+end
+
 def must_rename(src: str, dst: str) -> void
     if not rename(src, dst)
         raise f"IOError: failed to rename '{src}' to '{dst}'"
+    end
+end
+
+def must_move(src: str, dst: str) -> void
+    if not move(src, dst)
+        raise f"IOError: failed to move '{src}' to '{dst}'"
     end
 end
 
@@ -528,6 +599,25 @@ class File
         return buf[:got]
     end
 
+    def read_all_bytes(self) -> bytes
+        if self._closed
+            raise "IOError: read_all_bytes on closed file"
+        end
+        h = np_file_read_all_open(self._handle)
+        sz = np_fs_read_all_len(h)
+        buf = bytes(sz)
+        if sz > 0
+            try
+                np_fs_read_all_copy(h, buf.ptr())
+            catch e
+                np_fs_read_all_close(h)
+                raise e
+            end
+        end
+        np_fs_read_all_close(h)
+        return buf
+    end
+
     def write(self, text: str) -> void
         if self._closed
             raise "IOError: write to closed file"
@@ -578,6 +668,34 @@ class File
         if not self._closed
             np_file_flush(self._handle)
         end
+    end
+
+    def sync(self) -> void
+        if self._closed
+            raise "IOError: sync on closed file"
+        end
+        np_file_sync(self._handle)
+    end
+
+    def lock(self, exclusive: bool = True) -> bool
+        if self._closed
+            return False
+        end
+        return np_file_lock(self._handle, exclusive, False)
+    end
+
+    def try_lock(self, exclusive: bool = True) -> bool
+        if self._closed
+            return False
+        end
+        return np_file_lock(self._handle, exclusive, True)
+    end
+
+    def unlock(self) -> bool
+        if self._closed
+            return False
+        end
+        return np_file_unlock(self._handle)
     end
 
     def close(self) -> void
@@ -667,20 +785,21 @@ class Stat
 end
 
 def _stat_impl(path: str, follow_links: bool) -> Stat
-    mode = np_fs_stat_mode(path, follow_links)
-    if mode < 0
+    snap = np_fs_stat_open(path, follow_links)
+    if snap == None
         raise f"IOError: cannot stat '{path}'"
     end
-    sz = np_fs_stat_size(path, follow_links)
-    mt = np_fs_stat_mtime_ms(path, follow_links)
-    ct = np_fs_stat_ctime_ms(path, follow_links)
-    at = np_fs_stat_atime_ms(path, follow_links)
-    ro = np_fs_stat_readonly(path, follow_links)
-    if follow_links
-        return Stat(sz, is_file(path), is_dir(path), is_symlink(path), ro, mt, ct, at, mode)
-    end
-    sym = is_symlink(path)
-    return Stat(sz, (not sym) and is_file(path), (not sym) and is_dir(path), sym, ro, mt, ct, at, mode)
+    return Stat(
+        np_fs_stat_snap_size(snap),
+        np_fs_stat_snap_is_file(snap),
+        np_fs_stat_snap_is_dir(snap),
+        np_fs_stat_snap_is_symlink(snap),
+        np_fs_stat_snap_readonly(snap),
+        np_fs_stat_snap_mtime_ms(snap),
+        np_fs_stat_snap_ctime_ms(snap),
+        np_fs_stat_snap_atime_ms(snap),
+        np_fs_stat_snap_mode(snap)
+    )
 end
 
 def stat(path: str) -> Stat
@@ -745,16 +864,57 @@ end
 
 def read_dir(path: str = ".") -> list[DirEntry]
     out: list[DirEntry] = []
-    for name in listdir(path)
-        full = _path.join(path, name)
-        sym = is_symlink(full)
-        out.append(DirEntry(name, full, (not sym) and is_file(full), (not sym) and is_dir(full), sym))
+    h = np_fs_listdir_open(path)
+    if h == None
+        return out
     end
+    try
+        n = np_fs_listdir_len(h)
+        for i in range(n)
+            name = np_fs_listdir_get(h, i)
+            kind = np_fs_listdir_kind(h, i)
+            full = _path.join(path, name)
+            out.append(DirEntry(name, full, kind == 1, kind == 2, kind == 3))
+        end
+    catch _e
+        np_fs_listdir_close(h)
+        return out
+    end
+    np_fs_listdir_close(h)
     return out
+end
+
+def _is_subpath(parent_rp: str, child_rp: str) -> bool
+    p = _norm_slashes(parent_rp)
+    while len(p) > 0 and p.endswith("/")
+        p = p[:len(p) - 1]
+    end
+    c = _norm_slashes(child_rp)
+    while len(c) > 0 and c.endswith("/")
+        c = c[:len(c) - 1]
+    end
+    if p == "" or c == ""
+        return False
+    end
+    if c == p
+        return True
+    end
+    return c.startswith(p + "/")
 end
 
 def copy_dir(src: str, dst: str) -> bool
     if not is_dir(src)
+        return False
+    end
+    src_rp = realpath(src)
+    dst_rp = realpath(dst)
+    if dst_rp == ""
+        parent = _path.dirname(dst)
+        if parent != "" and exists(parent)
+            dst_rp = _path.join(realpath(parent), _path.basename(dst))
+        end
+    end
+    if _is_subpath(src_rp, dst_rp)
         return False
     end
     if not mkdir_all(dst)
@@ -792,4 +952,190 @@ def move(src: str, dst: str) -> bool
         return remove(src)
     end
     return False
+end
+
+def same_file(a: str, b: str) -> bool
+    return np_fs_same_file(a, b)
+end
+
+def hard_link(src: str, dst: str) -> bool
+    return np_fs_hard_link(src, dst)
+end
+
+def set_times(path: str, atime_ms: int, mtime_ms: int) -> bool
+    return np_fs_set_times(path, atime_ms, mtime_ms)
+end
+
+def is_empty_dir(path: str) -> bool
+    if not is_dir(path)
+        return False
+    end
+    return len(listdir(path)) == 0
+end
+
+def dir_size(path: str) -> int
+    if not is_dir(path)
+        sz = file_size(path)
+        if sz < 0
+            return 0
+        end
+        return sz
+    end
+    total = 0
+    for ent in read_dir(path)
+        if ent.is_symlink
+            continue
+        elif ent.is_dir
+            total = total + dir_size(ent.path)
+        elif ent.is_file
+            sz = file_size(ent.path)
+            if sz > 0
+                total = total + sz
+            end
+        end
+    end
+    return total
+end
+
+def ensure_parent_dir(path: str) -> bool
+    parent = _path.dirname(path)
+    if parent == "" or parent == "."
+        return True
+    end
+    return mkdir_all(parent)
+end
+
+class DiskUsage
+    total: int
+    free: int
+    used: int
+
+    def __init__(self, total: int, free: int, used: int)
+        self.total = total
+        self.free = free
+        self.used = used
+    end
+
+    def __str__(self) -> str
+        return f"DiskUsage(total={self.total}, free={self.free}, used={self.used})"
+    end
+end
+
+def disk_usage(path: str = ".") -> DiskUsage
+    h = np_fs_disk_usage_open(path)
+    if h == None
+        raise f"IOError: cannot query disk usage for '{path}'"
+    end
+    return DiskUsage(np_fs_disk_usage_total(h), np_fs_disk_usage_free(h), np_fs_disk_usage_used(h))
+end
+
+class TempDir
+    _path: str
+    _keep: bool
+    _cleaned: bool
+
+    def __init__(self, prefix: str = "np_dir_")
+        self._path = create_temp_dir(prefix)
+        self._keep = False
+        self._cleaned = False
+    end
+
+    def path(self) -> str
+        return self._path
+    end
+
+    def keep(self) -> void
+        self._keep = True
+    end
+
+    def cleanup(self) -> bool
+        if self._cleaned
+            return True
+        end
+        self._cleaned = True
+        return remove_all(self._path)
+    end
+
+    def __exit__(self) -> void
+        if not self._keep and not self._cleaned
+            self.cleanup()
+        end
+    end
+end
+
+class TempFile
+    _path: str
+    _keep: bool
+    _cleaned: bool
+
+    def __init__(self, prefix: str = "np_", suffix: str = ".tmp")
+        self._path = create_temp_file(prefix, suffix)
+        self._keep = False
+        self._cleaned = False
+    end
+
+    def path(self) -> str
+        return self._path
+    end
+
+    def keep(self) -> void
+        self._keep = True
+    end
+
+    def cleanup(self) -> bool
+        if self._cleaned
+            return True
+        end
+        self._cleaned = True
+        return remove(self._path)
+    end
+
+    def __exit__(self) -> void
+        if not self._keep and not self._cleaned
+            self.cleanup()
+        end
+    end
+end
+
+def try_remove(p: str) -> Result[bool, str]
+    if remove(p)
+        return Result[bool, str].Ok(True)
+    end
+    return Result[bool, str].Err(f"IOError: failed to remove '{p}'")
+end
+
+def try_mkdir_all(p: str) -> Result[bool, str]
+    if mkdir_all(p)
+        return Result[bool, str].Ok(True)
+    end
+    return Result[bool, str].Err(f"IOError: failed to create directory '{p}'")
+end
+
+def try_copy_file(src: str, dst: str) -> Result[bool, str]
+    if copy_file(src, dst)
+        return Result[bool, str].Ok(True)
+    end
+    return Result[bool, str].Err(f"IOError: failed to copy '{src}' to '{dst}'")
+end
+
+def try_move(src: str, dst: str) -> Result[bool, str]
+    if move(src, dst)
+        return Result[bool, str].Ok(True)
+    end
+    return Result[bool, str].Err(f"IOError: failed to move '{src}' to '{dst}'")
+end
+
+def try_read_lines(p: str) -> Result[list[str], str]
+    try
+        return Result[list[str], str].Ok(read_lines(p))
+    catch e
+        return Result[list[str], str].Err(e)
+    end
+end
+
+def try_listdir(p: str) -> Result[list[str], str]
+    if not is_dir(p)
+        return Result[list[str], str].Err(f"IOError: not a directory '{p}'")
+    end
+    return Result[list[str], str].Ok(listdir(p))
 end

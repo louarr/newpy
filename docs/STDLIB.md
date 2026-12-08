@@ -582,6 +582,7 @@ def move(src: str, dst: str) -> bool
 def listdir(path: str) -> list[str]
 def read_dir(path: str = ".") -> list[DirEntry]
 def read_bytes(path: str) -> bytes
+def read_bytes_range(path: str, offset: int, length: int) -> bytes
 def write_bytes(path: str, data: bytes) -> void
 def append_bytes(path: str, data: bytes) -> void
 def write_lines(path: str, lines: list[str]) -> void
@@ -591,23 +592,39 @@ def touch(path: str) -> void
 def walk(root: str) -> list[str]
 def walk_files(root: str) -> list[str]
 def remove_all(target: str) -> bool
+def is_empty_dir(path: str) -> bool
+def dir_size(path: str) -> int
+def ensure_parent_dir(path: str) -> bool
 def temp_dir() -> str
 def temp_file(prefix: str = "newpy_") -> str
 def create_temp_file(prefix: str = "np_", suffix: str = ".tmp") -> str
 def create_temp_dir(prefix: str = "np_dir_") -> str
+# RAII: TempDir(prefix = "np_dir_"), TempFile(prefix = "np_", suffix = ".tmp") (.path(), .keep(), .cleanup(), with ... as)
 def glob(root: str, pattern: str) -> list[str]  # supports *, ?, **, [abc]/[a-z]/[!a-z]
+def must_mkdir(path: str) -> void
+def must_mkdir_all(path: str) -> void
+def must_remove(path: str) -> void
+def must_remove_all(path: str) -> void
+def must_rename(src: str, dst: str) -> void
+def must_move(src: str, dst: str) -> void
+def must_copy_file(src: str, dst: str) -> void
 def stat(path: str) -> Stat
 def lstat(path: str) -> Stat
 def try_stat(path: str) -> Result[Stat, str]
 def mtime_ms(path: str) -> int
+def set_times(path: str, atime_ms: int, mtime_ms: int) -> bool
 def set_readonly(path: str, ro: bool) -> bool
 def chmod(path: str, mode: int) -> bool
+def same_file(a: str, b: str) -> bool
+def hard_link(src: str, dst: str) -> bool
 def symlink(target: str, link_path: str) -> bool
 def read_link(path: str) -> str
 def realpath(path: str) -> str
+def disk_usage(path: str = ".") -> DiskUsage  # .total, .free, .used
 def open(path: str, mode: str = "r") -> File
 def try_open(path: str, mode: str = "r") -> Result[File, str]
-# File methods: is_open, read, read_line, read_lines, read_bytes, write, write_line, write_bytes, seek, tell, size, truncate, flush, close
+# File methods: is_open, read, read_line, read_lines, read_bytes, read_all_bytes, write, write_line, write_bytes, seek, tell, size, truncate, flush, sync, lock, try_lock, unlock, close
+# Result wrappers: try_read_text, try_write_text, try_read_bytes, try_write_bytes, try_read_lines, try_listdir, try_remove, try_mkdir_all, try_copy_file, try_move
 def must_mkdir(path: str) -> void
 def must_remove(path: str) -> void
 def must_rename(src: str, dst: str) -> void

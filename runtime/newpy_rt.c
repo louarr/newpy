@@ -41,6 +41,7 @@ __asm__(
 #include <windows.h>
 #include <winhttp.h>
 #include <direct.h>
+#include <io.h>
 #include <process.h>
 #include <sys/stat.h>
 #else
@@ -53,9 +54,11 @@ __asm__(
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -2105,7 +2108,6 @@ char* np_input(const char* prompt) {
 }
 
 #ifdef _WIN32
-#include <io.h>
 static wchar_t* np_fs_u8_to_w(const char* s) {
     if (!s) s = "";
     int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
@@ -2163,18 +2165,42 @@ char* np_read_file(const char* path) {
     if (!f) {
         np_throwf("IOError: cannot read file '%s'", path);
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
+    size_t cap = 4096;
+    size_t len = 0;
+    char* tmp = (char*)malloc(cap);
+    if (!tmp) {
         fclose(f);
-        np_throwf("IOError: cannot seek file '%s'", path);
+        np_throw("IOError: out of memory reading file");
     }
-    long sz = ftell(f);
-    if (sz < 0) sz = 0;
-    rewind(f);
-
-    char* buf = (char*)np_alloc((int64_t)sz + 1);
-    size_t nread = fread(buf, 1, (size_t)sz, f);
-    buf[nread] = '\0';
+    for (;;) {
+        if (len == cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(tmp, cap);
+            if (!nb) {
+                free(tmp);
+                fclose(f);
+                np_throw("IOError: out of memory reading file");
+            }
+            tmp = nb;
+        }
+        size_t got = fread(tmp + len, 1, cap - len, f);
+        len += got;
+        if (got == 0) {
+            if (ferror(f)) {
+                free(tmp);
+                fclose(f);
+                np_throwf("IOError: failed reading file '%s'", path);
+            }
+            break;
+        }
+    }
     fclose(f);
+    char* buf = (char*)np_alloc((int64_t)len + 1);
+    if (len > 0) {
+        memcpy(buf, tmp, len);
+    }
+    buf[len] = '\0';
+    free(tmp);
     return buf;
 }
 
@@ -2773,31 +2799,46 @@ bool np_fs_rename(const char* src, const char* dst) {
 #endif
 }
 
+bool np_fs_same_file(const char* a, const char* b) {
+    if (!a || !b || !a[0] || !b[0]) return false;
+#ifdef _WIN32
+    wchar_t* wa = np_fs_u8_to_w(a);
+    wchar_t* wb = np_fs_u8_to_w(b);
+    if (!wa || !wb) {
+        free(wa);
+        free(wb);
+        return false;
+    }
+    HANDLE ha = CreateFileW(wa, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    HANDLE hb = CreateFileW(wb, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wa);
+    free(wb);
+    if (ha == INVALID_HANDLE_VALUE || hb == INVALID_HANDLE_VALUE) {
+        if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+        if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    BOOL oka = GetFileInformationByHandle(ha, &ia);
+    BOOL okb = GetFileInformationByHandle(hb, &ib);
+    CloseHandle(ha);
+    CloseHandle(hb);
+    if (!oka || !okb) return false;
+    return ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+           ia.nFileIndexHigh == ib.nFileIndexHigh &&
+           ia.nFileIndexLow == ib.nFileIndexLow;
+#else
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return false;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
 bool np_fs_copy_file(const char* src, const char* dst) {
     if (!src || !dst) return false;
-#ifdef _WIN32
-    struct _stat64 st_src, st_dst;
-    wchar_t* wsrc = np_fs_u8_to_w(src);
-    wchar_t* wdst = np_fs_u8_to_w(dst);
-    if (wsrc && wdst) {
-        if (_wstat64(wsrc, &st_src) == 0 && _wstat64(wdst, &st_dst) == 0) {
-            if (_wcsicmp(wsrc, wdst) == 0) {
-                free(wsrc);
-                free(wdst);
-                return true;
-            }
-        }
-    }
-    free(wsrc);
-    free(wdst);
-#else
-    struct stat st_src, st_dst;
-    if (stat(src, &st_src) == 0 && stat(dst, &st_dst) == 0) {
-        if (st_src.st_dev == st_dst.st_dev && st_src.st_ino == st_dst.st_ino) {
-            return true;
-        }
-    }
-#endif
+    if (np_fs_same_file(src, dst)) return true;
     FILE* in = np_fopen_u8(src, "rb");
     if (!in) return false;
     FILE* out = np_fopen_u8(dst, "wb");
@@ -3099,8 +3140,187 @@ char* np_fs_create_temp_dir(const char* prefix) {
     return np_strdup_gc("");
 }
 
+typedef struct NpStatSnap {
+    int64_t size;
+    int64_t mtime_ms;
+    int64_t ctime_ms;
+    int64_t atime_ms;
+    int64_t mode;
+    int is_file;
+    int is_dir;
+    int is_symlink;
+    int readonly;
+} NpStatSnap;
+
+void* np_fs_stat_open(const char* path, bool follow_links) {
+#ifdef _WIN32
+    struct _stat64 st;
+    DWORD attrs = INVALID_FILE_ATTRIBUTES;
+    if (!np_fs_stat_impl(path, follow_links, &st, &attrs)) return NULL;
+    NpStatSnap* s = (NpStatSnap*)np_alloc((int64_t)sizeof(NpStatSnap));
+    s->size = (int64_t)st.st_size;
+    s->mtime_ms = (int64_t)st.st_mtime * 1000LL;
+    s->ctime_ms = (int64_t)st.st_ctime * 1000LL;
+    s->atime_ms = (int64_t)st.st_atime * 1000LL;
+    s->mode = (int64_t)(st.st_mode & 0xFFFF);
+    bool sym = (attrs != INVALID_FILE_ATTRIBUTES) && ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+    s->is_symlink = sym ? 1 : 0;
+    if (!follow_links && sym) {
+        s->is_file = 0;
+        s->is_dir = 0;
+    } else {
+        s->is_file = (st.st_mode & _S_IFREG) ? 1 : 0;
+        s->is_dir = (st.st_mode & _S_IFDIR) ? 1 : 0;
+    }
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        s->readonly = (attrs & FILE_ATTRIBUTE_READONLY) ? 1 : 0;
+    } else {
+        s->readonly = (st.st_mode & _S_IWRITE) == 0 ? 1 : 0;
+    }
+    return s;
+#else
+    struct stat st;
+    if (!np_fs_stat_impl(path, follow_links, &st)) return NULL;
+    NpStatSnap* s = (NpStatSnap*)np_alloc((int64_t)sizeof(NpStatSnap));
+    s->size = (int64_t)st.st_size;
+    s->mtime_ms = (int64_t)st.st_mtime * 1000LL;
+    s->ctime_ms = (int64_t)st.st_ctime * 1000LL;
+    s->atime_ms = (int64_t)st.st_atime * 1000LL;
+    s->mode = (int64_t)st.st_mode;
+    bool sym = S_ISLNK(st.st_mode);
+    s->is_symlink = sym ? 1 : 0;
+    if (!follow_links && sym) {
+        s->is_file = 0;
+        s->is_dir = 0;
+    } else {
+        s->is_file = S_ISREG(st.st_mode) ? 1 : 0;
+        s->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+    }
+    s->readonly = (st.st_mode & S_IWUSR) == 0 ? 1 : 0;
+    return s;
+#endif
+}
+
+int64_t np_fs_stat_snap_size(void* h) { return h ? ((NpStatSnap*)h)->size : -1; }
+int64_t np_fs_stat_snap_mtime_ms(void* h) { return h ? ((NpStatSnap*)h)->mtime_ms : -1; }
+int64_t np_fs_stat_snap_ctime_ms(void* h) { return h ? ((NpStatSnap*)h)->ctime_ms : -1; }
+int64_t np_fs_stat_snap_atime_ms(void* h) { return h ? ((NpStatSnap*)h)->atime_ms : -1; }
+int64_t np_fs_stat_snap_mode(void* h) { return h ? ((NpStatSnap*)h)->mode : -1; }
+bool np_fs_stat_snap_is_file(void* h) { return h ? ((NpStatSnap*)h)->is_file != 0 : false; }
+bool np_fs_stat_snap_is_dir(void* h) { return h ? ((NpStatSnap*)h)->is_dir != 0 : false; }
+bool np_fs_stat_snap_is_symlink(void* h) { return h ? ((NpStatSnap*)h)->is_symlink != 0 : false; }
+bool np_fs_stat_snap_readonly(void* h) { return h ? ((NpStatSnap*)h)->readonly != 0 : false; }
+
+bool np_fs_set_times(const char* path, int64_t atime_ms, int64_t mtime_ms) {
+    if (!path || !path[0]) return false;
+#ifdef _WIN32
+    wchar_t* wp = np_fs_u8_to_w(path);
+    if (!wp) return false;
+    HANDLE h = CreateFileW(wp, FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wp);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME ft_now;
+    GetSystemTimeAsFileTime(&ft_now);
+    FILETIME ft_at = ft_now;
+    FILETIME ft_mt = ft_now;
+    if (atime_ms >= 0) {
+        uint64_t t = ((uint64_t)atime_ms + 11644473600000ULL) * 10000ULL;
+        ft_at.dwLowDateTime = (DWORD)(t & 0xFFFFFFFFULL);
+        ft_at.dwHighDateTime = (DWORD)(t >> 32);
+    }
+    if (mtime_ms >= 0) {
+        uint64_t t = ((uint64_t)mtime_ms + 11644473600000ULL) * 10000ULL;
+        ft_mt.dwLowDateTime = (DWORD)(t & 0xFFFFFFFFULL);
+        ft_mt.dwHighDateTime = (DWORD)(t >> 32);
+    }
+    BOOL ok = SetFileTime(h, NULL, &ft_at, &ft_mt);
+    CloseHandle(h);
+    return ok != 0;
+#else
+    struct timespec ts[2];
+    if (atime_ms < 0) {
+        ts[0].tv_sec = 0;
+        ts[0].tv_nsec = UTIME_NOW;
+    } else {
+        ts[0].tv_sec = (time_t)(atime_ms / 1000);
+        ts[0].tv_nsec = (long)((atime_ms % 1000) * 1000000LL);
+    }
+    if (mtime_ms < 0) {
+        ts[1].tv_sec = 0;
+        ts[1].tv_nsec = UTIME_NOW;
+    } else {
+        ts[1].tv_sec = (time_t)(mtime_ms / 1000);
+        ts[1].tv_nsec = (long)((mtime_ms % 1000) * 1000000LL);
+    }
+    return utimensat(AT_FDCWD, path, ts, 0) == 0;
+#endif
+}
+
+bool np_fs_hard_link(const char* src, const char* dst) {
+    if (!src || !dst || !src[0] || !dst[0]) return false;
+#ifdef _WIN32
+    wchar_t* wsrc = np_fs_u8_to_w(src);
+    wchar_t* wdst = np_fs_u8_to_w(dst);
+    if (!wsrc || !wdst) {
+        free(wsrc);
+        free(wdst);
+        return false;
+    }
+    BOOL ok = CreateHardLinkW(wdst, wsrc, NULL);
+    free(wsrc);
+    free(wdst);
+    return ok != 0;
+#else
+    return link(src, dst) == 0;
+#endif
+}
+
+typedef struct NpDiskUsage {
+    int64_t total;
+    int64_t free;
+    int64_t used;
+} NpDiskUsage;
+
+void* np_fs_disk_usage_open(const char* path) {
+    if (!path || !path[0]) path = ".";
+#ifdef _WIN32
+    wchar_t* wp = np_fs_u8_to_w(path);
+    if (!wp) return NULL;
+    ULARGE_INTEGER avail, total, total_free;
+    BOOL ok = GetDiskFreeSpaceExW(wp, &avail, &total, &total_free);
+    free(wp);
+    if (!ok) return NULL;
+    NpDiskUsage* du = (NpDiskUsage*)np_alloc((int64_t)sizeof(NpDiskUsage));
+    du->total = (int64_t)total.QuadPart;
+    du->free = (int64_t)avail.QuadPart;
+    du->used = du->total - (int64_t)total_free.QuadPart;
+    if (du->used < 0) du->used = 0;
+    return du;
+#else
+    struct statvfs sv;
+    if (statvfs(path, &sv) != 0) return NULL;
+    NpDiskUsage* du = (NpDiskUsage*)np_alloc((int64_t)sizeof(NpDiskUsage));
+    du->total = (int64_t)sv.f_blocks * (int64_t)sv.f_frsize;
+    du->free = (int64_t)sv.f_bavail * (int64_t)sv.f_frsize;
+    du->used = du->total - (int64_t)sv.f_bfree * (int64_t)sv.f_frsize;
+    if (du->used < 0) du->used = 0;
+    return du;
+#endif
+}
+
+int64_t np_fs_disk_usage_total(void* h) { return h ? ((NpDiskUsage*)h)->total : 0; }
+int64_t np_fs_disk_usage_free(void* h) { return h ? ((NpDiskUsage*)h)->free : 0; }
+int64_t np_fs_disk_usage_used(void* h) { return h ? ((NpDiskUsage*)h)->used : 0; }
+
+typedef struct NpDirItem {
+    char* name;
+    int kind; /* 1=file, 2=dir, 3=symlink, 0=other */
+} NpDirItem;
+
 typedef struct NpDirList {
-    char** items;
+    NpDirItem* items;
     int64_t len;
     int64_t cap;
 } NpDirList;
@@ -3109,7 +3329,7 @@ static void np_dirlist_free_contents(NpDirList* dl) {
     if (!dl) return;
     if (dl->items) {
         for (int64_t i = 0; i < dl->len; ++i) {
-            free(dl->items[i]);
+            free(dl->items[i].name);
         }
         free(dl->items);
         dl->items = NULL;
@@ -3122,16 +3342,16 @@ static void np_dirlist_finalizer(void* ptr) {
     np_dirlist_free_contents((NpDirList*)ptr);
 }
 
-static int np_cstr_cmp(const void* a, const void* b) {
-    const char* sa = *(const char* const*)a;
-    const char* sb = *(const char* const*)b;
-    return strcmp(sa, sb);
+static int np_diritem_cmp(const void* a, const void* b) {
+    const NpDirItem* ia = (const NpDirItem*)a;
+    const NpDirItem* ib = (const NpDirItem*)b;
+    return strcmp(ia->name, ib->name);
 }
 
-static void np_dirlist_push(NpDirList* dl, const char* name) {
+static void np_dirlist_push(NpDirList* dl, const char* name, int kind) {
     if (dl->len == dl->cap) {
         int64_t ncap = dl->cap == 0 ? 16 : dl->cap * 2;
-        char** next = (char**)realloc(dl->items, (size_t)ncap * sizeof(char*));
+        NpDirItem* next = (NpDirItem*)realloc(dl->items, (size_t)ncap * sizeof(NpDirItem));
         if (!next) return;
         dl->items = next;
         dl->cap = ncap;
@@ -3140,7 +3360,9 @@ static void np_dirlist_push(NpDirList* dl, const char* name) {
     char* copy = (char*)malloc(nlen + 1);
     if (!copy) return;
     memcpy(copy, name, nlen + 1);
-    dl->items[dl->len++] = copy;
+    dl->items[dl->len].name = copy;
+    dl->items[dl->len].kind = kind;
+    dl->len++;
 }
 
 void* np_fs_listdir_open(const char* path) {
@@ -3173,7 +3395,13 @@ void* np_fs_listdir_open(const char* path) {
                 if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
                     char* u8 = np_fs_w_to_u8_malloc(fd.cFileName);
                     if (u8) {
-                        np_dirlist_push(dl, u8);
+                        int kind = 1;
+                        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                            kind = 3;
+                        } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                            kind = 2;
+                        }
+                        np_dirlist_push(dl, u8, kind);
                         free(u8);
                     }
                 }
@@ -3187,7 +3415,23 @@ void* np_fs_listdir_open(const char* path) {
         struct dirent* ent;
         while ((ent = readdir(d)) != NULL) {
             if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
-                np_dirlist_push(dl, ent->d_name);
+                int kind = 0;
+#ifdef DT_LNK
+                if (ent->d_type == DT_LNK) kind = 3;
+                else if (ent->d_type == DT_DIR) kind = 2;
+                else if (ent->d_type == DT_REG) kind = 1;
+#endif
+                if (kind == 0) {
+                    char full[4096];
+                    snprintf(full, sizeof(full), "%s/%s", path, ent->d_name);
+                    struct stat st;
+                    if (lstat(full, &st) == 0) {
+                        if (S_ISLNK(st.st_mode)) kind = 3;
+                        else if (S_ISDIR(st.st_mode)) kind = 2;
+                        else if (S_ISREG(st.st_mode)) kind = 1;
+                    }
+                }
+                np_dirlist_push(dl, ent->d_name, kind);
             }
         }
         closedir(d);
@@ -3195,7 +3439,7 @@ void* np_fs_listdir_open(const char* path) {
 #endif
 
     if (dl->len > 1) {
-        qsort(dl->items, (size_t)dl->len, sizeof(char*), np_cstr_cmp);
+        qsort(dl->items, (size_t)dl->len, sizeof(NpDirItem), np_diritem_cmp);
     }
     return dl;
 }
@@ -3208,7 +3452,13 @@ int64_t np_fs_listdir_len(void* h) {
 char* np_fs_listdir_get(void* h, int64_t idx) {
     NpDirList* dl = (NpDirList*)h;
     if (!dl || idx < 0 || idx >= dl->len) return np_strdup_gc("");
-    return np_strdup_gc(dl->items[idx]);
+    return np_strdup_gc(dl->items[idx].name);
+}
+
+int64_t np_fs_listdir_kind(void* h, int64_t idx) {
+    NpDirList* dl = (NpDirList*)h;
+    if (!dl || idx < 0 || idx >= dl->len) return 0;
+    return (int64_t)dl->items[idx].kind;
 }
 
 void np_fs_listdir_close(void* h) {
@@ -3619,6 +3869,14 @@ typedef struct NpRawBytes {
     int64_t len;
 } NpRawBytes;
 
+static void np_rawbytes_finalizer(void* ptr) {
+    NpRawBytes* rb = (NpRawBytes*)ptr;
+    if (rb && rb->data) {
+        free(rb->data);
+        rb->data = NULL;
+    }
+}
+
 void* np_fs_read_all_open(const char* path) {
     if (!path) path = "";
     FILE* f = np_fopen_u8(path, "rb");
@@ -3655,13 +3913,60 @@ void* np_fs_read_all_open(const char* path) {
         }
     }
     fclose(f);
-    NpRawBytes* rb = (NpRawBytes*)malloc(sizeof(NpRawBytes));
+    NpRawBytes* rb = (NpRawBytes*)np_alloc_finalizable((int64_t)sizeof(NpRawBytes), np_rawbytes_finalizer);
     if (!rb) {
         free(buf);
         np_throw("IOError: out of memory");
     }
     rb->data = buf;
     rb->len = (int64_t)len;
+    return rb;
+}
+
+void* np_fs_read_range_open(const char* path, int64_t offset, int64_t length) {
+    if (!path) path = "";
+    if (offset < 0) offset = 0;
+    if (length < 0) length = 0;
+    FILE* f = np_fopen_u8(path, "rb");
+    if (!f) {
+        np_throwf("IOError: cannot read binary file '%s'", path);
+    }
+    if (offset > 0) {
+#ifdef _WIN32
+        if (_fseeki64(f, offset, SEEK_SET) != 0) {
+            fclose(f);
+            np_throwf("IOError: cannot seek binary file '%s'", path);
+        }
+#else
+        if (fseeko(f, (off_t)offset, SEEK_SET) != 0) {
+            fclose(f);
+            np_throwf("IOError: cannot seek binary file '%s'", path);
+        }
+#endif
+    }
+    char* buf = NULL;
+    size_t got = 0;
+    if (length > 0) {
+        buf = (char*)malloc((size_t)length);
+        if (!buf) {
+            fclose(f);
+            np_throw("IOError: out of memory reading file range");
+        }
+        got = fread(buf, 1, (size_t)length, f);
+        if (ferror(f)) {
+            free(buf);
+            fclose(f);
+            np_throwf("IOError: failed reading range from '%s'", path);
+        }
+    }
+    fclose(f);
+    NpRawBytes* rb = (NpRawBytes*)np_alloc_finalizable((int64_t)sizeof(NpRawBytes), np_rawbytes_finalizer);
+    if (!rb) {
+        free(buf);
+        np_throw("IOError: out of memory");
+    }
+    rb->data = buf;
+    rb->len = (int64_t)got;
     return rb;
 }
 
@@ -3680,8 +3985,10 @@ void np_fs_read_all_copy(void* h, void* dst) {
 void np_fs_read_all_close(void* h) {
     NpRawBytes* rb = (NpRawBytes*)h;
     if (!rb) return;
+    np_gc_set_finalizer(rb, NULL);
     free(rb->data);
-    free(rb);
+    rb->data = NULL;
+    rb->len = 0;
 }
 
 void np_fs_write_raw(const char* path, const void* src, int64_t nbytes) {
@@ -3925,6 +4232,88 @@ void np_file_truncate(void* h, int64_t size) {
 void np_file_flush(void* h) {
     NpFileStream* s = (NpFileStream*)h;
     if (s && s->fp) fflush(s->fp);
+}
+
+void np_file_sync(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp) np_throw("IOError: sync on closed file");
+    fflush(s->fp);
+#ifdef _WIN32
+    _commit(_fileno(s->fp));
+#else
+    fsync(fileno(s->fp));
+#endif
+}
+
+void* np_file_read_all_open(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp) np_throw("IOError: read_all_bytes on closed file");
+    size_t cap = 4096;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) np_throw("IOError: out of memory");
+    for (;;) {
+        if (len == cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                np_throw("IOError: out of memory");
+            }
+            buf = nb;
+        }
+        size_t got = fread(buf + len, 1, cap - len, s->fp);
+        len += got;
+        if (got == 0) {
+            if (ferror(s->fp)) {
+                free(buf);
+                np_throw("IOError: failed reading from file");
+            }
+            s->eof = 1;
+            break;
+        }
+    }
+    NpRawBytes* rb = (NpRawBytes*)np_alloc_finalizable((int64_t)sizeof(NpRawBytes), np_rawbytes_finalizer);
+    if (!rb) {
+        free(buf);
+        np_throw("IOError: out of memory");
+    }
+    rb->data = buf;
+    rb->len = (int64_t)len;
+    return rb;
+}
+
+bool np_file_lock(void* h, bool exclusive, bool nonblocking) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp) return false;
+#ifdef _WIN32
+    HANDLE fh = (HANDLE)_get_osfhandle(_fileno(s->fp));
+    if (fh == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    DWORD flags = 0;
+    if (exclusive) flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    if (nonblocking) flags |= LOCKFILE_FAIL_IMMEDIATELY;
+    return LockFileEx(fh, flags, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, &ov) != 0;
+#else
+    int op = exclusive ? LOCK_EX : LOCK_SH;
+    if (nonblocking) op |= LOCK_NB;
+    return flock(fileno(s->fp), op) == 0;
+#endif
+}
+
+bool np_file_unlock(void* h) {
+    NpFileStream* s = (NpFileStream*)h;
+    if (!s || !s->fp) return false;
+#ifdef _WIN32
+    HANDLE fh = (HANDLE)_get_osfhandle(_fileno(s->fp));
+    if (fh == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    return UnlockFileEx(fh, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, &ov) != 0;
+#else
+    return flock(fileno(s->fp), LOCK_UN) == 0;
+#endif
 }
 
 void np_file_close(void* h) {
