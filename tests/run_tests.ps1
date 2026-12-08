@@ -3522,6 +3522,345 @@ print("http_polish_ok")
     "http_polish_ok"
 )
 
+# Hardening tests for std/http (CRLF injection, case-insensitive headers, URL/IPv6/userinfo, multipart boundary, cookies, chunked/large server, try_*)
+Run-Inline "stdlib_http_hardening_and_fixes" @"
+import http
+import net
+import json
+import thread
+
+# 1. CRLF header injection rejection
+bad_req = http.try_request("GET", "http://127.0.0.1:1/", "", {"X-Test": "ok\r\nEvil: 1"})
+assert(bad_req.is_err())
+
+sr_bad = http.text_response("ok")
+threw_sr = False
+try
+    sr_bad.set_header("X-Bad\r\n", "v")
+catch _e
+    threw_sr = True
+end
+assert(threw_sr)
+
+# 2. Case-insensitive ServerResponse.set_header
+sr_ci = http.text_response("ok")
+sr_ci.set_header("content-type", "text/html")
+wire_ci = sr_ci.to_bytes().to_str()
+assert("content-type: text/html" in wire_ci)
+assert("Content-Type:" not in wire_ci)
+
+# 3. URL parsing (userinfo, IPv6 round-trip, invalid port, append_query with #fragment)
+u_ui = http.parse_url("http://alice:s3cr3t@example.com:8080/a/b?x=1#frag")
+assert(u_ui.host == "example.com" and u_ui.port == 8080 and u_ui.path == "/a/b" and u_ui.fragment == "frag")
+u_v6 = http.parse_url("http://[::1]:9090/v1")
+assert(u_v6.host == "::1" and u_v6.port == 9090 and str(u_v6) == "http://[::1]:9090/v1")
+threw_port = False
+try
+    _ = http.parse_url("http://example.com:abc/x")
+catch _e
+    threw_port = True
+end
+assert(threw_port)
+assert(http.append_query("http://x/p#top", {"a": "1"}) == "http://x/p?a=1#top")
+assert(http.append_query("http://x/p?k=0&", {"a": "1"}) == "http://x/p?k=0&a=1")
+
+# 4. Multipart boundary collision avoidance & filename escaping
+f_col = http.form_file("f", "a\"b.txt", b"hello ----NewPyFormBoundary7MA4YWxkTrZu0gW world")
+mp_body, mp_ct = http.build_multipart({"k": "v"}, [f_col])
+assert(not mp_ct.endswith("----NewPyFormBoundary7MA4YWxkTrZu0gW"))
+assert("filename=\"a\\\"b.txt\"" in mp_body.to_str())
+
+# 5. Localhost server: fragment stripping, cookie Max-Age=0 deletion, get_json 404, large response, chunked & EOF read_request
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+
+def serve_hardening() -> void
+    # Req 1: fragment stripped on wire + set cookie
+    c1 = srv.accept()
+    r1 = http.read_request(c1)
+    assert(not ("#" in r1.raw_path))
+    resp1 = http.text_response("ok1")
+    resp1.set_header("Set-Cookie", "sid=xyz; Path=/")
+    http.write_response(c1, resp1)
+    c1.close()
+
+    # Req 2: cookie sent, deleted via Max-Age=0
+    c2 = srv.accept()
+    r2 = http.read_request(c2)
+    assert("sid=xyz" in r2.header("cookie"))
+    resp2 = http.text_response("ok2")
+    resp2.set_header("Set-Cookie", "sid=; Max-Age=0")
+    http.write_response(c2, resp2)
+    c2.close()
+
+    # Req 3: cookie deleted -> no cookie header
+    c3 = srv.accept()
+    r3 = http.read_request(c3)
+    assert(r3.header("cookie") == "")
+    http.write_response(c3, http.text_response("<html>404</html>", 404))
+    c3.close()
+
+    # Req 4: large 200KB response (tests write_response send_all)
+    c4 = srv.accept()
+    _r4 = http.read_request(c4)
+    big = "A" * 200000
+    http.write_response(c4, http.text_response(big))
+    c4.close()
+
+    # Req 5: chunked request body
+    c5 = srv.accept()
+    r5 = http.read_request(c5)
+    assert(r5.body == "hello world")
+    http.write_response(c5, http.text_response("chunk_ok"))
+    c5.close()
+
+    # Req 6: immediate EOF -> try_read_request returns Err
+    c6 = srv.accept()
+    tr6 = http.try_read_request(c6)
+    assert(tr6.is_err())
+    c6.close()
+
+    srv.close()
+end
+
+t = thread.spawn(fn_ptr(serve_hardening))
+cli = http.client(f"http://127.0.0.1:{port}")
+
+res1 = cli.get("/path?a=1#frag")
+assert(res1.ok and cli.get_cookie("sid") == "xyz")
+
+res2 = cli.get("/del")
+assert(res2.ok and cli.get_cookie("sid") == "")
+
+# get_json should fail on 404
+gj_err = cli.try_get_json("/missing")
+assert(gj_err.is_err())
+
+res4 = cli.get("/big")
+assert(res4.ok and len(res4.body) == 200000)
+
+# Raw chunked request
+s5 = net.tcp_connect("127.0.0.1", port)
+s5.send_str("POST /chunk HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n")
+raw5 = s5.recv_all().to_str()
+assert("chunk_ok" in raw5)
+s5.close()
+
+# Immediate EOF
+s6 = net.tcp_connect("127.0.0.1", port)
+s6.close()
+
+t.join()
+print("http_hardening_ok")
+"@ @(
+    "http_hardening_ok"
+)
+
+# Batch 1 tests for std/http (persistent session + with, params, parse_query_multi, Response.url/try_json, redirects, retry)
+Run-Inline "stdlib_http_batch1_session_options_and_retry" @"
+import http
+import net
+import json
+import thread
+
+# 1. parse_query_multi
+qm = http.parse_query_multi("?tag=a&tag=b&k=1")
+assert(len(qm["tag"]) == 2 and qm["tag"][0] == "a" and qm["tag"][1] == "b" and qm["k"][0] == "1")
+
+# 2. Localhost server for params, redirects, retry, and persistent session
+srv = net.tcp_listen("127.0.0.1", 0)
+port = srv.local_port()
+
+def serve_batch1() -> void
+    # Req 1: params query
+    c1 = srv.accept()
+    r1 = http.read_request(c1)
+    qp1 = r1.query_params()
+    assert(qp1["page"] == "2" and qp1["q"] == "a b")
+    http.write_response(c1, http.json_response(json.Json.Object({"ok": json.Json.Bool(True)})))
+    c1.close()
+
+    # Req 2: redirect /old -> /new
+    c2 = srv.accept()
+    _r2 = http.read_request(c2)
+    http.write_response(c2, http.redirect_response("/new", 302))
+    c2.close()
+
+    # Req 3: /new target
+    c3 = srv.accept()
+    _r3 = http.read_request(c3)
+    http.write_response(c3, http.text_response("landed_new"))
+    c3.close()
+
+    # Req 4: redirect disabled -> only 1 request hits /old
+    c4 = srv.accept()
+    _r4 = http.read_request(c4)
+    http.write_response(c4, http.redirect_response("/new", 302))
+    c4.close()
+
+    # Req 5 & 6: retry 503 -> 200
+    c5 = srv.accept()
+    _r5 = http.read_request(c5)
+    http.write_response(c5, http.text_response("busy", 503))
+    c5.close()
+
+    c6 = srv.accept()
+    _r6 = http.read_request(c6)
+    http.write_response(c6, http.text_response("recovered"))
+    c6.close()
+
+    srv.close()
+end
+
+t = thread.spawn(fn_ptr(serve_batch1))
+
+with http.client(f"http://127.0.0.1:{port}") as cli
+    # params + Response.try_json
+    r1 = cli.get("/items", params={"page": "2", "q": "a b"})
+    assert(r1.ok)
+    tj1 = r1.try_json()
+    assert(tj1.is_ok() and json.get_bool(tj1.unwrap(), "ok", False))
+
+    # Redirect followed + Response.url
+    r2 = cli.get("/old")
+    assert(r2.ok and r2.body == "landed_new" and r2.url.endswith("/new"))
+
+    # Redirect disabled
+    cli.set_follow_redirects(False)
+    r4 = cli.get("/old")
+    assert(r4.status == 302 and r4.header("location") == "/new")
+    tj_bad = r4.try_json()
+    assert(tj_bad.is_err())
+
+    # Retry on 503
+    cli.set_retry(2, 20)
+    r5 = cli.get("/flaky")
+    assert(r5.ok and r5.body == "recovered")
+
+    # Double close safety
+    cli.close()
+end
+
+t.join()
+print("http_batch1_ok")
+"@ @(
+    "http_batch1_ok"
+)
+
+# Batch 2 tests for std/http (Server router, path params, multi Set-Cookie, static_dir + traversal guard, 404/405/500)
+Run-Inline "stdlib_http_batch2_server_router_and_static" @"
+import http
+import net
+import json
+import fs
+import os
+import path
+import thread
+
+# 1. mime_type_for
+assert(http.mime_type_for("index.html").startswith("text/html"))
+assert(http.mime_type_for("data.json").startswith("application/json"))
+assert(http.mime_type_for("pic.png") == "image/png")
+assert(http.mime_type_for("app.js").startswith("application/javascript"))
+assert(http.mime_type_for("blob.bin") == "application/octet-stream")
+
+# 2. Temp static dir
+tmp_dir = path.join(os.temp_dir(), "newpy_http_batch2_static")
+fs.mkdir_all(tmp_dir)
+fs.write_text(path.join(tmp_dir, "hello.txt"), "static-hello-ok")
+
+app = http.server("127.0.0.1", 0)
+
+def handle_user(req: http.ServerRequest) -> http.ServerResponse
+    uid = req.param("id")
+    ks = req.query_params_multi()["k"]
+    return http.json_response(json.Json.Object({
+        "id": json.Json.Str(uid),
+        "k_count": json.Json.Int(len(ks))
+    }))
+end
+
+def handle_echo(req: http.ServerRequest) -> http.ServerResponse
+    return http.json_response(req.json())
+end
+
+def handle_cookies(req: http.ServerRequest) -> http.ServerResponse
+    cks = req.cookies()
+    if "a" in cks and "b" in cks
+        return http.text_response(f"{cks['a']}:{cks['b']}")
+    end
+    resp = http.text_response("cookies_set")
+    resp.set_cookie("a", "1")
+    resp.set_cookie("b", "2")
+    return resp
+end
+
+def handle_boom(_req: http.ServerRequest) -> http.ServerResponse
+    raise "boom!"
+    return http.text_response("unreachable")
+end
+
+app.get("/users/:id", handle_user)
+app.post("/echo", handle_echo)
+app.get("/cookies", handle_cookies)
+app.get("/boom", handle_boom)
+app.static_dir("/assets", tmp_dir)
+
+port = app.listen()
+
+def run_srv() -> void
+    app.serve_n(9)
+    app.close()
+end
+
+t = thread.spawn(fn_ptr(run_srv))
+
+with http.client(f"http://127.0.0.1:{port}") as cli
+    # 1. Path param + multi query
+    r1 = cli.get("/users/42?k=1&k=2")
+    assert(r1.ok and json.get_str(r1.json(), "id") == "42" and json.get_int(r1.json(), "k_count") == 2)
+
+    # 2. 405 Method Not Allowed
+    r2 = cli.post("/users/42", "")
+    assert(r2.status == 405)
+
+    # 3. 404 Not Found
+    r3 = cli.get("/missing")
+    assert(r3.status == 404)
+
+    # 4. POST JSON echo
+    r4 = cli.post_json("/echo", json.Json.Object({"msg": json.Json.Str("hi")}))
+    assert(r4.ok and json.get_str(r4.json(), "msg") == "hi")
+
+    # 5 & 6. Multi Set-Cookie + ServerRequest.cookies()
+    r5 = cli.get("/cookies")
+    assert(r5.ok and r5.body == "cookies_set")
+    r6 = cli.get("/cookies")
+    assert(r6.ok and r6.body == "1:2")
+
+    # 7. Static file serving
+    r7 = cli.get("/assets/hello.txt")
+    assert(r7.ok and r7.body == "static-hello-ok" and r7.content_type().startswith("text/plain"))
+
+    # 8. Path traversal guard (raw TCP so WinHTTP doesn't normalize ..)
+    s8 = net.tcp_connect("127.0.0.1", port)
+    s8.send_str("GET /assets/../secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    raw8 = s8.recv_all().to_str()
+    assert("403 Forbidden" in raw8)
+    s8.close()
+
+    # 9. Handler exception -> 500 Internal Server Error
+    r9 = cli.get("/boom")
+    assert(r9.status == 500)
+end
+
+t.join()
+fs.remove_all(tmp_dir)
+print("http_batch2_ok")
+"@ @(
+    "http_batch2_ok"
+)
+
 # std/pdf dynamic PDFium wrapper API test
 Run-Inline "stdlib_pdf_api" @"
 import pdf

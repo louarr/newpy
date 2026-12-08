@@ -4,13 +4,20 @@ from err import Result
 import json
 import fs
 import net
+import time
+import encoding as _encoding
 
 extern
+    def np_http_session_new(proxy: str) -> ptr
+    def np_http_session_close(sh: ptr) -> void
     def np_http_request(method: str, url: str, headers_crlf: str, body: ptr, body_len: int, timeout_ms: int) -> ptr
+    def np_http_request_opts(method: str, url: str, headers_crlf: str, body: ptr, body_len: int, timeout_ms: int, follow_redirects: int, max_redirects: int, verify_tls: int, proxy: str) -> ptr
+    def np_http_request_ex(session_h: ptr, method: str, url: str, headers_crlf: str, body: ptr, body_len: int, timeout_ms: int, follow_redirects: int, max_redirects: int, verify_tls: int, proxy: str) -> ptr
     def np_http_resp_status(h: ptr) -> int
     def np_http_resp_headers(h: ptr) -> str
     def np_http_resp_body_len(h: ptr) -> int
     def np_http_resp_copy_body(h: ptr, dst: ptr, nbytes: int) -> void
+    def np_http_resp_url(h: ptr) -> str
     def np_http_resp_close(h: ptr) -> void
 end
 
@@ -75,6 +82,7 @@ class Response
     content: bytes
     body: str
     ok: bool
+    url: str
 
     def text(self) -> str
         return self.body
@@ -122,6 +130,10 @@ class Response
     def json(self) -> json.Json
         return json.parse(self.body)
     end
+
+    def try_json(self) -> Result[json.Json, str]
+        return json.try_parse(self.body)
+    end
 end
 
 def _parse_headers(raw: str) -> dict[str, str]
@@ -167,7 +179,7 @@ end
 def url_encode(text: str) -> str
     hex_chars = "0123456789ABCDEF"
     raw = bytes(text)
-    out = ""
+    parts: list[str] = []
     for i in range(len(raw))
         b = raw[i]
         is_alpha_up = b >= 65 and b <= 90
@@ -175,14 +187,14 @@ def url_encode(text: str) -> str
         is_digit = b >= 48 and b <= 57
         is_mark = b == 45 or b == 46 or b == 95 or b == 126
         if is_alpha_up or is_alpha_lo or is_digit or is_mark
-            out += chr(b)
+            parts.append(chr(b))
         else
             hi = (b // 16) % 16
             lo = b % 16
-            out += "%" + hex_chars[hi] + hex_chars[lo]
+            parts.append("%" + hex_chars[hi] + hex_chars[lo])
         end
     end
-    return out
+    return "".join(parts)
 end
 
 def url_decode(text: str) -> str
@@ -246,15 +258,57 @@ def parse_query(qs: str) -> dict[str, str]
     return res
 end
 
+def parse_query_multi(qs: str) -> dict[str, list[str]]
+    res: dict[str, list[str]] = {}
+    s = qs
+    if s.startswith("?")
+        s = s[1:]
+    end
+    if s == ""
+        return res
+    end
+    for pair in s.split("&")
+        if pair == ""
+            continue
+        end
+        eq = pair.find("=")
+        k = ""
+        v = ""
+        if eq < 0
+            k = url_decode(pair)
+        else
+            k = url_decode(pair[:eq])
+            v = url_decode(pair[eq + 1:])
+        end
+        if k in res
+            res[k].append(v)
+        else
+            res[k] = [v]
+        end
+    end
+    return res
+end
+
 def append_query(url: str, params: dict[str, str]) -> str
     qs = build_query(params)
     if qs == ""
         return url
     end
-    if url.find("?") >= 0
-        return url + "&" + qs
+    base = url
+    frag = ""
+    hash_i = url.find("#")
+    if hash_i >= 0
+        base = url[:hash_i]
+        frag = url[hash_i:]
     end
-    return url + "?" + qs
+    q_i = base.find("?")
+    if q_i >= 0
+        if base.endswith("?") or base.endswith("&")
+            return base + qs + frag
+        end
+        return base + "&" + qs + frag
+    end
+    return base + "?" + qs + frag
 end
 
 class Url
@@ -270,15 +324,21 @@ class Url
     end
 
     def to_str(self) -> str
-        out = f"{self.scheme}://{self.host}"
+        h = self.host
+        if (":" in h) and not h.startswith("[")
+            h = "[" + h + "]"
+        end
+        out = f"{self.scheme}://{h}"
         is_def = (self.scheme == "http" and self.port == 80) or (self.scheme == "https" and self.port == 443)
         if self.port > 0 and not is_def
             out += f":{self.port}"
         end
         if self.path == ""
             out += "/"
-        else
+        elif self.path.startswith("/")
             out += self.path
+        else
+            out += "/" + self.path
         end
         if self.query != ""
             out += "?" + self.query
@@ -321,6 +381,10 @@ def parse_url(url: str) -> Url
         authority = s[:slash_i]
         path = s[slash_i:]
     end
+    at_i = authority.rfind("@")
+    if at_i >= 0
+        authority = authority[at_i + 1:]
+    end
     host = authority
     port = 80
     if scheme == "https"
@@ -332,72 +396,89 @@ def parse_url(url: str) -> Url
             host = authority[1:rb]
             rest = authority[rb + 1:]
             if rest.startswith(":")
-                port = int(rest[1:])
+                pstr = rest[1:]
+                if pstr != ""
+                    if not pstr.isdigit()
+                        raise f"HttpError: invalid port '{pstr}' in URL"
+                    end
+                    port = int(pstr)
+                    if port <= 0 or port > 65535
+                        raise f"HttpError: invalid port {port} in URL"
+                    end
+                end
             end
         end
     else
         col = authority.find(":")
         if col >= 0
             host = authority[:col]
-            port = int(authority[col + 1:])
+            pstr = authority[col + 1:]
+            if pstr != ""
+                if not pstr.isdigit()
+                    raise f"HttpError: invalid port '{pstr}' in URL"
+                end
+                port = int(pstr)
+                if port <= 0 or port > 65535
+                    raise f"HttpError: invalid port {port} in URL"
+                end
+            end
         end
     end
     return Url(scheme, host, port, path, query, fragment)
 end
 
-def _b64_encode(text: str) -> str
-    alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    raw = bytes(text)
-    n = len(raw)
-    out = ""
-    i = 0
-    while i < n
-        b0 = raw[i]
-        b1 = 0
-        b2 = 0
-        rem = n - i
-        if rem >= 2
-            b1 = raw[i + 1]
-        end
-        if rem >= 3
-            b2 = raw[i + 2]
-        end
-        triple = (b0 * 65536) + (b1 * 256) + b2
-        out += alpha[(triple // 262144) % 64]
-        out += alpha[(triple // 4096) % 64]
-        if rem >= 2
-            out += alpha[(triple // 64) % 64]
-        else
-            out += "="
-        end
-        if rem >= 3
-            out += alpha[triple % 64]
-        else
-            out += "="
-        end
-        i += 3
-    end
-    return out
-end
-
 def basic_auth_header(user: str, password: str) -> str
-    return "Basic " + _b64_encode(f"{user}:{password}")
+    return "Basic " + _encoding.base64_encode_str(f"{user}:{password}")
 end
 
 def bearer_auth_header(token: str) -> str
     return "Bearer " + token
 end
 
+def _validate_header(name: str, value: str) -> void
+    if name == "" or (":" in name) or ("\r" in name) or ("\n" in name) or ("\r" in value) or ("\n" in value)
+        raise "HttpError: invalid header name or value (CRLF/colon not allowed)"
+    end
+end
+
+def _set_header_ci(hdrs: dict[str, str], name: str, value: str) -> void
+    target = name.lower()
+    existing_k = ""
+    for k in hdrs
+        if k.lower() == target
+            existing_k = k
+            break
+        end
+    end
+    if existing_k != "" and existing_k != name
+        _ = hdrs.pop(existing_k)
+    end
+    hdrs[name] = value
+end
+
+def _has_header_ci(hdrs: dict[str, str]?, name: str) -> bool
+    if hdrs == None
+        return False
+    end
+    target = name.lower()
+    for k in hdrs
+        if k.lower() == target
+            return True
+        end
+    end
+    return False
+end
+
 def _merge_headers(base: dict[str, str]?, extra: dict[str, str]?) -> dict[str, str]
     out: dict[str, str] = {}
     if base != None
         for k in base
-            out[k] = base[k]
+            _set_header_ci(out, k, base[k])
         end
     end
     if extra != None
         for k in extra
-            out[k] = extra[k]
+            _set_header_ci(out, k, extra[k])
         end
     end
     return out
@@ -405,16 +486,74 @@ end
 
 def _ensure_content_type(headers: dict[str, str]?, ct: str) -> dict[str, str]
     hdrs = _merge_headers(headers, None)
-    has_ct = False
-    for k in hdrs
-        if k.lower() == "content-type"
-            has_ct = True
-        end
-    end
-    if not has_ct
+    if not _has_header_ci(hdrs, "content-type")
         hdrs["Content-Type"] = ct
     end
     return hdrs
+end
+
+def _request_bytes_impl(
+    method: str,
+    url: str,
+    body: bytes = b"",
+    headers: dict[str, str]? = None,
+    timeout_ms: int = 30000,
+    decode_body: bool = True,
+    follow_redirects: bool = True,
+    max_redirects: int = 10,
+    verify_tls: bool = True,
+    proxy: str = "",
+    params: dict[str, str]? = None,
+    session_h: ptr? = None
+) -> Response
+    final_req_url = url
+    if params != None
+        final_req_url = append_query(url, params)
+    end
+    hdr_text = ""
+    if headers != None
+        lines: list[str] = []
+        for k in headers
+            v = headers[k]
+            _validate_header(k, v)
+            lines.append(f"{k}: {v}")
+        end
+        hdr_text = "\r\n".join(lines)
+    end
+
+    fr_i = 1 if follow_redirects else 0
+    vt_i = 1 if verify_tls else 0
+    if session_h != None
+        h = np_http_request_ex(session_h, method, final_req_url, hdr_text, body.ptr(), len(body), timeout_ms, fr_i, max_redirects, vt_i, proxy)
+        defer np_http_resp_close(h)
+        status = np_http_resp_status(h)
+        raw_hdrs = np_http_resp_headers(h)
+        blen = np_http_resp_body_len(h)
+        resp_u = np_http_resp_url(h)
+        buf = bytes(blen)
+        if blen > 0
+            np_http_resp_copy_body(h, buf.ptr(), blen)
+        end
+        hdr_dict = _parse_headers(raw_hdrs)
+        body_str = buf.to_str() if decode_body else ""
+        ok = status >= 200 and status < 300
+        return Response(status, hdr_dict, buf, body_str, ok, resp_u)
+    end
+    h = np_http_request_opts(method, final_req_url, hdr_text, body.ptr(), len(body), timeout_ms, fr_i, max_redirects, vt_i, proxy)
+    defer np_http_resp_close(h)
+    status = np_http_resp_status(h)
+    raw_hdrs = np_http_resp_headers(h)
+    blen = np_http_resp_body_len(h)
+    resp_u = np_http_resp_url(h)
+    buf = bytes(blen)
+    if blen > 0
+        np_http_resp_copy_body(h, buf.ptr(), blen)
+    end
+
+    hdr_dict = _parse_headers(raw_hdrs)
+    body_str = buf.to_str() if decode_body else ""
+    ok = status >= 200 and status < 300
+    return Response(status, hdr_dict, buf, body_str, ok, resp_u)
 end
 
 def request_bytes(
@@ -422,31 +561,14 @@ def request_bytes(
     url: str,
     body: bytes = b"",
     headers: dict[str, str]? = None,
-    timeout_ms: int = 30000
+    timeout_ms: int = 30000,
+    follow_redirects: bool = True,
+    max_redirects: int = 10,
+    verify_tls: bool = True,
+    proxy: str = "",
+    params: dict[str, str]? = None
 ) -> Response
-    hdr_text = ""
-    if headers != None
-        lines: list[str] = []
-        for k in headers
-            lines.append(f"{k}: {headers[k]}")
-        end
-        hdr_text = "\r\n".join(lines)
-    end
-
-    h = np_http_request(method, url, hdr_text, body.ptr(), len(body), timeout_ms)
-    status = np_http_resp_status(h)
-    raw_hdrs = np_http_resp_headers(h)
-    blen = np_http_resp_body_len(h)
-    buf = bytes(blen)
-    if blen > 0
-        np_http_resp_copy_body(h, buf.ptr(), blen)
-    end
-    np_http_resp_close(h)
-
-    hdr_dict = _parse_headers(raw_hdrs)
-    body_str = buf.to_str()
-    ok = status >= 200 and status < 300
-    return Response(status, hdr_dict, buf, body_str, ok)
+    return _request_bytes_impl(method, url, body, headers, timeout_ms, True, follow_redirects, max_redirects, verify_tls, proxy, params, None)
 end
 
 def request(
@@ -454,33 +576,38 @@ def request(
     url: str,
     body: str = "",
     headers: dict[str, str]? = None,
-    timeout_ms: int = 30000
+    timeout_ms: int = 30000,
+    follow_redirects: bool = True,
+    max_redirects: int = 10,
+    verify_tls: bool = True,
+    proxy: str = "",
+    params: dict[str, str]? = None
 ) -> Response
-    return request_bytes(method, url, bytes(body), headers, timeout_ms)
+    return request_bytes(method, url, bytes(body), headers, timeout_ms, follow_redirects, max_redirects, verify_tls, proxy, params)
 end
 
-def get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("GET", url, b"", headers, timeout_ms)
+def get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("GET", url, b"", headers, timeout_ms, True, 10, True, "", params)
 end
 
-def delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("DELETE", url, b"", headers, timeout_ms)
+def delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("DELETE", url, b"", headers, timeout_ms, True, 10, True, "", params)
 end
 
-def head(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("HEAD", url, b"", headers, timeout_ms)
+def head(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("HEAD", url, b"", headers, timeout_ms, True, 10, True, "", params)
 end
 
-def post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("POST", url, bytes(body), headers, timeout_ms)
+def post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("POST", url, bytes(body), headers, timeout_ms, True, 10, True, "", params)
 end
 
-def put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("PUT", url, bytes(body), headers, timeout_ms)
+def put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("PUT", url, bytes(body), headers, timeout_ms, True, 10, True, "", params)
 end
 
-def patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    return request_bytes("PATCH", url, bytes(body), headers, timeout_ms)
+def patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    return request_bytes("PATCH", url, bytes(body), headers, timeout_ms, True, 10, True, "", params)
 end
 
 def post_bytes(url: str, body: bytes, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
@@ -527,13 +654,14 @@ def patch_json(
     return request("PATCH", url, json.stringify(data), hdrs, timeout_ms)
 end
 
-def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> json.Json
-    resp = get(url, headers, timeout_ms)
+def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> json.Json
+    resp = get(url, headers, timeout_ms, params)
+    resp.raise_for_status()
     return resp.json()
 end
 
-def download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-    resp = get(url, headers, timeout_ms)
+def download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Response
+    resp = _request_bytes_impl("GET", url, b"", headers, timeout_ms, False, True, 10, True, "", params, None)
     resp.raise_for_status()
     resp.save_to(path)
     return resp
@@ -560,27 +688,105 @@ def form_file_path(field: str, path: str, content_type: str = "application/octet
     return FormFile(field, fname, fs.read_bytes(path), content_type)
 end
 
+def _escape_disp_param(s: str) -> str
+    if ("\r" in s) or ("\n" in s)
+        raise "HttpError: invalid multipart parameter (CRLF not allowed)"
+    end
+    return s.replace("\\", "\\\\").replace("\"", "\\\"")
+end
+
+def _bytes_contains(hay: bytes, needle: bytes) -> bool
+    n = len(hay)
+    m = len(needle)
+    if m == 0
+        return True
+    end
+    if m > n
+        return False
+    end
+    first = needle[0]
+    limit = n - m
+    i = 0
+    while i <= limit
+        if hay[i] == first
+            ok = True
+            k = 1
+            while k < m
+                if hay[i + k] != needle[k]
+                    ok = False
+                    break
+                end
+                k += 1
+            end
+            if ok
+                return True
+            end
+        end
+        i += 1
+    end
+    return False
+end
+
 def build_multipart(
     fields: dict[str, str]? = None,
     files: list[FormFile]? = None,
     boundary: str = "----NewPyFormBoundary7MA4YWxkTrZu0gW"
 ) -> tuple[bytes, str]
-    body = b""
+    if ("\r" in boundary) or ("\n" in boundary) or boundary == ""
+        raise "HttpError: invalid multipart boundary"
+    end
+    bnd = boundary
+    suffix = 1
+    while True
+        bbytes = bytes(bnd)
+        collision = False
+        if fields != None
+            for k in fields
+                if _bytes_contains(bytes(fields[k]), bbytes)
+                    collision = True
+                    break
+                end
+            end
+        end
+        if not collision and files != None
+            for f in files
+                if _bytes_contains(f.content, bbytes)
+                    collision = True
+                    break
+                end
+            end
+        end
+        if not collision
+            break
+        end
+        bnd = f"{boundary}_{suffix}"
+        suffix += 1
+    end
+
+    out = bytes(0)
     if fields != None
         for k in fields
-            part = f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{fields[k]}\r\n"
-            body = body + bytes(part)
+            ek = _escape_disp_param(k)
+            part = f"--{bnd}\r\nContent-Disposition: form-data; name=\"{ek}\"\r\n\r\n{fields[k]}\r\n"
+            out.extend(bytes(part))
         end
     end
     if files != None
         for f in files
-            hdr = f"--{boundary}\r\nContent-Disposition: form-data; name=\"{f.field}\"; filename=\"{f.filename}\"\r\nContent-Type: {f.content_type}\r\n\r\n"
-            body = body + bytes(hdr) + f.content + b"\r\n"
+            efield = _escape_disp_param(f.field)
+            efname = _escape_disp_param(f.filename)
+            if ("\r" in f.content_type) or ("\n" in f.content_type)
+                raise "HttpError: invalid multipart content-type (CRLF not allowed)"
+            end
+            hdr = f"--{bnd}\r\nContent-Disposition: form-data; name=\"{efield}\"; filename=\"{efname}\"\r\nContent-Type: {f.content_type}\r\n\r\n"
+            out.extend(bytes(hdr))
+            out.extend(f.content)
+            out.extend(b"\r\n")
         end
     end
-    body = body + bytes(f"--{boundary}--\r\n")
-    ct = f"multipart/form-data; boundary={boundary}"
-    return (body, ct)
+    out.extend(bytes(f"--{bnd}--\r\n"))
+    ct = f"multipart/form-data; boundary={bnd}"
+    return (out, ct)
 end
 
 def post_multipart(
@@ -600,9 +806,52 @@ class Client
     headers: dict[str, str]
     cookies: dict[str, str]
     timeout_ms: int
+    follow_redirects: bool
+    max_redirects: int
+    verify_tls: bool
+    proxy: str
+    max_retries: int
+    retry_backoff_ms: int
+    _session: ptr
+    _closed: bool
+
+    def set_follow_redirects(self, enabled: bool, max_redirects: int = 10) -> void
+        self.follow_redirects = enabled
+        self.max_redirects = max_redirects
+    end
+
+    def set_verify_tls(self, verify: bool) -> void
+        self.verify_tls = verify
+    end
+
+    def set_proxy(self, proxy: str) -> void
+        self.proxy = proxy
+        if not self._closed
+            np_http_session_close(self._session)
+        end
+        self._session = np_http_session_new(proxy)
+        self._closed = False
+    end
+
+    def set_retry(self, max_retries: int, backoff_ms: int = 200) -> void
+        self.max_retries = max_retries if max_retries >= 0 else 0
+        self.retry_backoff_ms = backoff_ms if backoff_ms >= 0 else 0
+    end
+
+    def close(self) -> void
+        if not self._closed
+            self._closed = True
+            np_http_session_close(self._session)
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
 
     def _resolve(self, path_or_url: str) -> str
-        if path_or_url.startswith("http://") or path_or_url.startswith("https://")
+        lp = path_or_url.lower()
+        if lp.startswith("http://") or lp.startswith("https://")
             return path_or_url
         end
         if self.base_url == ""
@@ -612,10 +861,17 @@ class Client
         while b.endswith("/")
             b = b[:len(b) - 1]
         end
-        if path_or_url.startswith("/")
+        if path_or_url.startswith("/") or path_or_url.startswith("?") or path_or_url.startswith("#")
             return b + path_or_url
         end
         return b + "/" + path_or_url
+    end
+
+    def _same_origin(self, resolved_url: str) -> bool
+        if self.base_url == ""
+            return True
+        end
+        return parse_url(self.base_url).host.lower() == parse_url(resolved_url).host.lower()
     end
 
     def set_header(self, name: str, value: str) -> void
@@ -655,74 +911,142 @@ class Client
             if trimmed == ""
                 continue
             end
-            semi = trimmed.find(";")
-            pair = trimmed
-            if semi >= 0
-                pair = trimmed[:semi]
-            end
+            parts = trimmed.split(";")
+            pair = parts[0].strip()
             eq = pair.find("=")
             if eq > 0
                 ck = pair[:eq].strip()
                 cv = pair[eq + 1:].strip()
-                if ck != ""
+                if ck == ""
+                    continue
+                end
+                expired = False
+                for i in range(1, len(parts))
+                    attr_p = parts[i].strip()
+                    aeq = attr_p.find("=")
+                    if aeq > 0
+                        ak = attr_p[:aeq].strip().lower()
+                        av = attr_p[aeq + 1:].strip()
+                        if ak == "max-age"
+                            if av == "0" or av.startswith("-")
+                                expired = True
+                            end
+                        end
+                    end
+                end
+                if expired
+                    if ck in self.cookies
+                        _ = self.cookies.pop(ck)
+                    end
+                else
                     self.cookies[ck] = cv
                 end
             end
         end
     end
 
-    def request_bytes(self, method: str, path: str, body: bytes = b"", headers: dict[str, str]? = None) -> Response
-        merged = _merge_headers(self.headers, headers)
-        if len(self.cookies) > 0
-            has_cookie = False
-            for k in merged
-                if k.lower() == "cookie"
-                    has_cookie = True
-                end
-            end
-            if not has_cookie
-                cparts: list[str] = []
-                for ck in self.cookies
-                    cparts.append(f"{ck}={self.cookies[ck]}")
-                end
-                merged["Cookie"] = "; ".join(cparts)
+    def _retry_delay_ms(self, attempt: int, resp: Response?) -> int
+        if resp != None
+            ra = resp.header("retry-after", "").strip()
+            if ra != "" and ra.isdigit()
+                ms = int(ra) * 1000
+                return ms if ms <= 10000 else 10000
             end
         end
-        resp = request_bytes(method, self._resolve(path), body, merged, self.timeout_ms)
-        self._absorb_cookies(resp)
-        return resp
+        d = self.retry_backoff_ms
+        k = 0
+        while k < attempt and d < 10000
+            d = d * 2
+            k += 1
+        end
+        return d if d <= 10000 else 10000
     end
 
-    def request(self, method: str, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
-        return self.request_bytes(method, path, bytes(body), headers)
+    def _request_bytes_opt(self, method: str, path: str, body: bytes = b"", headers: dict[str, str]? = None, decode_body: bool = True, params: dict[str, str]? = None) -> Response
+        resolved = self._resolve(path)
+        if params != None
+            resolved = append_query(resolved, params)
+        end
+        same_orig = self._same_origin(resolved)
+        merged = _merge_headers(self.headers, headers)
+        if same_orig and len(self.cookies) > 0 and not _has_header_ci(merged, "cookie")
+            cparts: list[str] = []
+            for ck in self.cookies
+                cparts.append(f"{ck}={self.cookies[ck]}")
+            end
+            merged["Cookie"] = "; ".join(cparts)
+        end
+        sess_opt: ptr? = None if self._closed else self._session
+        attempts = 1 + (self.max_retries if self.max_retries > 0 else 0)
+        for attempt in range(attempts)
+            try
+                resp = _request_bytes_impl(
+                    method, resolved, body, merged, self.timeout_ms,
+                    decode_body, self.follow_redirects, self.max_redirects,
+                    self.verify_tls, self.proxy, None, sess_opt
+                )
+                is_transient = (resp.status == 429 or resp.status == 502 or resp.status == 503 or resp.status == 504)
+                if is_transient and attempt + 1 < attempts
+                    time.sleep_ms(self._retry_delay_ms(attempt, resp))
+                    continue
+                end
+                final_u = resp.url if resp.url != "" else resolved
+                if self._same_origin(final_u)
+                    self._absorb_cookies(resp)
+                end
+                return resp
+            catch err
+                if attempt + 1 < attempts
+                    time.sleep_ms(self._retry_delay_ms(attempt, None))
+                    continue
+                end
+                raise err
+            end
+        end
+        return _request_bytes_impl(
+            method, resolved, body, merged, self.timeout_ms,
+            decode_body, self.follow_redirects, self.max_redirects,
+            self.verify_tls, self.proxy, None, sess_opt
+        )
     end
 
-    def get(self, path: str, headers: dict[str, str]? = None) -> Response
-        return self.request_bytes("GET", path, b"", headers)
+    def request_bytes(self, method: str, path: str, body: bytes = b"", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self._request_bytes_opt(method, path, body, headers, True, params)
     end
 
-    def delete(self, path: str, headers: dict[str, str]? = None) -> Response
-        return self.request_bytes("DELETE", path, b"", headers)
+    def request(self, method: str, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request_bytes(method, path, bytes(body), headers, params)
     end
 
-    def head(self, path: str, headers: dict[str, str]? = None) -> Response
-        return self.request_bytes("HEAD", path, b"", headers)
+    def get(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request_bytes("GET", path, b"", headers, params)
     end
 
-    def post(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
-        return self.request("POST", path, body, headers)
+    def delete(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request_bytes("DELETE", path, b"", headers, params)
     end
 
-    def put(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
-        return self.request("PUT", path, body, headers)
+    def head(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request_bytes("HEAD", path, b"", headers, params)
     end
 
-    def patch(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
-        return self.request("PATCH", path, body, headers)
+    def post(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request("POST", path, body, headers, params)
+    end
+
+    def put(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request("PUT", path, body, headers, params)
+    end
+
+    def patch(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        return self.request("PATCH", path, body, headers, params)
     end
 
     def post_form(self, path: str, form: dict[str, str], headers: dict[str, str]? = None) -> Response
-        hdrs = _ensure_content_type(headers, "application/x-www-form-urlencoded")
+        hdrs = headers
+        if not _has_header_ci(self.headers, "content-type") and not _has_header_ci(headers, "content-type")
+            hdrs = _ensure_content_type(headers, "application/x-www-form-urlencoded")
+        end
         return self.request("POST", path, build_query(form), hdrs)
     end
 
@@ -739,36 +1063,112 @@ class Client
     end
 
     def post_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
-        hdrs = _ensure_content_type(headers, "application/json")
+        hdrs = headers
+        if not _has_header_ci(self.headers, "content-type") and not _has_header_ci(headers, "content-type")
+            hdrs = _ensure_content_type(headers, "application/json")
+        end
         return self.request("POST", path, json.stringify(data), hdrs)
     end
 
     def put_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
-        hdrs = _ensure_content_type(headers, "application/json")
+        hdrs = headers
+        if not _has_header_ci(self.headers, "content-type") and not _has_header_ci(headers, "content-type")
+            hdrs = _ensure_content_type(headers, "application/json")
+        end
         return self.request("PUT", path, json.stringify(data), hdrs)
     end
 
     def patch_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
-        hdrs = _ensure_content_type(headers, "application/json")
+        hdrs = headers
+        if not _has_header_ci(self.headers, "content-type") and not _has_header_ci(headers, "content-type")
+            hdrs = _ensure_content_type(headers, "application/json")
+        end
         return self.request("PATCH", path, json.stringify(data), hdrs)
     end
 
-    def get_json(self, path: str, headers: dict[str, str]? = None) -> json.Json
-        return self.get(path, headers).json()
+    def get_json(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> json.Json
+        resp = self.get(path, headers, params)
+        resp.raise_for_status()
+        return resp.json()
     end
 
-    def download(self, path: str, dst_path: str, headers: dict[str, str]? = None) -> Response
-        resp = self.get(path, headers)
+    def download(self, path: str, dst_path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Response
+        resp = self._request_bytes_opt("GET", path, b"", headers, False, params)
         resp.raise_for_status()
         resp.save_to(dst_path)
         return resp
     end
+
+    def try_get(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.get(path, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_post(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.post(path, body, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_put(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.put(path, body, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_patch(self, path: str, body: str = "", headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.patch(path, body, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_delete(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.delete(path, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_post_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.post_json(path, data, headers))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
+
+    def try_get_json(self, path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[json.Json, str]
+        try
+            return Result[json.Json, str].Ok(self.get_json(path, headers, params))
+        catch e
+            return Result[json.Json, str].Err(e)
+        end
+    end
+
+    def try_download(self, path: str, dst_path: str, headers: dict[str, str]? = None, params: dict[str, str]? = None) -> Result[Response, str]
+        try
+            return Result[Response, str].Ok(self.download(path, dst_path, headers, params))
+        catch e
+            return Result[Response, str].Err(e)
+        end
+    end
 end
 
-def client(base_url: str = "", timeout_ms: int = 30000) -> Client
+def client(base_url: str = "", timeout_ms: int = 30000, proxy: str = "") -> Client
     hdrs: dict[str, str] = {}
     ck: dict[str, str] = {}
-    return Client(base_url, hdrs, ck, timeout_ms)
+    sess = np_http_session_new(proxy)
+    return Client(base_url, hdrs, ck, timeout_ms, True, 10, True, proxy, 0, 200, sess, False)
 end
 
 # ---- Lightweight HTTP/1.1 Server Helpers (built on std/net) ----
@@ -782,6 +1182,34 @@ class ServerRequest
     headers: dict[str, str]
     content: bytes
     body: str
+    params: dict[str, str]
+
+    def __init__(
+        self,
+        method: str,
+        path: str,
+        raw_path: str,
+        query: str,
+        version: str,
+        headers: dict[str, str],
+        content: bytes,
+        body: str,
+        params: dict[str, str]? = None
+    )
+        self.method = method
+        self.path = path
+        self.raw_path = raw_path
+        self.query = query
+        self.version = version
+        self.headers = headers
+        self.content = content
+        self.body = body
+        if params != None
+            self.params = params
+        else
+            self.params = {}
+        end
+    end
 
     def header(self, name: str, default: str = "") -> str
         key = name.lower()
@@ -791,12 +1219,50 @@ class ServerRequest
         return default
     end
 
+    def param(self, name: str, default: str = "") -> str
+        if name in self.params
+            return self.params[name]
+        end
+        return default
+    end
+
     def query_params(self) -> dict[str, str]
         return parse_query(self.query)
     end
 
+    def query_params_multi(self) -> dict[str, list[str]]
+        return parse_query_multi(self.query)
+    end
+
+    def cookies(self) -> dict[str, str]
+        out: dict[str, str] = {}
+        raw = self.header("cookie", "")
+        if raw == ""
+            return out
+        end
+        for part in raw.split(";")
+            trimmed = part.strip()
+            if trimmed == ""
+                continue
+            end
+            eq = trimmed.find("=")
+            if eq > 0
+                ck = trimmed[:eq].strip()
+                cv = trimmed[eq + 1:].strip()
+                if ck != ""
+                    out[ck] = cv
+                end
+            end
+        end
+        return out
+    end
+
     def json(self) -> json.Json
         return json.parse(self.body)
+    end
+
+    def try_json(self) -> Result[json.Json, str]
+        return json.try_parse(self.body)
     end
 end
 
@@ -804,9 +1270,52 @@ class ServerResponse
     status: int
     headers: dict[str, str]
     content: bytes
+    extra_headers: list[str]
+
+    def __init__(self, status: int, headers: dict[str, str], content: bytes)
+        self.status = status
+        self.headers = headers
+        self.content = content
+        self.extra_headers = []
+    end
 
     def set_header(self, name: str, value: str) -> void
-        self.headers[name] = value
+        _validate_header(name, value)
+        _set_header_ci(self.headers, name, value)
+    end
+
+    def add_header(self, name: str, value: str) -> void
+        _validate_header(name, value)
+        self.extra_headers.append(f"{name}: {value}")
+    end
+
+    def set_cookie(
+        self,
+        name: str,
+        value: str,
+        path: str = "/",
+        http_only: bool = True,
+        secure: bool = False,
+        same_site: str = "",
+        max_age: int = -1
+    ) -> void
+        cval = f"{name}={value}"
+        if path != ""
+            cval += f"; Path={path}"
+        end
+        if max_age >= 0
+            cval += f"; Max-Age={max_age}"
+        end
+        if http_only
+            cval += "; HttpOnly"
+        end
+        if secure
+            cval += "; Secure"
+        end
+        if same_site != ""
+            cval += f"; SameSite={same_site}"
+        end
+        self.add_header("Set-Cookie", cval)
     end
 
     def to_bytes(self) -> bytes
@@ -814,13 +1323,24 @@ class ServerResponse
         has_cl = False
         has_conn = False
         for k in self.headers
+            v = self.headers[k]
+            _validate_header(k, v)
             kl = k.lower()
             if kl == "content-length"
                 has_cl = True
             elif kl == "connection"
                 has_conn = True
             end
-            lines.append(f"{k}: {self.headers[k]}")
+            lines.append(f"{k}: {v}")
+        end
+        for eh in self.extra_headers
+            ehl = eh.lower()
+            if ehl.startswith("content-length:")
+                has_cl = True
+            elif ehl.startswith("connection:")
+                has_conn = True
+            end
+            lines.append(eh)
         end
         if not has_cl
             lines.append(f"Content-Length: {len(self.content)}")
@@ -858,25 +1378,143 @@ def redirect_response(location: str, status: int = 302) -> ServerResponse
     return ServerResponse(status, hdrs, b"")
 end
 
-def read_request(conn: net.TcpStream) -> ServerRequest
-    raw_head = conn.recv_until(b"\r\n\r\n").to_str()
+def _find_bytes(hay: bytes, needle: bytes, start: int = 0) -> int
+    n = len(hay)
+    m = len(needle)
+    if m == 0
+        return start if start <= n else -1
+    end
+    if start < 0
+        start = 0
+    end
+    if start + m > n
+        return -1
+    end
+    first = needle[0]
+    limit = n - m
+    i = start
+    while i <= limit
+        if hay[i] == first
+            ok = True
+            k = 1
+            while k < m
+                if hay[i + k] != needle[k]
+                    ok = False
+                    break
+                end
+                k += 1
+            end
+            if ok
+                return i
+            end
+        end
+        i += 1
+    end
+    return -1
+end
+
+def _read_chunked_body_buffered(conn: net.TcpStream, initial: bytes, max_body_bytes: int) -> bytes
+    buf = bytes(len(initial))
+    if len(initial) > 0
+        buf = initial[0:]
+    end
+    out = bytes(0)
+    while True
+        crlf = _find_bytes(buf, b"\r\n", 0)
+        while crlf < 0
+            if len(buf) > 4096
+                raise "HttpError: chunk size line too long"
+            end
+            part = conn.recv(4096)
+            if len(part) == 0
+                raise "HttpError: malformed chunked request body"
+            end
+            buf.extend(part)
+            crlf = _find_bytes(buf, b"\r\n", 0)
+        end
+        sz_str = buf[:crlf].to_str().strip()
+        buf = buf[crlf + 2:]
+        semi = sz_str.find(";")
+        if semi >= 0
+            sz_str = sz_str[:semi].strip()
+        end
+        if sz_str == ""
+            raise "HttpError: empty chunk size"
+        end
+        chunk_sz = 0
+        for i in range(len(sz_str))
+            hv = _hex_val(ord(sz_str[i]))
+            if hv < 0
+                raise f"HttpError: invalid chunk size '{sz_str}'"
+            end
+            chunk_sz = chunk_sz * 16 + hv
+        end
+        if chunk_sz == 0
+            while _find_bytes(buf, b"\r\n", 0) < 0
+                part = conn.recv(4096)
+                if len(part) == 0
+                    break
+                end
+                buf.extend(part)
+            end
+            break
+        end
+        if len(out) + chunk_sz > max_body_bytes
+            raise "HttpError: chunked request body exceeds max_body_bytes"
+        end
+        need = chunk_sz + 2
+        while len(buf) < need
+            part = conn.recv(4096)
+            if len(part) == 0
+                raise "HttpError: unexpected EOF in chunked request body"
+            end
+            buf.extend(part)
+        end
+        out.extend(buf[:chunk_sz])
+        if buf[chunk_sz:need] != b"\r\n"
+            raise "HttpError: missing CRLF after chunk data"
+        end
+        buf = buf[need:]
+    end
+    return out
+end
+
+def read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> ServerRequest
+    raw_buf = bytes(0)
+    hdr_end = -1
+    while hdr_end < 0
+        if len(raw_buf) >= 65536
+            raise "HttpError: HTTP request headers exceed 64KB limit"
+        end
+        part = conn.recv(4096)
+        if len(part) == 0
+            break
+        end
+        raw_buf.extend(part)
+        hdr_end = _find_bytes(raw_buf, b"\r\n\r\n", 0)
+    end
+    if hdr_end < 0
+        raise "HttpError: incomplete or empty HTTP request"
+    end
+    raw_head = raw_buf[:hdr_end].to_str()
+    leftover = raw_buf[hdr_end + 4:]
     clean = raw_head.replace("\r\n", "\n")
     lines = clean.split("\n")
     req_line = ""
     if len(lines) > 0
-        req_line = lines[0]
+        req_line = lines[0].strip()
+    end
+    if req_line == ""
+        raise "HttpError: empty HTTP request line"
     end
     parts = req_line.split(" ")
-    method = "GET"
-    raw_path = "/"
+    if len(parts) < 2 or parts[0] == "" or parts[1] == ""
+        raise f"HttpError: malformed HTTP request line '{req_line}'"
+    end
+    method = parts[0]
+    raw_path = parts[1]
     version = "HTTP/1.1"
-    if len(parts) >= 1 and parts[0] != ""
-        method = parts[0]
-    end
-    if len(parts) >= 2
-        raw_path = parts[1]
-    end
-    if len(parts) >= 3
+    if len(parts) >= 3 and parts[2] != ""
         version = parts[2]
     end
     path = raw_path
@@ -898,36 +1536,77 @@ def read_request(conn: net.TcpStream) -> ServerRequest
         end
         k = line[:colon].strip().lower()
         v = line[colon + 1:].strip()
-        if k != ""
+        if k == ""
+            continue
+        end
+        if k in hdrs
+            if k == "cookie"
+                hdrs[k] = hdrs[k] + "; " + v
+            else
+                hdrs[k] = hdrs[k] + ", " + v
+            end
+        else
             hdrs[k] = v
         end
     end
-    cl = 0
-    if "content-length" in hdrs
-        cl = int(hdrs["content-length"])
-    end
     content = b""
-    if cl > 0
-        content = conn.recv_exact(cl)
+    is_chunked = ("transfer-encoding" in hdrs) and ("chunked" in hdrs["transfer-encoding"].lower())
+    if is_chunked
+        content = _read_chunked_body_buffered(conn, leftover, max_body_bytes)
+    elif "content-length" in hdrs
+        cl_str = hdrs["content-length"].strip()
+        if cl_str == "" or not cl_str.isdigit()
+            raise f"HttpError: invalid Content-Length '{cl_str}'"
+        end
+        cl = int(cl_str)
+        if cl < 0 or cl > max_body_bytes
+            raise f"HttpError: Content-Length {cl} exceeds limit"
+        end
+        if cl > 0
+            if len(leftover) >= cl
+                content = leftover[:cl]
+            else
+                content = bytes(0)
+                if len(leftover) > 0
+                    content.extend(leftover)
+                end
+                content.extend(conn.recv_exact(cl - len(leftover)))
+            end
+        end
     end
     return ServerRequest(method, path, raw_path, query, version, hdrs, content, content.to_str())
 end
 
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
-    conn.send(resp.to_bytes())
+    conn.send_all(resp.to_bytes())
 end
 
-def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_request(
+    method: str,
+    url: str,
+    body: str = "",
+    headers: dict[str, str]? = None,
+    timeout_ms: int = 30000,
+    params: dict[str, str]? = None
+) -> Result[Response, str]
     try
-        return Result[Response, str].Ok(get(url, headers, timeout_ms))
+        return Result[Response, str].Ok(request(method, url, body, headers, timeout_ms, True, 10, True, "", params))
     catch e
         return Result[Response, str].Err(e)
     end
 end
 
-def try_post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
     try
-        return Result[Response, str].Ok(post(url, body, headers, timeout_ms))
+        return Result[Response, str].Ok(get(url, headers, timeout_ms, params))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(post(url, body, headers, timeout_ms, params))
     catch e
         return Result[Response, str].Err(e)
     end
@@ -941,18 +1620,334 @@ def try_post_json(url: str, data: json.Json, headers: dict[str, str]? = None, ti
     end
 end
 
-def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[json.Json, str]
+def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[json.Json, str]
     try
-        return Result[json.Json, str].Ok(get_json(url, headers, timeout_ms))
+        return Result[json.Json, str].Ok(get_json(url, headers, timeout_ms, params))
     catch e
         return Result[json.Json, str].Err(e)
     end
 end
 
-def try_download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
     try
-        return Result[Response, str].Ok(download(url, path, headers, timeout_ms))
+        return Result[Response, str].Ok(download(url, path, headers, timeout_ms, params))
     catch e
         return Result[Response, str].Err(e)
     end
+end
+
+def try_put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(put(url, body, headers, timeout_ms, params))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(patch(url, body, headers, timeout_ms, params))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000, params: dict[str, str]? = None) -> Result[Response, str]
+    try
+        return Result[Response, str].Ok(delete(url, headers, timeout_ms, params))
+    catch e
+        return Result[Response, str].Err(e)
+    end
+end
+
+def try_read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> Result[ServerRequest, str]
+    try
+        return Result[ServerRequest, str].Ok(read_request(conn, max_body_bytes))
+    catch e
+        return Result[ServerRequest, str].Err(e)
+    end
+end
+
+def mime_type_for(file_path: str) -> str
+    lp = file_path.lower()
+    if lp.endswith(".html") or lp.endswith(".htm")
+        return "text/html; charset=utf-8"
+    elif lp.endswith(".css")
+        return "text/css; charset=utf-8"
+    elif lp.endswith(".js") or lp.endswith(".mjs")
+        return "application/javascript; charset=utf-8"
+    elif lp.endswith(".json")
+        return "application/json; charset=utf-8"
+    elif lp.endswith(".txt") or lp.endswith(".md") or lp.endswith(".csv")
+        return "text/plain; charset=utf-8"
+    elif lp.endswith(".xml")
+        return "application/xml; charset=utf-8"
+    elif lp.endswith(".svg")
+        return "image/svg+xml"
+    elif lp.endswith(".png")
+        return "image/png"
+    elif lp.endswith(".jpg") or lp.endswith(".jpeg")
+        return "image/jpeg"
+    elif lp.endswith(".gif")
+        return "image/gif"
+    elif lp.endswith(".webp")
+        return "image/webp"
+    elif lp.endswith(".ico")
+        return "image/x-icon"
+    elif lp.endswith(".wasm")
+        return "application/wasm"
+    elif lp.endswith(".pdf")
+        return "application/pdf"
+    elif lp.endswith(".zip")
+        return "application/zip"
+    end
+    return "application/octet-stream"
+end
+
+def file_response(file_path: str, status: int = 200) -> ServerResponse
+    return bytes_response(fs.read_bytes(file_path), mime_type_for(file_path), status)
+end
+
+def static_file_response(root_dir: str, req_path: str) -> ServerResponse
+    p = req_path
+    q_i = p.find("?")
+    if q_i >= 0
+        p = p[:q_i]
+    end
+    h_i = p.find("#")
+    if h_i >= 0
+        p = p[:h_i]
+    end
+    decoded = url_decode(p)
+    raw_b = bytes(decoded)
+    for i in range(len(raw_b))
+        if raw_b[i] == 0
+            return text_response("Forbidden", 403)
+        end
+    end
+    norm = decoded.replace("\\", "/")
+    while norm.startswith("/")
+        norm = norm[1:]
+    end
+    if ":" in norm
+        return text_response("Forbidden", 403)
+    end
+    segs: list[str] = []
+    for seg in norm.split("/")
+        if seg == "" or seg == "."
+            continue
+        end
+        if seg == ".."
+            return text_response("Forbidden", 403)
+        end
+        segs.append(seg)
+    end
+    base = root_dir
+    while base.endswith("/") or base.endswith("\\")
+        base = base[:len(base) - 1]
+    end
+    target = base
+    for seg in segs
+        target = target + "/" + seg
+    end
+    if fs.is_dir(target)
+        target = target + "/index.html"
+    end
+    if not fs.is_file(target)
+        return text_response("Not Found", 404)
+    end
+    return file_response(target, 200)
+end
+
+def _split_path_segs(p: str) -> list[str]
+    out: list[str] = []
+    for seg in p.split("/")
+        if seg != ""
+            out.append(seg)
+        end
+    end
+    return out
+end
+
+def _match_route(pattern: str, req_path: str) -> dict[str, str]?
+    p_segs = _split_path_segs(pattern)
+    r_segs = _split_path_segs(req_path)
+    params: dict[str, str] = {}
+    np = len(p_segs)
+    nr = len(r_segs)
+    i = 0
+    while i < np
+        ps = p_segs[i]
+        if ps == "*"
+            return params
+        end
+        if i >= nr
+            return None
+        end
+        rs = r_segs[i]
+        if ps.startswith(":") and len(ps) > 1
+            params[ps[1:]] = url_decode(rs)
+        elif ps != rs
+            return None
+        end
+        i += 1
+    end
+    if i != nr
+        return None
+    end
+    return params
+end
+
+class Route
+    method: str
+    pattern: str
+    handler: (ServerRequest) -> ServerResponse
+end
+
+class Server
+    host: str
+    port: int
+    max_body_bytes: int
+    _listener: net.TcpListener?
+    _routes: list[Route]
+    _static_prefix: str
+    _static_dir: str
+    _running: bool
+
+    def route(self, method: str, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self._routes.append(Route(method.upper(), pattern, handler))
+    end
+
+    def get(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self.route("GET", pattern, handler)
+    end
+
+    def post(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self.route("POST", pattern, handler)
+    end
+
+    def put(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self.route("PUT", pattern, handler)
+    end
+
+    def patch(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self.route("PATCH", pattern, handler)
+    end
+
+    def delete(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+        self.route("DELETE", pattern, handler)
+    end
+
+    def static_dir(self, url_prefix: str, root_dir: str) -> void
+        p = url_prefix
+        if not p.startswith("/")
+            p = "/" + p
+        end
+        while len(p) > 1 and p.endswith("/")
+            p = p[:len(p) - 1]
+        end
+        self._static_prefix = p
+        self._static_dir = root_dir
+    end
+
+    def dispatch(self, req: ServerRequest) -> ServerResponse
+        rm = req.method.upper()
+        path_matched = False
+        for rt in self._routes
+            if let p = _match_route(rt.pattern, req.path)
+                path_matched = True
+                if rt.method == rm or (rm == "HEAD" and rt.method == "GET")
+                    req.params = p
+                    try
+                        return rt.handler(req)
+                    catch err
+                        return text_response(f"Internal Server Error: {err}", 500)
+                    end
+                end
+            end
+        end
+        if self._static_dir != "" and (rm == "GET" or rm == "HEAD")
+            pref = self._static_prefix
+            if pref == "/" or req.path == pref or req.path.startswith(pref + "/")
+                rel = req.path if pref == "/" else req.path[len(pref):]
+                if rel == ""
+                    rel = "/"
+                end
+                return static_file_response(self._static_dir, rel)
+            end
+        end
+        if path_matched
+            return text_response("Method Not Allowed", 405)
+        end
+        return text_response("Not Found", 404)
+    end
+
+    def listen(self) -> int
+        if self._listener == None
+            ln = net.tcp_listen(self.host, self.port)
+            self._listener = ln
+            self.port = ln.local_port()
+        end
+        return self.port
+    end
+
+    def handle_one(self) -> bool
+        _ = self.listen()
+        ln = self._listener
+        if ln == None
+            return False
+        end
+        conn = ln.accept()
+        defer conn.close()
+        req_res = try_read_request(conn, self.max_body_bytes)
+        if req_res.is_err()
+            write_response(conn, text_response("Bad Request", 400))
+            return True
+        end
+        resp = self.dispatch(req_res.unwrap())
+        write_response(conn, resp)
+        return True
+    end
+
+    def serve_n(self, count: int) -> void
+        _ = self.listen()
+        self._running = True
+        for _i in range(count)
+            if not self._running
+                break
+            end
+            _ok = self.handle_one()
+        end
+        self._running = False
+    end
+
+    def serve(self) -> void
+        _ = self.listen()
+        self._running = True
+        while self._running
+            _ok = self.handle_one()
+        end
+    end
+
+    def stop(self) -> void
+        self._running = False
+    end
+
+    def close(self) -> void
+        self._running = False
+        ln = self._listener
+        if ln != None
+            ln.close()
+            self._listener = None
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def server(host: str = "127.0.0.1", port: int = 0) -> Server
+    rts: list[Route] = []
+    return Server(host, port, 16777216, None, rts, "/", "", False)
 end

@@ -872,7 +872,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.48.2)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.48.5)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -1868,7 +1868,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.48.2 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.48.5 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;

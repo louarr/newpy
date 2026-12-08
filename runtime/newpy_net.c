@@ -914,9 +914,86 @@ typedef struct NpHttpResponse {
     char* raw_headers;
     uint8_t* body;
     int64_t body_len;
+    char* final_url;
 } NpHttpResponse;
 
 #ifdef _WIN32
+#ifndef WINHTTP_OPTION_DECOMPRESSION
+#define WINHTTP_OPTION_DECOMPRESSION 118
+#endif
+#ifndef WINHTTP_DECOMPRESSION_FLAG_ALL
+#define WINHTTP_DECOMPRESSION_FLAG_ALL 0x3
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY
+#define WINHTTP_OPTION_REDIRECT_POLICY 88
+#endif
+#ifndef WINHTTP_OPTION_REDIRECT_POLICY_NEVER
+#define WINHTTP_OPTION_REDIRECT_POLICY_NEVER 0
+#endif
+#ifndef WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS
+#define WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS 89
+#endif
+
+typedef struct NpHttpSession {
+    HINTERNET hSession;
+    HINTERNET hConnect;
+    wchar_t* last_host;
+    INTERNET_PORT last_port;
+    int closed;
+} NpHttpSession;
+
+static wchar_t* np_utf8_to_wide_alloc(const char* s);
+static char* np_wide_to_utf8_alloc(const wchar_t* w);
+
+static void np_http_session_finalize(void* sh) {
+    NpHttpSession* s = (NpHttpSession*)sh;
+    if (!s || s->closed) return;
+    s->closed = 1;
+    if (s->hConnect) { WinHttpCloseHandle(s->hConnect); s->hConnect = NULL; }
+    if (s->hSession) { WinHttpCloseHandle(s->hSession); s->hSession = NULL; }
+    free(s->last_host);
+    s->last_host = NULL;
+}
+
+static HINTERNET np_winhttp_open_session(const char* proxy) {
+    HINTERNET hs = NULL;
+    if (proxy && proxy[0] != '\0') {
+        wchar_t* wp = np_utf8_to_wide_alloc(proxy);
+        if (wp) {
+            hs = WinHttpOpen(L"NewPy/0.48", WINHTTP_ACCESS_TYPE_NAMED_PROXY, wp, L"<local>", 0);
+            free(wp);
+        }
+    }
+    if (!hs) {
+#ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+        hs = WinHttpOpen(L"NewPy/0.48", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+#endif
+    }
+    if (!hs) {
+        hs = WinHttpOpen(L"NewPy/0.48", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (hs) {
+        DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+        WinHttpSetOption(hs, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
+    }
+    return hs;
+}
+
+void* np_http_session_new(const char* proxy) {
+    NpHttpSession* s = (NpHttpSession*)np_alloc_finalizable((int64_t)sizeof(NpHttpSession), np_http_session_finalize);
+    memset(s, 0, sizeof(NpHttpSession));
+    s->hSession = np_winhttp_open_session(proxy);
+    return s;
+}
+
+void np_http_session_close(void* sh) {
+    NpHttpSession* s = (NpHttpSession*)sh;
+    if (!s) return;
+    np_gc_set_finalizer(s, NULL);
+    np_http_session_finalize(s);
+}
 static wchar_t* np_utf8_to_wide_alloc(const char* s) {
     if (!s) s = "";
     int needed = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
@@ -947,13 +1024,18 @@ static char* np_wide_to_utf8_alloc(const wchar_t* w) {
     return out;
 }
 
-void* np_http_request(
+void* np_http_request_ex(
+    void* session_h,
     const char* method,
     const char* url,
     const char* headers_crlf,
     const void* body,
     int64_t body_len,
-    int64_t timeout_ms
+    int64_t timeout_ms,
+    int64_t follow_redirects,
+    int64_t max_redirects,
+    int64_t verify_tls,
+    const char* proxy
 ) {
     if (!url || url[0] == '\0') {
         np_throw("HttpError: empty URL");
@@ -977,12 +1059,16 @@ void* np_http_request(
     wchar_t* full_path = (wchar_t*)malloc((url_wlen * 2 + 32) * sizeof(wchar_t));
     wchar_t* raw_hdrs_w = NULL;
     char* raw_hdrs_u8 = NULL;
+    char* final_url_u8 = NULL;
     uint8_t* resp_body = NULL;
     int64_t resp_len = 0;
     int64_t resp_cap = 0;
 
-    HINTERNET hSession = NULL;
+    NpHttpSession* sess = (NpHttpSession*)session_h;
+    bool borrowed_session = (sess != NULL && !sess->closed && sess->hSession != NULL);
+    HINTERNET hSession = borrowed_session ? sess->hSession : NULL;
     HINTERNET hConnect = NULL;
+    bool borrowed_connect = false;
     HINTERNET hRequest = NULL;
     NpHttpResponse* result = NULL;
 
@@ -1020,6 +1106,12 @@ void* np_http_request(
         goto done;
     }
 
+    /* Strip #fragment before building full_path so it is never sent on the wire */
+    wchar_t* frag_p = wcschr(path_buf, L'#');
+    if (frag_p) *frag_p = L'\0';
+    wchar_t* frag_e = wcschr(extra_buf, L'#');
+    if (frag_e) *frag_e = L'\0';
+
     size_t fp_len = 0;
     if (path_buf[0] == L'\0') {
         full_path[0] = L'/';
@@ -1035,13 +1127,8 @@ void* np_http_request(
     }
     full_path[fp_len] = L'\0';
 
-#ifdef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
-    hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                           WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-#endif
     if (!hSession) {
-        hSession = WinHttpOpen(L"NewPy/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY,
-                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        hSession = np_winhttp_open_session(proxy);
     }
     if (!hSession) {
         snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpen failed (win32=%lu)",
@@ -1054,7 +1141,25 @@ void* np_http_request(
         WinHttpSetTimeouts(hSession, tmo, tmo, tmo, tmo);
     }
 
-    hConnect = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
+    if (borrowed_session) {
+        if (sess->hConnect && sess->last_host && _wcsicmp(sess->last_host, host_buf) == 0 && sess->last_port == uc.nPort) {
+            hConnect = sess->hConnect;
+            borrowed_connect = true;
+        } else {
+            if (sess->hConnect) { WinHttpCloseHandle(sess->hConnect); sess->hConnect = NULL; }
+            free(sess->last_host);
+            sess->last_host = NULL;
+            hConnect = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
+            if (hConnect) {
+                sess->hConnect = hConnect;
+                sess->last_host = _wcsdup(host_buf);
+                sess->last_port = uc.nPort;
+                borrowed_connect = true;
+            }
+        }
+    } else {
+        hConnect = WinHttpConnect(hSession, host_buf, uc.nPort, 0);
+    }
     if (!hConnect) {
         snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpConnect failed for '%s' (win32=%lu)",
                  url, (unsigned long)GetLastError());
@@ -1068,6 +1173,27 @@ void* np_http_request(
         snprintf(err_msg, sizeof(err_msg), "HttpError: WinHttpOpenRequest failed (win32=%lu)",
                  (unsigned long)GetLastError());
         goto done;
+    }
+
+    {
+        DWORD decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_DECOMPRESSION, &decomp, sizeof(decomp));
+        DWORD dis_cookies = WINHTTP_DISABLE_COOKIES;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_DISABLE_FEATURE, &dis_cookies, sizeof(dis_cookies));
+    }
+    if (!follow_redirects) {
+        DWORD redir_pol = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redir_pol, sizeof(redir_pol));
+    } else if (max_redirects > 0) {
+        DWORD max_r = (DWORD)max_redirects;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, &max_r, sizeof(max_r));
+    }
+    if (!verify_tls && uc.nScheme == INTERNET_SCHEME_HTTPS) {
+        DWORD sec_flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+                          SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE |
+                          SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
+                          SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+        WinHttpSetOption(hRequest, WINHTTP_OPTION_SECURITY_FLAGS, &sec_flags, sizeof(sec_flags));
     }
 
     if (w_headers && w_headers[0] != L'\0') {
@@ -1162,6 +1288,22 @@ void* np_http_request(
         resp_len += (int64_t)did_read;
     }
 
+    DWORD final_url_bytes = 0;
+    WinHttpQueryOption(hRequest, WINHTTP_OPTION_URL, NULL, &final_url_bytes);
+    if (final_url_bytes > 0) {
+        wchar_t* fu_w = (wchar_t*)malloc(final_url_bytes + sizeof(wchar_t));
+        if (fu_w) {
+            if (WinHttpQueryOption(hRequest, WINHTTP_OPTION_URL, fu_w, &final_url_bytes)) {
+                fu_w[final_url_bytes / sizeof(wchar_t)] = L'\0';
+                final_url_u8 = np_wide_to_utf8_alloc(fu_w);
+            }
+            free(fu_w);
+        }
+    }
+    if (!final_url_u8) {
+        final_url_u8 = _strdup(url);
+    }
+
     result = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
     if (!result) {
         snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory allocating response");
@@ -1171,15 +1313,18 @@ void* np_http_request(
     result->raw_headers = raw_hdrs_u8;
     result->body = resp_body;
     result->body_len = resp_len;
+    result->final_url = final_url_u8;
     raw_hdrs_u8 = NULL;
     resp_body = NULL;
+    final_url_u8 = NULL;
 
 done:
     if (hRequest) WinHttpCloseHandle(hRequest);
-    if (hConnect) WinHttpCloseHandle(hConnect);
-    if (hSession) WinHttpCloseHandle(hSession);
+    if (hConnect && !borrowed_connect) WinHttpCloseHandle(hConnect);
+    if (hSession && !borrowed_session) WinHttpCloseHandle(hSession);
     free(raw_hdrs_w);
     free(raw_hdrs_u8);
+    free(final_url_u8);
     free(resp_body);
     free(full_path);
     free(extra_buf);
@@ -1195,6 +1340,33 @@ done:
     return result;
 }
 #else
+typedef struct NpHttpSession {
+    char* proxy;
+    int closed;
+} NpHttpSession;
+
+static void np_http_session_finalize(void* sh) {
+    NpHttpSession* s = (NpHttpSession*)sh;
+    if (!s || s->closed) return;
+    s->closed = 1;
+    free(s->proxy);
+    s->proxy = NULL;
+}
+
+void* np_http_session_new(const char* proxy) {
+    NpHttpSession* s = (NpHttpSession*)np_alloc_finalizable((int64_t)sizeof(NpHttpSession), np_http_session_finalize);
+    memset(s, 0, sizeof(NpHttpSession));
+    s->proxy = (proxy && proxy[0]) ? strdup(proxy) : NULL;
+    return s;
+}
+
+void np_http_session_close(void* sh) {
+    NpHttpSession* s = (NpHttpSession*)sh;
+    if (!s) return;
+    np_gc_set_finalizer(s, NULL);
+    np_http_session_finalize(s);
+}
+
 static bool np_strcasestr_header(const char* hdrs, const char* needle) {
     if (!hdrs || !needle) return false;
     size_t nlen = strlen(needle);
@@ -1210,6 +1382,19 @@ static bool np_strcasestr_header(const char* hdrs, const char* needle) {
     return false;
 }
 
+static bool np_strcasecmp_exact(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a == ' ' || *a == '\t') a++;
+    size_t alen = strlen(a);
+    while (alen > 0 && (a[alen - 1] == ' ' || a[alen - 1] == '\t' || a[alen - 1] == '\r')) alen--;
+    size_t blen = strlen(b);
+    if (alen != blen) return false;
+    for (size_t i = 0; i < blen; ++i) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
+
 static bool np_header_contains_ci(const char* val, const char* sub) {
     if (!val || !sub) return false;
     size_t slen = strlen(sub);
@@ -1223,7 +1408,7 @@ static bool np_header_contains_ci(const char* val, const char* sub) {
     return false;
 }
 
-void* np_http_request(
+static void* np_http_request_posix_single(
     const char* method,
     const char* url,
     const char* headers_crlf,
@@ -1244,12 +1429,15 @@ void* np_http_request(
     }
 
     const char* rest = url + 7;
-    const char* slash = strchr(rest, '/');
-    const char* qmark = strchr(rest, '?');
+    const char* hash = strchr(rest, '#');
+    size_t rest_len = hash ? (size_t)(hash - rest) : strlen(rest);
+
+    const char* slash = (const char*)memchr(rest, '/', rest_len);
+    const char* qmark = (const char*)memchr(rest, '?', rest_len);
     const char* path_start = slash;
     if (!path_start || (qmark && qmark < path_start)) path_start = qmark;
 
-    size_t hostport_len = path_start ? (size_t)(path_start - rest) : strlen(rest);
+    size_t hostport_len = path_start ? (size_t)(path_start - rest) : rest_len;
     if (hostport_len == 0 || hostport_len >= 512) {
         np_throwf("HttpError: invalid host in URL '%s'", url);
     }
@@ -1281,17 +1469,23 @@ void* np_http_request(
         np_throwf("HttpError: invalid port in URL '%s'", url);
     }
 
-    const char* path_str = "/";
     char* alloc_path = NULL;
-    if (path_start && path_start[0] != '\0') {
+    const char* path_str = "/";
+    if (path_start && (size_t)(path_start - rest) < rest_len) {
+        size_t plen = rest_len - (size_t)(path_start - rest);
         if (path_start[0] == '?') {
-            size_t plen = strlen(path_start);
             alloc_path = (char*)malloc(plen + 2);
+            if (!alloc_path) np_throw("HttpError: out of memory preparing path");
             alloc_path[0] = '/';
-            memcpy(alloc_path + 1, path_start, plen + 1);
+            memcpy(alloc_path + 1, path_start, plen);
+            alloc_path[plen + 1] = '\0';
             path_str = alloc_path;
         } else {
-            path_str = path_start;
+            alloc_path = (char*)malloc(plen + 1);
+            if (!alloc_path) np_throw("HttpError: out of memory preparing path");
+            memcpy(alloc_path, path_start, plen);
+            alloc_path[plen] = '\0';
+            path_str = alloc_path;
         }
     }
 
@@ -1307,7 +1501,9 @@ void* np_http_request(
     if (!headers_crlf || !np_strcasestr_header(headers_crlf, "connection:")) {
         pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Connection: close\r\n");
     }
-    if (body_len > 0 && (!headers_crlf || !np_strcasestr_header(headers_crlf, "content-length:"))) {
+    bool need_cl = (body_len > 0) ||
+        (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0);
+    if (need_cl && (!headers_crlf || !np_strcasestr_header(headers_crlf, "content-length:"))) {
         pos += snprintf(req_hdr + pos, hdr_cap - (size_t)pos, "Content-Length: %lld\r\n", (long long)body_len);
     }
     if (headers_crlf && headers_crlf[0] != '\0') {
@@ -1323,37 +1519,73 @@ void* np_http_request(
     pos += 2;
 
     free(alloc_path);
+    alloc_path = NULL;
 
+    char err_msg[512];
+    err_msg[0] = '\0';
     int64_t fd = np_net_tcp_connect(host, port, timeout_ms);
+    uint8_t* raw = NULL;
+    char* raw_hdrs = NULL;
+    uint8_t* resp_body = NULL;
+    NpHttpResponse* res_obj = NULL;
+
     if (timeout_ms > 0) np_net_set_timeout(fd, timeout_ms);
-    np_net_tcp_send_all(fd, req_hdr, (int64_t)pos);
+    np_sock_t sock = (np_sock_t)fd;
+
+    const uint8_t* send_ptr = (const uint8_t*)req_hdr;
+    int64_t send_rem = (int64_t)pos;
+    while (send_rem > 0) {
+        int sent = (int)send(sock, (const char*)send_ptr, (int)send_rem, 0);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: failed sending request headers");
+            goto posix_done;
+        }
+        send_ptr += sent;
+        send_rem -= sent;
+    }
     if (body_len > 0 && body) {
-        np_net_tcp_send_all(fd, body, body_len);
+        const uint8_t* bptr = (const uint8_t*)body;
+        int64_t brem = body_len;
+        while (brem > 0) {
+            int chunk = (brem > (int64_t)INT_MAX) ? INT_MAX : (int)brem;
+            int sent = (int)send(sock, (const char*)bptr, chunk, 0);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) {
+                snprintf(err_msg, sizeof(err_msg), "HttpError: failed sending request body");
+                goto posix_done;
+            }
+            bptr += sent;
+            brem -= sent;
+        }
     }
 
     size_t raw_cap = 4096;
     size_t raw_len = 0;
-    uint8_t* raw = (uint8_t*)malloc(raw_cap);
+    raw = (uint8_t*)malloc(raw_cap);
     if (!raw) {
-        np_net_close(fd);
-        np_throw("HttpError: out of memory reading HTTP response");
+        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory reading HTTP response");
+        goto posix_done;
     }
     while (1) {
         if (raw_len + 4096 > raw_cap) {
             raw_cap *= 2;
             uint8_t* nb = (uint8_t*)realloc(raw, raw_cap);
             if (!nb) {
-                free(raw);
-                np_net_close(fd);
-                np_throw("HttpError: out of memory growing HTTP response");
+                snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory growing HTTP response");
+                goto posix_done;
             }
             raw = nb;
         }
-        int64_t n = np_net_tcp_recv(fd, raw + raw_len, 4096);
-        if (n <= 0) break;
-        raw_len += (size_t)n;
+        int got = (int)recv(sock, (char*)(raw + raw_len), 4096, 0);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: recv failed (err=%d)", errno);
+            goto posix_done;
+        }
+        if (got == 0) break;
+        raw_len += (size_t)got;
     }
-    np_net_close(fd);
 
     size_t hdr_end = 0;
     size_t sep_len = 0;
@@ -1365,14 +1597,14 @@ void* np_http_request(
         }
     }
     if (sep_len == 0) {
-        free(raw);
-        np_throw("HttpError: malformed HTTP response (missing header terminator)");
+        snprintf(err_msg, sizeof(err_msg), "HttpError: malformed HTTP response (missing header terminator)");
+        goto posix_done;
     }
 
-    char* raw_hdrs = (char*)malloc(hdr_end + 1);
+    raw_hdrs = (char*)malloc(hdr_end + 1);
     if (!raw_hdrs) {
-        free(raw);
-        np_throw("HttpError: out of memory storing HTTP headers");
+        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory storing HTTP headers");
+        goto posix_done;
     }
     memcpy(raw_hdrs, raw, hdr_end);
     raw_hdrs[hdr_end] = '\0';
@@ -1388,36 +1620,47 @@ void* np_http_request(
             const char* line_end = strchr(p, '\n');
             size_t llen = line_end ? (size_t)(line_end - p) : strlen(p);
             char* line = (char*)malloc(llen + 1);
-            memcpy(line, p, llen);
-            line[llen] = '\0';
-            char* colon = strchr(line, ':');
-            if (colon) {
-                *colon = '\0';
-                char* val = colon + 1;
-                while (*val == ' ' || *val == '\t') val++;
-                if (np_header_contains_ci(line, "transfer-encoding") && np_header_contains_ci(val, "chunked")) {
-                    is_chunked = true;
-                } else if (np_header_contains_ci(line, "content-length")) {
-                    content_len = strtoll(val, NULL, 10);
+            if (line) {
+                memcpy(line, p, llen);
+                line[llen] = '\0';
+                char* colon = strchr(line, ':');
+                if (colon) {
+                    *colon = '\0';
+                    char* val = colon + 1;
+                    while (*val == ' ' || *val == '\t') val++;
+                    if (np_strcasecmp_exact(line, "transfer-encoding") && np_header_contains_ci(val, "chunked")) {
+                        is_chunked = true;
+                    } else if (np_strcasecmp_exact(line, "content-length")) {
+                        content_len = strtoll(val, NULL, 10);
+                    }
                 }
+                free(line);
             }
-            free(line);
         }
     }
 
     size_t body_start = hdr_end + sep_len;
     size_t avail_body = raw_len - body_start;
-    uint8_t* resp_body = NULL;
     int64_t resp_len = 0;
 
     if (is_chunked) {
         resp_body = (uint8_t*)malloc(avail_body + 1);
+        if (!resp_body) {
+            snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory decoding chunked body");
+            goto posix_done;
+        }
         size_t cur = body_start;
         while (cur < raw_len) {
             size_t line_end = cur;
-            while (line_end + 1 < raw_len && !(raw[line_end] == '\r' && raw[line_end + 1] == '\n')) {
+            bool found_crlf = false;
+            while (line_end + 1 < raw_len) {
+                if (raw[line_end] == '\r' && raw[line_end + 1] == '\n') {
+                    found_crlf = true;
+                    break;
+                }
                 line_end++;
             }
+            if (!found_crlf) break;
             char len_buf[32];
             size_t lsz = (line_end - cur < 31) ? (line_end - cur) : 31;
             memcpy(len_buf, raw + cur, lsz);
@@ -1425,30 +1668,187 @@ void* np_http_request(
             unsigned long chunk_sz = strtoul(len_buf, NULL, 16);
             cur = line_end + 2;
             if (chunk_sz == 0) break;
-            if (cur + chunk_sz > raw_len) chunk_sz = (unsigned long)(raw_len - cur);
-            memcpy(resp_body + resp_len, raw + cur, chunk_sz);
-            resp_len += (int64_t)chunk_sz;
-            cur += chunk_sz + 2;
+            if (cur > raw_len) break;
+            if (chunk_sz > raw_len - cur) chunk_sz = (unsigned long)(raw_len - cur);
+            if ((size_t)resp_len + chunk_sz <= avail_body) {
+                memcpy(resp_body + resp_len, raw + cur, chunk_sz);
+                resp_len += (int64_t)chunk_sz;
+            }
+            cur += chunk_sz;
+            if (cur + 2 <= raw_len && raw[cur] == '\r' && raw[cur + 1] == '\n') {
+                cur += 2;
+            } else {
+                break;
+            }
         }
     } else {
         size_t take = avail_body;
         if (content_len >= 0 && (size_t)content_len < take) take = (size_t)content_len;
         if (take > 0) {
             resp_body = (uint8_t*)malloc(take);
+            if (!resp_body) {
+                snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory copying response body");
+                goto posix_done;
+            }
             memcpy(resp_body, raw + body_start, take);
             resp_len = (int64_t)take;
         }
     }
-    free(raw);
 
-    NpHttpResponse* res_obj = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
+    res_obj = (NpHttpResponse*)malloc(sizeof(NpHttpResponse));
+    if (!res_obj) {
+        snprintf(err_msg, sizeof(err_msg), "HttpError: out of memory allocating response");
+        goto posix_done;
+    }
     res_obj->status = status_code;
     res_obj->raw_headers = raw_hdrs;
     res_obj->body = resp_body;
     res_obj->body_len = resp_len;
+    res_obj->final_url = strdup(url);
+    raw_hdrs = NULL;
+    resp_body = NULL;
+
+posix_done:
+    if (fd >= 0) np_net_close(fd);
+    free(raw);
+    free(raw_hdrs);
+    free(resp_body);
+    if (!res_obj) {
+        np_throwf("%s", err_msg[0] ? err_msg : "HttpError: HTTP request failed");
+    }
     return res_obj;
 }
+
+void* np_http_request_ex(
+    void* session_h,
+    const char* method,
+    const char* url,
+    const char* headers_crlf,
+    const void* body,
+    int64_t body_len,
+    int64_t timeout_ms,
+    int64_t follow_redirects,
+    int64_t max_redirects,
+    int64_t verify_tls,
+    const char* proxy
+) {
+    (void)session_h;
+    (void)verify_tls;
+    (void)proxy;
+    if (!url || url[0] == '\0') np_throw("HttpError: empty URL");
+    if (!method || method[0] == '\0') method = "GET";
+
+    int64_t limit = follow_redirects ? (max_redirects > 0 ? max_redirects : 10) : 0;
+    char* cur_url = strdup(url);
+    const char* cur_method = method;
+    const void* cur_body = body;
+    int64_t cur_body_len = body_len;
+
+    for (int64_t hop = 0; hop <= limit; ++hop) {
+        NpHttpResponse* r = (NpHttpResponse*)np_http_request_posix_single(
+            cur_method, cur_url, headers_crlf, cur_body, cur_body_len, timeout_ms);
+        bool is_redir = (r->status == 301 || r->status == 302 || r->status == 303 ||
+                         r->status == 307 || r->status == 308);
+        if (!is_redir || hop == limit) {
+            free(cur_url);
+            return r;
+        }
+        char* loc = NULL;
+        if (r->raw_headers) {
+            for (const char* p = r->raw_headers; *p; ++p) {
+                if (p == r->raw_headers || p[-1] == '\n') {
+                    const char* le = strchr(p, '\n');
+                    size_t ll = le ? (size_t)(le - p) : strlen(p);
+                    char* ln = (char*)malloc(ll + 1);
+                    if (ln) {
+                        memcpy(ln, p, ll);
+                        ln[ll] = '\0';
+                        char* col = strchr(ln, ':');
+                        if (col) {
+                            *col = '\0';
+                            if (np_strcasecmp_exact(ln, "location")) {
+                                char* v = col + 1;
+                                while (*v == ' ' || *v == '\t') v++;
+                                size_t vl = strlen(v);
+                                while (vl > 0 && (v[vl - 1] == '\r' || v[vl - 1] == ' ')) v[--vl] = '\0';
+                                loc = strdup(v);
+                            }
+                        }
+                        free(ln);
+                    }
+                    if (loc) break;
+                }
+            }
+        }
+        if (!loc || loc[0] == '\0') {
+            free(loc);
+            free(cur_url);
+            return r;
+        }
+        char* next_url = NULL;
+        if (strncmp(loc, "http://", 7) == 0 || strncmp(loc, "https://", 8) == 0) {
+            next_url = loc;
+        } else {
+            const char* scheme_end = strstr(cur_url, "://");
+            const char* auth_start = scheme_end ? scheme_end + 3 : cur_url;
+            const char* slash = strchr(auth_start, '/');
+            size_t base_len = slash ? (size_t)(slash - cur_url) : strlen(cur_url);
+            next_url = (char*)malloc(base_len + strlen(loc) + 2);
+            memcpy(next_url, cur_url, base_len);
+            if (loc[0] != '/') {
+                next_url[base_len] = '/';
+                strcpy(next_url + base_len + 1, loc);
+            } else {
+                strcpy(next_url + base_len, loc);
+            }
+            free(loc);
+        }
+        int64_t st = r->status;
+        free(r->raw_headers);
+        free(r->body);
+        free(r->final_url);
+        free(r);
+        free(cur_url);
+        cur_url = next_url;
+        if ((st == 301 || st == 302 || st == 303) && strcmp(cur_method, "GET") != 0 && strcmp(cur_method, "HEAD") != 0) {
+            cur_method = "GET";
+            cur_body = NULL;
+            cur_body_len = 0;
+        }
+    }
+    free(cur_url);
+    np_throw("HttpError: too many redirects");
+    return NULL;
+}
 #endif
+
+void* np_http_request_opts(
+    const char* method,
+    const char* url,
+    const char* headers_crlf,
+    const void* body,
+    int64_t body_len,
+    int64_t timeout_ms,
+    int64_t follow_redirects,
+    int64_t max_redirects,
+    int64_t verify_tls,
+    const char* proxy
+) {
+    return np_http_request_ex(NULL, method, url, headers_crlf, body, body_len,
+                              timeout_ms, follow_redirects, max_redirects, verify_tls, proxy);
+}
+
+void* np_http_request(
+    const char* method,
+    const char* url,
+    const char* headers_crlf,
+    const void* body,
+    int64_t body_len,
+    int64_t timeout_ms
+) {
+    return np_http_request_ex(NULL, method, url, headers_crlf, body, body_len,
+                              timeout_ms, 1, 10, 1, "");
+}
 
 int64_t np_http_resp_status(void* h) {
     NpHttpResponse* r = (NpHttpResponse*)h;
@@ -1474,11 +1874,17 @@ void np_http_resp_copy_body(void* h, void* dst, int64_t nbytes) {
     }
 }
 
+char* np_http_resp_url(void* h) {
+    NpHttpResponse* r = (NpHttpResponse*)h;
+    return (r && r->final_url) ? np_strdup_gc(r->final_url) : np_strdup_gc("");
+}
+
 void np_http_resp_close(void* h) {
     NpHttpResponse* r = (NpHttpResponse*)h;
     if (!r) return;
     free(r->raw_headers);
     free(r->body);
+    free(r->final_url);
     free(r);
 }
 

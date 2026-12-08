@@ -1077,6 +1077,7 @@ class Response
   content: bytes
   body: str
   ok: bool
+  url: str
   def text(self) -> str
   def reason(self) -> str
   def header(self, name: str, default: str = "") -> str
@@ -1087,10 +1088,12 @@ class Response
   def raise_for_status(self) -> Response
   def save_to(self, path: str) -> void
   def json(self) -> json.Json
+  def try_json(self) -> Result[json.Json, str]
 def url_encode(text: str) -> str
 def url_decode(text: str) -> str
 def build_query(params: dict[str, str]) -> str
 def parse_query(qs: str) -> dict[str, str]
+def parse_query_multi(qs: str) -> dict[str, list[str]]
 def append_query(url: str, params: dict[str, str]) -> str
 
 class Url
@@ -1106,8 +1109,8 @@ class Url
 def parse_url(url: str) -> Url
 def basic_auth_header(user: str, password: str) -> str
 def bearer_auth_header(token: str) -> str
-def request_bytes(
-def request(
+def request_bytes(method: str, url: str, body: bytes = b"", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def request(method: str, url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def head(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
@@ -1115,10 +1118,10 @@ def post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: 
 def put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def post_bytes(url: str, body: bytes, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
-def post_form(
-def post_json(
-def put_json(
-def patch_json(
+def post_form(url: str, form: dict[str, str], headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def post_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def put_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
+def patch_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 def get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> json.Json
 def download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 
@@ -1129,20 +1132,32 @@ class FormFile
   content_type: str
 def form_file(field: str, filename: str, content: bytes, content_type: str = "application/octet-stream") -> FormFile
 def form_file_path(field: str, path: str, content_type: str = "application/octet-stream") -> FormFile
-def build_multipart(
-def post_multipart(
+def build_multipart(fields: dict[str, str]? = None, files: list[FormFile]? = None, boundary: str = "----NewPyFormBoundary7MA4YWxkTrZu0gW") -> tuple[bytes, str]
+def post_multipart(url: str, fields: dict[str, str]? = None, files: list[FormFile]? = None, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Response
 
 class Client
   base_url: str
   headers: dict[str, str]
   cookies: dict[str, str]
   timeout_ms: int
+  follow_redirects: bool
+  max_redirects: int
+  verify_tls: bool
+  proxy: str
+  max_retries: int
+  retry_backoff_ms: int
   def set_header(self, name: str, value: str) -> void
   def set_bearer(self, token: str) -> void
   def set_basic_auth(self, user: str, password: str) -> void
   def set_cookie(self, name: str, value: str) -> void
   def get_cookie(self, name: str, default: str = "") -> str
   def clear_cookies(self) -> void
+  def set_follow_redirects(self, enabled: bool, max_redirects: int = 10) -> void
+  def set_verify_tls(self, verify: bool) -> void
+  def set_proxy(self, proxy: str) -> void
+  def set_retry(self, max_retries: int, backoff_ms: int = 200) -> void
+  def close(self) -> void
+  def __exit__(self) -> void
   def request_bytes(self, method: str, path: str, body: bytes = b"", headers: dict[str, str]? = None) -> Response
   def request(self, method: str, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
   def get(self, path: str, headers: dict[str, str]? = None) -> Response
@@ -1152,13 +1167,21 @@ class Client
   def put(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
   def patch(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Response
   def post_form(self, path: str, form: dict[str, str], headers: dict[str, str]? = None) -> Response
-  def post_multipart(
+  def post_multipart(self, path: str, fields: dict[str, str]? = None, files: list[FormFile]? = None, headers: dict[str, str]? = None) -> Response
   def post_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
   def put_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
   def patch_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Response
   def get_json(self, path: str, headers: dict[str, str]? = None) -> json.Json
   def download(self, path: str, dst_path: str, headers: dict[str, str]? = None) -> Response
-def client(base_url: str = "", timeout_ms: int = 30000) -> Client
+  def try_get(self, path: str, headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_post(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_put(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_patch(self, path: str, body: str = "", headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_delete(self, path: str, headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_post_json(self, path: str, data: json.Json, headers: dict[str, str]? = None) -> Result[Response, str]
+  def try_get_json(self, path: str, headers: dict[str, str]? = None) -> Result[json.Json, str]
+  def try_download(self, path: str, dst_path: str, headers: dict[str, str]? = None) -> Result[Response, str]
+def client(base_url: str = "", timeout_ms: int = 30000, proxy: str = "") -> Client
 
 class ServerRequest
   method: str
@@ -1169,28 +1192,72 @@ class ServerRequest
   headers: dict[str, str]
   content: bytes
   body: str
+  params: dict[str, str]
+  def __init__(self, method: str, path: str, raw_path: str, query: str, version: str, headers: dict[str, str], content: bytes, body: str, params: dict[str, str]? = None)
   def header(self, name: str, default: str = "") -> str
+  def param(self, name: str, default: str = "") -> str
   def query_params(self) -> dict[str, str]
+  def query_params_multi(self) -> dict[str, list[str]]
+  def cookies(self) -> dict[str, str]
   def json(self) -> json.Json
+  def try_json(self) -> Result[json.Json, str]
 
 class ServerResponse
   status: int
   headers: dict[str, str]
   content: bytes
+  extra_headers: list[str]
+  def __init__(self, status: int, headers: dict[str, str], content: bytes)
   def set_header(self, name: str, value: str) -> void
+  def add_header(self, name: str, value: str) -> void
+  def set_cookie(self, name: str, value: str, path: str = "/", http_only: bool = True, secure: bool = False, same_site: str = "", max_age: int = -1) -> void
   def to_bytes(self) -> bytes
 def text_response(body: str, status: int = 200) -> ServerResponse
 def html_response(body: str, status: int = 200) -> ServerResponse
 def json_response(data: json.Json, status: int = 200) -> ServerResponse
 def bytes_response(data: bytes, content_type: str = "application/octet-stream", status: int = 200) -> ServerResponse
 def redirect_response(location: str, status: int = 302) -> ServerResponse
-def read_request(conn: net.TcpStream) -> ServerRequest
+def read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> ServerRequest
 def write_response(conn: net.TcpStream, resp: ServerResponse) -> void
+def try_request(method: str, url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
 def try_get(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
 def try_post(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_put(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_patch(url: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_delete(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
 def try_post_json(url: str, data: json.Json, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
 def try_get_json(url: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[json.Json, str]
 def try_download(url: str, path: str, headers: dict[str, str]? = None, timeout_ms: int = 30000) -> Result[Response, str]
+def try_read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> Result[ServerRequest, str]
+def mime_type_for(file_path: str) -> str
+def file_response(file_path: str, status: int = 200) -> ServerResponse
+def static_file_response(root_dir: str, req_path: str) -> ServerResponse
+
+class Route
+  method: str
+  pattern: str
+  handler: (ServerRequest) -> ServerResponse
+
+class Server
+  host: str
+  port: int
+  max_body_bytes: int
+  def route(self, method: str, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def get(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def post(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def put(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def patch(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def delete(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def static_dir(self, url_prefix: str, root_dir: str) -> void
+  def dispatch(self, req: ServerRequest) -> ServerResponse
+  def listen(self) -> int
+  def handle_one(self) -> bool
+  def serve_n(self, count: int) -> void
+  def serve(self) -> void
+  def stop(self) -> void
+  def close(self) -> void
+  def __exit__(self) -> void
+def server(host: str = "127.0.0.1", port: int = 0) -> Server
 ```
 
 ## `std/image`
