@@ -757,6 +757,15 @@ void np_net_guard_close(void* h) {
     np_net_guard_finalize(g);
 }
 
+int64_t np_net_guard_detach(void* h) {
+    NpNetGuard* g = (NpNetGuard*)h;
+    if (!g) return -1;
+    int64_t fd = g->fd;
+    g->fd = -1;
+    np_gc_set_finalizer(g, NULL);
+    return fd;
+}
+
 void np_net_close(int64_t fd) {
     if (fd < 0) return;
     np_net_ensure_init();
@@ -1409,6 +1418,306 @@ int8_t np_net_is_private(const char* s) {
         return 0;
     }
     return 0;
+}
+
+/* --- Stateful Poller (GC-finalized) --- */
+
+typedef struct NpNetPoller {
+    int64_t* fds;
+    int32_t* events;
+    int64_t count;
+    int64_t cap;
+    int64_t* out_fds;
+    int32_t* out_revents;
+    int64_t out_count;
+    int closed;
+} NpNetPoller;
+
+static void np_net_poller_finalizer(void* payload) {
+    NpNetPoller* p = (NpNetPoller*)payload;
+    if (!p) return;
+    if (p->fds) { free(p->fds); p->fds = NULL; }
+    if (p->events) { free(p->events); p->events = NULL; }
+    if (p->out_fds) { free(p->out_fds); p->out_fds = NULL; }
+    if (p->out_revents) { free(p->out_revents); p->out_revents = NULL; }
+    p->count = 0;
+    p->cap = 0;
+    p->out_count = 0;
+    p->closed = 1;
+}
+
+void* np_net_poller_new(void) {
+    np_net_ensure_init();
+    NpNetPoller* p = (NpNetPoller*)np_alloc_finalizable(sizeof(NpNetPoller), np_net_poller_finalizer);
+    memset(p, 0, sizeof(NpNetPoller));
+    return p;
+}
+
+void np_net_poller_add(void* h, int64_t fd, int64_t mask) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed) np_throw("NetError: poller is closed");
+    if (fd < 0) np_throw("NetError: invalid fd");
+    int32_t m = (int32_t)(mask & 3);
+    for (int64_t i = 0; i < p->count; ++i) {
+        if (p->fds[i] == fd) {
+            p->events[i] = m;
+            return;
+        }
+    }
+    if (p->count >= p->cap) {
+        int64_t ncap = (p->cap <= 0) ? 8 : (p->cap * 2);
+        int64_t* nf = (int64_t*)realloc(p->fds, (size_t)ncap * sizeof(int64_t));
+        int32_t* ne = (int32_t*)realloc(p->events, (size_t)ncap * sizeof(int32_t));
+        int64_t* nof = (int64_t*)realloc(p->out_fds, (size_t)ncap * sizeof(int64_t));
+        int32_t* nor = (int32_t*)realloc(p->out_revents, (size_t)ncap * sizeof(int32_t));
+        if (nf) p->fds = nf;
+        if (ne) p->events = ne;
+        if (nof) p->out_fds = nof;
+        if (nor) p->out_revents = nor;
+        if (!nf || !ne || !nof || !nor) {
+            np_throw("NetError: out of memory growing poller");
+        }
+        p->cap = ncap;
+    }
+    p->fds[p->count] = fd;
+    p->events[p->count] = m;
+    p->count++;
+}
+
+void np_net_poller_modify(void* h, int64_t fd, int64_t mask) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed) np_throw("NetError: poller is closed");
+    int32_t m = (int32_t)(mask & 3);
+    for (int64_t i = 0; i < p->count; ++i) {
+        if (p->fds[i] == fd) {
+            p->events[i] = m;
+            return;
+        }
+    }
+    np_throw("NetError: poller fd not registered");
+}
+
+int8_t np_net_poller_remove(void* h, int64_t fd) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed) np_throw("NetError: poller is closed");
+    for (int64_t i = 0; i < p->count; ++i) {
+        if (p->fds[i] == fd) {
+            for (int64_t j = i + 1; j < p->count; ++j) {
+                p->fds[j - 1] = p->fds[j];
+                p->events[j - 1] = p->events[j];
+            }
+            p->count--;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int64_t np_net_poller_count(void* h) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    return (p && !p->closed) ? p->count : 0;
+}
+
+int64_t np_net_poller_wait(void* h, int64_t timeout_ms) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed) np_throw("NetError: poller is closed");
+    p->out_count = 0;
+    if (p->count == 0) return 0;
+
+#ifdef _WIN32
+    WSAPOLLFD* pfds = (WSAPOLLFD*)calloc((size_t)p->count, sizeof(WSAPOLLFD));
+    if (!pfds) np_throw("NetError: out of memory allocating WSAPOLLFD");
+    for (int64_t i = 0; i < p->count; ++i) {
+        pfds[i].fd = np_fd_to_sock(p->fds[i]);
+        short ev = 0;
+        if (p->events[i] & 1) ev |= POLLIN;
+        if (p->events[i] & 2) ev |= POLLOUT;
+        pfds[i].events = ev;
+    }
+    int wait_ms = (timeout_ms < 0) ? -1 : ((timeout_ms > (int64_t)INT_MAX) ? INT_MAX : (int)timeout_ms);
+    int r = WSAPoll(pfds, (ULONG)p->count, wait_ms);
+    if (r < 0) {
+        int err = np_net_last_err();
+        free(pfds);
+        np_throwf("NetError: WSAPoll failed (err=%d)", err);
+    }
+    if (r > 0) {
+        for (int64_t i = 0; i < p->count; ++i) {
+            SHORT rev = pfds[i].revents;
+            if (rev != 0) {
+                int32_t rm = 0;
+                if (rev & POLLIN) rm |= 1;
+                if (rev & POLLOUT) rm |= 2;
+                if (rev & POLLHUP) rm |= 4;
+                if (rev & (POLLERR | POLLNVAL)) rm |= 8;
+                p->out_fds[p->out_count] = p->fds[i];
+                p->out_revents[p->out_count] = rm;
+                p->out_count++;
+            }
+        }
+    }
+    free(pfds);
+#else
+    struct pollfd* pfds = (struct pollfd*)calloc((size_t)p->count, sizeof(struct pollfd));
+    if (!pfds) np_throw("NetError: out of memory allocating pollfd");
+    for (int64_t i = 0; i < p->count; ++i) {
+        pfds[i].fd = np_fd_to_sock(p->fds[i]);
+        short ev = 0;
+        if (p->events[i] & 1) ev |= POLLIN;
+        if (p->events[i] & 2) ev |= POLLOUT;
+        pfds[i].events = ev;
+    }
+    int64_t deadline = (timeout_ms >= 0) ? (np_net_now_ms() + timeout_ms) : 0;
+    int r = 0;
+    while (1) {
+        int wait_ms = -1;
+        if (timeout_ms >= 0) {
+            int64_t rem = deadline - np_net_now_ms();
+            if (rem < 0) rem = 0;
+            wait_ms = (rem > (int64_t)INT_MAX) ? INT_MAX : (int)rem;
+        }
+        r = poll(pfds, (nfds_t)p->count, wait_ms);
+        if (r < 0 && errno == EINTR) continue;
+        break;
+    }
+    if (r < 0) {
+        int err = np_net_last_err();
+        free(pfds);
+        np_throwf("NetError: poll failed (err=%d)", err);
+    }
+    if (r > 0) {
+        for (int64_t i = 0; i < p->count; ++i) {
+            short rev = pfds[i].revents;
+            if (rev != 0) {
+                int32_t rm = 0;
+                if (rev & POLLIN) rm |= 1;
+                if (rev & POLLOUT) rm |= 2;
+                if (rev & POLLHUP) rm |= 4;
+                if (rev & (POLLERR | POLLNVAL)) rm |= 8;
+                p->out_fds[p->out_count] = p->fds[i];
+                p->out_revents[p->out_count] = rm;
+                p->out_count++;
+            }
+        }
+    }
+    free(pfds);
+#endif
+    return p->out_count;
+}
+
+int64_t np_net_poller_ev_fd(void* h, int64_t idx) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed || idx < 0 || idx >= p->out_count) return -1;
+    return p->out_fds[idx];
+}
+
+int64_t np_net_poller_ev_mask(void* h, int64_t idx) {
+    NpNetPoller* p = (NpNetPoller*)h;
+    if (!p || p->closed || idx < 0 || idx >= p->out_count) return 0;
+    return (int64_t)p->out_revents[idx];
+}
+
+void np_net_poller_close(void* h) {
+    np_net_poller_finalizer(h);
+}
+
+/* --- UDP Multicast --- */
+
+static void np_net_udp_multicast_membership(int64_t fd, const char* group, const char* iface, int join) {
+    np_sock_t s = np_require_sock(fd, join ? "join_multicast" : "leave_multicast");
+    if (!group || !*group) {
+        np_throw("NetError: multicast group required");
+    }
+    struct ip_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    if (inet_pton(AF_INET, group, &mreq.imr_multiaddr) == 1) {
+        if (!iface || !*iface || strcmp(iface, "0.0.0.0") == 0) {
+            mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        } else if (inet_pton(AF_INET, iface, &mreq.imr_interface) != 1) {
+            np_throwf("NetError: invalid multicast interface address '%s'", iface);
+        }
+        if (setsockopt(s, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP,
+                       (const char*)&mreq, (np_socklen_t)sizeof(mreq)) != 0) {
+            np_throwf("NetError: %s failed (err=%d)",
+                      join ? "join_multicast" : "leave_multicast", np_net_last_err());
+        }
+        return;
+    }
+    struct ipv6_mreq mreq6;
+    memset(&mreq6, 0, sizeof(mreq6));
+    if (inet_pton(AF_INET6, group, &mreq6.ipv6mr_multiaddr) == 1) {
+        mreq6.ipv6mr_interface = 0;
+        if (setsockopt(s, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP,
+                       (const char*)&mreq6, (np_socklen_t)sizeof(mreq6)) != 0) {
+            np_throwf("NetError: %s (IPv6) failed (err=%d)",
+                      join ? "join_multicast" : "leave_multicast", np_net_last_err());
+        }
+        return;
+    }
+    np_throwf("NetError: invalid multicast group address '%s'", group);
+}
+
+void np_net_udp_join_multicast(int64_t fd, const char* group, const char* iface) {
+    np_net_udp_multicast_membership(fd, group, iface, 1);
+}
+
+void np_net_udp_leave_multicast(int64_t fd, const char* group, const char* iface) {
+    np_net_udp_multicast_membership(fd, group, iface, 0);
+}
+
+void np_net_udp_set_multicast_ttl(int64_t fd, int64_t ttl) {
+    np_sock_t s = np_require_sock(fd, "set_multicast_ttl");
+    int v = (ttl < 0) ? 0 : (ttl > 255) ? 255 : (int)ttl;
+    struct sockaddr_storage ss;
+    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
+    if (getsockname(s, (struct sockaddr*)&ss, &sslen) == 0 && ss.ss_family == AF_INET6) {
+#ifdef _WIN32
+        DWORD dv = (DWORD)v;
+        if (setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, (const char*)&dv, sizeof(dv)) != 0) {
+#else
+        if (setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &v, sizeof(v)) != 0) {
+#endif
+            np_throwf("NetError: set_multicast_ttl (IPv6) failed (err=%d)", np_net_last_err());
+        }
+        return;
+    }
+#ifdef _WIN32
+    DWORD dv = (DWORD)v;
+    if (setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&dv, sizeof(dv)) != 0) {
+#else
+    unsigned char uc = (unsigned char)v;
+    if (setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &uc, sizeof(uc)) != 0) {
+#endif
+        np_throwf("NetError: set_multicast_ttl failed (err=%d)", np_net_last_err());
+    }
+}
+
+void np_net_udp_set_multicast_loop(int64_t fd, int8_t enabled) {
+    np_sock_t s = np_require_sock(fd, "set_multicast_loop");
+    int on = enabled ? 1 : 0;
+    struct sockaddr_storage ss;
+    np_socklen_t sslen = (np_socklen_t)sizeof(ss);
+    if (getsockname(s, (struct sockaddr*)&ss, &sslen) == 0 && ss.ss_family == AF_INET6) {
+#ifdef _WIN32
+        DWORD dv = (DWORD)on;
+        if (setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, (const char*)&dv, sizeof(dv)) != 0) {
+#else
+        unsigned int uv = (unsigned int)on;
+        if (setsockopt(s, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &uv, sizeof(uv)) != 0) {
+#endif
+            np_throwf("NetError: set_multicast_loop (IPv6) failed (err=%d)", np_net_last_err());
+        }
+        return;
+    }
+#ifdef _WIN32
+    DWORD dv = (DWORD)on;
+    if (setsockopt(s, IPPROTO_IP, IP_MULTICAST_LOOP, (const char*)&dv, sizeof(dv)) != 0) {
+#else
+    unsigned char uc = (unsigned char)on;
+    if (setsockopt(s, IPPROTO_IP, IP_MULTICAST_LOOP, &uc, sizeof(uc)) != 0) {
+#endif
+        np_throwf("NetError: set_multicast_loop failed (err=%d)", np_net_last_err());
+    }
 }
 
 /* --- HTTP Client --- */

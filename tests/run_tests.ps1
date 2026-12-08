@@ -3548,6 +3548,303 @@ print("net_batch1_ok")
     "net_batch1_ok"
 )
 
+Run-Inline "stdlib_net_batch2" @"
+import net
+import thread
+
+# 1. Stateful Poller
+p = net.poller()
+srv = net.tcp_listen("127.0.0.1", 0)
+p.add(srv.fd(), read=True, write=False)
+assert(p.count() == 1)
+assert(len(p.wait(20)) == 0)
+
+cli = net.tcp_connect("127.0.0.1", srv.local_port())
+evs = p.wait(1000)
+assert(len(evs) == 1 and evs[0].fd == srv.fd() and evs[0].readable)
+
+conn = srv.accept()
+p.add(conn.fd(), read=True, write=False)
+assert(p.count() == 2)
+cli.send_str("hi")
+evs2 = p.wait(1000)
+found_conn = False
+for ev in evs2
+    if ev.fd == conn.fd() and ev.readable
+        found_conn = True
+    end
+end
+assert(found_conn)
+assert(conn.recv_str(2) == "hi")
+
+p.modify(conn.fd(), read=True, write=True)
+evs3 = p.wait(1000)
+found_wr = False
+for ev in evs3
+    if ev.fd == conn.fd() and ev.writable
+        found_wr = True
+    end
+end
+assert(found_wr)
+
+cli.close()
+p.modify(conn.fd(), read=True, write=False)
+evs4 = p.wait(1000)
+found_eof = False
+for ev in evs4
+    if ev.fd == conn.fd() and (ev.readable or ev.closed)
+        found_eof = True
+    end
+end
+assert(found_eof)
+
+assert(p.remove(conn.fd()))
+assert(not p.remove(conn.fd()))
+assert(p.count() == 1)
+conn.close()
+srv.close()
+p.close()
+
+# 2. BufferedStream & length-prefixed framing
+srv2 = net.tcp_listen("127.0.0.1", 0)
+cli2 = net.tcp_connect("127.0.0.1", srv2.local_port())
+sconn = srv2.accept()
+bs = net.buffered(sconn, 64)
+
+cli2.send_str("line1\nline2\r\nEXACT1234")
+assert(bs.read_line() == "line1\n")
+assert(bs.buffered() > 0)
+assert(bs.read_until(b"\r\n").to_str() == "line2\r\n")
+assert(bs.read_exact(5).to_str() == "EXACT")
+assert(bs.read(4).to_str() == "1234")
+
+# Empty frame, large frame, and clean EOF
+cli2.send_frame(b"")
+f0 = bs.recv_frame()
+assert(f0 != None and len(f0) == 0)
+
+big = bytes("X" * 3000)
+cli2.send_frame(big)
+f1 = bs.recv_frame()
+assert(f1 != None and len(f1) == 3000)
+
+cli2.close()
+assert(bs.recv_frame() == None)
+bs.close()
+srv2.close()
+
+# 3. UDP multicast membership & options
+us = net.udp_bind("0.0.0.0", 0)
+us.set_multicast_ttl(1)
+us.set_multicast_loop(True)
+us.join_multicast("239.255.42.99", "127.0.0.1")
+us.leave_multicast("239.255.42.99", "127.0.0.1")
+us.close()
+
+# 4. TcpListener.serve (max_connections=2)
+srv3 = net.tcp_listen("127.0.0.1", 0)
+p3 = srv3.local_port()
+f3 = fn() -> void
+    for _i in range(2)
+        c = net.tcp_connect("127.0.0.1", p3)
+        c.send_frame(b"ping")
+        resp = c.recv_frame()
+        assert(resp != None and resp.to_str() == "pong")
+        c.close()
+    end
+end
+t3 = thread.spawn_fn(f3)
+h3 = fn(c: net.TcpStream) -> void
+    msg = c.recv_frame()
+    assert(msg != None and msg.to_str() == "ping")
+    c.send_frame(b"pong")
+end
+srv3.serve(h3, max_connections=2)
+_ = t3.join()
+srv3.close()
+
+# 5. TcpListener.serve_threaded (max_connections=2)
+srv4 = net.tcp_listen("127.0.0.1", 0)
+p4 = srv4.local_port()
+f4 = fn() -> void
+    for _i in range(2)
+        c = net.tcp_connect("127.0.0.1", p4)
+        c.send_frame(b"hello")
+        resp = c.recv_frame()
+        assert(resp != None and resp.to_str() == "hello")
+        c.close()
+    end
+end
+t4 = thread.spawn_fn(f4)
+h4 = fn(c: net.TcpStream) -> void
+    msg = c.recv_frame()
+    if msg != None
+        c.send_frame(msg)
+    end
+end
+srv4.serve_threaded(h4, max_connections=2)
+_ = t4.join()
+srv4.close()
+
+print("net_batch2_ok")
+"@ @(
+    "net_batch2_ok"
+)
+
+Run-Inline "stdlib_net_batch3" @"
+import net
+import thread
+
+# 1. try_tls_connect to unused port returns Err
+unused_srv = net.tcp_listen("127.0.0.1", 0)
+unused_port = unused_srv.local_port()
+unused_srv.close()
+r_fail = net.try_tls_connect("127.0.0.1", unused_port, timeout_ms=500)
+assert(r_fail.is_err())
+
+# 2. tls_upgrade on plaintext server returning garbage throws TlsError and closes original TcpStream
+plain_srv = net.tcp_listen("127.0.0.1", 0)
+plain_port = plain_srv.local_port()
+f_plain = fn() -> void
+    c = plain_srv.accept()
+    c.send_str("NOT TLS\r\n")
+    c.close()
+end
+t_plain = thread.spawn_fn(f_plain)
+raw = net.tcp_connect("127.0.0.1", plain_port, timeout_ms=2000)
+raw.set_timeout(2000)
+caught_tls = False
+try
+    _ts = net.tls_upgrade(raw, "localhost", verify=False)
+catch e
+    caught_tls = True
+end
+assert(caught_tls)
+assert(not raw.is_open())
+_ = t_plain.join()
+plain_srv.close()
+
+# 3. tls_upgrade on already-closed TcpStream throws NetError
+caught_closed = False
+try
+    _ts2 = net.tls_upgrade(raw, "localhost", verify=False)
+catch e
+    caught_closed = True
+end
+assert(caught_closed)
+
+print("net_batch3_ok")
+"@ @(
+    "net_batch3_ok"
+)
+
+# Offline localhost TLS echo server E2E test using .NET SslStream + self-signed cert
+if ($Filter -eq "" -or "stdlib_net_tls_e2e" -like "*$Filter*") {
+$tlsPortFile = Join-Path $TmpDir "tls_e2e_port.txt"
+if (Test-Path $tlsPortFile) { Remove-Item $tlsPortFile -Force }
+$tlsJob = Start-Job -ScriptBlock {
+    param($PortFile)
+    $ErrorActionPreference = "Stop"
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        "CN=localhost", $rsa,
+        [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+        [System.Security.Cryptography.RSASignaturePadding]::Pkcs1
+    )
+    $cert0 = $req.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(1))
+    $pfx = $cert0.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Pfx, "")
+    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, "", "Exportable,UserKeySet")
+
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+    Set-Content -Path $PortFile -Value "$port" -Encoding ASCII
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    # Handle 3 connections: (1) tls_connect verify=False, (2) tls_upgrade verify=False, (3) try_tls_connect verify=True (rejected)
+    for ($i = 0; $i -lt 3; $i++) {
+        while (-not $listener.Pending() -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 20
+        }
+        if (-not $listener.Pending()) { break }
+        $client = $listener.AcceptTcpClient()
+        try {
+            $ssl = [System.Net.Security.SslStream]::new($client.GetStream(), $false)
+            $ssl.AuthenticateAsServer($cert, $false, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+            if ($i -eq 0) {
+                $buf = New-Object byte[] 4096
+                $n = $ssl.Read($buf, 0, $buf.Length)
+                if ($n -gt 0) { $ssl.Write($buf, 0, $n); $ssl.Flush() }
+                $n2 = $ssl.Read($buf, 0, $buf.Length)
+                if ($n2 -gt 0) { $ssl.Write($buf, 0, $n2); $ssl.Flush() }
+            } elseif ($i -eq 1) {
+                $buf = New-Object byte[] 4096
+                $n = $ssl.Read($buf, 0, $buf.Length)
+                if ($n -gt 0) { $ssl.Write($buf, 0, $n); $ssl.Flush() }
+            }
+            $ssl.Dispose()
+        } catch {
+            # Expected on connection 3 when client rejects untrusted self-signed cert
+        } finally {
+            $client.Close()
+        }
+    }
+    $listener.Stop()
+    $cert.Dispose()
+    $cert0.Dispose()
+    $rsa.Dispose()
+} -ArgumentList $tlsPortFile
+
+$waitDeadline = [DateTime]::UtcNow.AddSeconds(10)
+while (-not (Test-Path $tlsPortFile) -and [DateTime]::UtcNow -lt $waitDeadline) {
+    Start-Sleep -Milliseconds 50
+}
+if (Test-Path $tlsPortFile) {
+    $tlsPort = [int](Get-Content $tlsPortFile -Raw).Trim()
+    Run-Inline "stdlib_net_tls_e2e" @"
+import net
+
+# 1. tls_connect with verify=False against self-signed localhost server
+ts = net.tls_connect("127.0.0.1", $tlsPort, timeout_ms=5000, verify=False)
+assert(ts.is_open())
+assert(ts.protocol_version().startswith("TLS"))
+ts.send_str("hello-tls\n")
+pk = ts.peek(5)
+assert(pk.to_str() == "hello")
+assert(ts.recv_line() == "hello-tls\n")
+ts.send_frame(b"framed-tls")
+fr = ts.recv_frame()
+assert(fr != None and fr.to_str() == "framed-tls")
+ts.shutdown()
+ts.close()
+assert(not ts.is_open())
+
+# 2. tls_upgrade on existing TcpStream
+raw = net.tcp_connect("127.0.0.1", $tlsPort, timeout_ms=5000)
+ts2 = net.tls_upgrade(raw, "localhost", verify=False)
+assert(not raw.is_open())
+assert(ts2.is_open())
+ts2.send_str("upgraded\n")
+assert(ts2.recv_line() == "upgraded\n")
+ts2.close()
+
+# 3. try_tls_connect with verify=True rejects untrusted self-signed cert
+r_untrusted = net.try_tls_connect("127.0.0.1", $tlsPort, timeout_ms=5000, verify=True)
+assert(r_untrusted.is_err())
+
+print("net_tls_e2e_ok")
+"@ @(
+        "net_tls_e2e_ok"
+    )
+} else {
+    Write-Host "[FAIL] stdlib_net_tls_e2e (TLS test server failed to start)" -ForegroundColor Red
+    $Failed++
+}
+Wait-Job $tlsJob -Timeout 5 | Out-Null
+Stop-Job $tlsJob -ErrorAction SilentlyContinue
+Remove-Job $tlsJob -Force -ErrorAction SilentlyContinue
+}
+
 # HtmlLite polish: embedded <style> CSS, <sup>/<sub>, anchors, scroll helpers, and demo build
 Run-Inline "htmllite_polish" @"
 import gui

@@ -1,5 +1,6 @@
 # NewPy Standard Library: net (TCP, UDP, DNS, Polling & Address Utilities)
 from err import Result
+import thread
 
 extern
     def np_net_resolve_open(host: str) -> ptr
@@ -62,6 +63,30 @@ extern
     def np_net_reverse_dns(ip: str) -> str
     def np_net_is_loopback(s: str) -> bool
     def np_net_is_private(s: str) -> bool
+    def np_net_poller_new() -> ptr
+    def np_net_poller_add(h: ptr, fd: int, mask: int) -> void
+    def np_net_poller_modify(h: ptr, fd: int, mask: int) -> void
+    def np_net_poller_remove(h: ptr, fd: int) -> bool
+    def np_net_poller_count(h: ptr) -> int
+    def np_net_poller_wait(h: ptr, timeout_ms: int) -> int
+    def np_net_poller_ev_fd(h: ptr, idx: int) -> int
+    def np_net_poller_ev_mask(h: ptr, idx: int) -> int
+    def np_net_poller_close(h: ptr) -> void
+    def np_net_udp_join_multicast(fd: int, group: str, iface: str) -> void
+    def np_net_udp_leave_multicast(fd: int, group: str, iface: str) -> void
+    def np_net_udp_set_multicast_ttl(fd: int, ttl: int) -> void
+    def np_net_udp_set_multicast_loop(fd: int, enabled: bool) -> void
+    def np_net_guard_detach(h: ptr) -> int
+    def np_tls_upgrade(fd: int, server_name: str, verify: bool) -> ptr
+    def np_tls_fd(h: ptr) -> int
+    def np_tls_send(h: ptr, src: ptr, nbytes: int) -> int
+    def np_tls_send_all(h: ptr, src: ptr, nbytes: int) -> void
+    def np_tls_recv(h: ptr, dst: ptr, max_bytes: int) -> int
+    def np_tls_peek(h: ptr, dst: ptr, max_bytes: int) -> int
+    def np_tls_pending(h: ptr) -> int
+    def np_tls_protocol_version(h: ptr) -> str
+    def np_tls_shutdown(h: ptr) -> void
+    def np_tls_close(h: ptr) -> void
 end
 
 class TcpStream
@@ -316,6 +341,42 @@ class TcpStream
         return np_net_bytes_available(self._fd)
     end
 
+    def send_frame(self, data: bytes) -> void
+        n = len(data)
+        if n > 4294967295
+            raise f"NetError: frame too large ({n} bytes)"
+        end
+        hdr = bytes(0)
+        hdr.append((n >> 24) & 255)
+        hdr.append((n >> 16) & 255)
+        hdr.append((n >> 8) & 255)
+        hdr.append(n & 255)
+        hdr.extend(data)
+        self.send_all(hdr)
+    end
+
+    def recv_frame(self, max_bytes: int = 16777216) -> bytes?
+        hdr = bytes(0)
+        while len(hdr) < 4
+            part = self.recv(4 - len(hdr))
+            if len(part) == 0
+                if len(hdr) == 0
+                    return None
+                end
+                raise "NetError: truncated frame header"
+            end
+            hdr.extend(part)
+        end
+        flen = (hdr[0] << 24) | (hdr[1] << 16) | (hdr[2] << 8) | hdr[3]
+        if flen > max_bytes
+            raise f"NetError: frame size {flen} exceeds max_bytes {max_bytes}"
+        end
+        if flen == 0
+            return b""
+        end
+        return self.recv_exact(flen)
+    end
+
     def is_open(self) -> bool
         return self._fd >= 0
     end
@@ -326,6 +387,426 @@ class TcpStream
             self._fd = -1
         end
     end
+
+    def _detach_fd(self) -> int
+        if self._fd < 0
+            raise "NetError: cannot upgrade closed TcpStream"
+        end
+        fd = np_net_guard_detach(self._guard)
+        self._fd = -1
+        return fd
+    end
+end
+
+class TlsStream
+    _h: ptr
+    _fd: int
+
+    def fd(self) -> int
+        return np_tls_fd(self._h)
+    end
+
+    def send(self, data: bytes) -> int
+        return np_tls_send(self._h, data.ptr(), len(data))
+    end
+
+    def send_all(self, data: bytes) -> void
+        np_tls_send_all(self._h, data.ptr(), len(data))
+    end
+
+    def send_str(self, text: str) -> void
+        raw = bytes(text)
+        np_tls_send_all(self._h, raw.ptr(), len(raw))
+    end
+
+    def recv(self, max_bytes: int = 4096) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_tls_recv(self._h, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def peek(self, max_bytes: int = 4096) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_tls_peek(self._h, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def recv_str(self, max_bytes: int = 4096) -> str
+        return self.recv(max_bytes).to_str()
+    end
+
+    def recv_exact(self, nbytes: int) -> bytes
+        if nbytes <= 0
+            return b""
+        end
+        out = bytes(0)
+        while len(out) < nbytes
+            part = self.recv(nbytes - len(out))
+            if len(part) == 0
+                raise f"TlsError: unexpected EOF in recv_exact (wanted {nbytes}, got {len(out)})"
+            end
+            out.extend(part)
+        end
+        return out
+    end
+
+    def recv_all(self, max_bytes: int = 16777216) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        out = bytes(0)
+        while len(out) < max_bytes
+            remaining = max_bytes - len(out)
+            want = 4096
+            if remaining < want
+                want = remaining
+            end
+            part = self.recv(want)
+            if len(part) == 0
+                break
+            end
+            out.extend(part)
+        end
+        return out
+    end
+
+    def recv_until(self, delim: bytes, max_bytes: int = 65536) -> bytes
+        dlen = len(delim)
+        if max_bytes <= 0 or dlen == 0
+            return b""
+        end
+        out = bytes(0)
+        while len(out) < max_bytes
+            part = self.recv(1)
+            if len(part) == 0
+                break
+            end
+            out.extend(part)
+            if len(out) >= dlen
+                if out[len(out) - dlen:] == delim
+                    return out
+                end
+            end
+        end
+        return out
+    end
+
+    def recv_line(self, max_bytes: int = 65536) -> str
+        return self.recv_until(b"\n", max_bytes).to_str()
+    end
+
+    def send_frame(self, data: bytes) -> void
+        n = len(data)
+        if n > 4294967295
+            raise f"TlsError: frame too large ({n} bytes)"
+        end
+        hdr = bytes(0)
+        hdr.append((n >> 24) & 255)
+        hdr.append((n >> 16) & 255)
+        hdr.append((n >> 8) & 255)
+        hdr.append(n & 255)
+        hdr.extend(data)
+        self.send_all(hdr)
+    end
+
+    def recv_frame(self, max_bytes: int = 16777216) -> bytes?
+        hdr = bytes(0)
+        while len(hdr) < 4
+            part = self.recv(4 - len(hdr))
+            if len(part) == 0
+                if len(hdr) == 0
+                    return None
+                end
+                raise "TlsError: truncated frame header"
+            end
+            hdr.extend(part)
+        end
+        flen = (hdr[0] << 24) | (hdr[1] << 16) | (hdr[2] << 8) | hdr[3]
+        if flen > max_bytes
+            raise f"TlsError: frame size {flen} exceeds max_bytes {max_bytes}"
+        end
+        if flen == 0
+            return b""
+        end
+        return self.recv_exact(flen)
+    end
+
+    def pending(self) -> int
+        return np_tls_pending(self._h)
+    end
+
+    def protocol_version(self) -> str
+        return np_tls_protocol_version(self._h)
+    end
+
+    def wait_readable(self, timeout_ms: int = 0) -> bool
+        if self.pending() > 0
+            return True
+        end
+        return np_net_wait_ready(self.fd(), 0, timeout_ms) != 0
+    end
+
+    def wait_writable(self, timeout_ms: int = 0) -> bool
+        return np_net_wait_ready(self.fd(), 1, timeout_ms) != 0
+    end
+
+    def set_timeout(self, timeout_ms: int) -> void
+        np_net_set_timeout(self.fd(), timeout_ms)
+    end
+
+    def set_read_timeout(self, timeout_ms: int) -> void
+        np_net_set_read_timeout(self.fd(), timeout_ms)
+    end
+
+    def set_write_timeout(self, timeout_ms: int) -> void
+        np_net_set_write_timeout(self.fd(), timeout_ms)
+    end
+
+    def set_nodelay(self, enabled: bool = True) -> void
+        np_net_set_nodelay(self.fd(), enabled)
+    end
+
+    def set_keepalive(self, enabled: bool = True) -> void
+        np_net_set_keepalive(self.fd(), enabled)
+    end
+
+    def local_addr(self) -> str
+        return np_net_local_addr(self.fd())
+    end
+
+    def local_port(self) -> int
+        return np_net_local_port(self.fd())
+    end
+
+    def local_endpoint(self) -> str
+        return join_host_port(self.local_addr(), self.local_port())
+    end
+
+    def peer_addr(self) -> str
+        return np_net_peer_addr(self.fd())
+    end
+
+    def peer_port(self) -> int
+        return np_net_peer_port(self.fd())
+    end
+
+    def peer_endpoint(self) -> str
+        return join_host_port(self.peer_addr(), self.peer_port())
+    end
+
+    def shutdown(self) -> void
+        np_tls_shutdown(self._h)
+    end
+
+    def is_open(self) -> bool
+        return self._fd >= 0 and np_tls_fd(self._h) >= 0
+    end
+
+    def close(self) -> void
+        if self._fd >= 0
+            np_tls_close(self._h)
+            self._fd = -1
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+class BufferedStream
+    stream: TcpStream
+    _buf: bytes
+    _pos: int
+    _chunk_size: int
+
+    def fd(self) -> int
+        return self.stream.fd()
+    end
+
+    def buffered(self) -> int
+        return len(self._buf) - self._pos
+    end
+
+    def _compact(self) -> void
+        if self._pos > 0
+            if self._pos >= len(self._buf)
+                self._buf = bytes(0)
+            else
+                self._buf = self._buf[self._pos:]
+            end
+            self._pos = 0
+        end
+    end
+
+    def _fill(self) -> int
+        self._compact()
+        chunk = self.stream.recv(self._chunk_size)
+        if len(chunk) > 0
+            self._buf.extend(chunk)
+        end
+        return len(chunk)
+    end
+
+    def read(self, max_bytes: int = 4096) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        avail = self.buffered()
+        if avail == 0
+            _ = self._fill()
+            avail = self.buffered()
+            if avail == 0
+                return b""
+            end
+        end
+        take = avail
+        if max_bytes < take
+            take = max_bytes
+        end
+        out = self._buf[self._pos:self._pos + take]
+        self._pos += take
+        if self._pos >= len(self._buf)
+            self._buf = bytes(0)
+            self._pos = 0
+        end
+        return out
+    end
+
+    def read_exact(self, nbytes: int) -> bytes
+        if nbytes <= 0
+            return b""
+        end
+        out = bytes(0)
+        while len(out) < nbytes
+            part = self.read(nbytes - len(out))
+            if len(part) == 0
+                raise f"NetError: unexpected EOF in read_exact (wanted {nbytes}, got {len(out)})"
+            end
+            out.extend(part)
+        end
+        return out
+    end
+
+    def read_until(self, delim: bytes, max_bytes: int = 65536) -> bytes
+        dlen = len(delim)
+        if max_bytes <= 0 or dlen == 0
+            return b""
+        end
+        scanned = 0
+        while True
+            avail = self.buffered()
+            if avail >= dlen
+                limit = avail - dlen
+                if limit > max_bytes - dlen
+                    limit = max_bytes - dlen
+                end
+                pos = scanned
+                while pos <= limit
+                    if self._buf[self._pos + pos:self._pos + pos + dlen] == delim
+                        end_off = pos + dlen
+                        out = self._buf[self._pos:self._pos + end_off]
+                        self._pos += end_off
+                        if self._pos >= len(self._buf)
+                            self._buf = bytes(0)
+                            self._pos = 0
+                        end
+                        return out
+                    end
+                    pos += 1
+                end
+                if avail >= dlen
+                    scanned = avail - dlen + 1
+                end
+            end
+            if avail >= max_bytes
+                out = self._buf[self._pos:self._pos + max_bytes]
+                self._pos += max_bytes
+                return out
+            end
+            got = self._fill()
+            if got == 0
+                out = self._buf[self._pos:]
+                self._buf = bytes(0)
+                self._pos = 0
+                return out
+            end
+        end
+        return b""
+    end
+
+    def read_line(self, max_bytes: int = 65536) -> str
+        return self.read_until(b"\n", max_bytes).to_str()
+    end
+
+    def write(self, data: bytes) -> void
+        self.stream.send_all(data)
+    end
+
+    def write_str(self, text: str) -> void
+        self.stream.send_str(text)
+    end
+
+    def send_frame(self, data: bytes) -> void
+        self.stream.send_frame(data)
+    end
+
+    def recv_frame(self, max_bytes: int = 16777216) -> bytes?
+        hdr = bytes(0)
+        while len(hdr) < 4
+            part = self.read(4 - len(hdr))
+            if len(part) == 0
+                if len(hdr) == 0
+                    return None
+                end
+                raise "NetError: truncated frame header"
+            end
+            hdr.extend(part)
+        end
+        flen = (hdr[0] << 24) | (hdr[1] << 16) | (hdr[2] << 8) | hdr[3]
+        if flen > max_bytes
+            raise f"NetError: frame size {flen} exceeds max_bytes {max_bytes}"
+        end
+        if flen == 0
+            return b""
+        end
+        return self.read_exact(flen)
+    end
+
+    def close(self) -> void
+        self.stream.close()
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def buffered(stream: TcpStream, chunk_size: int = 4096) -> BufferedStream
+    cs = chunk_size
+    if cs <= 0
+        cs = 4096
+    end
+    return BufferedStream(stream, bytes(0), 0, cs)
+end
+
+def _spawn_conn_handler(conn: TcpStream, handler: (TcpStream) -> void) -> thread.Thread
+    worker = fn() -> void
+        try
+            handler(conn)
+        catch e
+            conn.close()
+            raise e
+        end
+        conn.close()
+    end
+    return thread.spawn_fn(worker)
 end
 
 class TcpListener
@@ -406,6 +887,38 @@ class TcpListener
             np_net_guard_close(self._guard)
             self._fd = -1
         end
+    end
+
+    def serve(self, handler: (TcpStream) -> void, max_connections: int = 0) -> void
+        handled = 0
+        while self.is_open()
+            if max_connections > 0 and handled >= max_connections
+                break
+            end
+            conn = self.accept()
+            try
+                handler(conn)
+            catch e
+                conn.close()
+                raise e
+            end
+            conn.close()
+            handled += 1
+        end
+    end
+
+    def serve_threaded(self, handler: (TcpStream) -> void, max_connections: int = 0) -> void
+        workers: list[thread.Thread] = []
+        handled = 0
+        while self.is_open()
+            if max_connections > 0 and handled >= max_connections
+                break
+            end
+            conn = self.accept()
+            workers.append(_spawn_conn_handler(conn, handler))
+            handled += 1
+        end
+        _ = thread.join_all(workers)
     end
 end
 
@@ -554,6 +1067,22 @@ class UdpSocket
         np_net_set_broadcast(self._fd, enabled)
     end
 
+    def join_multicast(self, group: str, iface: str = "0.0.0.0") -> void
+        np_net_udp_join_multicast(self._fd, group, iface)
+    end
+
+    def leave_multicast(self, group: str, iface: str = "0.0.0.0") -> void
+        np_net_udp_leave_multicast(self._fd, group, iface)
+    end
+
+    def set_multicast_ttl(self, ttl: int) -> void
+        np_net_udp_set_multicast_ttl(self._fd, ttl)
+    end
+
+    def set_multicast_loop(self, enabled: bool = True) -> void
+        np_net_udp_set_multicast_loop(self._fd, enabled)
+    end
+
     def set_nonblocking(self, enabled: bool = True) -> void
         np_net_set_nonblocking(self._fd, enabled)
     end
@@ -628,6 +1157,61 @@ def _poll_fds(fds: list[int], writable: int, timeout_ms: int) -> list[int]
     end
     np_net_poll_close(ps)
     return ready
+end
+
+class PollEvent
+    fd: int
+    readable: bool
+    writable: bool
+    closed: bool
+    error: bool
+end
+
+class Poller
+    _h: ptr
+
+    def add(self, fd: int, read: bool = True, write: bool = False) -> void
+        mask = (1 if read else 0) | (2 if write else 0)
+        np_net_poller_add(self._h, fd, mask)
+    end
+
+    def modify(self, fd: int, read: bool = True, write: bool = False) -> void
+        mask = (1 if read else 0) | (2 if write else 0)
+        np_net_poller_modify(self._h, fd, mask)
+    end
+
+    def remove(self, fd: int) -> bool
+        return np_net_poller_remove(self._h, fd)
+    end
+
+    def count(self) -> int
+        return np_net_poller_count(self._h)
+    end
+
+    def wait(self, timeout_ms: int = 0) -> list[PollEvent]
+        n = np_net_poller_wait(self._h, timeout_ms)
+        out: list[PollEvent] = []
+        i = 0
+        while i < n
+            efd = np_net_poller_ev_fd(self._h, i)
+            m = np_net_poller_ev_mask(self._h, i)
+            out.append(PollEvent(efd, (m & 1) != 0, (m & 2) != 0, (m & 4) != 0, (m & 8) != 0))
+            i += 1
+        end
+        return out
+    end
+
+    def close(self) -> void
+        np_net_poller_close(self._h)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def poller() -> Poller
+    return Poller(np_net_poller_new())
 end
 
 def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
@@ -770,6 +1354,33 @@ def split_host_port(addr: str) -> tuple[str, int]
         raise f"NetError: missing port in '{addr}'"
     end
     return (s[:idx], _parse_port_str(s[idx + 1:], addr))
+end
+
+def tls_upgrade(stream: TcpStream, server_name: str, verify: bool = True) -> TlsStream
+    fd = stream._detach_fd()
+    h = np_tls_upgrade(fd, server_name, verify)
+    return TlsStream(h, fd)
+end
+
+def tls_connect(host: str, port: int, timeout_ms: int = 30000, verify: bool = True) -> TlsStream
+    s = tcp_connect(host, port, timeout_ms)
+    return tls_upgrade(s, host, verify)
+end
+
+def try_tls_connect(host: str, port: int, timeout_ms: int = 5000, verify: bool = True) -> Result[TlsStream, str]
+    try
+        return Result[TlsStream, str].Ok(tls_connect(host, port, timeout_ms, verify))
+    catch e
+        return Result[TlsStream, str].Err(e)
+    end
+end
+
+def try_tls_upgrade(stream: TcpStream, server_name: str, verify: bool = True) -> Result[TlsStream, str]
+    try
+        return Result[TlsStream, str].Ok(tls_upgrade(stream, server_name, verify))
+    catch e
+        return Result[TlsStream, str].Err(e)
+    end
 end
 
 def try_tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> Result[TcpStream, str]

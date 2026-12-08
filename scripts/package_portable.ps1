@@ -65,6 +65,7 @@ New-Item -ItemType Directory -Force -Path $ObjDir | Out-Null
 $RtFiles = @(
     "runtime\newpy_rt.c",
     "runtime\newpy_net.c",
+    "runtime\newpy_tls.c",
     "runtime\newpy_re.c",
     "runtime\newpy_db.c",
     "runtime\newpy_crypto.c",

@@ -1577,7 +1577,55 @@ class TcpStream
   def set_ttl(self, ttl: int) -> void
   def set_linger(self, enabled: bool, seconds: int = 0) -> void
   def bytes_available(self) -> int
+  def send_frame(self, data: bytes) -> void
+  def recv_frame(self, max_bytes: int = 16777216) -> bytes?
   def is_open(self) -> bool
+  def close(self) -> void
+
+class TlsStream
+  def fd(self) -> int
+  def send(self, data: bytes) -> int
+  def send_all(self, data: bytes) -> void
+  def send_str(self, text: str) -> void
+  def recv(self, max_bytes: int = 4096) -> bytes
+  def peek(self, max_bytes: int = 4096) -> bytes
+  def recv_str(self, max_bytes: int = 4096) -> str
+  def recv_exact(self, nbytes: int) -> bytes
+  def recv_all(self, max_bytes: int = 16777216) -> bytes
+  def recv_until(self, delim: bytes, max_bytes: int = 65536) -> bytes
+  def recv_line(self, max_bytes: int = 65536) -> str
+  def send_frame(self, data: bytes) -> void
+  def recv_frame(self, max_bytes: int = 16777216) -> bytes?
+  def pending(self) -> int
+  def protocol_version(self) -> str
+  def wait_readable(self, timeout_ms: int = 0) -> bool
+  def wait_writable(self, timeout_ms: int = 0) -> bool
+  def set_timeout(self, timeout_ms: int) -> void
+  def set_read_timeout(self, timeout_ms: int) -> void
+  def set_write_timeout(self, timeout_ms: int) -> void
+  def set_nodelay(self, enabled: bool = True) -> void
+  def set_keepalive(self, enabled: bool = True) -> void
+  def local_addr(self) -> str
+  def local_port(self) -> int
+  def local_endpoint(self) -> str
+  def peer_addr(self) -> str
+  def peer_port(self) -> int
+  def peer_endpoint(self) -> str
+  def shutdown(self) -> void
+  def is_open(self) -> bool
+  def close(self) -> void
+
+class BufferedStream
+  def fd(self) -> int
+  def buffered(self) -> int
+  def read(self, max_bytes: int = 4096) -> bytes
+  def read_exact(self, nbytes: int) -> bytes
+  def read_until(self, delim: bytes, max_bytes: int = 65536) -> bytes
+  def read_line(self, max_bytes: int = 65536) -> str
+  def write(self, data: bytes) -> void
+  def write_str(self, text: str) -> void
+  def send_frame(self, data: bytes) -> void
+  def recv_frame(self, max_bytes: int = 16777216) -> bytes?
   def close(self) -> void
 
 class TcpListener
@@ -1594,6 +1642,8 @@ class TcpListener
   def local_port(self) -> int
   def is_open(self) -> bool
   def close(self) -> void
+  def serve(self, handler: (TcpStream) -> void, max_connections: int = 0) -> void
+  def serve_threaded(self, handler: (TcpStream) -> void, max_connections: int = 0) -> void
 
 class UdpSocket
   def fd(self) -> int
@@ -1618,6 +1668,10 @@ class UdpSocket
   def wait_readable(self, timeout_ms: int = 0) -> bool
   def set_timeout(self, timeout_ms: int) -> void
   def set_broadcast(self, enabled: bool = True) -> void
+  def join_multicast(self, group: str, iface: str = "0.0.0.0") -> void
+  def leave_multicast(self, group: str, iface: str = "0.0.0.0") -> void
+  def set_multicast_ttl(self, ttl: int) -> void
+  def set_multicast_loop(self, enabled: bool = True) -> void
   def set_nonblocking(self, enabled: bool = True) -> void
   def local_addr(self) -> str
   def local_port(self) -> int
@@ -1627,6 +1681,23 @@ def tcp_connect(host: str, port: int, timeout_ms: int = 30000) -> TcpStream
 def tcp_listen(host: str, port: int, backlog: int = 128) -> TcpListener
 def udp_bind(host: str, port: int) -> UdpSocket
 def udp_open() -> UdpSocket
+class PollEvent
+  fd: int
+  readable: bool
+  writable: bool
+  closed: bool
+  error: bool
+
+class Poller
+  def add(self, fd: int, read: bool = True, write: bool = False) -> void
+  def modify(self, fd: int, read: bool = True, write: bool = False) -> void
+  def remove(self, fd: int) -> bool
+  def count(self) -> int
+  def wait(self, timeout_ms: int = 0) -> list[PollEvent]
+  def close(self) -> void
+
+def poller() -> Poller
+def buffered(stream: TcpStream, chunk_size: int = 4096) -> BufferedStream
 def poll_readable(fds: list[int], timeout_ms: int = 0) -> list[int]
 def resolve(host: str) -> list[str]
 def resolve_v4(host: str) -> list[str]
@@ -1643,6 +1714,10 @@ def is_private(addr: str) -> bool
 def join_host_port(host: str, port: int) -> str
 def split_host_port(addr: str) -> tuple[str, int]
 def try_tcp_connect(host: str, port: int, timeout_ms: int = 5000) -> Result[TcpStream, str]
+def tls_connect(host: str, port: int, timeout_ms: int = 30000, verify: bool = True) -> TlsStream
+def tls_upgrade(stream: TcpStream, server_name: str, verify: bool = True) -> TlsStream
+def try_tls_connect(host: str, port: int, timeout_ms: int = 5000, verify: bool = True) -> Result[TlsStream, str]
+def try_tls_upgrade(stream: TcpStream, server_name: str, verify: bool = True) -> Result[TlsStream, str]
 def try_tcp_listen(host: str = "127.0.0.1", port: int = 0, backlog: int = 128) -> Result[TcpListener, str]
 def try_udp_bind(host: str = "127.0.0.1", port: int = 0) -> Result[UdpSocket, str]
 def try_resolve(host: str) -> Result[list[str], str]
