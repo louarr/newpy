@@ -2559,6 +2559,142 @@ print("db_ok")
     "db_ok"
 )
 
+Run-Inline "stdlib_db_hardening_and_batches" @"
+import db
+import fs
+
+db_path = "$TmpForward/db_harden_main.sqlite"
+bk_path = "$TmpForward/db_harden_backup.sqlite"
+for p in [db_path, bk_path, db_path + "-wal", db_path + "-shm"]
+    if fs.exists(p)
+        fs.remove(p)
+    end
+end
+
+with db.open(db_path) as conn
+    assert(len(conn.sqlite_version()) > 0)
+    conn.set_busy_timeout(2000)
+    _wal = conn.enable_wal()
+    conn.enable_foreign_keys(True)
+
+    # 1. Hardening: empty/comment SQL, multi-statement rejection with params, exec_script, drain execute
+    assert(conn.execute("", []) == 0)
+    assert(len(conn.query("-- comment only")) == 0)
+    assert(conn.try_execute("SELECT 1; SELECT 2;", []).is_err())
+    _ = conn.execute("SELECT 1 UNION ALL SELECT 2", [])
+
+    conn.exec_script("""
+        CREATE TABLE parents (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE children (
+            id INTEGER PRIMARY KEY,
+            parent_id INTEGER NOT NULL REFERENCES parents(id),
+            label TEXT,
+            active INTEGER,
+            score REAL,
+            raw BLOB
+        );
+    """)
+
+    # 2. Schema introspection
+    assert(conn.table_exists("parents") and conn.table_exists("children"))
+    assert(not conn.table_exists("missing_tbl"))
+    tbls = conn.tables()
+    assert("parents" in tbls and "children" in tbls)
+    cols = conn.columns("children")
+    assert("parent_id" in cols and "raw" in cols)
+
+    # 3. FK enforcement
+    assert(conn.try_execute("INSERT INTO children (parent_id, label) VALUES (?, ?)", [db.Int(999), db.Str("orphan")]).is_err())
+
+    # 4. execute_many + Statement reuse + next_row streaming
+    n_ins = conn.execute_many(
+        "INSERT INTO parents (name) VALUES (?)",
+        [[db.Str("p1")], [db.Str("p2")], [db.Str("p3")]]
+    )
+    assert(n_ins == 3)
+    assert(conn.total_changes() >= 3)
+
+    with conn.prepare("INSERT INTO children (parent_id, label, active, score, raw) VALUES (:pid, @lbl, `$act, ?, ?)") as st
+        assert(st.param_count() == 5)
+        _n1 = st.bind_named({"pid": db.Int(1), "lbl": db.Str("c1"), "act": db.Bool(True)}).bind_at(4, db.Float(9.5)).bind_at(5, db.Bytes(b"\x00\xab")).execute()
+        _n2 = st.reset().bind_named({":pid": db.Int(2), "@lbl": db.Str("c2"), "`$act": db.Bool(False)}).bind_at(4, db.Null()).bind_at(5, db.Null()).execute()
+    end
+
+    # 5. Named queries, Row helpers, scalar_*
+    r1 = conn.query_one_named("SELECT * FROM children WHERE label = :lbl", {"lbl": db.Str("c1")})
+    assert(r1 != None)
+    if r1 != None
+        assert(r1.has("label") and not r1.has("nope") and r1.len() == 6)
+        assert(r1.get_bool("active") == True)
+        assert(r1.get_bytes("raw") == b"\x00\xab")
+        assert(r1.get_opt_int("parent_id") == 1)
+        assert("label=" in str(r1))
+    end
+    r2 = conn.query_one("SELECT * FROM children WHERE label = ?", [db.Str("c2")])
+    assert(r2 != None)
+    if r2 != None
+        assert(r2.get_opt_float("score") == None)
+        assert(r2.get_bytes("raw", b"def") == b"def")
+    end
+
+    assert(conn.scalar_float("SELECT score FROM children WHERE label = ?", [db.Str("c1")]) == 9.5)
+    assert(conn.scalar_bool("SELECT active FROM children WHERE label = ?", [db.Str("c1")]) == True)
+    assert(conn.scalar_bytes("SELECT raw FROM children WHERE label = ?", [db.Str("c1")]) == b"\x00\xab")
+
+    # Stream rows with Statement.next_row()
+    with conn.prepare("SELECT label FROM children ORDER BY id") as qst
+        s1 = qst.next_row()
+        s2 = qst.next_row()
+        s3 = qst.next_row()
+        assert(s1 != None and s1.get_str("label") == "c1")
+        assert(s2 != None and s2.get_str("label") == "c2")
+        assert(s3 == None)
+    end
+
+    # 6. Nested transaction (inner savepoint rolls back, outer commits)
+    assert(not conn.in_transaction())
+    outer_tx = fn() -> void
+        assert(conn.in_transaction())
+        conn.execute("INSERT INTO parents (name) VALUES (?)", [db.Str("outer_keep")])
+        try
+            inner_tx = fn() -> void
+                conn.execute("INSERT INTO parents (name) VALUES (?)", [db.Str("inner_drop")])
+                raise "inner_boom"
+            end
+            conn.transaction(inner_tx)
+        catch _e
+            _ = 0
+        end
+    end
+    conn.transaction(outer_tx)
+    assert(not conn.in_transaction())
+    assert(conn.scalar_int("SELECT COUNT(*) FROM parents WHERE name = ?", [db.Str("outer_keep")]) == 1)
+    assert(conn.scalar_int("SELECT COUNT(*) FROM parents WHERE name = ?", [db.Str("inner_drop")]) == 0)
+
+    # 7. Online backup
+    conn.backup_to(bk_path)
+end
+
+# 8. open_readonly & open_uri on backup
+with db.open_readonly(bk_path) as ro
+    assert(ro.scalar_int("SELECT COUNT(*) FROM parents") == 4)
+    assert(ro.try_execute("INSERT INTO parents (name) VALUES (?)", [db.Str("nope")]).is_err())
+end
+
+with db.open_uri(f"file:{bk_path}?mode=ro", readonly=True) as uconn
+    assert(uconn.scalar_int("SELECT COUNT(*) FROM children") == 2)
+end
+
+for p in [db_path, bk_path, db_path + "-wal", db_path + "-shm"]
+    if fs.exists(p)
+        fs.remove(p)
+    end
+end
+print("db_batches_ok")
+"@ @(
+    "db_batches_ok"
+)
+
 # Milestone 15: Everyday Language Ergonomics
 Run-NewPyFile (Join-Path $Root "examples\ergonomics_demo.np") "example: ergonomics_demo.np" @(
     "raw: C:\Users\newpy\docs\readme.txt \d+\.\d+",

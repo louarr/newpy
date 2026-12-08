@@ -260,39 +260,89 @@ def Int(v: int) -> Value
 def Float(v: float) -> Value
 def Str(v: str) -> Value
 def Bytes(v: bytes) -> Value
+def Bool(v: bool) -> Value
 
 class Row
   columns: list[str]
   values: list[Value]
+  def len(self) -> int
+  def has(self, col: str) -> bool
   def at(self, idx: int) -> Value
   def get(self, col: str) -> Value
   def is_null(self, col: str) -> bool
   def get_int(self, col: str, default: int = 0) -> int
   def get_float(self, col: str, default: float = 0.0) -> float
   def get_str(self, col: str, default: str = "") -> str
-  def get_bytes(self, col: str) -> bytes
+  def get_bytes(self, col: str, default: bytes = b"") -> bytes
+  def get_bool(self, col: str, default: bool = False) -> bool
+  def get_opt_int(self, col: str) -> int?
+  def get_opt_float(self, col: str) -> float?
+  def get_opt_str(self, col: str) -> str?
+  def get_opt_bytes(self, col: str) -> bytes?
   def as_dict(self) -> dict[str, Value]
+  def __str__(self) -> str
+
+class Statement
+  def is_open(self) -> bool
+  def close(self) -> void
+  def __exit__(self) -> void
+  def reset(self) -> Statement
+  def clear_bindings(self) -> Statement
+  def param_count(self) -> int
+  def bind_at(self, idx: int, val: Value) -> Statement
+  def bind(self, params: list[Value]) -> Statement
+  def bind_named(self, params: dict[str, Value]) -> Statement
+  def next_row(self) -> Row?
+  def execute(self) -> int
+  def query(self) -> list[Row]
+  def query_one(self) -> Row?
 
 class Connection
   path: str
   def is_open(self) -> bool
   def close(self) -> void
   def __exit__(self) -> void
+  def prepare(self, sql: str) -> Statement
+  def exec_script(self, sql: str) -> void
   def execute(self, sql: str, params: list[Value]? = None) -> int
+  def execute_named(self, sql: str, params: dict[str, Value]) -> int
+  def execute_many(self, sql: str, param_rows: list[list[Value]]) -> int
   def query(self, sql: str, params: list[Value]? = None) -> list[Row]
+  def query_named(self, sql: str, params: dict[str, Value]) -> list[Row]
   def try_execute(self, sql: str, params: list[Value]? = None) -> Result[int, str]
   def try_query(self, sql: str, params: list[Value]? = None) -> Result[list[Row], str]
   def query_one(self, sql: str, params: list[Value]? = None) -> Row?
+  def query_one_named(self, sql: str, params: dict[str, Value]) -> Row?
+  def try_query_one(self, sql: str, params: list[Value]? = None) -> Result[Row?, str]
   def begin(self) -> void
   def commit(self) -> void
   def rollback(self) -> void
+  def in_transaction(self) -> bool
+  def savepoint(self, name: str, body: () -> void) -> void
+  def transaction(self, body: () -> void) -> void
+  def try_transaction(self, body: () -> void) -> Result[bool, str]
   def last_insert_id(self) -> int
   def changes(self) -> int
+  def total_changes(self) -> int
+  def sqlite_version(self) -> str
+  def set_busy_timeout(self, ms: int) -> void
+  def pragma(self, name: str, value: str = "") -> list[Row]
+  def enable_wal(self) -> str
+  def enable_foreign_keys(self, enabled: bool = True) -> void
+  def tables(self) -> list[str]
+  def table_exists(self, name: str) -> bool
+  def columns(self, table: str) -> list[str]
+  def backup_to(self, dest_path: str) -> void
   def scalar_int(self, sql: str, params: list[Value]? = None, default_val: int = 0) -> int
+  def scalar_float(self, sql: str, params: list[Value]? = None, default_val: float = 0.0) -> float
   def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
-  def transaction(self, body: () -> void) -> void
+  def scalar_bool(self, sql: str, params: list[Value]? = None, default_val: bool = False) -> bool
+  def scalar_bytes(self, sql: str, params: list[Value]? = None, default_val: bytes = b"") -> bytes
 def open(path: str = ":memory:", lib_path: str = "") -> Connection
+def open_readonly(path: str, lib_path: str = "") -> Connection
+def open_uri(uri: str, readonly: bool = False, lib_path: str = "") -> Connection
 def try_open(path: str = ":memory:", lib_path: str = "") -> Result[Connection, str]
+def try_open_readonly(path: str, lib_path: str = "") -> Result[Connection, str]
 ```
 
 ## `std/encoding`

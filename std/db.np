@@ -3,10 +3,17 @@
 from err import Result
 extern
     def np_db_open(path: str, lib_path: str) -> ptr
+    def np_db_open_ex(path: str, lib_path: str, flags: int) -> ptr
     def np_db_close(conn: ptr) -> void
     def np_db_exec(conn: ptr, sql: str) -> void
+    def np_db_busy_timeout(conn: ptr, ms: int) -> void
+    def np_db_in_transaction(conn: ptr) -> bool
     def np_db_last_insert_id(conn: ptr) -> int
     def np_db_changes(conn: ptr) -> int
+    def np_db_total_changes(conn: ptr) -> int
+    def np_db_sqlite_version(conn: ptr) -> str
+    def np_db_backup_to(conn: ptr, dest_path: str) -> void
+
     def np_db_prepare(conn: ptr, sql: str) -> ptr
     def np_db_finalize(conn: ptr, stmt: ptr) -> void
     def np_db_bind_null(conn: ptr, stmt: ptr, idx: int) -> void
@@ -23,6 +30,28 @@ extern
     def np_db_col_str(conn: ptr, stmt: ptr, idx: int) -> str
     def np_db_col_bytes_len(conn: ptr, stmt: ptr, idx: int) -> int
     def np_db_col_bytes_copy(conn: ptr, stmt: ptr, idx: int, dst: ptr, nbytes: int) -> void
+
+    def np_db_stmt_new(conn: ptr, sql: str) -> ptr
+    def np_db_stmt_close(sh: ptr) -> void
+    def np_db_stmt_is_open(sh: ptr) -> bool
+    def np_db_stmt_reset(sh: ptr) -> void
+    def np_db_stmt_clear_bindings(sh: ptr) -> void
+    def np_db_stmt_param_count(sh: ptr) -> int
+    def np_db_stmt_param_index(sh: ptr, name: str) -> int
+    def np_db_stmt_bind_null(sh: ptr, idx: int) -> void
+    def np_db_stmt_bind_int(sh: ptr, idx: int, val: int) -> void
+    def np_db_stmt_bind_float(sh: ptr, idx: int, val: float) -> void
+    def np_db_stmt_bind_str(sh: ptr, idx: int, val: str) -> void
+    def np_db_stmt_bind_bytes(sh: ptr, idx: int, data: ptr, nbytes: int) -> void
+    def np_db_stmt_step(sh: ptr) -> int
+    def np_db_stmt_col_count(sh: ptr) -> int
+    def np_db_stmt_col_name(sh: ptr, idx: int) -> str
+    def np_db_stmt_col_type(sh: ptr, idx: int) -> int
+    def np_db_stmt_col_int(sh: ptr, idx: int) -> int
+    def np_db_stmt_col_float(sh: ptr, idx: int) -> float
+    def np_db_stmt_col_str(sh: ptr, idx: int) -> str
+    def np_db_stmt_col_bytes_len(sh: ptr, idx: int) -> int
+    def np_db_stmt_col_bytes_copy(sh: ptr, idx: int, dst: ptr, nbytes: int) -> void
 end
 
 enum Value
@@ -53,10 +82,22 @@ def Bytes(v: bytes) -> Value
     return Value.Bytes(v)
 end
 
+def Bool(v: bool) -> Value
+    return Value.Int(1 if v else 0)
+end
+
 class Row
     columns: list[str]
     values: list[Value]
     _index: dict[str, int]
+
+    def len(self) -> int
+        return len(self.columns)
+    end
+
+    def has(self, col: str) -> bool
+        return col in self._index
+    end
 
     def at(self, idx: int) -> Value
         return self.values[idx]
@@ -109,12 +150,71 @@ class Row
         end
     end
 
-    def get_bytes(self, col: str) -> bytes
+    def get_bytes(self, col: str, default: bytes = b"") -> bytes
         match self.get(col)
             case Value.Bytes(b)
                 return b
             case _
-                return b""
+                return default
+        end
+    end
+
+    def get_bool(self, col: str, default: bool = False) -> bool
+        match self.get(col)
+            case Value.Int(v)
+                return v != 0
+            case Value.Float(f)
+                return f != 0.0
+            case Value.Str(s)
+                lo = s.lower().strip()
+                if lo == "1" or lo == "true" or lo == "yes"
+                    return True
+                elif lo == "0" or lo == "false" or lo == "no"
+                    return False
+                end
+                return default
+            case _
+                return default
+        end
+    end
+
+    def get_opt_int(self, col: str) -> int?
+        match self.get(col)
+            case Value.Int(v)
+                return v
+            case Value.Float(f)
+                return int(f)
+            case _
+                return None
+        end
+    end
+
+    def get_opt_float(self, col: str) -> float?
+        match self.get(col)
+            case Value.Float(v)
+                return v
+            case Value.Int(n)
+                return float(n)
+            case _
+                return None
+        end
+    end
+
+    def get_opt_str(self, col: str) -> str?
+        match self.get(col)
+            case Value.Str(s)
+                return s
+            case _
+                return None
+        end
+    end
+
+    def get_opt_bytes(self, col: str) -> bytes?
+        match self.get(col)
+            case Value.Bytes(b)
+                return b
+            case _
+                return None
         end
     end
 
@@ -125,41 +225,46 @@ class Row
         end
         return out
     end
-end
 
-def _bind_params(conn: ptr, stmt: ptr, params: list[Value]) -> void
-    for i in range(len(params))
-        pidx = i + 1
-        match params[i]
-            case Value.Null
-                np_db_bind_null(conn, stmt, pidx)
-            case Value.Int(v)
-                np_db_bind_int(conn, stmt, pidx, v)
-            case Value.Float(f)
-                np_db_bind_float(conn, stmt, pidx, f)
-            case Value.Str(s)
-                np_db_bind_str(conn, stmt, pidx, s)
-            case Value.Bytes(b)
-                np_db_bind_bytes(conn, stmt, pidx, b.ptr(), len(b))
+    def __str__(self) -> str
+        parts: list[str] = []
+        for i in range(len(self.columns))
+            parts.append(f"{self.columns[i]}={self.values[i]}")
         end
+        return "Row(" + ", ".join(parts) + ")"
     end
 end
 
-def _read_row(conn: ptr, stmt: ptr, cols: list[str], idx_map: dict[str, int]) -> Row
+def _stmt_bind_one(sh: ptr, idx: int, v: Value) -> void
+    match v
+        case Value.Null
+            np_db_stmt_bind_null(sh, idx)
+        case Value.Int(n)
+            np_db_stmt_bind_int(sh, idx, n)
+        case Value.Float(f)
+            np_db_stmt_bind_float(sh, idx, f)
+        case Value.Str(s)
+            np_db_stmt_bind_str(sh, idx, s)
+        case Value.Bytes(b)
+            np_db_stmt_bind_bytes(sh, idx, b.ptr(), len(b))
+    end
+end
+
+def _stmt_read_row(sh: ptr, cols: list[str], idx_map: dict[str, int]) -> Row
     vals: list[Value] = []
     for i in range(len(cols))
-        ct = np_db_col_type(conn, stmt, i)
+        ct = np_db_stmt_col_type(sh, i)
         if ct == 1
-            vals.append(Value.Int(np_db_col_int(conn, stmt, i)))
+            vals.append(Value.Int(np_db_stmt_col_int(sh, i)))
         elif ct == 2
-            vals.append(Value.Float(np_db_col_float(conn, stmt, i)))
+            vals.append(Value.Float(np_db_stmt_col_float(sh, i)))
         elif ct == 3
-            vals.append(Value.Str(np_db_col_str(conn, stmt, i)))
+            vals.append(Value.Str(np_db_stmt_col_str(sh, i)))
         elif ct == 4
-            blen = np_db_col_bytes_len(conn, stmt, i)
+            blen = np_db_stmt_col_bytes_len(sh, i)
             buf = bytes(blen)
             if blen > 0
-                np_db_col_bytes_copy(conn, stmt, i, buf.ptr(), blen)
+                np_db_stmt_col_bytes_copy(sh, i, buf.ptr(), blen)
             end
             vals.append(Value.Bytes(buf))
         else
@@ -169,9 +274,116 @@ def _read_row(conn: ptr, stmt: ptr, cols: list[str], idx_map: dict[str, int]) ->
     return Row(cols, vals, idx_map)
 end
 
+class Statement
+    _conn: ptr
+    _sh: ptr
+    _cols: list[str]
+    _idx_map: dict[str, int]
+    _cols_loaded: bool
+
+    def is_open(self) -> bool
+        return np_db_stmt_is_open(self._sh)
+    end
+
+    def close(self) -> void
+        np_db_stmt_close(self._sh)
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def reset(self) -> Statement
+        np_db_stmt_reset(self._sh)
+        return self
+    end
+
+    def clear_bindings(self) -> Statement
+        np_db_stmt_clear_bindings(self._sh)
+        return self
+    end
+
+    def param_count(self) -> int
+        return np_db_stmt_param_count(self._sh)
+    end
+
+    def bind_at(self, idx: int, val: Value) -> Statement
+        _stmt_bind_one(self._sh, idx, val)
+        return self
+    end
+
+    def bind(self, params: list[Value]) -> Statement
+        for i in range(len(params))
+            _stmt_bind_one(self._sh, i + 1, params[i])
+        end
+        return self
+    end
+
+    def bind_named(self, params: dict[str, Value]) -> Statement
+        for k in params
+            idx = np_db_stmt_param_index(self._sh, k)
+            if idx <= 0
+                raise f"DbError: named parameter '{k}' not found in SQL"
+            end
+            _stmt_bind_one(self._sh, idx, params[k])
+        end
+        return self
+    end
+
+    def _ensure_cols(self) -> void
+        if self._cols_loaded
+            return
+        end
+        ncols = np_db_stmt_col_count(self._sh)
+        cols: list[str] = []
+        idx_map: dict[str, int] = {}
+        for i in range(ncols)
+            cname = np_db_stmt_col_name(self._sh, i)
+            cols.append(cname)
+            idx_map[cname] = i
+        end
+        self._cols = cols
+        self._idx_map = idx_map
+        self._cols_loaded = True
+    end
+
+    def next_row(self) -> Row?
+        self._ensure_cols()
+        if np_db_stmt_step(self._sh) == 1
+            return _stmt_read_row(self._sh, self._cols, self._idx_map)
+        end
+        return None
+    end
+
+    def execute(self) -> int
+        while np_db_stmt_step(self._sh) == 1
+            _ = 0
+        end
+        return np_db_changes(self._conn)
+    end
+
+    def query(self) -> list[Row]
+        self._ensure_cols()
+        rows: list[Row] = []
+        while np_db_stmt_step(self._sh) == 1
+            rows.append(_stmt_read_row(self._sh, self._cols, self._idx_map))
+        end
+        return rows
+    end
+
+    def query_one(self) -> Row?
+        rows = self.query()
+        if len(rows) == 0
+            return None
+        end
+        return rows[0]
+    end
+end
+
 class Connection
     _handle: ptr
     path: str
+    _savepoint_seq: int
 
     def is_open(self) -> bool
         return self._handle != None
@@ -188,47 +400,100 @@ class Connection
         self.close()
     end
 
+    def prepare(self, sql: str) -> Statement
+        sh = np_db_stmt_new(self._handle, sql)
+        cols: list[str] = []
+        idx_map: dict[str, int] = {}
+        return Statement(self._handle, sh, cols, idx_map, False)
+    end
+
+    def exec_script(self, sql: str) -> void
+        np_db_exec(self._handle, sql)
+    end
+
     def execute(self, sql: str, params: list[Value]? = None) -> int
         if params == None
             np_db_exec(self._handle, sql)
             return np_db_changes(self._handle)
         end
-        stmt = np_db_prepare(self._handle, sql)
+        st = self.prepare(sql)
         try
-            _bind_params(self._handle, stmt, params)
-            _ignored = np_db_step(self._handle, stmt)
+            _ = st.bind(params)
+            n = st.execute()
+            st.close()
+            return n
         catch err
-            np_db_finalize(self._handle, stmt)
+            st.close()
             raise err
         end
-        np_db_finalize(self._handle, stmt)
-        return np_db_changes(self._handle)
+        return 0
+    end
+
+    def execute_named(self, sql: str, params: dict[str, Value]) -> int
+        st = self.prepare(sql)
+        try
+            _ = st.bind_named(params)
+            n = st.execute()
+            st.close()
+            return n
+        catch err
+            st.close()
+            raise err
+        end
+        return 0
+    end
+
+    def execute_many(self, sql: str, param_rows: list[list[Value]]) -> int
+        if len(param_rows) == 0
+            return 0
+        end
+        before = np_db_total_changes(self._handle)
+        st = self.prepare(sql)
+        try
+            run_bulk = fn() -> void
+                for row_params in param_rows
+                    _n = st.reset().bind(row_params).execute()
+                end
+            end
+            self.transaction(run_bulk)
+            st.close()
+        catch err
+            st.close()
+            raise err
+        end
+        return np_db_total_changes(self._handle) - before
     end
 
     def query(self, sql: str, params: list[Value]? = None) -> list[Row]
-        stmt = np_db_prepare(self._handle, sql)
-        rows: list[Row] = []
+        st = self.prepare(sql)
         try
             if params != None
-                _bind_params(self._handle, stmt, params)
+                _ = st.bind(params)
             end
-            ncols = np_db_col_count(self._handle, stmt)
-            cols: list[str] = []
-            idx_map: dict[str, int] = {}
-            for i in range(ncols)
-                cname = np_db_col_name(self._handle, stmt, i)
-                cols.append(cname)
-                idx_map[cname] = i
-            end
-            while np_db_step(self._handle, stmt) == 1
-                rows.append(_read_row(self._handle, stmt, cols, idx_map))
-            end
+            rows = st.query()
+            st.close()
+            return rows
         catch err
-            np_db_finalize(self._handle, stmt)
+            st.close()
             raise err
         end
-        np_db_finalize(self._handle, stmt)
-        return rows
+        empty: list[Row] = []
+        return empty
+    end
+
+    def query_named(self, sql: str, params: dict[str, Value]) -> list[Row]
+        st = self.prepare(sql)
+        try
+            _ = st.bind_named(params)
+            rows = st.query()
+            st.close()
+            return rows
+        catch err
+            st.close()
+            raise err
+        end
+        empty: list[Row] = []
+        return empty
     end
 
     def try_execute(self, sql: str, params: list[Value]? = None) -> Result[int, str]
@@ -255,6 +520,22 @@ class Connection
         return rows[0]
     end
 
+    def query_one_named(self, sql: str, params: dict[str, Value]) -> Row?
+        rows = self.query_named(sql, params)
+        if len(rows) == 0
+            return None
+        end
+        return rows[0]
+    end
+
+    def try_query_one(self, sql: str, params: list[Value]? = None) -> Result[Row?, str]
+        try
+            return Result[Row?, str].Ok(self.query_one(sql, params))
+        catch e
+            return Result[Row?, str].Err(e)
+        end
+    end
+
     def begin(self) -> void
         np_db_exec(self._handle, "BEGIN TRANSACTION;")
     end
@@ -267,6 +548,59 @@ class Connection
         np_db_exec(self._handle, "ROLLBACK;")
     end
 
+    def in_transaction(self) -> bool
+        return np_db_in_transaction(self._handle)
+    end
+
+    def savepoint(self, name: str, body: () -> void) -> void
+        qname = "\"" + name.replace("\"", "\"\"") + "\""
+        np_db_exec(self._handle, f"SAVEPOINT {qname};")
+        try
+            body()
+            np_db_exec(self._handle, f"RELEASE SAVEPOINT {qname};")
+        catch err
+            try
+                np_db_exec(self._handle, f"ROLLBACK TO SAVEPOINT {qname};")
+                np_db_exec(self._handle, f"RELEASE SAVEPOINT {qname};")
+            catch _rb_err
+                _ = 0
+            end
+            raise err
+        end
+    end
+
+    def transaction(self, body: () -> void) -> void
+        if self.in_transaction()
+            self._savepoint_seq += 1
+            sp = f"_np_sp_{self._savepoint_seq}"
+            self.savepoint(sp, body)
+            return
+        end
+        self.begin()
+        try
+            body()
+            self.commit()
+        catch err
+            try
+                if self.in_transaction()
+                    self.rollback()
+                end
+            catch _rb_err
+                _ = 0
+            end
+            raise err
+        end
+    end
+
+    def try_transaction(self, body: () -> void) -> Result[bool, str]
+        try
+            self.transaction(body)
+            return Result[bool, str].Ok(True)
+        catch e
+            return Result[bool, str].Err(e)
+        end
+    end
+
     def last_insert_id(self) -> int
         return np_db_last_insert_id(self._handle)
     end
@@ -275,48 +609,136 @@ class Connection
         return np_db_changes(self._handle)
     end
 
+    def total_changes(self) -> int
+        return np_db_total_changes(self._handle)
+    end
+
+    def sqlite_version(self) -> str
+        return np_db_sqlite_version(self._handle)
+    end
+
+    def set_busy_timeout(self, ms: int) -> void
+        np_db_busy_timeout(self._handle, ms)
+    end
+
+    def pragma(self, name: str, value: str = "") -> list[Row]
+        if value == ""
+            return self.query(f"PRAGMA {name};")
+        end
+        return self.query(f"PRAGMA {name} = {value};")
+    end
+
+    def enable_wal(self) -> str
+        rows = self.pragma("journal_mode", "WAL")
+        if len(rows) > 0 and rows[0].len() > 0
+            return rows[0].get_str(rows[0].columns[0], "")
+        end
+        return ""
+    end
+
+    def enable_foreign_keys(self, enabled: bool = True) -> void
+        val = "ON" if enabled else "OFF"
+        np_db_exec(self._handle, f"PRAGMA foreign_keys = {val};")
+    end
+
+    def tables(self) -> list[str]
+        rows = self.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+        out: list[str] = []
+        for r in rows
+            out.append(r.get_str("name"))
+        end
+        return out
+    end
+
+    def table_exists(self, name: str) -> bool
+        r = self.query_one("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name = ?;", [Value.Str(name)])
+        return r != None
+    end
+
+    def columns(self, table: str) -> list[str]
+        qtable = "\"" + table.replace("\"", "\"\"") + "\""
+        rows = self.query(f"PRAGMA table_info({qtable});")
+        out: list[str] = []
+        for r in rows
+            out.append(r.get_str("name"))
+        end
+        return out
+    end
+
+    def backup_to(self, dest_path: str) -> void
+        np_db_backup_to(self._handle, dest_path)
+    end
+
     def scalar_int(self, sql: str, params: list[Value]? = None, default_val: int = 0) -> int
         row = self.query_one(sql, params)
-        if row == None
-            return default_val
-        end
-        if len(row.columns) == 0
+        if row == None or len(row.columns) == 0
             return default_val
         end
         return row.get_int(row.columns[0], default_val)
     end
 
-    def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
+    def scalar_float(self, sql: str, params: list[Value]? = None, default_val: float = 0.0) -> float
         row = self.query_one(sql, params)
-        if row == None
+        if row == None or len(row.columns) == 0
             return default_val
         end
-        if len(row.columns) == 0
+        return row.get_float(row.columns[0], default_val)
+    end
+
+    def scalar_str(self, sql: str, params: list[Value]? = None, default_val: str = "") -> str
+        row = self.query_one(sql, params)
+        if row == None or len(row.columns) == 0
             return default_val
         end
         return row.get_str(row.columns[0], default_val)
     end
 
-    def transaction(self, body: () -> void) -> void
-        self.begin()
-        try
-            body()
-            self.commit()
-        catch err
-            self.rollback()
-            raise err
+    def scalar_bool(self, sql: str, params: list[Value]? = None, default_val: bool = False) -> bool
+        row = self.query_one(sql, params)
+        if row == None or len(row.columns) == 0
+            return default_val
         end
+        return row.get_bool(row.columns[0], default_val)
+    end
+
+    def scalar_bytes(self, sql: str, params: list[Value]? = None, default_val: bytes = b"") -> bytes
+        row = self.query_one(sql, params)
+        if row == None or len(row.columns) == 0
+            return default_val
+        end
+        return row.get_bytes(row.columns[0], default_val)
     end
 end
 
 def open(path: str = ":memory:", lib_path: str = "") -> Connection
     h = np_db_open(path, lib_path)
-    return Connection(h, path)
+    return Connection(h, path, 0)
+end
+
+def open_readonly(path: str, lib_path: str = "") -> Connection
+    # SQLITE_OPEN_READONLY = 1
+    h = np_db_open_ex(path, lib_path, 1)
+    return Connection(h, path, 0)
+end
+
+def open_uri(uri: str, readonly: bool = False, lib_path: str = "") -> Connection
+    # SQLITE_OPEN_URI = 0x40; READONLY=1; READWRITE|CREATE=6
+    flags = (1 | 0x40) if readonly else (6 | 0x40)
+    h = np_db_open_ex(uri, lib_path, flags)
+    return Connection(h, uri, 0)
 end
 
 def try_open(path: str = ":memory:", lib_path: str = "") -> Result[Connection, str]
     try
         return Result[Connection, str].Ok(open(path, lib_path))
+    catch e
+        return Result[Connection, str].Err(e)
+    end
+end
+
+def try_open_readonly(path: str, lib_path: str = "") -> Result[Connection, str]
+    try
+        return Result[Connection, str].Ok(open_readonly(path, lib_path))
     catch e
         return Result[Connection, str].Err(e)
     end
