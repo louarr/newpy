@@ -9,6 +9,18 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <ctype.h>
 #include <setjmp.h>
+
+#if defined(__MINGW32__) && defined(__x86_64__) && defined(_UCRT)
+/* MSVC ucrt.lib exports _setjmp(buf, frame); MinGW-w64 UCRT exports __intrinsic_setjmp(buf, frame).
+   Tail-jumping preserves the caller's exact stack frame and return address for longjmp(). */
+__asm__(
+    ".section .text._setjmp,\"xr\"\n"
+    ".globl _setjmp\n"
+    ".def _setjmp; .scl 2; .type 32; .endef\n"
+    "_setjmp:\n"
+    "    jmp __intrinsic_setjmp\n"
+);
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
