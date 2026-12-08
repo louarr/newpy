@@ -3742,6 +3742,7 @@ print("net_batch3_ok")
 if ($Filter -eq "" -or "stdlib_net_tls_e2e" -like "*$Filter*") {
 $tlsPortFile = Join-Path $TmpDir "tls_e2e_port.txt"
 if (Test-Path $tlsPortFile) { Remove-Item $tlsPortFile -Force }
+if (Test-Path "$tlsPortFile.tmp") { Remove-Item "$tlsPortFile.tmp" -Force }
 $tlsJob = Start-Job -ScriptBlock {
     param($PortFile)
     $ErrorActionPreference = "Stop"
@@ -3758,9 +3759,10 @@ $tlsJob = Start-Job -ScriptBlock {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-    Set-Content -Path $PortFile -Value "$port" -Encoding ASCII
+    [System.IO.File]::WriteAllText("$PortFile.tmp", "$port")
+    [System.IO.File]::Move("$PortFile.tmp", $PortFile, $true)
 
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
     # Handle 3 connections: (1) tls_connect verify=False, (2) tls_upgrade verify=False, (3) try_tls_connect verify=True (rejected)
     for ($i = 0; $i -lt 3; $i++) {
         while (-not $listener.Pending() -and [DateTime]::UtcNow -lt $deadline) {
@@ -3795,12 +3797,21 @@ $tlsJob = Start-Job -ScriptBlock {
     $rsa.Dispose()
 } -ArgumentList $tlsPortFile
 
-$waitDeadline = [DateTime]::UtcNow.AddSeconds(10)
-while (-not (Test-Path $tlsPortFile) -and [DateTime]::UtcNow -lt $waitDeadline) {
+$waitDeadline = [DateTime]::UtcNow.AddSeconds(20)
+$tlsPort = 0
+while ([DateTime]::UtcNow -lt $waitDeadline) {
+    if (Test-Path $tlsPortFile) {
+        try {
+            $rawPort = ([System.IO.File]::ReadAllText($tlsPortFile)).Trim()
+            if ($rawPort -match '^\d+$') {
+                $tlsPort = [int]$rawPort
+                break
+            }
+        } catch {}
+    }
     Start-Sleep -Milliseconds 50
 }
-if (Test-Path $tlsPortFile) {
-    $tlsPort = [int](Get-Content $tlsPortFile -Raw).Trim()
+if ($tlsPort -gt 0) {
     Run-Inline "stdlib_net_tls_e2e" @"
 import net
 
@@ -3837,7 +3848,8 @@ print("net_tls_e2e_ok")
         "net_tls_e2e_ok"
     )
 } else {
-    Write-Host "[FAIL] stdlib_net_tls_e2e (TLS test server failed to start)" -ForegroundColor Red
+    $jobErr = Receive-Job $tlsJob -ErrorAction SilentlyContinue
+    Write-Host "[FAIL] stdlib_net_tls_e2e (TLS test server failed to start: $jobErr)" -ForegroundColor Red
     $Failed++
 }
 Wait-Job $tlsJob -Timeout 5 | Out-Null
@@ -4967,6 +4979,250 @@ assert(timed_out)
 print("subproc_polish_ok")
 "@ @(
     "subproc_polish_ok"
+)
+
+Run-Inline "stdlib_subprocess_hardening" @"
+import subprocess
+
+# 1. Exact Windows CommandLineToArgvW argument round-trip
+r_args = subprocess.run([
+    "python", "-c",
+    "import sys; print('\\n'.join('ARG:' + a for a in sys.argv[1:]))",
+    "hello world", "a\"b", "C:\\dir\\", "x\\\"y", ""
+], timeout_ms=10000).check()
+lines = r_args.lines()
+assert(len(lines) == 5)
+assert(lines[0] == "ARG:hello world")
+assert(lines[1] == "ARG:a\"b")
+assert(lines[2] == "ARG:C:\\dir\\")
+assert(lines[3] == "ARG:x\\\"y")
+assert(lines[4] == "ARG:")
+
+# 2. Large input_text (>20 KB, exceeding 4 KB pipe buffer) without deadlock
+big_in = ("hello_line\n" * 2000)
+r_big = subprocess.run(["findstr", "/n", "hello_line"], input_text=big_in, timeout_ms=5000).check()
+assert(len(r_big.lines()) == 2000)
+
+# 3. Popen exit code cached across repeated poll()/wait()
+p_code = subprocess.popen_shell("exit /b 7")
+assert(p_code.wait(3000) == 7)
+assert(p_code.poll() == 7)
+assert(p_code.wait(0) == 7)
+
+# 4. Popen.close_stdin() sends EOF cleanly
+p_in = subprocess.Popen(["findstr", ".*"])
+_w = p_in.write("alpha\nbeta\n")
+p_in.close_stdin()
+out_in = p_in.read_all(3000).replace("\r\n", "\n")
+assert(out_in == "alpha\nbeta\n")
+
+# 5. Popen context manager cleans up already-exited process
+with subprocess.popen_shell("echo ctx_done") as p_ctx
+    assert(p_ctx.wait(3000) == 0)
+end
+
+# 6. Non-existent executable returns Err with SubprocessError
+r_missing = subprocess.try_run(["__definitely_missing_newpy_exe__"])
+assert(r_missing.is_err())
+
+print("subproc_hardening_ok")
+"@ @(
+    "subproc_hardening_ok"
+)
+
+Run-Inline "stdlib_subprocess_batch1" @"
+import subprocess
+import os
+
+# 1. env override without mutating parent
+r_env = subprocess.shell("echo %NEWPY_TEST_VAR%", env={"NEWPY_TEST_VAR": "hello_env"}).check()
+assert(r_env.output() == "hello_env")
+assert(os.getenv("NEWPY_TEST_VAR") == None)
+
+# 2. clear_env=True with minimal env
+sysroot = os.getenv_or("SYSTEMROOT", "C:\\Windows")
+r_clr = subprocess.run([
+    "cmd.exe", "/c", "echo %ONLY_THIS%:%USERNAME%"
+], env={"SYSTEMROOT": sysroot, "ONLY_THIS": "yes"}, clear_env=True).check()
+assert(r_clr.output() == "yes:%USERNAME%")
+
+# 3. Popen merge_stderr=False + communicate()
+p_sep = subprocess.popen_shell("echo to_out& echo to_err 1>&2", merge_stderr=False)
+res_sep = p_sep.communicate(timeout_ms=5000).check()
+assert("to_out" in res_sep.stdout and not ("to_err" in res_sep.stdout))
+assert("to_err" in res_sep.stderr and not ("to_out" in res_sep.stderr))
+
+# 4. Popen.communicate(input_text=...) with 20 KB input
+big_in = ("hello_line\n" * 2000)
+p_big = subprocess.Popen(["findstr", "/n", "hello_line"], merge_stderr=False)
+res_big = p_big.communicate(input_text=big_in, timeout_ms=5000).check()
+assert(len(res_big.lines()) == 2000)
+
+# 5. Popen.read_line()
+p_lines = subprocess.popen_shell("echo L1& echo L2& echo L3")
+l1 = p_lines.read_line(3000)
+l2 = p_lines.read_line(3000)
+l3 = p_lines.read_line(3000)
+l4 = p_lines.read_line(3000)
+assert(l1 != None and l1.strip() == "L1")
+assert(l2 != None and l2.strip() == "L2")
+assert(l3 != None and l3.strip() == "L3")
+assert(l4 == None)
+_ = p_lines.wait(3000)
+
+# 6. Popen.is_running() and Popen.terminate()
+p_term = subprocess.Popen(["ping", "-n", "10", "127.0.0.1"])
+assert(p_term.is_running())
+p_term.terminate()
+_ = p_term.wait(3000)
+assert(not p_term.is_running())
+
+print("subproc_batch1_ok")
+"@ @(
+    "subproc_batch1_ok"
+)
+
+Run-Inline "stdlib_subprocess_batch2" @"
+import subprocess
+
+# 1. NUL-safe run_bytes
+payload = b"\x00\x01\x02\x00XYZ\xff"
+rb = subprocess.run_bytes([
+    "python", "-c",
+    "import sys; d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d)"
+], input_bytes=payload, timeout_ms=5000).check()
+assert(len(rb.stdout) == len(payload))
+assert(rb.stdout == payload)
+assert(subprocess.try_run_bytes(["__missing_bin_newpy__"]).is_err())
+
+# 2. Popen binary I/O (write_bytes, read_bytes_available, read_stderr_bytes_available)
+pb = subprocess.Popen([
+    "python", "-c",
+    "import sys; d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d); sys.stderr.buffer.write(b'E\\x00R')"
+], merge_stderr=False)
+_wb = pb.write_bytes(payload)
+pb.close_stdin()
+_ = pb.wait(5000)
+# Wait briefly or drain: since wait() closes handles, read before wait!
+pb2 = subprocess.Popen([
+    "python", "-c",
+    "import sys; d = sys.stdin.buffer.read(); sys.stdout.buffer.write(d); sys.stderr.buffer.write(b'E\\x00R')"
+], merge_stderr=False)
+_wb2 = pb2.write_bytes(payload)
+pb2.close_stdin()
+got_out = bytes(0)
+got_err = bytes(0)
+while True
+    co = pb2.read_bytes_available()
+    ce = pb2.read_stderr_bytes_available()
+    if len(co) > 0
+        got_out.extend(co)
+    end
+    if len(ce) > 0
+        got_err.extend(ce)
+    end
+    if len(co) == 0 and len(ce) == 0 and not pb2.is_running()
+        got_out.extend(pb2.read_bytes_available())
+        got_err.extend(pb2.read_stderr_bytes_available())
+        break
+    end
+end
+_ = pb2.wait(3000)
+assert(got_out == payload)
+assert(got_err == b"E\x00R")
+
+# 3. call and call_shell
+assert(subprocess.call(["cmd.exe", "/c", "exit", "/b", "0"]) == 0)
+assert(subprocess.call(["cmd.exe", "/c", "exit", "/b", "5"]) == 5)
+assert(subprocess.call_shell("exit /b 3") == 3)
+call_to = False
+try
+    _ = subprocess.call(["python", "-c", "import time; time.sleep(5)"], timeout_ms=150)
+catch e
+    call_to = e.startswith("TimeoutError:")
+end
+assert(call_to)
+
+# 4. run_streaming and shell_streaming
+out_lines: list[str] = []
+err_lines: list[str] = []
+on_o = fn(line: str) -> void
+    out_lines.append(line)
+end
+on_e = fn(line: str) -> void
+    err_lines.append(line)
+end
+sc = subprocess.shell_streaming("echo S1& echo S2& echo E1 1>&2", on_o, on_e, timeout_ms=5000)
+assert(sc == 0)
+assert(len(out_lines) == 2 and out_lines[0].strip() == "S1" and out_lines[1].strip() == "S2")
+assert(len(err_lines) == 1 and err_lines[0].strip() == "E1")
+
+out_lines2: list[str] = []
+on_o2 = fn(line: str) -> void
+    out_lines2.append(line)
+end
+rc2 = subprocess.run_streaming(["cmd.exe", "/c", "echo", "R1"], on_o2, timeout_ms=5000)
+assert(rc2 == 0 and len(out_lines2) == 1 and out_lines2[0].strip() == "R1")
+
+print("subproc_batch2_ok")
+"@ @(
+    "subproc_batch2_ok"
+)
+
+Run-Inline "stdlib_subprocess_batch3" @"
+import subprocess
+
+# 1. quote_arg, join_args, which_all
+assert(subprocess.quote_arg("plain") == "plain")
+assert(subprocess.quote_arg("a b") == "\"a b\"")
+assert(subprocess.quote_arg("") == "\"\"")
+assert(subprocess.join_args(["git", "commit", "-m", "hello world"]) == "git commit -m \"hello world\"")
+cmds = subprocess.which_all("cmd")
+assert(len(cmds) >= 1)
+
+# 2. Shell-free 3-stage OS pipeline
+pres = subprocess.pipeline([
+    ["python", "-c", "print('banana\\napple\\ncherry')"],
+    ["python", "-c", "import sys; print('\\n'.join(sorted(l.strip() for l in sys.stdin if l.strip())))"],
+    ["python", "-c", "import sys; print(sys.stdin.read().upper(), end='')"]
+], timeout_ms=5000).check()
+assert(pres.lines() == ["APPLE", "BANANA", "CHERRY"])
+
+# pipeline with input_text and try_pipeline error on empty
+pres2 = subprocess.pipeline([
+    ["python", "-c", "import sys; print(sys.stdin.read().strip()[::-1])"],
+    ["python", "-c", "import sys; print('REV:' + sys.stdin.read().strip())"]
+], input_text="hello", timeout_ms=5000).check()
+assert(pres2.output() == "REV:olleh")
+assert(subprocess.try_pipeline([]).is_err())
+
+# 3. Popen.kill_tree() terminates child + grandchild
+ptree = subprocess.popen_shell("python -c \"import time; time.sleep(10)\"")
+assert(ptree.is_running())
+ptree.kill_tree()
+assert(not ptree.is_running())
+
+# 4. Fluent Command builder
+out = subprocess.command("python").arg("-c").arg("import os, sys; print(os.environ['CMD_K'] + ':' + sys.stdin.read().strip())").env("CMD_K", "ok").input("val").timeout(5000).output()
+assert(out == "ok:val")
+
+out2 = subprocess.command("cmd.exe").args(["/c", "echo", "fluent_ok"]).output()
+assert(out2 == "fluent_ok")
+assert(subprocess.command("cmd.exe").args(["/c", "exit", "/b", "4"]).call() == 4)
+
+p_sp = subprocess.command("cmd.exe").args(["/c", "echo", "spawned"]).spawn()
+assert(p_sp.read_all(3000).strip() == "spawned")
+
+slines: list[str] = []
+on_sl = fn(line: str) -> void
+    slines.append(line)
+end
+sc = subprocess.command("cmd.exe").args(["/c", "echo", "stream_cmd"]).run_streaming(on_sl)
+assert(sc == 0 and len(slines) == 1 and slines[0].strip() == "stream_cmd")
+
+print("subproc_batch3_ok")
+"@ @(
+    "subproc_batch3_ok"
 )
 
 # Polish: std/soup Phase 1 (full entity decoding, unescape/escape, inner_html/outer_html)

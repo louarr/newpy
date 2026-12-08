@@ -119,6 +119,14 @@ impl ComVal
   def as_obj(self) -> ComObject
   def __str__(self) -> str
 
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+
 class ComObject
   handle: ptr
   def is_open(self) -> bool
@@ -145,6 +153,14 @@ class ComObject
   def items(self) -> list[ComVal]
   def close(self) -> void
   def __exit__(self) -> void
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 def is_available() -> bool
 def create(progid: str) -> ComObject
@@ -193,6 +209,14 @@ class DateTime
   def add_seconds(self, secs: int) -> DateTime
   def add_days(self, days: int) -> DateTime
   def diff_seconds(self, other: DateTime) -> int
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
   def add_minutes(self, mins: int) -> DateTime
   def add_hours(self, hours: int) -> DateTime
@@ -331,6 +355,14 @@ class Error
   kind: str
   message: str
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
   def is_kind(self, expected: str) -> bool
 def parse(raw: str) -> Error
 def is_kind(raw: str, expected: str) -> bool
@@ -391,6 +423,14 @@ class Library
   def close(self) -> void
   def __exit__(self) -> void
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def open_library(path: str) -> Library
 def try_open_library(path: str) -> Result[Library, str]
 
@@ -428,6 +468,14 @@ class Buffer
   def write_cstr(self, text: str, offset: int = 0) -> void
   def as_bytes(self) -> bytes
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def buffer(size: int) -> Buffer
 def from_bytes(data: bytes) -> Buffer
 def out_ptr() -> Buffer
@@ -444,6 +492,14 @@ class Handle
   def close(self) -> void
   def release(self) -> ptr
   def __exit__(self) -> void
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 def free_fn_ptr() -> ptr
 def handle(raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle") -> Handle
@@ -645,6 +701,14 @@ class LayoutRect
   w: int
   h: int
   def __init__(self, x: int = 0, y: int = 0, w: int = 0, h: int = 0)
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
   def __eq__(self, other: LayoutRect) -> bool
 
@@ -1112,6 +1176,14 @@ class Url
   def query_params(self) -> dict[str, str]
   def to_str(self) -> str
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def parse_url(url: str) -> Url
 def basic_auth_header(user: str, password: str) -> str
 def bearer_auth_header(token: str) -> str
@@ -1279,6 +1351,14 @@ class Color
   b: int
   a: int
   def __init__(self, r: int, g: int, b: int, a: int = 255)
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
   def __eq__(self, other: Color) -> bool
 
@@ -1515,6 +1595,14 @@ class NdArray
   def to_list(self) -> list[float]
   def to_2d(self) -> list[list[float]]
   def to_bytes(self) -> bytes
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 def zeros(shape: list[int], dtype: str = "f64") -> NdArray
 def ones(shape: list[int], dtype: str = "f64") -> NdArray
@@ -1785,11 +1873,27 @@ class Bookmark
   depth: int
   def __str__(self) -> str
 
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+
 class TextRect
   left: float
   top: float
   right: float
   bottom: float
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 
 class SearchMatch
@@ -1798,6 +1902,14 @@ class SearchMatch
   length: int
   snippet: str
   rects: list[TextRect]
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 
 class Page
@@ -1817,6 +1929,14 @@ class Page
   def __exit__(self) -> void
   def __str__(self) -> str
 
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+
 class Document
   handle: ptr
   def page_count(self) -> int
@@ -1831,6 +1951,14 @@ class Document
   def search(self, query: str, match_case: bool = False, whole_word: bool = False, max_results: int = 200) -> list[SearchMatch]
   def close(self) -> void
   def __exit__(self) -> void
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 def open(path: str, password: str = "") -> Document
 def open_bytes(data: bytes, password: str = "") -> Document
@@ -1873,6 +2001,14 @@ class PyObj
   def release(self) -> void
   def __exit__(self) -> void
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def try_init(dll_path: str = "") -> Result[bool, str]
 def try_exec(code: str) -> Result[bool, str]
 def try_eval(expr: str) -> Result[PyObj, str]
@@ -1911,6 +2047,14 @@ class Match
   def start(self, idx: int = 0) -> int
   def stop(self, idx: int = 0) -> int
   def span(self, idx: int = 0) -> tuple[int, int]
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 
 class Regex
@@ -1999,6 +2143,14 @@ class ScintillaEditor
   def on_cursor_fn(self, cb: (int, int) -> void) -> void
   def on_gutter_click_fn(self, cb: (int) -> void) -> void
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> ScintillaEditor
 def try_create(parent_handle: ptr, x: int, y: int, w: int, h: int) -> Result[ScintillaEditor, str]
 ```
@@ -2037,6 +2189,14 @@ class Element
   def select(self, selector: str) -> list[Element]
   def select_one(self, selector: str) -> Element?
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def parse(html: str) -> Element
 def parse_file(path: str) -> Element
 def try_parse(html: str) -> Result[Element, str]
@@ -2057,27 +2217,78 @@ class CompletedProcess
   def lines(self) -> list[str]
   def check(self) -> CompletedProcess
   def __str__(self) -> str
-def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
-def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
-def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
-def shell_output(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> str
+def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+def shell_output(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> str
+def run_bytes(args: list[str], cwd: str = "", input_bytes: bytes = b"", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedBytes
+def call(args: list[str], cwd: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+def call_shell(command: str, cwd: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
 def which(exe_name: str) -> str?
+def which_all(exe_name: str) -> list[str]
+def quote_arg(arg: str) -> str
+def join_args(args: list[str]) -> str
 
 class Popen
   handle: ptr
-  def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "")
+  def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "", env: dict[str, str]? = None, clear_env: bool = False, merge_stderr: bool = True)
   def pid(self) -> int
   def poll(self) -> int?
+  def is_running(self) -> bool
   def wait(self, timeout_ms: int = 0) -> int
+  def terminate(self) -> void
   def kill(self) -> void
+  def kill_tree(self) -> void
+  def close_stdin(self) -> void
+  def close(self) -> void
   def write(self, text: str) -> int
+  def write_bytes(self, data: bytes) -> int
   def read_available(self) -> str
+  def read_stderr_available(self) -> str
+  def read_bytes_available(self, max_bytes: int = 65536) -> bytes
+  def read_stderr_bytes_available(self, max_bytes: int = 65536) -> bytes
+  def read_line(self, timeout_ms: int = 0) -> str?
   def read_all(self, timeout_ms: int = 0) -> str
+  def communicate(self, input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
   def __exit__(self) -> void
-def popen_shell(command: str, cwd: str = "") -> Popen
-def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
-def try_shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
-def try_check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[str, str]
+def popen_shell(command: str, cwd: str = "", env: dict[str, str]? = None, clear_env: bool = False, merge_stderr: bool = True) -> Popen
+def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
+def try_shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
+def try_check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[str, str]
+def try_run_bytes(args: list[str], cwd: str = "", input_bytes: bytes = b"", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedBytes, str]
+def run_streaming(args: list[str], on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+def shell_streaming(command: str, on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+def pipeline(cmds: list[list[str]], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+def try_pipeline(cmds: list[list[str]], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
+
+class Command
+  def arg(self, a: str) -> Command
+  def args(self, more: list[str]) -> Command
+  def cwd(self, dir: str) -> Command
+  def env(self, key: str, val: str) -> Command
+  def envs(self, mapping: dict[str, str]) -> Command
+  def clear_env(self, clear: bool = True) -> Command
+  def input(self, text: str) -> Command
+  def timeout(self, timeout_ms: int) -> Command
+  def merge_stderr(self, merge: bool = True) -> Command
+  def argv(self) -> list[str]
+  def run(self) -> CompletedProcess
+  def try_run(self) -> Result[CompletedProcess, str]
+  def output(self) -> str
+  def check_output(self) -> str
+  def run_bytes(self, input_bytes: bytes = b"") -> CompletedBytes
+  def call(self) -> int
+  def spawn(self) -> Popen
+  def run_streaming(self, on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None) -> int
+def command(program: str) -> Command
 ```
 
 ## `std/sys`
@@ -2199,6 +2410,14 @@ class Stopwatch
   def reset(self) -> void
   def __str__(self) -> str
 
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+
 class Deadline
   end_ms: int
   def __init__(self, duration_ms: int)
@@ -2306,6 +2525,14 @@ class Event
   def is_click(self, btn: str = "left") -> bool
   def is_resize(self) -> bool
   def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
 def poll_event(timeout_ms: int = 50) -> Event
 
 class Rect
@@ -2322,6 +2549,14 @@ class Rect
   def centered(self, w: int, h: int) -> Rect
   def split_cols(self, specs: list[int]) -> list[Rect]
   def split_rows(self, specs: list[int]) -> list[Rect]
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
   def __eq__(self, other: Rect) -> bool
 
@@ -2451,6 +2686,14 @@ class TreeNode
   def __init__(self, id: str, label: str, children: list[TreeNode] = [], expanded: bool = True)
   def __str__(self) -> str
 
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
+  def __str__(self) -> str
+
 class TreeView
   win: webview.Window
   id: str
@@ -2561,6 +2804,14 @@ class ZipInfo
   crc32: int
   def __init__(self, name: str, size: int, compressed_size: int, method: int, crc32: int)
   def is_dir(self) -> bool
+  def __str__(self) -> str
+
+class CompletedBytes
+  returncode: int
+  stdout: bytes
+  stderr: bytes
+  def ok(self) -> bool
+  def check(self) -> CompletedBytes
   def __str__(self) -> str
 
 class ZipWriter

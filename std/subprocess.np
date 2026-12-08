@@ -5,6 +5,7 @@ import os as _os
 import fs as _fs
 import path as _path
 import time as _time
+import thread as _thread
 from err import Result
 
 extern
@@ -21,21 +22,99 @@ extern
     def np_subproc_kill(ph: ptr) -> void
     def np_subproc_write(ph: ptr, text: str) -> int
     def np_subproc_read_available(ph: ptr) -> str
+    def np_subproc_argv_new() -> ptr
+    def np_subproc_argv_push(ah: ptr, arg: str) -> void
+    def np_subproc_argv_free(ah: ptr) -> void
+    def np_subproc_run_argv(ah: ptr, cwd: str, input_text: str, timeout_ms: int) -> ptr
+    def np_subproc_spawn_argv(ah: ptr, cwd: str) -> ptr
+    def np_subproc_close_stdin(ph: ptr) -> void
+    def np_subproc_close(ph: ptr) -> void
+    def np_subproc_is_executable(path: str) -> bool
+    def np_subproc_env_new(clear_env: bool) -> ptr
+    def np_subproc_env_set(eh: ptr, key: str, val: str) -> void
+    def np_subproc_env_free(eh: ptr) -> void
+    def np_subproc_run_cmd_ex(cmdline: str, cwd: str, input_text: str, timeout_ms: int, eh: ptr) -> ptr
+    def np_subproc_run_argv_ex(ah: ptr, cwd: str, input_text: str, timeout_ms: int, eh: ptr) -> ptr
+    def np_subproc_spawn_ex(cmdline: str, cwd: str, eh: ptr, merge_stderr: bool) -> ptr
+    def np_subproc_spawn_argv_ex(ah: ptr, cwd: str, eh: ptr, merge_stderr: bool) -> ptr
+    def np_subproc_read_stderr_available(ph: ptr) -> str
+    def np_subproc_terminate(ph: ptr) -> void
+    def np_subproc_res_stdout_len(rh: ptr) -> int
+    def np_subproc_res_stdout_copy(rh: ptr, dst: ptr, n: int) -> void
+    def np_subproc_res_stderr_len(rh: ptr) -> int
+    def np_subproc_res_stderr_copy(rh: ptr, dst: ptr, n: int) -> void
+    def np_subproc_run_argv_bytes(ah: ptr, cwd: str, in_ptr: ptr, in_len: int, timeout_ms: int, eh: ptr) -> ptr
+    def np_subproc_run_cmd_bytes(cmdline: str, cwd: str, in_ptr: ptr, in_len: int, timeout_ms: int, eh: ptr) -> ptr
+    def np_subproc_write_bytes(ph: ptr, src: ptr, nbytes: int) -> int
+    def np_subproc_read_bytes_into(ph: ptr, dst: ptr, cap: int) -> int
+    def np_subproc_read_stderr_bytes_into(ph: ptr, dst: ptr, cap: int) -> int
+    def np_subproc_call_cmd(cmdline: str, cwd: str, timeout_ms: int, eh: ptr) -> int
+    def np_subproc_call_argv(ah: ptr, cwd: str, timeout_ms: int, eh: ptr) -> int
+    def np_subproc_kill_tree(ph: ptr) -> void
+    def np_subproc_pipe_new() -> ptr
+    def np_subproc_pipe_add(plh: ptr, ah: ptr) -> void
+    def np_subproc_pipe_free(plh: ptr) -> void
+    def np_subproc_pipe_run(plh: ptr, cwd: str, input_text: str, timeout_ms: int, eh: ptr) -> ptr
 end
 
 def _quote_arg(arg: str) -> str
     if arg == ""
         return "\"\""
     end
-    need = (" " in arg) or ("\t" in arg) or ("\"" in arg)
+    need = (" " in arg) or ("\t" in arg) or ("\n" in arg) or ("\"" in arg)
     if not need
         return arg
     end
-    return "\"" + arg.replace("\"", "\\\"") + "\""
+    parts: list[str] = ["\""]
+    bs = 0
+    i = 0
+    while i < len(arg)
+        ch = arg[i]
+        if ch == "\\"
+            bs += 1
+        elif ch == "\""
+            parts.append("\\" * (bs * 2 + 1))
+            parts.append("\"")
+            bs = 0
+        else
+            if bs > 0
+                parts.append("\\" * bs)
+                bs = 0
+            end
+            parts.append(ch)
+        end
+        i += 1
+    end
+    if bs > 0
+        parts.append("\\" * (bs * 2))
+    end
+    parts.append("\"")
+    return "".join(parts)
+end
+
+def _build_argv(args: list[str]) -> ptr
+    ah = np_subproc_argv_new()
+    try
+        for a in args
+            np_subproc_argv_push(ah, a)
+        end
+    catch e
+        np_subproc_argv_free(ah)
+        raise e
+    end
+    return ah
 end
 
 def _join_cmdline(args: list[str]) -> str
     return " ".join([_quote_arg(a) for a in args])
+end
+
+def quote_arg(arg: str) -> str
+    return _quote_arg(arg)
+end
+
+def join_args(args: list[str]) -> str
+    return _join_cmdline(args)
 end
 
 class CompletedProcess
@@ -78,32 +157,175 @@ class CompletedProcess
     end
 end
 
-def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
-    cmd = _join_cmdline(args)
-    rh = np_subproc_run_cmd(cmd, cwd, input_text, timeout_ms)
-    code = np_subproc_res_code(rh)
-    out = np_subproc_res_stdout(rh)
-    err = np_subproc_res_stderr(rh)
-    np_subproc_res_free(rh)
-    return CompletedProcess(code, out, err)
+class CompletedBytes
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+
+    def ok(self) -> bool
+        return self.returncode == 0
+    end
+
+    def check(self) -> CompletedBytes
+        if self.returncode != 0
+            detail = self.stderr.to_str().strip()
+            if detail == ""
+                detail = self.stdout.to_str().strip()
+            end
+            raise f"SubprocessError: process exited with code {self.returncode}: {detail}"
+        end
+        return self
+    end
+
+    def __str__(self) -> str
+        return f"CompletedBytes(code={self.returncode}, stdout={len(self.stdout)}B, stderr={len(self.stderr)}B)"
+    end
 end
 
-def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
-    return run(args, cwd, input_text, timeout_ms).check().stdout
+def _build_env(env: dict[str, str]?, clear_env: bool) -> ptr
+    eh = np_subproc_env_new(clear_env)
+    if env != None
+        try
+            for k in env
+                np_subproc_env_set(eh, k, env[k])
+            end
+        catch e
+            np_subproc_env_free(eh)
+            raise e
+        end
+    end
+    return eh
 end
 
-def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
-    prefix = "cmd.exe /c " if _sys.platform() == "windows" else "/bin/sh -c "
-    rh = np_subproc_run_cmd(prefix + command, cwd, input_text, timeout_ms)
-    code = np_subproc_res_code(rh)
-    out = np_subproc_res_stdout(rh)
-    err = np_subproc_res_stderr(rh)
-    np_subproc_res_free(rh)
-    return CompletedProcess(code, out, err)
+def _run_argv_raw(ah: ptr, cwd: str, input_text: str, timeout_ms: int, eh: ptr) -> ptr
+    try
+        rh = np_subproc_run_argv_ex(ah, cwd, input_text, timeout_ms, eh)
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+        return rh
+    catch e
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+        raise e
+    end
+    return ah
 end
 
-def shell_output(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> str
-    return shell(command, cwd, input_text, timeout_ms).check().output()
+def run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+    ah = _build_argv(args)
+    eh = _build_env(env, clear_env)
+    rh = _run_argv_raw(ah, cwd, input_text, timeout_ms, eh)
+    try
+        code = np_subproc_res_code(rh)
+        out = np_subproc_res_stdout(rh)
+        err = np_subproc_res_stderr(rh)
+        np_subproc_res_free(rh)
+        return CompletedProcess(code, out, err)
+    catch e
+        np_subproc_res_free(rh)
+        raise e
+    end
+    return CompletedProcess(-1, "", "")
+end
+
+def check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> str
+    return run(args, cwd, input_text, timeout_ms, env, clear_env).check().stdout
+end
+
+def shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+    if _sys.platform() != "windows"
+        return run(["/bin/sh", "-c", command], cwd, input_text, timeout_ms, env, clear_env)
+    end
+    eh = _build_env(env, clear_env)
+    rh = eh
+    try
+        rh = np_subproc_run_cmd_ex("cmd.exe /c " + command, cwd, input_text, timeout_ms, eh)
+        np_subproc_env_free(eh)
+    catch e
+        np_subproc_env_free(eh)
+        raise e
+    end
+    try
+        code = np_subproc_res_code(rh)
+        out = np_subproc_res_stdout(rh)
+        err = np_subproc_res_stderr(rh)
+        np_subproc_res_free(rh)
+        return CompletedProcess(code, out, err)
+    catch e
+        np_subproc_res_free(rh)
+        raise e
+    end
+    return CompletedProcess(-1, "", "")
+end
+
+def shell_output(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> str
+    return shell(command, cwd, input_text, timeout_ms, env, clear_env).check().output()
+end
+
+def run_bytes(args: list[str], cwd: str = "", input_bytes: bytes = b"", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedBytes
+    ah = _build_argv(args)
+    eh = _build_env(env, clear_env)
+    rh = ah
+    try
+        rh = np_subproc_run_argv_bytes(ah, cwd, input_bytes.ptr(), len(input_bytes), timeout_ms, eh)
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+    catch e
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+        raise e
+    end
+    try
+        code = np_subproc_res_code(rh)
+        olen = np_subproc_res_stdout_len(rh)
+        obuf = bytes(olen)
+        if olen > 0
+            np_subproc_res_stdout_copy(rh, obuf.ptr(), olen)
+        end
+        elen = np_subproc_res_stderr_len(rh)
+        ebuf = bytes(elen)
+        if elen > 0
+            np_subproc_res_stderr_copy(rh, ebuf.ptr(), elen)
+        end
+        np_subproc_res_free(rh)
+        return CompletedBytes(code, obuf, ebuf)
+    catch e
+        np_subproc_res_free(rh)
+        raise e
+    end
+    return CompletedBytes(-1, b"", b"")
+end
+
+def call(args: list[str], cwd: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+    ah = _build_argv(args)
+    eh = _build_env(env, clear_env)
+    try
+        code = np_subproc_call_argv(ah, cwd, timeout_ms, eh)
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+        return code
+    catch e
+        np_subproc_argv_free(ah)
+        np_subproc_env_free(eh)
+        raise e
+    end
+    return -1
+end
+
+def call_shell(command: str, cwd: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+    if _sys.platform() != "windows"
+        return call(["/bin/sh", "-c", command], cwd, timeout_ms, env, clear_env)
+    end
+    eh = _build_env(env, clear_env)
+    try
+        code = np_subproc_call_cmd("cmd.exe /c " + command, cwd, timeout_ms, eh)
+        np_subproc_env_free(eh)
+        return code
+    catch e
+        np_subproc_env_free(eh)
+        raise e
+    end
+    return -1
 end
 
 def which(exe_name: str) -> str?
@@ -112,13 +334,13 @@ def which(exe_name: str) -> str?
     end
     is_win = _sys.platform() == "windows"
     if ("/" in exe_name) or ("\\" in exe_name)
-        if _fs.is_file(exe_name)
+        if np_subproc_is_executable(exe_name)
             return exe_name
         end
         if is_win and _path.ext(exe_name) == ""
             for ext in [".exe", ".cmd", ".bat", ".com"]
                 cand = exe_name + ext
-                if _fs.is_file(cand)
+                if np_subproc_is_executable(cand)
                     return cand
                 end
             end
@@ -151,7 +373,7 @@ def which(exe_name: str) -> str?
         end
         for ext in exts
             cand = _path.join(d, exe_name + ext)
-            if _fs.is_file(cand)
+            if np_subproc_is_executable(cand)
                 return cand
             end
         end
@@ -159,12 +381,86 @@ def which(exe_name: str) -> str?
     return None
 end
 
+def which_all(exe_name: str) -> list[str]
+    out: list[str] = []
+    if exe_name == ""
+        return out
+    end
+    is_win = _sys.platform() == "windows"
+    if ("/" in exe_name) or ("\\" in exe_name)
+        if np_subproc_is_executable(exe_name)
+            out.append(exe_name)
+        elif is_win and _path.ext(exe_name) == ""
+            for ext in [".exe", ".cmd", ".bat", ".com"]
+                cand = exe_name + ext
+                if np_subproc_is_executable(cand)
+                    out.append(cand)
+                end
+            end
+        end
+        return out
+    end
+    path_env = _os.getenv_or("PATH", "")
+    if path_env == ""
+        return out
+    end
+    sep = ";" if is_win else ":"
+    exts: list[str] = [""]
+    if is_win and _path.ext(exe_name) == ""
+        pathext = _os.getenv_or("PATHEXT", ".EXE;.CMD;.BAT;.COM")
+        exts = [""]
+        for raw_ext in pathext.split(";")
+            e = raw_ext.strip()
+            if e != ""
+                exts.append(e)
+            end
+        end
+    end
+    for raw_dir in path_env.split(sep)
+        d = raw_dir.strip()
+        if d == ""
+            continue
+        end
+        if len(d) >= 2 and d.startswith("\"") and d.endswith("\"")
+            d = d[1:len(d) - 1]
+        end
+        for ext in exts
+            cand = _path.join(d, exe_name + ext)
+            if np_subproc_is_executable(cand) and not (cand in out)
+                out.append(cand)
+            end
+        end
+    end
+    return out
+end
+
 class Popen
     handle: ptr
+    _line_buf: str
 
-    def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "")
-        cmd = raw_cmd if raw_cmd != "" else _join_cmdline(args)
-        self.handle = np_subproc_spawn(cmd, cwd)
+    def __init__(self, args: list[str], cwd: str = "", raw_cmd: str = "", env: dict[str, str]? = None, clear_env: bool = False, merge_stderr: bool = True)
+        self._line_buf = ""
+        eh = _build_env(env, clear_env)
+        if raw_cmd != ""
+            try
+                self.handle = np_subproc_spawn_ex(raw_cmd, cwd, eh, merge_stderr)
+                np_subproc_env_free(eh)
+            catch e
+                np_subproc_env_free(eh)
+                raise e
+            end
+        else
+            ah = _build_argv(args)
+            try
+                self.handle = np_subproc_spawn_argv_ex(ah, cwd, eh, merge_stderr)
+                np_subproc_argv_free(ah)
+                np_subproc_env_free(eh)
+            catch e
+                np_subproc_argv_free(ah)
+                np_subproc_env_free(eh)
+                raise e
+            end
+        end
     end
 
     def pid(self) -> int
@@ -179,24 +475,115 @@ class Popen
         return r
     end
 
+    def is_running(self) -> bool
+        return self.poll() == None
+    end
+
     def wait(self, timeout_ms: int = 0) -> int
         return np_subproc_wait(self.handle, timeout_ms)
+    end
+
+    def terminate(self) -> void
+        np_subproc_terminate(self.handle)
     end
 
     def kill(self) -> void
         np_subproc_kill(self.handle)
     end
 
+    def kill_tree(self) -> void
+        np_subproc_kill_tree(self.handle)
+    end
+
+    def close_stdin(self) -> void
+        np_subproc_close_stdin(self.handle)
+    end
+
+    def close(self) -> void
+        np_subproc_close(self.handle)
+    end
+
     def write(self, text: str) -> int
         return np_subproc_write(self.handle, text)
+    end
+
+    def write_bytes(self, data: bytes) -> int
+        return np_subproc_write_bytes(self.handle, data.ptr(), len(data))
     end
 
     def read_available(self) -> str
         return np_subproc_read_available(self.handle)
     end
 
+    def read_stderr_available(self) -> str
+        return np_subproc_read_stderr_available(self.handle)
+    end
+
+    def read_bytes_available(self, max_bytes: int = 65536) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_subproc_read_bytes_into(self.handle, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def read_stderr_bytes_available(self, max_bytes: int = 65536) -> bytes
+        if max_bytes <= 0
+            return b""
+        end
+        buf = bytes(max_bytes)
+        n = np_subproc_read_stderr_bytes_into(self.handle, buf.ptr(), max_bytes)
+        return buf[:n]
+    end
+
+    def read_line(self, timeout_ms: int = 0) -> str?
+        deadline = _time.monotonic_ms() + timeout_ms if timeout_ms > 0 else 0
+        while True
+            idx = self._line_buf.find("\n")
+            if idx >= 0
+                line = self._line_buf[:idx + 1]
+                self._line_buf = self._line_buf[idx + 1:]
+                return line
+            end
+            chunk = self.read_available()
+            if chunk != ""
+                self._line_buf = self._line_buf + chunk
+                continue
+            end
+            if self.poll() != None
+                chunk2 = self.read_available()
+                while chunk2 != ""
+                    self._line_buf = self._line_buf + chunk2
+                    chunk2 = self.read_available()
+                end
+                idx2 = self._line_buf.find("\n")
+                if idx2 >= 0
+                    line = self._line_buf[:idx2 + 1]
+                    self._line_buf = self._line_buf[idx2 + 1:]
+                    return line
+                end
+                if self._line_buf != ""
+                    rem = self._line_buf
+                    self._line_buf = ""
+                    return rem
+                end
+                return None
+            end
+            if deadline > 0 and _time.monotonic_ms() >= deadline
+                raise "TimeoutError: subprocess read_line timed out"
+            end
+            _time.sleep_ms(5)
+        end
+        return None
+    end
+
     def read_all(self, timeout_ms: int = 0) -> str
         parts: list[str] = []
+        if self._line_buf != ""
+            parts.append(self._line_buf)
+            self._line_buf = ""
+        end
         deadline = _time.monotonic_ms() + timeout_ms if timeout_ms > 0 else 0
         while True
             chunk = self.read_available()
@@ -222,38 +609,361 @@ class Popen
         return "".join(parts)
     end
 
+    def communicate(self, input_text: str = "", timeout_ms: int = 0) -> CompletedProcess
+        writer: _thread.Thread? = None
+        if input_text != ""
+            wfn = fn() -> void
+                _w = self.write(input_text)
+                self.close_stdin()
+            end
+            writer = _thread.spawn_fn(wfn)
+        else
+            self.close_stdin()
+        end
+
+        out_parts: list[str] = []
+        err_parts: list[str] = []
+        if self._line_buf != ""
+            out_parts.append(self._line_buf)
+            self._line_buf = ""
+        end
+        deadline = _time.monotonic_ms() + timeout_ms if timeout_ms > 0 else 0
+        while True
+            c_out = self.read_available()
+            c_err = self.read_stderr_available()
+            if c_out != "" or c_err != ""
+                if c_out != ""
+                    out_parts.append(c_out)
+                end
+                if c_err != ""
+                    err_parts.append(c_err)
+                end
+                continue
+            end
+            if self.poll() != None
+                c_out2 = self.read_available()
+                while c_out2 != ""
+                    out_parts.append(c_out2)
+                    c_out2 = self.read_available()
+                end
+                c_err2 = self.read_stderr_available()
+                while c_err2 != ""
+                    err_parts.append(c_err2)
+                    c_err2 = self.read_stderr_available()
+                end
+                break
+            end
+            if deadline > 0 and _time.monotonic_ms() >= deadline
+                self.kill()
+                if writer != None
+                    _jw = writer.join()
+                end
+                raise "TimeoutError: subprocess communicate timed out"
+            end
+            _time.sleep_ms(5)
+        end
+        code = self.wait(0)
+        if writer != None
+            _jw = writer.join()
+        end
+        return CompletedProcess(code, "".join(out_parts), "".join(err_parts))
+    end
+
     def __exit__(self) -> void
         if self.poll() == None
             self.kill()
+        else
+            self.close()
         end
     end
 end
 
-def popen_shell(command: str, cwd: str = "") -> Popen
-    prefix = "cmd.exe /c " if _sys.platform() == "windows" else "/bin/sh -c "
-    return Popen([], cwd=cwd, raw_cmd=prefix + command)
+def popen_shell(command: str, cwd: str = "", env: dict[str, str]? = None, clear_env: bool = False, merge_stderr: bool = True) -> Popen
+    if _sys.platform() == "windows"
+        return Popen([], cwd=cwd, raw_cmd="cmd.exe /c " + command, env=env, clear_env=clear_env, merge_stderr=merge_stderr)
+    end
+    return Popen(["/bin/sh", "-c", command], cwd=cwd, env=env, clear_env=clear_env, merge_stderr=merge_stderr)
 end
 
-def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
+def try_run(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
     try
-        return Result[CompletedProcess, str].Ok(run(args, cwd, input_text, timeout_ms))
+        return Result[CompletedProcess, str].Ok(run(args, cwd, input_text, timeout_ms, env, clear_env))
     catch e
         return Result[CompletedProcess, str].Err(e)
     end
 end
 
-def try_shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[CompletedProcess, str]
+def try_shell(command: str, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
     try
-        return Result[CompletedProcess, str].Ok(shell(command, cwd, input_text, timeout_ms))
+        return Result[CompletedProcess, str].Ok(shell(command, cwd, input_text, timeout_ms, env, clear_env))
     catch e
         return Result[CompletedProcess, str].Err(e)
     end
 end
 
-def try_check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0) -> Result[str, str]
+def try_check_output(args: list[str], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[str, str]
     try
-        return Result[str, str].Ok(check_output(args, cwd, input_text, timeout_ms))
+        return Result[str, str].Ok(check_output(args, cwd, input_text, timeout_ms, env, clear_env))
     catch e
         return Result[str, str].Err(e)
     end
+end
+
+def try_run_bytes(args: list[str], cwd: str = "", input_bytes: bytes = b"", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedBytes, str]
+    try
+        return Result[CompletedBytes, str].Ok(run_bytes(args, cwd, input_bytes, timeout_ms, env, clear_env))
+    catch e
+        return Result[CompletedBytes, str].Err(e)
+    end
+end
+
+def _emit_stream_lines(buf: str, cb: (str) -> void) -> str
+    cur = buf
+    while True
+        idx = cur.find("\n")
+        if idx < 0
+            break
+        end
+        line = cur[:idx]
+        if line.endswith("\r")
+            line = line[:len(line) - 1]
+        end
+        cb(line)
+        cur = cur[idx + 1:]
+    end
+    return cur
+end
+
+def _stream_popen(p: Popen, on_stdout: (str) -> void, on_stderr: ((str) -> void)?, input_text: str, timeout_ms: int) -> int
+    writer: _thread.Thread? = None
+    if input_text != ""
+        wfn = fn() -> void
+            _w = p.write(input_text)
+            p.close_stdin()
+        end
+        writer = _thread.spawn_fn(wfn)
+    else
+        p.close_stdin()
+    end
+
+    out_buf = ""
+    err_buf = ""
+    deadline = _time.monotonic_ms() + timeout_ms if timeout_ms > 0 else 0
+    while True
+        c_out = p.read_available()
+        c_err = p.read_stderr_available()
+        if c_out != "" or c_err != ""
+            if c_out != ""
+                out_buf = _emit_stream_lines(out_buf + c_out, on_stdout)
+            end
+            if c_err != "" and on_stderr != None
+                err_buf = _emit_stream_lines(err_buf + c_err, on_stderr)
+            end
+            continue
+        end
+        if p.poll() != None
+            c_out2 = p.read_available()
+            while c_out2 != ""
+                out_buf = _emit_stream_lines(out_buf + c_out2, on_stdout)
+                c_out2 = p.read_available()
+            end
+            c_err2 = p.read_stderr_available()
+            while c_err2 != ""
+                if on_stderr != None
+                    err_buf = _emit_stream_lines(err_buf + c_err2, on_stderr)
+                end
+                c_err2 = p.read_stderr_available()
+            end
+            break
+        end
+        if deadline > 0 and _time.monotonic_ms() >= deadline
+            p.kill()
+            if writer != None
+                _jw = writer.join()
+            end
+            raise "TimeoutError: subprocess streaming timed out"
+        end
+        _time.sleep_ms(5)
+    end
+    if out_buf != ""
+        on_stdout(out_buf)
+    end
+    if err_buf != "" and on_stderr != None
+        on_stderr(err_buf)
+    end
+    code = p.wait(0)
+    if writer != None
+        _jw = writer.join()
+    end
+    return code
+end
+
+def run_streaming(args: list[str], on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+    p = Popen(args, cwd=cwd, env=env, clear_env=clear_env, merge_stderr=(on_stderr == None))
+    return _stream_popen(p, on_stdout, on_stderr, input_text, timeout_ms)
+end
+
+def shell_streaming(command: str, on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None, cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> int
+    p = popen_shell(command, cwd=cwd, env=env, clear_env=clear_env, merge_stderr=(on_stderr == None))
+    return _stream_popen(p, on_stdout, on_stderr, input_text, timeout_ms)
+end
+
+def pipeline(cmds: list[list[str]], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> CompletedProcess
+    plh = np_subproc_pipe_new()
+    eh = _build_env(env, clear_env)
+    rh = plh
+    try
+        for c in cmds
+            ah = _build_argv(c)
+            try
+                np_subproc_pipe_add(plh, ah)
+            catch e
+                np_subproc_argv_free(ah)
+                raise e
+            end
+            np_subproc_argv_free(ah)
+        end
+        rh = np_subproc_pipe_run(plh, cwd, input_text, timeout_ms, eh)
+        np_subproc_pipe_free(plh)
+        np_subproc_env_free(eh)
+    catch e
+        np_subproc_pipe_free(plh)
+        np_subproc_env_free(eh)
+        raise e
+    end
+    try
+        code = np_subproc_res_code(rh)
+        out = np_subproc_res_stdout(rh)
+        err = np_subproc_res_stderr(rh)
+        np_subproc_res_free(rh)
+        return CompletedProcess(code, out, err)
+    catch e
+        np_subproc_res_free(rh)
+        raise e
+    end
+    return CompletedProcess(-1, "", "")
+end
+
+def try_pipeline(cmds: list[list[str]], cwd: str = "", input_text: str = "", timeout_ms: int = 0, env: dict[str, str]? = None, clear_env: bool = False) -> Result[CompletedProcess, str]
+    try
+        return Result[CompletedProcess, str].Ok(pipeline(cmds, cwd, input_text, timeout_ms, env, clear_env))
+    catch e
+        return Result[CompletedProcess, str].Err(e)
+    end
+end
+
+class Command
+    program: str
+    _args: list[str]
+    _cwd: str
+    _env: dict[str, str]
+    _has_env: bool
+    _clear_env: bool
+    _input: str
+    _timeout_ms: int
+    _merge_stderr: bool
+
+    def arg(self, a: str) -> Command
+        self._args.append(a)
+        return self
+    end
+
+    def args(self, more: list[str]) -> Command
+        for a in more
+            self._args.append(a)
+        end
+        return self
+    end
+
+    def cwd(self, dir: str) -> Command
+        self._cwd = dir
+        return self
+    end
+
+    def env(self, key: str, val: str) -> Command
+        self._env[key] = val
+        self._has_env = True
+        return self
+    end
+
+    def envs(self, mapping: dict[str, str]) -> Command
+        for k in mapping
+            self._env[k] = mapping[k]
+        end
+        self._has_env = True
+        return self
+    end
+
+    def clear_env(self, clear: bool = True) -> Command
+        self._clear_env = clear
+        return self
+    end
+
+    def input(self, text: str) -> Command
+        self._input = text
+        return self
+    end
+
+    def timeout(self, timeout_ms: int) -> Command
+        self._timeout_ms = timeout_ms
+        return self
+    end
+
+    def merge_stderr(self, merge: bool = True) -> Command
+        self._merge_stderr = merge
+        return self
+    end
+
+    def argv(self) -> list[str]
+        out: list[str] = [self.program]
+        for a in self._args
+            out.append(a)
+        end
+        return out
+    end
+
+    def _env_opt(self) -> dict[str, str]?
+        if self._has_env
+            return self._env
+        end
+        return None
+    end
+
+    def run(self) -> CompletedProcess
+        return run(self.argv(), cwd=self._cwd, input_text=self._input, timeout_ms=self._timeout_ms, env=self._env_opt(), clear_env=self._clear_env)
+    end
+
+    def try_run(self) -> Result[CompletedProcess, str]
+        return try_run(self.argv(), cwd=self._cwd, input_text=self._input, timeout_ms=self._timeout_ms, env=self._env_opt(), clear_env=self._clear_env)
+    end
+
+    def output(self) -> str
+        return self.run().check().output()
+    end
+
+    def check_output(self) -> str
+        return self.run().check().stdout
+    end
+
+    def run_bytes(self, input_bytes: bytes = b"") -> CompletedBytes
+        return run_bytes(self.argv(), cwd=self._cwd, input_bytes=input_bytes, timeout_ms=self._timeout_ms, env=self._env_opt(), clear_env=self._clear_env)
+    end
+
+    def call(self) -> int
+        return call(self.argv(), cwd=self._cwd, timeout_ms=self._timeout_ms, env=self._env_opt(), clear_env=self._clear_env)
+    end
+
+    def spawn(self) -> Popen
+        return Popen(self.argv(), cwd=self._cwd, env=self._env_opt(), clear_env=self._clear_env, merge_stderr=self._merge_stderr)
+    end
+
+    def run_streaming(self, on_stdout: (str) -> void, on_stderr: ((str) -> void)? = None) -> int
+        return run_streaming(self.argv(), on_stdout, on_stderr, cwd=self._cwd, input_text=self._input, timeout_ms=self._timeout_ms, env=self._env_opt(), clear_env=self._clear_env)
+    end
+end
+
+def command(program: str) -> Command
+    a: list[str] = []
+    e: dict[str, str] = {}
+    return Command(program, a, "", e, False, False, "", 0, True)
 end
