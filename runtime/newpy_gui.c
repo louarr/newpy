@@ -109,20 +109,6 @@ void np_gui_set_post_dispatcher(void* dispatch_fn) {
     g_gui_post_dispatch = (NpGuiClosureDispatchFn)dispatch_fn;
 }
 
-void* np_gui_window_root(void* wh) {
-    if (!wh) return NULL;
-    NpGuiWindow* w = (NpGuiWindow*)wh;
-    return w->root ? (void*)w->root : (void*)w;
-}
-
-int64_t np_gui_window_client_rect(void* wh, int64_t which) {
-    if (!wh) return 0;
-    NpGuiWindow* w = (NpGuiWindow*)wh;
-    RECT rc = {0, 0, 0, 0};
-    if (!w->hwnd || !GetClientRect(w->hwnd, &rc)) return 0;
-    return (which == 0) ? (int64_t)(rc.right - rc.left) : (int64_t)(rc.bottom - rc.top);
-}
-
 void* np_gui_make_resize_closure_token(int64_t id) {
     return np_gui_token_pool_make(&g_gui_resize_pool, id);
 }
@@ -270,6 +256,20 @@ void np_gui_post_lock(void) {
 
 void np_gui_post_unlock(void) {
     LeaveCriticalSection(&g_gui_post_cs);
+}
+
+void* np_gui_window_root(void* wh) {
+    if (!wh) return NULL;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    return w->root ? (void*)w->root : (void*)w;
+}
+
+int64_t np_gui_window_client_rect(void* wh, int64_t which) {
+    if (!wh) return 0;
+    NpGuiWindow* w = (NpGuiWindow*)wh;
+    RECT rc = {0, 0, 0, 0};
+    if (!w->hwnd || !GetClientRect(w->hwnd, &rc)) return 0;
+    return (which == 0) ? (int64_t)(rc.right - rc.left) : (int64_t)(rc.bottom - rc.top);
 }
 
 int64_t np_gui_window_post(void* wh, int64_t slot) {
@@ -5108,7 +5108,6 @@ void* np_gui_dialog_new(void* o, const char* t, int64_t w, int64_t h, int64_t r)
 void np_gui_dialog_show(void* d) { (void)d; }
 int64_t np_gui_dialog_show_modal(void* d) { (void)d; return 0; }
 void np_gui_dialog_end_modal(void* d, int64_t r) { (void)d;(void)r; }
-void np_gui_set_destroy_dispatcher(void* f) { (void)f; }
 void* np_gui_window_root(void* w) { (void)w; return NULL; }
 int64_t np_gui_window_client_rect(void* w, int64_t k) { (void)w;(void)k; return 0; }
 void np_gui_table_select_row(void* t, int64_t r) { (void)t;(void)r; }
@@ -5122,7 +5121,6 @@ double np_gui_dpi_scale(void* w) { (void)w; return 1.0; }
 void* np_gui_ctrl_owner_window(void* c) { (void)c; return NULL; }
 void np_gui_ctrl_on_change(void* c, void* f) { (void)c;(void)f; }
 void np_gui_tabs_on_change(void* t, void* f) { (void)t;(void)f; }
-void np_gui_set_post_dispatcher(void* f) { (void)f; }
 void np_gui_post_lock(void) {}
 void np_gui_post_unlock(void) {}
 int64_t np_gui_window_post(void* w, int64_t s) { (void)w;(void)s; return 0; }
