@@ -1,6 +1,6 @@
 # NewPy Standard Library Reference (`std/`)
 
-Auto-generated from `std/*.np` by `newpyc doc` (36 built-in modules).
+Auto-generated from `std/*.np` by `newpyc doc` (37 built-in modules).
 
 ## Modules
 
@@ -38,6 +38,7 @@ Auto-generated from `std/*.np` by `newpyc doc` (36 built-in modules).
 - [`std/toml`](#stdtoml)
 - [`std/tui`](#stdtui)
 - [`std/ui`](#stdui)
+- [`std/url`](#stdurl)
 - [`std/webview`](#stdwebview)
 - [`std/zip`](#stdzip)
 
@@ -3631,6 +3632,89 @@ class App
   def treeview_fn(self, nodes: list[TreeNode], on_select: (str) -> void) -> TreeView
   def run(self) -> void
 def try_app(title: str, width: int = 960, height: int = 620, debug: bool = False) -> Result[App, str]
+```
+
+## `std/url`
+
+```ruby
+# std/url - RFC 3986 URL parsing, normalization, resolution, query params, and encoding.
+def encode_component(s: str) -> str
+def decode_component(s: str) -> str
+def try_decode_component(s: str) -> Result[str, str]
+def encode_form(s: str) -> str
+def decode_form(s: str) -> str
+def try_decode_form(s: str) -> Result[str, str]
+def encode_path(s: str) -> str
+def remove_dot_segments(p: str) -> str
+
+class QueryParams
+  def __init__(self)
+  def add(self, key: str, value: str) -> QueryParams
+  def set(self, key: str, value: str) -> QueryParams
+  def get(self, key: str) -> str?
+  def get_or(self, key: str, default: str) -> str
+  def get_all(self, key: str) -> list[str]
+  def has(self, key: str) -> bool
+  def remove(self, key: str) -> int
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> QueryParams
+  def keys(self) -> list[str]
+  def pairs(self) -> list[tuple[str, str]]
+  def to_dict(self) -> dict[str, str]
+  def to_multi_dict(self) -> dict[str, list[str]]
+  def sort(self) -> QueryParams
+  def encode(self) -> str
+  def __str__(self) -> str
+def query_params() -> QueryParams
+def parse_query(q: str) -> QueryParams
+def query_from_dict(d: dict[str, str]) -> QueryParams
+
+class Url
+  scheme: str
+  username: str
+  password: str
+  has_password: bool
+  host: str
+  port: int
+  path: str
+  query: str
+  fragment: str
+  has_authority: bool
+  def __init__(self, scheme: str = "", username: str = "", password: str = "", has_password: bool = False, host: str = "", port: int = -1, path: str = "", query: str = "", fragment: str = "", has_authority: bool = False)
+  def default_port(self) -> int
+  def effective_port(self) -> int
+  def is_absolute(self) -> bool
+  def is_relative(self) -> bool
+  def authority(self) -> str
+  def host_port(self) -> str
+  def origin(self) -> str
+  def request_target(self) -> str
+  def path_segments(self) -> list[str]
+  def params(self) -> QueryParams
+  def query_get(self, key: str) -> str?
+  def query_get_all(self, key: str) -> list[str]
+  def same_origin(self, other: Url) -> bool
+  def normalize(self) -> Url
+  def resolve(self, ref_str: str) -> Result[Url, str]
+  def with_scheme(self, scheme: str) -> Url
+  def with_host(self, host: str) -> Url
+  def with_port(self, port: int) -> Url
+  def with_path(self, path: str) -> Url
+  def with_query(self, query: str) -> Url
+  def with_params(self, qp: QueryParams) -> Url
+  def with_fragment(self, fragment: str) -> Url
+  def with_userinfo(self, username: str, password: str = "") -> Url
+  def to_str(self) -> str
+  def __str__(self) -> str
+  def __eq__(self, other: Url) -> bool
+def try_parse(raw: str) -> Result[Url, str]
+def parse(raw: str) -> Url
+def join(base: str, ref_str: str) -> str
+def normalize_url(raw: str) -> str
+def is_valid(raw: str) -> bool
+def from_file_path(path: str) -> Url
+def to_file_path(u: Url) -> Result[str, str]
 ```
 
 ## `std/webview`

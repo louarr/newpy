@@ -1,0 +1,875 @@
+# std/url - RFC 3986 URL parsing, normalization, resolution, query params, and encoding.
+
+import encoding as enc
+from err import Result
+
+# ---------------------------------------------------------------------------
+# Percent-encoding helpers
+# ---------------------------------------------------------------------------
+
+def encode_component(s: str) -> str
+    return enc.url_encode(s, False)
+end
+
+def decode_component(s: str) -> str
+    return enc.url_decode(s, False)
+end
+
+def try_decode_component(s: str) -> Result[str, str]
+    return enc.try_url_decode(s, False)
+end
+
+def encode_form(s: str) -> str
+    return enc.url_encode(s, True)
+end
+
+def decode_form(s: str) -> str
+    return enc.url_decode(s, True)
+end
+
+def try_decode_form(s: str) -> Result[str, str]
+    return enc.try_url_decode(s, True)
+end
+
+def encode_path(s: str) -> str
+    parts = s.split("/")
+    out: list[str] = []
+    for p in parts
+        out.append(enc.url_encode(p, False))
+    end
+    return "/".join(out)
+end
+
+# ---------------------------------------------------------------------------
+# Internal string helpers
+# ---------------------------------------------------------------------------
+
+def _is_alpha(ch: str) -> bool
+    c = ord(ch)
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+end
+
+def _is_digit(ch: str) -> bool
+    c = ord(ch)
+    return c >= 48 and c <= 57
+end
+
+def _is_scheme_char(ch: str) -> bool
+    return _is_alpha(ch) or _is_digit(ch) or ch == "+" or ch == "-" or ch == "."
+end
+
+def _is_valid_scheme(s: str) -> bool
+    if len(s) == 0
+        return False
+    end
+    if not _is_alpha(s[0])
+        return False
+    end
+    i = 1
+    while i < len(s)
+        if not _is_scheme_char(s[i])
+            return False
+        end
+        i += 1
+    end
+    return True
+end
+
+def _default_port_for_scheme(scheme: str) -> int
+    s = scheme.lower()
+    if s == "http" or s == "ws"
+        return 80
+    end
+    if s == "https" or s == "wss"
+        return 443
+    end
+    if s == "ftp"
+        return 21
+    end
+    if s == "ssh"
+        return 22
+    end
+    return -1
+end
+
+def _parse_port(s: str) -> Result[int, str]
+    if len(s) == 0
+        return Result[int, str].Ok(-1)
+    end
+    i = 0
+    while i < len(s)
+        if not _is_digit(s[i])
+            return Result[int, str].Err("invalid port: " + s)
+        end
+        i += 1
+    end
+    p = int(s)
+    if p < 0 or p > 65535
+        return Result[int, str].Err("port out of range: " + s)
+    end
+    return Result[int, str].Ok(p)
+end
+
+def _rfind_char(s: str, ch: str) -> int
+    i = len(s) - 1
+    while i >= 0
+        if s[i] == ch
+            return i
+        end
+        i -= 1
+    end
+    return -1
+end
+
+# ---------------------------------------------------------------------------
+# RFC 3986 Section 5.2.4: remove_dot_segments
+# ---------------------------------------------------------------------------
+
+def remove_dot_segments(p: str) -> str
+    inp = p
+    out: list[str] = []
+    while len(inp) > 0
+        if inp.startswith("../")
+            inp = inp[3:]
+        elif inp.startswith("./")
+            inp = inp[2:]
+        elif inp.startswith("/./")
+            inp = "/" + inp[3:]
+        elif inp == "/."
+            inp = "/"
+        elif inp.startswith("/../")
+            inp = "/" + inp[4:]
+            if len(out) > 0
+                out.pop()
+            end
+        elif inp == "/.."
+            inp = "/"
+            if len(out) > 0
+                out.pop()
+            end
+        elif inp == "." or inp == ".."
+            inp = ""
+        else
+            seg = ""
+            if inp.startswith("/")
+                rest = inp[1:]
+                slash = rest.find("/")
+                if slash < 0
+                    seg = inp
+                    inp = ""
+                else
+                    seg = inp[:slash + 1]
+                    inp = inp[slash + 1:]
+                end
+            else
+                slash = inp.find("/")
+                if slash < 0
+                    seg = inp
+                    inp = ""
+                else
+                    seg = inp[:slash]
+                    inp = inp[slash:]
+                end
+            end
+            out.append(seg)
+        end
+    end
+    return "".join(out)
+end
+
+# ---------------------------------------------------------------------------
+# QueryParams: ordered multimap for URL query strings
+# ---------------------------------------------------------------------------
+
+class QueryParams
+    _keys: list[str]
+    _values: list[str]
+
+    def __init__(self)
+        self._keys = []
+        self._values = []
+    end
+
+    def add(self, key: str, value: str) -> QueryParams
+        self._keys.append(key)
+        self._values.append(value)
+        return self
+    end
+
+    def set(self, key: str, value: str) -> QueryParams
+        self.remove(key)
+        self._keys.append(key)
+        self._values.append(value)
+        return self
+    end
+
+    def get(self, key: str) -> str?
+        i = 0
+        while i < len(self._keys)
+            if self._keys[i] == key
+                return self._values[i]
+            end
+            i += 1
+        end
+        return None
+    end
+
+    def get_or(self, key: str, default: str) -> str
+        v = self.get(key)
+        if v != None
+            return v
+        end
+        return default
+    end
+
+    def get_all(self, key: str) -> list[str]
+        out: list[str] = []
+        i = 0
+        while i < len(self._keys)
+            if self._keys[i] == key
+                out.append(self._values[i])
+            end
+            i += 1
+        end
+        return out
+    end
+
+    def has(self, key: str) -> bool
+        i = 0
+        while i < len(self._keys)
+            if self._keys[i] == key
+                return True
+            end
+            i += 1
+        end
+        return False
+    end
+
+    def remove(self, key: str) -> int
+        new_keys: list[str] = []
+        new_vals: list[str] = []
+        removed = 0
+        i = 0
+        while i < len(self._keys)
+            if self._keys[i] == key
+                removed += 1
+            else
+                new_keys.append(self._keys[i])
+                new_vals.append(self._values[i])
+            end
+            i += 1
+        end
+        self._keys = new_keys
+        self._values = new_vals
+        return removed
+    end
+
+    def len(self) -> int
+        return len(self._keys)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._keys) == 0
+    end
+
+    def clear(self) -> QueryParams
+        self._keys = []
+        self._values = []
+        return self
+    end
+
+    def keys(self) -> list[str]
+        out: list[str] = []
+        for k in self._keys
+            seen = False
+            for existing in out
+                if existing == k
+                    seen = True
+                    break
+                end
+            end
+            if not seen
+                out.append(k)
+            end
+        end
+        return out
+    end
+
+    def pairs(self) -> list[tuple[str, str]]
+        out: list[tuple[str, str]] = []
+        i = 0
+        while i < len(self._keys)
+            out.append((self._keys[i], self._values[i]))
+            i += 1
+        end
+        return out
+    end
+
+    def to_dict(self) -> dict[str, str]
+        out: dict[str, str] = {}
+        i = 0
+        while i < len(self._keys)
+            k = self._keys[i]
+            if not (k in out)
+                out[k] = self._values[i]
+            end
+            i += 1
+        end
+        return out
+    end
+
+    def to_multi_dict(self) -> dict[str, list[str]]
+        out: dict[str, list[str]] = {}
+        i = 0
+        while i < len(self._keys)
+            k = self._keys[i]
+            if not (k in out)
+                out[k] = []
+            end
+            out[k].append(self._values[i])
+            i += 1
+        end
+        return out
+    end
+
+    def sort(self) -> QueryParams
+        n = len(self._keys)
+        i = 1
+        while i < n
+            cur_k = self._keys[i]
+            cur_v = self._values[i]
+            j = i - 1
+            while j >= 0 and (self._keys[j] > cur_k or (self._keys[j] == cur_k and self._values[j] > cur_v))
+                self._keys[j + 1] = self._keys[j]
+                self._values[j + 1] = self._values[j]
+                j -= 1
+            end
+            self._keys[j + 1] = cur_k
+            self._values[j + 1] = cur_v
+            i += 1
+        end
+        return self
+    end
+
+    def encode(self) -> str
+        parts: list[str] = []
+        i = 0
+        while i < len(self._keys)
+            parts.append(encode_form(self._keys[i]) + "=" + encode_form(self._values[i]))
+            i += 1
+        end
+        return "&".join(parts)
+    end
+
+    def __str__(self) -> str
+        return self.encode()
+    end
+end
+
+def query_params() -> QueryParams
+    return QueryParams()
+end
+
+def parse_query(q: str) -> QueryParams
+    qp = QueryParams()
+    s = q
+    if s.startswith("?")
+        s = s[1:]
+    end
+    if len(s) == 0
+        return qp
+    end
+    parts = s.split("&")
+    for part in parts
+        if len(part) == 0
+            continue
+        end
+        eq = part.find("=")
+        if eq < 0
+            qp.add(decode_form(part), "")
+        else
+            k = decode_form(part[:eq])
+            v = decode_form(part[eq + 1:])
+            qp.add(k, v)
+        end
+    end
+    return qp
+end
+
+def query_from_dict(d: dict[str, str]) -> QueryParams
+    qp = QueryParams()
+    for k in d
+        qp.add(k, d[k])
+    end
+    return qp
+end
+
+# ---------------------------------------------------------------------------
+# Url class & RFC 3986 parser
+# ---------------------------------------------------------------------------
+
+class Url
+    scheme: str
+    username: str
+    password: str
+    has_password: bool
+    host: str
+    port: int
+    path: str
+    query: str
+    fragment: str
+    has_authority: bool
+
+    def __init__(self, scheme: str = "", username: str = "", password: str = "", has_password: bool = False, host: str = "", port: int = -1, path: str = "", query: str = "", fragment: str = "", has_authority: bool = False)
+        self.scheme = scheme
+        self.username = username
+        self.password = password
+        self.has_password = has_password
+        self.host = host
+        self.port = port
+        self.path = path
+        self.query = query
+        self.fragment = fragment
+        self.has_authority = has_authority
+    end
+
+    def default_port(self) -> int
+        return _default_port_for_scheme(self.scheme)
+    end
+
+    def effective_port(self) -> int
+        if self.port >= 0
+            return self.port
+        end
+        return _default_port_for_scheme(self.scheme)
+    end
+
+    def is_absolute(self) -> bool
+        return len(self.scheme) > 0
+    end
+
+    def is_relative(self) -> bool
+        return len(self.scheme) == 0
+    end
+
+    def authority(self) -> str
+        if not self.has_authority
+            return ""
+        end
+        out = ""
+        if len(self.username) > 0 or self.has_password
+            out += encode_component(self.username)
+            if self.has_password
+                out += ":" + encode_component(self.password)
+            end
+            out += "@"
+        end
+        out += self.host
+        if self.port >= 0
+            out += ":" + str(self.port)
+        end
+        return out
+    end
+
+    def host_port(self) -> str
+        if len(self.host) == 0
+            return ""
+        end
+        if self.port >= 0
+            return self.host + ":" + str(self.port)
+        end
+        return self.host
+    end
+
+    def origin(self) -> str
+        if len(self.scheme) == 0 or len(self.host) == 0
+            return ""
+        end
+        out = self.scheme.lower() + "://" + self.host.lower()
+        if self.port >= 0 and self.port != _default_port_for_scheme(self.scheme)
+            out += ":" + str(self.port)
+        end
+        return out
+    end
+
+    def request_target(self) -> str
+        p = self.path
+        if len(p) == 0
+            p = "/"
+        end
+        if len(self.query) > 0
+            return p + "?" + self.query
+        end
+        return p
+    end
+
+    def path_segments(self) -> list[str]
+        if len(self.path) == 0
+            return []
+        end
+        parts = self.path.split("/")
+        out: list[str] = []
+        for p in parts
+            if len(p) > 0
+                out.append(decode_component(p))
+            end
+        end
+        return out
+    end
+
+    def params(self) -> QueryParams
+        return parse_query(self.query)
+    end
+
+    def query_get(self, key: str) -> str?
+        return self.params().get(key)
+    end
+
+    def query_get_all(self, key: str) -> list[str]
+        return self.params().get_all(key)
+    end
+
+    def same_origin(self, other: Url) -> bool
+        o1 = self.origin()
+        o2 = other.origin()
+        return len(o1) > 0 and o1 == o2
+    end
+
+    def normalize(self) -> Url
+        norm_scheme = self.scheme.lower()
+        norm_host = self.host.lower()
+        norm_port = self.port
+        if norm_port >= 0 and norm_port == _default_port_for_scheme(norm_scheme)
+            norm_port = -1
+        end
+        norm_path = remove_dot_segments(self.path)
+        if self.has_authority and len(norm_path) == 0
+            norm_path = "/"
+        end
+        return Url(norm_scheme, self.username, self.password, self.has_password, norm_host, norm_port, norm_path, self.query, self.fragment, self.has_authority)
+    end
+
+    def resolve(self, ref_str: str) -> Result[Url, str]
+        r_res = try_parse(ref_str)
+        if r_res.is_err()
+            return r_res
+        end
+        r = r_res.unwrap()
+        t_scheme = ""
+        t_user = ""
+        t_pass = ""
+        t_has_pass = False
+        t_host = ""
+        t_port = -1
+        t_path = ""
+        t_query = ""
+        t_has_auth = False
+
+        if len(r.scheme) > 0
+            t_scheme = r.scheme
+            t_user = r.username
+            t_pass = r.password
+            t_has_pass = r.has_password
+            t_host = r.host
+            t_port = r.port
+            t_has_auth = r.has_authority
+            t_path = remove_dot_segments(r.path)
+            t_query = r.query
+        else
+            if r.has_authority
+                t_user = r.username
+                t_pass = r.password
+                t_has_pass = r.has_password
+                t_host = r.host
+                t_port = r.port
+                t_has_auth = True
+                t_path = remove_dot_segments(r.path)
+                t_query = r.query
+            else
+                if len(r.path) == 0
+                    t_path = self.path
+                    if len(r.query) > 0
+                        t_query = r.query
+                    else
+                        t_query = self.query
+                    end
+                else
+                    if r.path.startswith("/")
+                        t_path = remove_dot_segments(r.path)
+                    else
+                        merged = ""
+                        if self.has_authority and len(self.path) == 0
+                            merged = "/" + r.path
+                        else
+                            slash = _rfind_char(self.path, "/")
+                            if slash < 0
+                                merged = r.path
+                            else
+                                merged = self.path[:slash + 1] + r.path
+                            end
+                        end
+                        t_path = remove_dot_segments(merged)
+                    end
+                    t_query = r.query
+                end
+                t_user = self.username
+                t_pass = self.password
+                t_has_pass = self.has_password
+                t_host = self.host
+                t_port = self.port
+                t_has_auth = self.has_authority
+            end
+            t_scheme = self.scheme
+        end
+        return Result[Url, str].Ok(Url(t_scheme, t_user, t_pass, t_has_pass, t_host, t_port, t_path, t_query, r.fragment, t_has_auth))
+    end
+
+    def with_scheme(self, scheme: str) -> Url
+        return Url(scheme, self.username, self.password, self.has_password, self.host, self.port, self.path, self.query, self.fragment, self.has_authority)
+    end
+
+    def with_host(self, host: str) -> Url
+        return Url(self.scheme, self.username, self.password, self.has_password, host, self.port, self.path, self.query, self.fragment, len(host) > 0 or self.has_authority)
+    end
+
+    def with_port(self, port: int) -> Url
+        return Url(self.scheme, self.username, self.password, self.has_password, self.host, port, self.path, self.query, self.fragment, self.has_authority)
+    end
+
+    def with_path(self, path: str) -> Url
+        return Url(self.scheme, self.username, self.password, self.has_password, self.host, self.port, path, self.query, self.fragment, self.has_authority)
+    end
+
+    def with_query(self, query: str) -> Url
+        q = query
+        if q.startswith("?")
+            q = q[1:]
+        end
+        return Url(self.scheme, self.username, self.password, self.has_password, self.host, self.port, self.path, q, self.fragment, self.has_authority)
+    end
+
+    def with_params(self, qp: QueryParams) -> Url
+        return self.with_query(qp.encode())
+    end
+
+    def with_fragment(self, fragment: str) -> Url
+        f = fragment
+        if f.startswith("#")
+            f = f[1:]
+        end
+        return Url(self.scheme, self.username, self.password, self.has_password, self.host, self.port, self.path, self.query, f, self.has_authority)
+    end
+
+    def with_userinfo(self, username: str, password: str = "") -> Url
+        return Url(self.scheme, username, password, len(password) > 0, self.host, self.port, self.path, self.query, self.fragment, self.has_authority)
+    end
+
+    def to_str(self) -> str
+        out = ""
+        if len(self.scheme) > 0
+            out += self.scheme + ":"
+        end
+        if self.has_authority
+            out += "//" + self.authority()
+        end
+        out += self.path
+        if len(self.query) > 0
+            out += "?" + self.query
+        end
+        if len(self.fragment) > 0
+            out += "#" + self.fragment
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return self.to_str()
+    end
+
+    def __eq__(self, other: Url) -> bool
+        return self.to_str() == other.to_str()
+    end
+end
+
+def _parse_authority(auth: str) -> Result[tuple[str, str, bool, str, int], str]
+    user = ""
+    password = ""
+    has_pass = False
+    host_part = auth
+
+    at_idx = _rfind_char(auth, "@")
+    if at_idx >= 0
+        userinfo = auth[:at_idx]
+        host_part = auth[at_idx + 1:]
+        colon = userinfo.find(":")
+        if colon < 0
+            user = decode_component(userinfo)
+        else
+            user = decode_component(userinfo[:colon])
+            password = decode_component(userinfo[colon + 1:])
+            has_pass = True
+        end
+    end
+
+    host = ""
+    port = -1
+    if host_part.startswith("[")
+        close = host_part.find("]")
+        if close < 0
+            return Result[tuple[str, str, bool, str, int], str].Err("unclosed IPv6 host literal: " + host_part)
+        end
+        host = host_part[:close + 1]
+        rest = host_part[close + 1:]
+        if len(rest) > 0
+            if not rest.startswith(":")
+                return Result[tuple[str, str, bool, str, int], str].Err("invalid authority after IPv6 literal: " + host_part)
+            end
+            p_res = _parse_port(rest[1:])
+            if p_res.is_err()
+                return Result[tuple[str, str, bool, str, int], str].Err(p_res.unwrap_err())
+            end
+            port = p_res.unwrap()
+        end
+    else
+        colon = host_part.find(":")
+        if colon < 0
+            host = host_part
+        else
+            host = host_part[:colon]
+            p_res = _parse_port(host_part[colon + 1:])
+            if p_res.is_err()
+                return Result[tuple[str, str, bool, str, int], str].Err(p_res.unwrap_err())
+            end
+            port = p_res.unwrap()
+        end
+    end
+
+    return Result[tuple[str, str, bool, str, int], str].Ok((user, password, has_pass, host, port))
+end
+
+def try_parse(raw: str) -> Result[Url, str]
+    s = raw.strip()
+    scheme = ""
+    rest = s
+
+    # Extract fragment
+    fragment = ""
+    hash_idx = rest.find("#")
+    if hash_idx >= 0
+        fragment = rest[hash_idx + 1:]
+        rest = rest[:hash_idx]
+    end
+
+    # Extract query
+    query = ""
+    q_idx = rest.find("?")
+    if q_idx >= 0
+        query = rest[q_idx + 1:]
+        rest = rest[:q_idx]
+    end
+
+    # Extract scheme (only before any '/', '?', '#')
+    colon_idx = rest.find(":")
+    slash_idx = rest.find("/")
+    if colon_idx > 0 and (slash_idx < 0 or colon_idx < slash_idx)
+        cand = rest[:colon_idx]
+        if _is_valid_scheme(cand)
+            scheme = cand
+            rest = rest[colon_idx + 1:]
+        end
+    end
+
+    # Extract authority
+    has_auth = False
+    user = ""
+    password = ""
+    has_pass = False
+    host = ""
+    port = -1
+    if rest.startswith("//")
+        has_auth = True
+        after_slashes = rest[2:]
+        path_start = after_slashes.find("/")
+        auth_str = ""
+        if path_start < 0
+            auth_str = after_slashes
+            rest = ""
+        else
+            auth_str = after_slashes[:path_start]
+            rest = after_slashes[path_start:]
+        end
+        a_res = _parse_authority(auth_str)
+        if a_res.is_err()
+            return Result[Url, str].Err(a_res.unwrap_err())
+        end
+        parsed_auth = a_res.unwrap()
+        user = parsed_auth[0]
+        password = parsed_auth[1]
+        has_pass = parsed_auth[2]
+        host = parsed_auth[3]
+        port = parsed_auth[4]
+    end
+
+    return Result[Url, str].Ok(Url(scheme, user, password, has_pass, host, port, rest, query, fragment, has_auth))
+end
+
+def parse(raw: str) -> Url
+    res = try_parse(raw)
+    if res.is_err()
+        raise "ValueError: " + res.unwrap_err()
+    end
+    return res.unwrap()
+end
+
+def join(base: str, ref_str: str) -> str
+    b = parse(base)
+    r = b.resolve(ref_str)
+    if r.is_err()
+        raise "ValueError: " + r.unwrap_err()
+    end
+    return r.unwrap().to_str()
+end
+
+def normalize_url(raw: str) -> str
+    return parse(raw).normalize().to_str()
+end
+
+def is_valid(raw: str) -> bool
+    return try_parse(raw).is_ok()
+end
+
+# ---------------------------------------------------------------------------
+# file:// URL <-> local filesystem path helpers
+# ---------------------------------------------------------------------------
+
+def from_file_path(path: str) -> Url
+    p = path.replace("\\", "/")
+    if len(p) >= 2 and _is_alpha(p[0]) and p[1] == ":"
+        # Windows drive path e.g. C:/foo/bar -> file:///C:/foo/bar
+        drive = p[:2]
+        rest = encode_path(p[2:])
+        if not rest.startswith("/")
+            rest = "/" + rest
+        end
+        return Url("file", "", "", False, "", -1, "/" + drive + rest, "", "", True)
+    end
+    if not p.startswith("/")
+        p = "/" + p
+    end
+    return Url("file", "", "", False, "", -1, encode_path(p), "", "", True)
+end
+
+def to_file_path(u: Url) -> Result[str, str]
+    if u.scheme.lower() != "file"
+        return Result[str, str].Err("not a file:// URL: " + u.to_str())
+    end
+    if len(u.host) > 0 and u.host.lower() != "localhost"
+        return Result[str, str].Err("non-local file:// host: " + u.host)
+    end
+    decoded = decode_component(u.path)
+    # Windows drive path: /C:/foo -> C:/foo
+    if len(decoded) >= 3 and decoded[0] == "/" and _is_alpha(decoded[1]) and decoded[2] == ":"
+        return Result[str, str].Ok(decoded[1:])
+    end
+    return Result[str, str].Ok(decoded)
+end

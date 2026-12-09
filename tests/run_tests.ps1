@@ -9958,6 +9958,98 @@ _rm = fs.remove_all(sub_dir)
 print("stdlib_encoding_and_os_hardening ok")
 "@ "stdlib_encoding_and_os_hardening ok"
 
+Run-Inline "stdlib_url" @"
+import url
+
+def main()
+    # Percent-encoding
+    assert(url.encode_component("hello world!") == "hello%20world%21")
+    assert(url.decode_component("hello%20world%21") == "hello world!")
+    assert(url.encode_form("a b+c") == "a+b%2Bc")
+    assert(url.decode_form("a+b%2Bc") == "a b+c")
+    assert(url.encode_path("/foo bar/baz qux") == "/foo%20bar/baz%20qux")
+
+    # Full URL parsing
+    u = url.parse("https://user:p%40ss@Example.COM:8443/a/b/../c?x=1&y=2&x=3#sec")
+    assert(u.scheme == "https")
+    assert(u.username == "user")
+    assert(u.password == "p@ss")
+    assert(u.has_password == True)
+    assert(u.host == "Example.COM")
+    assert(u.port == 8443)
+    assert(u.effective_port() == 8443)
+    assert(u.default_port() == 443)
+    assert(u.is_absolute() == True)
+    assert(u.is_relative() == False)
+    assert(u.path == "/a/b/../c")
+    assert(u.query == "x=1&y=2&x=3")
+    assert(u.fragment == "sec")
+    assert(u.origin() == "https://example.com:8443")
+    assert(u.host_port() == "Example.COM:8443")
+    assert(u.request_target() == "/a/b/../c?x=1&y=2&x=3")
+
+    # Normalization
+    nu = u.normalize()
+    assert(nu.scheme == "https")
+    assert(nu.host == "example.com")
+    assert(nu.path == "/a/c")
+    assert(url.normalize_url("HTTP://Example.COM:80") == "http://example.com/")
+
+    # IPv6 host literal
+    v6 = url.parse("http://[::1]:8080/api")
+    assert(v6.host == "[::1]")
+    assert(v6.port == 8080)
+    assert(v6.path == "/api")
+
+    # Error cases
+    assert(url.try_parse("http://[::1").is_err())
+    assert(url.try_parse("http://example.com:99999").is_err())
+    assert(url.is_valid("https://example.com/ok") == True)
+    assert(url.is_valid("http://[::1") == False)
+
+    # Relative resolution (RFC 3986)
+    base = "http://a/b/c/d;p?q"
+    assert(url.join(base, "g") == "http://a/b/c/g")
+    assert(url.join(base, "./g") == "http://a/b/c/g")
+    assert(url.join(base, "/g") == "http://a/g")
+    assert(url.join(base, "../g") == "http://a/b/g")
+    assert(url.join(base, "../../g") == "http://a/g")
+    assert(url.join(base, "?y") == "http://a/b/c/d;p?y")
+    assert(url.join(base, "#s") == "http://a/b/c/d;p?q#s")
+    assert(url.join(base, "//g") == "http://g")
+
+    # QueryParams
+    qp = url.parse_query("?b=2&a=1&b=3")
+    assert(qp.len() == 3)
+    assert(qp.get("b") == "2")
+    assert(qp.get_or("missing", "def") == "def")
+    assert(qp.get_all("b") == ["2", "3"])
+    assert(qp.has("a") == True)
+    assert(qp.keys() == ["b", "a"])
+    qp.set("a", "10")
+    assert(qp.get("a") == "10")
+    qp.sort()
+    assert(qp.encode() == "a=10&b=2&b=3")
+    assert(qp.remove("b") == 2)
+    assert(qp.len() == 1)
+
+    # Builders & same_origin
+    u2 = url.parse("https://example.com/v1").with_path("/v2").with_query("k=v").with_fragment("top")
+    assert(u2.to_str() == "https://example.com/v2?k=v#top")
+    assert(u2.same_origin(url.parse("https://EXAMPLE.COM:443/other")) == True)
+    assert(u2.same_origin(url.parse("http://example.com/other")) == False)
+
+    # file:// helpers
+    fu = url.from_file_path("C:\\Users\\test\\my file.txt")
+    assert(fu.to_str() == "file:///C:/Users/test/my%20file.txt")
+    fp_res = url.to_file_path(fu)
+    assert(fp_res.is_ok())
+    assert(fp_res.unwrap() == "C:/Users/test/my file.txt")
+
+    print("stdlib_url ok")
+end
+"@ "stdlib_url ok"
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
