@@ -1,0 +1,788 @@
+# NewPy WebView2 Studio — Comprehensive std/webview Showcase
+# Run with: .\build\newpyc.exe examples\webview_showcase.np --run
+
+import webview
+import json
+import datetime
+import time
+import thread
+import os
+import sys
+import fs
+from err import Result
+
+# ---- Application State ----
+start_ms = time.monotonic_ms()
+telemetry_tid = -1
+confirm_on_exit = False
+is_dark_theme = True
+
+w = webview.Window("NewPy WebView2 Studio", width=1160, height=740, resizable=True, debug=True)
+w.set_min_size(880, 560)
+w.center()
+w.set_dark_titlebar(True)
+w.set_background_color(11, 15, 25, 255)
+w.allow_origin("https://studio.newpy.local")
+
+def emit_log(kind: str, msg: str) -> void
+    ts = datetime.now().format("%H:%M:%S")
+    w.emit_json("log", json.Json.Object({
+        "ts": json.Json.Str(ts),
+        "kind": json.Json.Str(kind),
+        "msg": json.Json.Str(msg)
+    }))
+end
+
+def push_telemetry() -> void
+    now_str = datetime.now().format("%H:%M:%S")
+    uptime_s = (time.monotonic_ms() - start_ms) // 1000
+    sz_w, sz_h = w.get_size()
+    w.emit_json("telemetry", json.Json.Object({
+        "time": json.Json.Str(now_str),
+        "uptime_s": json.Json.Int(uptime_s),
+        "platform": json.Json.Str(sys.platform()),
+        "arch": json.Json.Str(sys.arch()),
+        "hostname": json.Json.Str(os.hostname()),
+        "pid": json.Json.Int(os.pid()),
+        "cpus": json.Json.Int(os.cpu_count()),
+        "gc_objs": json.Json.Int(sys.gc_live_objects()),
+        "gc_bytes": json.Json.Int(sys.gc_live_bytes()),
+        "win_w": json.Json.Int(sz_w),
+        "win_h": json.Json.Int(sz_h)
+    }))
+end
+
+def _is_prime(n: int) -> bool
+    if n < 2
+        return False
+    end
+    if n == 2
+        return True
+    end
+    if n % 2 == 0
+        return False
+    end
+    d = 3
+    while d * d <= n
+        if n % d == 0
+            return False
+        end
+        d += 2
+    end
+    return True
+end
+
+def run_prime_worker(limit: int, rep: webview.Reply) -> void
+    if limit < 10 or limit > 2000000
+        rep.err("Limit must be between 10 and 2,000,000")
+        return
+    end
+    t0 = time.monotonic_ms()
+    count = 0
+    chunk = limit // 10
+    if chunk < 1
+        chunk = 1
+    end
+    next_report = chunk
+    for n in range(2, limit + 1)
+        if _is_prime(n)
+            count += 1
+        end
+        if n >= next_report
+            pct = (n * 100) // limit
+            _ok = w.post_fn(fn() -> void
+                w.emit_json("job_progress", json.Json.Object({
+                    "pct": json.Json.Int(pct),
+                    "found": json.Json.Int(count)
+                }))
+            end)
+            next_report += chunk
+            thread.sleep_ms(35)
+        end
+    end
+    elapsed = time.monotonic_ms() - t0
+    _ok = w.post_fn(fn() -> void
+        emit_log("ASYNC", f"Prime worker finished: {count} primes up to {limit} in {elapsed}ms")
+    end)
+    rep.ok_json(json.Json.Object({
+        "limit": json.Json.Int(limit),
+        "primes": json.Json.Int(count),
+        "elapsed_ms": json.Json.Int(elapsed)
+    }))
+end
+
+# ---- Bindings: Sync, Result, Async ----
+
+def _json_kind(v: json.Json) -> str
+    match v
+        case json.Json.Null
+            return "Json.Null"
+        case json.Json.Bool(b)
+            return f"Json.Bool({b})"
+        case json.Json.Int(i)
+            return f"Json.Int({i})"
+        case json.Json.Float(f)
+            return f"Json.Float({f})"
+        case json.Json.Str(s)
+            return f"Json.Str(\"{s}\")"
+        case json.Json.Array(a)
+            return f"Json.Array(len={len(a)})"
+        case json.Json.Object(o)
+            return f"Json.Object(keys={len(o)})"
+    end
+end
+
+w.bind_json_fn("inspect_types", fn(arg: json.Json) -> json.Json
+    arr = arg.as_array() ?? []
+    out: list[json.Json] = []
+    for item in arr
+        out.append(json.Json.Str(_json_kind(item)))
+    end
+    emit_log("RPC", "Strict JSON type inspection completed")
+    return json.Json.Array(out)
+end)
+
+w.bind_json_result_fn("safe_divide", fn(arg: json.Json) -> Result[json.Json, str]
+    a = arg.get_float("a", 0.0)
+    b = arg.get_float("b", 0.0)
+    if b == 0.0
+        emit_log("WARN", "safe_divide rejected division by zero")
+        return Result[json.Json, str].Err("Division by zero is not allowed")
+    end
+    emit_log("RPC", f"safe_divide({a}, {b}) = {a / b}")
+    return Result[json.Json, str].Ok(json.Json.Float(a / b))
+end)
+
+w.bind_json_async_fn("count_primes_async", fn(arg: json.Json, rep: webview.Reply) -> void
+    limit = arg.as_int() ?? 120000
+    emit_log("ASYNC", f"Spawned background thread for primes <= {limit}")
+    _t = thread.spawn_fn(fn() => run_prime_worker(limit, rep))
+end)
+
+# ---- Telemetry & Theme Controls ----
+
+w.bind_json_fn("toggle_telemetry", fn(arg: json.Json) -> json.Json
+    global telemetry_tid
+    want = arg.as_bool() ?? True
+    if want and telemetry_tid < 0
+        telemetry_tid = w.set_interval_fn(1000, push_telemetry)
+        emit_log("TIMER", "Telemetry stream resumed (1000ms)")
+    elif not want and telemetry_tid >= 0
+        w.clear_timer(telemetry_tid)
+        telemetry_tid = -1
+        emit_log("TIMER", "Telemetry stream paused")
+    end
+    return json.Json.Bool(telemetry_tid >= 0)
+end)
+
+w.bind_void_fn("run_gc", fn() -> void
+    freed = sys.gc_collect()
+    emit_log("GC", f"Manual GC collected {freed} objects")
+    push_telemetry()
+end)
+
+w.bind_json_fn("set_theme", fn(arg: json.Json) -> json.Json
+    global is_dark_theme
+    is_dark_theme = arg.as_bool() ?? True
+    w.set_dark_titlebar(is_dark_theme)
+    if is_dark_theme
+        w.set_background_color(11, 15, 25, 255)
+    else
+        w.set_background_color(244, 246, 251, 255)
+    end
+    emit_log("THEME", "Switched to " + ("Dark" if is_dark_theme else "Light") + " mode")
+    return json.Json.Bool(is_dark_theme)
+end)
+
+# ---- DOM Scripting Showcase ----
+
+w.bind_void_fn("dom_mutate_demo", fn() -> void
+    ts = datetime.now().format("%H:%M:%S")
+    w.set_text("#dom-target-text", f"Updated directly from NewPy at {ts}")
+    w.set_value("#dom-target-input", f"NewPy_{ts}")
+    w.set_html_at("#dom-target-box", f"<span class='badge badge-ok'>Injected HTML</span> <code>{ts}</code>")
+    w.call_js("window.flashHighlight", [json.Json.Str("#dom-target-box"), json.Json.Str("Typed call_js()")])
+    emit_log("DOM", "Mutated DOM via set_text, set_value, set_html_at & call_js")
+end)
+
+w.bind_void_fn("dom_inject_css", fn() -> void
+    w.add_css("#dom-target-box { border-color: #38bdf8 !important; box-shadow: 0 0 0 2px rgba(56,189,248,0.25); }")
+    emit_log("DOM", "Injected dynamic CSS via add_css()")
+end)
+
+w.bind_void_fn("dom_eval_async_demo", fn() -> void
+    w.eval_js_async("({ title: document.title, nodes: document.querySelectorAll('*').length, viewport: window.innerWidth + 'x' + window.innerHeight })", fn(res: json.Json) -> void
+        emit_log("EVAL", "eval_js_async() -> " + res.stringify())
+        w.emit_json("dom_inspect", res)
+    end)
+end)
+
+# ---- Export, Dialogs & Window Controls ----
+
+w.bind_json_fn("export_png", fn(_arg: json.Json) -> json.Json
+    picked = w.save_file_dialog("Save Screenshot", "PNG Image (*.png)|*.png")
+    if picked == None
+        return json.Json.Object({"ok": json.Json.Bool(False), "msg": json.Json.Str("Cancelled")})
+    end
+    out_path = picked
+    res = w.capture_png(out_path, 5000)
+    if res.is_ok()
+        sz = fs.file_size(out_path)
+        emit_log("EXPORT", f"Saved PNG ({sz} bytes) -> {out_path}")
+        return json.Json.Object({"ok": json.Json.Bool(True), "msg": json.Json.Str(f"Saved {sz} bytes to {out_path}")})
+    end
+    return json.Json.Object({"ok": json.Json.Bool(False), "msg": json.Json.Str(res.unwrap_err())})
+end)
+
+w.bind_json_fn("export_pdf", fn(_arg: json.Json) -> json.Json
+    picked = w.save_file_dialog("Export Vector PDF", "PDF Document (*.pdf)|*.pdf")
+    if picked == None
+        return json.Json.Object({"ok": json.Json.Bool(False), "msg": json.Json.Str("Cancelled")})
+    end
+    out_path = picked
+    res = w.print_to_pdf(out_path, 10000)
+    if res.is_ok()
+        sz = fs.file_size(out_path)
+        emit_log("EXPORT", f"Saved PDF ({sz} bytes) -> {out_path}")
+        return json.Json.Object({"ok": json.Json.Bool(True), "msg": json.Json.Str(f"Saved {sz} bytes to {out_path}")})
+    end
+    return json.Json.Object({"ok": json.Json.Bool(False), "msg": json.Json.Str(res.unwrap_err())})
+end)
+
+w.bind_json_fn("inspect_file", fn(_arg: json.Json) -> json.Json
+    picked = w.open_file_dialog("Open File to Inspect", "All Files (*.*)|*.*")
+    if picked == None
+        return json.Json.Object({"ok": json.Json.Bool(False), "msg": json.Json.Str("Cancelled")})
+    end
+    fp = picked
+    sz = fs.file_size(fp)
+    txt = fs.read_text(fp)
+    if len(txt) > 800
+        txt = txt[:800] + "\n... (truncated)"
+    end
+    emit_log("FILE", f"Inspected {fp} ({sz} bytes)")
+    return json.Json.Object({
+        "ok": json.Json.Bool(True),
+        "path": json.Json.Str(fp),
+        "size": json.Json.Int(sz),
+        "preview": json.Json.Str(txt)
+    })
+end)
+
+w.bind_void_fn("show_alert", fn() -> void
+    w.alert("NewPy Native Alert", "This is an owned Win32 MessageBox triggered from std/webview!")
+    emit_log("DIALOG", "Closed native alert()")
+end)
+
+w.bind_json_fn("show_confirm", fn(_arg: json.Json) -> json.Json
+    ok = w.confirm("NewPy Native Confirm", "Do you like NewPy WebView2 Studio?")
+    emit_log("DIALOG", "confirm() returned " + ("True" if ok else "False"))
+    return json.Json.Bool(ok)
+end)
+
+w.bind_json_fn("win_action", fn(arg: json.Json) -> json.Json
+    global confirm_on_exit
+    act = arg.get_str("action", "")
+    if act == "zoom"
+        z = arg.get_float("value", 1.0)
+        w.set_zoom(z)
+        emit_log("WIN", f"Zoom set to {z}")
+    elif act == "topmost"
+        en = arg.get_bool("value", False)
+        w.set_always_on_top(en)
+        emit_log("WIN", "Always-on-top: " + ("ON" if en else "OFF"))
+    elif act == "fullscreen"
+        en = arg.get_bool("value", False)
+        w.set_fullscreen(en)
+        emit_log("WIN", "Fullscreen: " + ("ON" if en else "OFF"))
+    elif act == "maximize"
+        w.maximize()
+    elif act == "restore"
+        w.restore()
+    elif act == "center"
+        w.center()
+    elif act == "devtools"
+        w.open_devtools()
+    elif act == "confirm_exit"
+        confirm_on_exit = arg.get_bool("value", False)
+        emit_log("WIN", "Confirm-on-exit: " + ("ON" if confirm_on_exit else "OFF"))
+    end
+    return json.Json.Bool(True)
+end)
+
+# ---- Lifecycle & Security Hooks ----
+
+w.on_load_fn(fn(u: str, ok: bool) -> void
+    emit_log("LIFECYCLE", f"on_load_fn: {u} (ok={ok})")
+    push_telemetry()
+end)
+
+w.on_navigate_fn(fn(u: str) -> bool
+    if u.startswith("https://studio.newpy.local")
+        return True
+    end
+    emit_log("SECURITY", f"on_navigate_fn BLOCKED: {u}")
+    return False
+end)
+
+w.on_new_window_fn(fn(u: str) -> bool
+    emit_log("SECURITY", f"on_new_window_fn BLOCKED popup: {u}")
+    return False
+end)
+
+w.on_title_changed_fn(fn(t: str) -> void
+    w.set_title(f"{t} — NewPy WebView2 Studio")
+    emit_log("LIFECYCLE", f"on_title_changed_fn: \"{t}\"")
+end)
+
+w.on_js_error_fn(fn(msg: str) -> void
+    emit_log("JS_ERR", msg)
+end)
+
+w.on_close_fn(fn() -> bool
+    if confirm_on_exit
+        return w.confirm("Exit Studio", "Close NewPy WebView2 Studio?")
+    end
+    return True
+end)
+
+# ---- In-Memory Virtual Assets (Zero Temp Files) ----
+
+w.serve_text("https://studio.newpy.local/logo.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="url(#g)"/>
+  <path d="M18 44V20l14 16V20m14 0v24" stroke="#0b0f19" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs><linearGradient id="g" x1="0" y1="0" x2="64" y2="64"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#818cf8"/></linearGradient></defs>
+</svg>""", "image/svg+xml")
+
+w.serve_text("https://studio.newpy.local/styles.css", """
+:root {
+  --bg: #0b0f19; --surface: #111827; --surface2: #1e293b; --border: #263248;
+  --fg: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --accent2: #818cf8;
+  --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+}
+[data-theme="light"] {
+  --bg: #f4f6fb; --surface: #ffffff; --surface2: #e2e8f0; --border: #cbd5e1;
+  --fg: #0f172a; --muted: #475569; --accent: #0284c7; --accent2: #4f46e5;
+  --ok: #059669; --warn: #d97706; --err: #dc2626;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--fg); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+}
+.shell { display: flex; flex: 1; min-height: 0; }
+.sidebar {
+  width: 224px; background: var(--surface); border-right: 1px solid var(--border);
+  padding: 16px 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.brand img { width: 32px; height: 32px; }
+.brand-title { font-weight: 700; font-size: 14px; letter-spacing: 0.01em; }
+.brand-sub { font-size: 11px; color: var(--muted); }
+.nav-btn {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 8px;
+  border: none; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+  cursor: pointer; text-align: left; transition: all 0.15s;
+}
+.nav-btn:hover { background: var(--surface2); color: var(--fg); }
+.nav-btn.active { background: rgba(56,189,248,0.14); color: var(--accent); }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.topbar {
+  height: 52px; background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 0 20px; display: flex; align-items: center; justify-content: space-between;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px;
+  font-size: 12px; font-weight: 600; background: rgba(52,211,153,0.14); color: var(--ok);
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.content { flex: 1; overflow-y: auto; padding: 20px; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+.grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+}
+.card h3 { margin: 0 0 10px; font-size: 14px; color: var(--accent); }
+.stat-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.stat-val { font-size: 20px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+input, select {
+  background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 10px; font-size: 13px;
+}
+button.btn {
+  background: var(--accent); color: #0b0f19; border: none; border-radius: 8px;
+  padding: 8px 14px; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+button.btn:hover { opacity: 0.9; }
+button.btn-sec {
+  background: var(--surface2); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+button.btn-sec:hover { border-color: var(--accent); }
+pre.out {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; font-family: Consolas, monospace; font-size: 12px;
+  margin: 10px 0 0; white-space: pre-wrap; word-break: break-word; min-height: 36px;
+}
+.badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; }
+.badge-ok { background: rgba(52,211,153,0.16); color: var(--ok); }
+.progress-wrap { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; margin-top: 10px; border: 1px solid var(--border); }
+.progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 0.1s; }
+.spinner {
+  width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent);
+  border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.console {
+  height: 155px; background: var(--surface); border-top: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.console-hdr {
+  padding: 6px 14px; border-bottom: 1px solid var(--border); display: flex;
+  justify-content: space-between; align-items: center; font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.console-body { flex: 1; overflow-y: auto; padding: 6px 14px; font-family: Consolas, monospace; font-size: 12px; }
+.log-line { padding: 2px 0; display: flex; gap: 8px; }
+.log-ts { color: var(--muted); }
+.log-kind { font-weight: 700; color: var(--accent); min-width: 72px; }
+.toast {
+  position: fixed; right: 20px; bottom: 175px; background: var(--surface2); color: var(--fg);
+  border: 1px solid var(--accent); padding: 10px 14px; border-radius: 8px; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity 0.2s;
+}
+.toast.show { opacity: 1; }
+""", "text/css; charset=utf-8")
+
+w.serve_text("https://studio.newpy.local/app.js", """
+const gcHistory = [];
+let streamActive = true;
+let dark = true;
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById(btn.dataset.tab).classList.add('active');
+  });
+});
+
+window.newpy.on('telemetry', (t) => {
+  document.getElementById('st-time').textContent = t.time;
+  document.getElementById('st-uptime').textContent = t.uptime_s + 's';
+  document.getElementById('st-gc').textContent = t.gc_objs + ' objs (' + Math.round(t.gc_bytes / 1024) + ' KB)';
+  document.getElementById('st-host').textContent = t.platform + '/' + t.arch + ' · ' + t.cpus + ' CPUs · PID ' + t.pid;
+  document.getElementById('st-win').textContent = t.win_w + '×' + t.win_h;
+  gcHistory.push(t.gc_bytes);
+  if (gcHistory.length > 30) gcHistory.shift();
+  const max = Math.max(...gcHistory, 1);
+  const min = Math.min(...gcHistory, 0);
+  const span = Math.max(max - min, 1);
+  const pts = gcHistory.map((v, i) => {
+    const x = (i / Math.max(gcHistory.length - 1, 1)) * 300;
+    const y = 56 - ((v - min) / span) * 48;
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  document.getElementById('spark-line').setAttribute('points', pts);
+});
+
+window.newpy.on('job_progress', (p) => {
+  document.getElementById('prime-bar').style.width = p.pct + '%';
+  document.getElementById('prime-status').textContent = `Working... ${p.pct}% (${p.found} primes)`;
+});
+
+window.newpy.on('log', (entry) => {
+  const body = document.getElementById('console-body');
+  const div = document.createElement('div');
+  div.className = 'log-line';
+  div.innerHTML = `<span class="log-ts">${entry.ts}</span><span class="log-kind">[${entry.kind}]</span><span>${entry.msg}</span>`;
+  body.appendChild(div);
+  body.scrollTop = body.scrollHeight;
+});
+
+window.newpy.on('dom_inspect', (d) => {
+  document.getElementById('dom-inspect-out').textContent = JSON.stringify(d, null, 2);
+});
+
+window.flashHighlight = (sel, label) => {
+  const el = document.querySelector(sel);
+  if (!el) return;
+  el.style.transition = 'transform 0.15s';
+  el.style.transform = 'scale(1.03)';
+  setTimeout(() => { el.style.transform = 'scale(1)'; }, 180);
+  toast('call_js: ' + label);
+};
+
+document.getElementById('btn-toggle-stream').onclick = async () => {
+  streamActive = await window.toggle_telemetry(!streamActive);
+  document.getElementById('btn-toggle-stream').textContent = streamActive ? 'Pause Stream' : 'Resume Stream';
+};
+document.getElementById('btn-gc').onclick = () => window.run_gc();
+document.getElementById('btn-theme').onclick = async () => {
+  dark = await window.set_theme(!dark);
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+};
+
+document.getElementById('btn-inspect-types').onclick = async () => {
+  const s = document.getElementById('rpc-str').value;
+  const n = Number(document.getElementById('rpc-num').value);
+  const b = document.getElementById('rpc-bool').checked;
+  const res = await window.inspect_types(s, n, b);
+  document.getElementById('rpc-types-out').textContent = JSON.stringify(res, null, 2);
+};
+
+document.getElementById('btn-divide').onclick = async () => {
+  const a = Number(document.getElementById('div-a').value);
+  const b = Number(document.getElementById('div-b').value);
+  try {
+    const res = await window.safe_divide({ a, b });
+    document.getElementById('div-out').textContent = 'Result.Ok: ' + res;
+  } catch (e) {
+    document.getElementById('div-out').textContent = 'Promise Rejected (Result.Err): ' + e.message;
+  }
+};
+
+document.getElementById('btn-primes').onclick = async () => {
+  const lim = Number(document.getElementById('prime-limit').value);
+  document.getElementById('prime-bar').style.width = '0%';
+  try {
+    const res = await window.count_primes_async(lim);
+    document.getElementById('prime-bar').style.width = '100%';
+    document.getElementById('prime-status').textContent = `Done: ${res.primes} primes <= ${res.limit} in ${res.elapsed_ms}ms`;
+  } catch (e) {
+    document.getElementById('prime-status').textContent = 'Rejected: ' + e.message;
+  }
+};
+
+document.getElementById('btn-dom-mutate').onclick = () => window.dom_mutate_demo();
+document.getElementById('btn-dom-css').onclick = () => window.dom_inject_css();
+document.getElementById('btn-dom-eval').onclick = () => window.dom_eval_async_demo();
+
+document.getElementById('btn-png').onclick = async () => {
+  const r = await window.export_png({});
+  document.getElementById('export-out').textContent = r.msg;
+};
+document.getElementById('btn-pdf').onclick = async () => {
+  const r = await window.export_pdf({});
+  document.getElementById('export-out').textContent = r.msg;
+};
+document.getElementById('btn-open-file').onclick = async () => {
+  const r = await window.inspect_file({});
+  document.getElementById('file-out').textContent = r.ok ? `${r.path} (${r.size} bytes)\n\n${r.preview}` : r.msg;
+};
+document.getElementById('btn-alert').onclick = () => window.show_alert();
+document.getElementById('btn-confirm').onclick = async () => {
+  const ok = await window.show_confirm({});
+  toast('confirm() -> ' + ok);
+};
+
+document.getElementById('zoom-range').oninput = (e) => {
+  window.win_action({ action: 'zoom', value: Number(e.target.value) });
+};
+document.getElementById('chk-topmost').onchange = (e) => window.win_action({ action: 'topmost', value: e.target.checked });
+document.getElementById('chk-full').onchange = (e) => window.win_action({ action: 'fullscreen', value: e.target.checked });
+document.getElementById('chk-exit').onchange = (e) => window.win_action({ action: 'confirm_exit', value: e.target.checked });
+document.getElementById('btn-max').onclick = () => window.win_action({ action: 'maximize' });
+document.getElementById('btn-rest').onclick = () => window.win_action({ action: 'restore' });
+document.getElementById('btn-center').onclick = () => window.win_action({ action: 'center' });
+document.getElementById('btn-devtools').onclick = () => window.win_action({ action: 'devtools' });
+
+document.getElementById('btn-sec-nav').onclick = () => { location.href = 'https://blocked.example/'; };
+document.getElementById('btn-sec-pop').onclick = () => { window.open('https://popup.example/'); };
+document.getElementById('btn-sec-err').onclick = () => { window.dispatchEvent(new ErrorEvent('error', { message: 'Synthetic JS error from Studio' })); };
+document.getElementById('btn-sec-title').onclick = () => { document.title = 'Custom Title ' + Math.floor(Math.random() * 100); };
+document.getElementById('btn-clear-log').onclick = () => { document.getElementById('console-body').innerHTML = ''; };
+""", "application/javascript")
+
+w.serve_text("https://studio.newpy.local/index.html", """<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Workspace</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="/logo.svg" alt="NewPy">
+        <div>
+          <div class="brand-title">NewPy Studio</div>
+          <div class="brand-sub">std/webview Showcase</div>
+        </div>
+      </div>
+      <button class="nav-btn active" data-tab="tab-telemetry">1. Live Telemetry</button>
+      <button class="nav-btn" data-tab="tab-rpc">2. Sync &amp; Async RPC</button>
+      <button class="nav-btn" data-tab="tab-dom">3. DOM Scripting</button>
+      <button class="nav-btn" data-tab="tab-export">4. Export &amp; Window</button>
+      <button class="nav-btn" data-tab="tab-sec">5. Security &amp; Hooks</button>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="pill"><span class="dot"></span> Native WebView2 Connected</div>
+        <div class="row" style="margin-top:0">
+          <span id="st-host" style="font-size:12px;color:var(--muted)">Loading...</span>
+          <button id="btn-theme" class="btn-sec">Toggle Theme</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- Tab 1: Telemetry -->
+        <section id="tab-telemetry" class="tab-panel active">
+          <div class="grid-4">
+            <div class="card"><div class="stat-lbl">Native Clock</div><div id="st-time" class="stat-val">--:--:--</div></div>
+            <div class="card"><div class="stat-lbl">Uptime</div><div id="st-uptime" class="stat-val">0s</div></div>
+            <div class="card"><div class="stat-lbl">GC Heap</div><div id="st-gc" class="stat-val">--</div></div>
+            <div class="card"><div class="stat-lbl">Window Size</div><div id="st-win" class="stat-val">--</div></div>
+          </div>
+          <div class="card">
+            <h3>Live GC Memory Sparkline (1s set_interval_fn + emit_json)</h3>
+            <svg viewBox="0 0 300 60" style="width:100%;height:72px;background:var(--bg);border-radius:8px;border:1px solid var(--border)">
+              <polyline id="spark-line" fill="none" stroke="var(--accent)" stroke-width="2" points="0,30 300,30"/>
+            </svg>
+            <div class="row">
+              <button id="btn-toggle-stream" class="btn">Pause Stream</button>
+              <button id="btn-gc" class="btn-sec">Run sys.gc_collect()</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Sync & Async RPC -->
+        <section id="tab-rpc" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Strict JSON Type Inspector (bind_json_fn)</h3>
+              <div class="row">
+                <input id="rpc-str" value="42" style="width:90px" title="String">
+                <input id="rpc-num" type="number" value="42" style="width:90px" title="Number">
+                <label style="font-size:13px"><input id="rpc-bool" type="checkbox" checked> Bool</label>
+                <button id="btn-inspect-types" class="btn">Inspect</button>
+              </div>
+              <pre id="rpc-types-out" class="out">Click Inspect to verify "42" stays Json.Str while 42 is Json.Int.</pre>
+            </div>
+            <div class="card">
+              <h3>Validated Result RPC (bind_json_result_fn)</h3>
+              <div class="row">
+                <input id="div-a" type="number" value="22" style="width:80px"> /
+                <input id="div-b" type="number" value="0" style="width:80px">
+                <button id="btn-divide" class="btn">Divide</button>
+              </div>
+              <pre id="div-out" class="out">Try b=0 to see Result.Err reject the JS Promise cleanly.</pre>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Non-Blocking Background Thread (bind_json_async_fn + Reply + std/thread)</h3>
+            <div class="row">
+              <span class="spinner" title="UI thread stays 60fps"></span>
+              <span style="font-size:12px;color:var(--muted)">UI thread spinner</span>
+              <input id="prime-limit" type="number" value="150000" style="width:120px">
+              <button id="btn-primes" class="btn">Count Primes on Worker Thread</button>
+            </div>
+            <div class="progress-wrap"><div id="prime-bar" class="progress-bar"></div></div>
+            <pre id="prime-status" class="out">Ready.</pre>
+          </div>
+        </section>
+
+        <!-- Tab 3: DOM Scripting -->
+        <section id="tab-dom" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <h3>NewPy → DOM Mutations</h3>
+              <div id="dom-target-text" style="margin-bottom:8px;font-weight:600">Initial text</div>
+              <input id="dom-target-input" value="Initial value" style="width:100%;margin-bottom:8px">
+              <div id="dom-target-box" style="padding:10px;border:1px dashed var(--border);border-radius:8px">Target box</div>
+              <div class="row">
+                <button id="btn-dom-mutate" class="btn">Mutate from NewPy</button>
+                <button id="btn-dom-css" class="btn-sec">Inject CSS</button>
+              </div>
+            </div>
+            <div class="card">
+              <h3>Async DOM Readback (eval_js_async)</h3>
+              <button id="btn-dom-eval" class="btn">Inspect Page Metrics</button>
+              <pre id="dom-inspect-out" class="out">Click to read DOM metrics back into NewPy.</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Export & Window -->
+        <section id="tab-export" class="tab-panel">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Capture &amp; Native Dialogs</h3>
+              <div class="row">
+                <button id="btn-png" class="btn">Save PNG (capture_png)</button>
+                <button id="btn-pdf" class="btn">Export PDF (print_to_pdf)</button>
+              </div>
+              <pre id="export-out" class="out">Exports use native save_file_dialog().</pre>
+              <div class="row">
+                <button id="btn-open-file" class="btn-sec">Open &amp; Inspect File</button>
+                <button id="btn-alert" class="btn-sec">Alert</button>
+                <button id="btn-confirm" class="btn-sec">Confirm</button>
+              </div>
+              <pre id="file-out" class="out">No file opened.</pre>
+            </div>
+            <div class="card">
+              <h3>Window Controls</h3>
+              <div class="row">
+                <label style="font-size:13px">Zoom: <input id="zoom-range" type="range" min="0.75" max="1.5" step="0.05" value="1.0"></label>
+              </div>
+              <div class="row">
+                <label style="font-size:13px"><input id="chk-topmost" type="checkbox"> Always on Top</label>
+                <label style="font-size:13px"><input id="chk-full" type="checkbox"> Fullscreen</label>
+                <label style="font-size:13px"><input id="chk-exit" type="checkbox"> Confirm on Exit</label>
+              </div>
+              <div class="row">
+                <button id="btn-max" class="btn-sec">Maximize</button>
+                <button id="btn-rest" class="btn-sec">Restore</button>
+                <button id="btn-center" class="btn-sec">Center</button>
+                <button id="btn-devtools" class="btn-sec">DevTools</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 5: Security & Lifecycle -->
+        <section id="tab-sec" class="tab-panel">
+          <div class="card">
+            <h3>Origin Guard, Navigation &amp; Error Hooks</h3>
+            <p style="font-size:13px;color:var(--muted);margin-top:0">
+              <code>allow_origin("https://studio.newpy.local")</code> is active. Test lifecycle &amp; security hooks below and watch the console:
+            </p>
+            <div class="row">
+              <button id="btn-sec-nav" class="btn-sec">Navigate External (Blocked)</button>
+              <button id="btn-sec-pop" class="btn-sec">Open Popup (Blocked)</button>
+              <button id="btn-sec-err" class="btn-sec">Trigger JS Error</button>
+              <button id="btn-sec-title" class="btn-sec">Change Document Title</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <footer class="console">
+        <div class="console-hdr">
+          <span>NATIVE EVENT CONSOLE</span>
+          <button id="btn-clear-log" class="btn-sec" style="padding:2px 8px;font-size:11px">Clear</button>
+        </div>
+        <div id="console-body" class="console-body"></div>
+      </footer>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>""")
+
+telemetry_tid = w.set_interval_fn(1000, push_telemetry)
+w.navigate("https://studio.newpy.local/index.html")
+w.run()

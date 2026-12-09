@@ -3522,6 +3522,15 @@ if ($LASTEXITCODE -eq 0 -and (Test-Path $GuiDemoExe)) {
     Write-Host "[FAIL] example: gui_controls_demo.np (compile failed)" -ForegroundColor Red
     $Failed++
 }
+$WvShowcase = Join-Path $Root "examples\webview_showcase.np"
+& $Compiler $WvShowcase --check 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    $Passed++
+    Write-Host "[PASS] example: webview_showcase.np (compiles cleanly)" -ForegroundColor Green
+} else {
+    Write-Host "[FAIL] example: webview_showcase.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
 
 # Polished std/net end-to-end test
 Run-Inline "stdlib_net_polished" @"
