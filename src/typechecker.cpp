@@ -1250,6 +1250,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     // Pass 3: Resolve class field types & default values
     const std::vector<std::string> initial_classes = class_order_;
     for (const auto& ckey : initial_classes) {
+        if (typed_classes_.count(ckey)) continue;
         int owner_m = class_owner_mod_[ckey];
         ModGuard guard(cur_mod_, owner_m);
         const auto& ms = mod_states_[owner_m];
@@ -1292,6 +1293,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     // Pass 3b: Resolve enum variant payloads
     const std::vector<std::string> initial_enums = enum_order_;
     for (const auto& ekey : initial_enums) {
+        if (typed_enums_.count(ekey)) continue;
         int owner_m = enum_owner_mod_[ekey];
         ModGuard guard(cur_mod_, owner_m);
         const auto& ms = mod_states_[owner_m];

@@ -1,6 +1,6 @@
 # NewPy Standard Library Reference (`std/`)
 
-Auto-generated from `std/*.np` by `newpyc doc` (37 built-in modules).
+Auto-generated from `std/*.np` by `newpyc doc` (38 built-in modules).
 
 ## Modules
 
@@ -21,6 +21,7 @@ Auto-generated from `std/*.np` by `newpyc doc` (37 built-in modules).
 - [`std/json`](#stdjson)
 - [`std/log`](#stdlog)
 - [`std/math`](#stdmath)
+- [`std/mcp`](#stdmcp)
 - [`std/ndarray`](#stdndarray)
 - [`std/net`](#stdnet)
 - [`std/os`](#stdos)
@@ -1905,6 +1906,38 @@ def mime_type_for(file_path: str) -> str
 def file_response(file_path: str, status: int = 200) -> ServerResponse
 def static_file_response(root_dir: str, req_path: str) -> ServerResponse
 
+class SseEvent
+  event: str
+  data: str
+  id: str
+  retry_ms: int
+  def __init__(self, data: str, event: str = "", id: str = "", retry_ms: int = -1)
+  def format(self) -> str
+  def json(self) -> json.Json
+  def try_json(self) -> Result[json.Json, str]
+
+class SseWriter
+  def __init__(self, conn: net.TcpStream, extra_headers: dict[str, str]? = None)
+  def send(self, data: str, event: str = "", id: str = "", retry_ms: int = -1) -> bool
+  def send_event(self, ev: SseEvent) -> bool
+  def send_json(self, value: json.Json, event: str = "", id: str = "") -> bool
+  def comment(self, text: str = "ping") -> bool
+  def is_open(self) -> bool
+  def close(self) -> void
+  def __exit__(self) -> void
+
+class SseStream
+  status: int
+  headers: dict[str, str]
+  def header(self, name: str, default: str = "") -> str
+  def next_event(self) -> SseEvent?
+  def close(self) -> void
+  def __exit__(self) -> void
+
+def open_sse(host: str, port: int, path: str = "/", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> SseStream
+def open_sse_post(host: str, port: int, path: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> SseStream
+def try_open_sse(host: str, port: int, path: str = "/", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> Result[SseStream, str]
+
 class Route
   method: str
   pattern: str
@@ -1920,12 +1953,15 @@ class Server
   def put(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
   def patch(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
   def delete(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
+  def sse_route(self, method: str, pattern: str, handler: (ServerRequest, SseWriter) -> void) -> void
+  def sse(self, pattern: str, handler: (ServerRequest, SseWriter) -> void) -> void
   def static_dir(self, url_prefix: str, root_dir: str) -> void
   def dispatch(self, req: ServerRequest) -> ServerResponse
   def listen(self) -> int
   def handle_one(self) -> bool
   def serve_n(self, count: int) -> void
   def serve(self) -> void
+  def serve_threaded(self) -> void
   def stop(self) -> void
   def close(self) -> void
   def __exit__(self) -> void
@@ -2206,6 +2242,65 @@ def comb(n: int, k: int) -> int
 def mean(xs: list[float]) -> float
 def median(xs: list[float]) -> float
 def stdev(xs: list[float]) -> float
+```
+
+## `std/mcp`
+
+```ruby
+# NewPy Standard Library: mcp (Model Context Protocol Server — Stdio, Streamable HTTP & SSE)
+PROTOCOL_VERSION: str
+ERR_PARSE: int
+ERR_INVALID_REQUEST: int
+ERR_METHOD_NOT_FOUND: int
+ERR_INVALID_PARAMS: int
+ERR_INTERNAL: int
+
+def prop_str(description: str = "") -> json.Json
+def prop_int(description: str = "") -> json.Json
+def prop_num(description: str = "") -> json.Json
+def prop_bool(description: str = "") -> json.Json
+def prop_array(item_schema: json.Json, description: str = "") -> json.Json
+def prop_enum(values: list[str], description: str = "") -> json.Json
+def schema_object(properties: dict[str, json.Json], required: list[str] = []) -> json.Json
+def text_content(text: str) -> json.Json
+def json_content(val: json.Json) -> json.Json
+def tool_result(text: str, is_error: bool = False) -> json.Json
+def tool_json(val: json.Json) -> json.Json
+def tool_error(msg: str) -> json.Json
+
+class ToolContext
+  progress_token: json.Json?
+  def notify(self, method: str, params: json.Json) -> void
+  def progress(self, progress: float, total: float = 0.0, message: str = "") -> void
+  def log(self, level: str, message: str) -> void
+
+class McpHttpServer
+  host: str
+  port: int
+  def broadcast(self, method: str, params: json.Json) -> int
+  def is_running(self) -> bool
+  def close(self) -> void
+  def __exit__(self) -> void
+
+class Server
+  name: str
+  version: str
+  instructions: str
+  def __init__(self, name: str, version: str = "1.0.0", instructions: str = "")
+  def tool_ctx(self, name: str, description: str, input_schema: json.Json, handler: (json.Json, ToolContext) -> Result[json.Json, str]) -> void
+  def tool(self, name: str, description: str, input_schema: json.Json, handler: (json.Json) -> Result[json.Json, str]) -> void
+  def tool_text(self, name: str, description: str, input_schema: json.Json, handler: (json.Json) -> Result[str, str]) -> void
+  def resource(self, uri: str, name: str, description: str, mime_type: str, reader: () -> Result[str, str]) -> void
+  def resource_static(self, uri: str, name: str, content: str, description: str = "", mime_type: str = "text/plain") -> void
+  def prompt(self, name: str, description: str, arguments: list[json.Json], handler: (json.Json) -> Result[str, str]) -> void
+  def broadcast_notification(self, method: str, params: json.Json) -> int
+  def handle_json(self, msg: json.Json, sink: (json.Json) -> void = ...) -> json.Json?
+  def handle_line(self, line: str) -> str?
+  def run_stdio(self) -> void
+  def start_http(self, host: str = "127.0.0.1", port: int = 0, path: str = "/mcp", sse_path: str = "/sse", messages_path: str = "/messages") -> McpHttpServer
+  def serve_http(self, host: str = "127.0.0.1", port: int = 3333, path: str = "/mcp", sse_path: str = "/sse", messages_path: str = "/messages") -> void
+
+def server(name: str, version: str = "1.0.0", instructions: str = "") -> Server
 ```
 
 ## `std/ndarray`

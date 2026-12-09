@@ -5,6 +5,7 @@ import json
 import fs
 import net
 import time
+import thread
 import encoding as _encoding
 
 extern
@@ -1848,6 +1849,341 @@ def _match_route(pattern: str, req_path: str) -> dict[str, str]?
     return params
 end
 
+# ---- Server-Sent Events (SSE) Streaming (Server + Client) ----
+
+class SseEvent
+    event: str
+    data: str
+    id: str
+    retry_ms: int
+
+    def __init__(self, data: str, event: str = "", id: str = "", retry_ms: int = -1)
+        self.event = event
+        self.data = data
+        self.id = id
+        self.retry_ms = retry_ms
+    end
+
+    def format(self) -> str
+        parts: list[str] = []
+        if self.id != ""
+            parts.append(f"id: {self.id}")
+        end
+        if self.event != ""
+            parts.append(f"event: {self.event}")
+        end
+        if self.retry_ms >= 0
+            parts.append(f"retry: {self.retry_ms}")
+        end
+        lines = self.data.split("\n")
+        for line in lines
+            clean = line
+            if clean.endswith("\r")
+                clean = clean[:len(clean) - 1]
+            end
+            parts.append(f"data: {clean}")
+        end
+        return "\n".join(parts) + "\n\n"
+    end
+
+    def json(self) -> json.Json
+        return json.parse(self.data)
+    end
+
+    def try_json(self) -> Result[json.Json, str]
+        return json.try_parse(self.data)
+    end
+end
+
+class SseWriter
+    _conn: net.TcpStream
+    _closed: bool
+    _mu: thread.Mutex
+
+    def __init__(self, conn: net.TcpStream, extra_headers: dict[str, str]? = None)
+        self._conn = conn
+        self._closed = False
+        self._mu = thread.Mutex()
+        conn.set_nodelay(True)
+        lines: list[str] = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: text/event-stream",
+            "Cache-Control: no-cache",
+            "Connection: keep-alive",
+            "Access-Control-Allow-Origin: *"
+        ]
+        if extra_headers != None
+            for k in extra_headers
+                v = extra_headers[k]
+                _validate_header(k, v)
+                lines.append(f"{k}: {v}")
+            end
+        end
+        head_str = "\r\n".join(lines) + "\r\n\r\n"
+        conn.send_str(head_str)
+    end
+
+    def send(self, data: str, event: str = "", id: str = "", retry_ms: int = -1) -> bool
+        return self.send_event(SseEvent(data, event, id, retry_ms))
+    end
+
+    def send_event(self, ev: SseEvent) -> bool
+        self._mu.lock()
+        defer self._mu.unlock()
+        if self._closed
+            return False
+        end
+        try
+            self._conn.send_str(ev.format())
+            return True
+        catch _
+            self._closed = True
+            return False
+        end
+    end
+
+    def send_json(self, value: json.Json, event: str = "", id: str = "") -> bool
+        return self.send(value.stringify(), event, id, -1)
+    end
+
+    def comment(self, text: str = "ping") -> bool
+        self._mu.lock()
+        defer self._mu.unlock()
+        if self._closed
+            return False
+        end
+        try
+            self._conn.send_str(f":{text}\n\n")
+            return True
+        catch _
+            self._closed = True
+            return False
+        end
+    end
+
+    def is_open(self) -> bool
+        return not self._closed
+    end
+
+    def close(self) -> void
+        self._mu.lock()
+        if not self._closed
+            self._closed = True
+            self._conn.close()
+        end
+        self._mu.unlock()
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+class SseStream
+    status: int
+    headers: dict[str, str]
+    _buf: net.BufferedStream
+    _chunked: bool
+    _closed: bool
+
+    def header(self, name: str, default: str = "") -> str
+        want = name.lower()
+        for k in self.headers
+            if k.lower() == want
+                return self.headers[k]
+            end
+        end
+        return default
+    end
+
+    def _read_raw_line(self) -> str?
+        if self._closed
+            return None
+        end
+        try
+            line = self._buf.read_line(65536)
+            if line == ""
+                self._closed = True
+                return None
+            end
+            return line
+        catch _
+            self._closed = True
+            return None
+        end
+    end
+
+    def next_event(self) -> SseEvent?
+        ev_name = ""
+        ev_id = ""
+        ev_retry = -1
+        data_lines: list[str] = []
+        has_data = False
+
+        while True
+            raw_opt = self._read_raw_line()
+            if raw_opt == None
+                if has_data or ev_name != ""
+                    return SseEvent("\n".join(data_lines), ev_name, ev_id, ev_retry)
+                end
+                return None
+            end
+            line = raw_opt
+            if line.endswith("\n")
+                line = line[:len(line) - 1]
+            end
+            if line.endswith("\r")
+                line = line[:len(line) - 1]
+            end
+
+            if line == ""
+                if has_data or ev_name != ""
+                    return SseEvent("\n".join(data_lines), ev_name, ev_id, ev_retry)
+                end
+                continue
+            end
+            if line.startswith(":")
+                continue
+            end
+
+            field = line
+            val = ""
+            colon = line.find(":")
+            if colon >= 0
+                field = line[:colon]
+                val = line[colon + 1:]
+                if val.startswith(" ")
+                    val = val[1:]
+                end
+            end
+
+            if field == "event"
+                ev_name = val
+            elif field == "data"
+                data_lines.append(val)
+                has_data = True
+            elif field == "id"
+                ev_id = val
+            elif field == "retry"
+                if val.isdigit()
+                    ev_retry = int(val)
+                end
+            end
+        end
+        return None
+    end
+
+    def close(self) -> void
+        if not self._closed
+            self._closed = True
+            self._buf.close()
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def _open_sse_req(
+    method: str,
+    host: str,
+    port: int,
+    path: str,
+    body: str,
+    headers: dict[str, str]?,
+    timeout_ms: int
+) -> SseStream
+    conn = net.tcp_connect(host, port, timeout_ms)
+    conn.set_read_timeout(timeout_ms)
+    conn.set_nodelay(True)
+
+    req_path = path if path != "" else "/"
+    lines: list[str] = [
+        f"{method} {req_path} HTTP/1.1",
+        f"Host: {host}:{port}",
+        "Accept: text/event-stream",
+        "Cache-Control: no-cache",
+        "Connection: keep-alive"
+    ]
+    if headers != None
+        for k in headers
+            v = headers[k]
+            kl = k.lower()
+            if kl != "host" and kl != "content-length"
+                lines.append(f"{k}: {v}")
+            end
+        end
+    end
+    body_bytes = bytes(body)
+    if len(body_bytes) > 0
+        lines.append(f"Content-Length: {len(body_bytes)}")
+    end
+    req_str = "\r\n".join(lines) + "\r\n\r\n"
+    conn.send_str(req_str)
+    if len(body_bytes) > 0
+        conn.send_all(body_bytes)
+    end
+
+    bs = net.buffered(conn, 4096)
+    status_line = bs.read_line(8192).strip()
+    status = 200
+    sp1 = status_line.find(" ")
+    if sp1 >= 0
+        rest = status_line[sp1 + 1:].strip()
+        sp2 = rest.find(" ")
+        code_str = rest[:sp2] if sp2 >= 0 else rest
+        if code_str.isdigit()
+            status = int(code_str)
+        end
+    end
+
+    resp_hdrs: dict[str, str] = {}
+    is_chunked = False
+    while True
+        hline = bs.read_line(16384)
+        if hline == "" or hline == "\r\n" or hline == "\n"
+            break
+        end
+        clean = hline.strip()
+        if clean == ""
+            break
+        end
+        cpos = clean.find(":")
+        if cpos > 0
+            hk = clean[:cpos].strip()
+            hv = clean[cpos + 1:].strip()
+            resp_hdrs[hk] = hv
+            if hk.lower() == "transfer-encoding" and "chunked" in hv.lower()
+                is_chunked = True
+            end
+        end
+    end
+    return SseStream(status, resp_hdrs, bs, is_chunked, False)
+end
+
+def open_sse(host: str, port: int, path: str = "/", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> SseStream
+    return _open_sse_req("GET", host, port, path, "", headers, timeout_ms)
+end
+
+def open_sse_post(host: str, port: int, path: str, body: str = "", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> SseStream
+    return _open_sse_req("POST", host, port, path, body, headers, timeout_ms)
+end
+
+def try_open_sse(host: str, port: int, path: str = "/", headers: dict[str, str]? = None, timeout_ms: int = 10000) -> Result[SseStream, str]
+    try
+        return Result[SseStream, str].Ok(open_sse(host, port, path, headers, timeout_ms))
+    catch e
+        return Result[SseStream, str].Err(e)
+    end
+end
+
+class SseRoute
+    method: str
+    pattern: str
+    handler: (ServerRequest, SseWriter) -> void
+end
+
 class Route
     method: str
     pattern: str
@@ -1860,6 +2196,7 @@ class Server
     max_body_bytes: int
     _listener: net.TcpListener?
     _routes: list[Route]
+    _sse_routes: list[SseRoute]
     _static_prefix: str
     _static_dir: str
     _running: bool
@@ -1886,6 +2223,14 @@ class Server
 
     def delete(self, pattern: str, handler: (ServerRequest) -> ServerResponse) -> void
         self.route("DELETE", pattern, handler)
+    end
+
+    def sse_route(self, method: str, pattern: str, handler: (ServerRequest, SseWriter) -> void) -> void
+        self._sse_routes.append(SseRoute(method.upper(), pattern, handler))
+    end
+
+    def sse(self, pattern: str, handler: (ServerRequest, SseWriter) -> void) -> void
+        self.sse_route("GET", pattern, handler)
     end
 
     def static_dir(self, url_prefix: str, root_dir: str) -> void
@@ -1941,6 +2286,30 @@ class Server
         return self.port
     end
 
+    def _handle_conn(self, conn: net.TcpStream) -> void
+        defer conn.close()
+        req_res = try_read_request(conn, self.max_body_bytes)
+        if req_res.is_err()
+            write_response(conn, text_response("Bad Request", 400))
+            return
+        end
+        req = req_res.unwrap()
+        rm = req.method.upper()
+        for srt in self._sse_routes
+            if srt.method == rm
+                if let p = _match_route(srt.pattern, req.path)
+                    req.params = p
+                    with SseWriter(conn) as sse
+                        srt.handler(req, sse)
+                    end
+                    return
+                end
+            end
+        end
+        resp = self.dispatch(req)
+        write_response(conn, resp)
+    end
+
     def handle_one(self) -> bool
         _ = self.listen()
         ln = self._listener
@@ -1948,15 +2317,24 @@ class Server
             return False
         end
         conn = ln.accept()
-        defer conn.close()
-        req_res = try_read_request(conn, self.max_body_bytes)
-        if req_res.is_err()
-            write_response(conn, text_response("Bad Request", 400))
-            return True
-        end
-        resp = self.dispatch(req_res.unwrap())
-        write_response(conn, resp)
+        self._handle_conn(conn)
         return True
+    end
+
+    def serve_threaded(self) -> void
+        _ = self.listen()
+        ln = self._listener
+        if ln == None
+            return
+        end
+        self._running = True
+        while self._running
+            copt = ln.accept_timeout(100)
+            if copt != None
+                conn = copt
+                _t = thread.spawn_fn(fn() => self._handle_conn(conn))
+            end
+        end
     end
 
     def serve_n(self, count: int) -> void
@@ -1999,5 +2377,6 @@ end
 
 def server(host: str = "127.0.0.1", port: int = 0) -> Server
     rts: list[Route] = []
-    return Server(host, port, 16777216, None, rts, "/", "", False)
+    srts: list[SseRoute] = []
+    return Server(host, port, 16777216, None, rts, srts, "/", "", False)
 end

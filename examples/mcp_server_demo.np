@@ -1,0 +1,120 @@
+# NewPy MCP Server Demo (Stdio + Streamable HTTP / SSE)
+# Stdio mode: .\build\newpyc.exe examples\mcp_server_demo.np --run
+# HTTP+SSE mode: .\build\newpyc.exe examples\mcp_server_demo.np --run -- --http
+
+import mcp
+import json
+import sys
+import os
+import io
+import time
+from err import Result
+
+srv = mcp.server("newpy-demo-mcp", "1.0.0", "Native NewPy MCP Server supporting Stdio and Streamable HTTP/SSE")
+
+srv.tool_text(
+    "add",
+    "Add two integers and return the sum",
+    mcp.schema_object({
+        "a": mcp.prop_int("First integer"),
+        "b": mcp.prop_int("Second integer")
+    }, ["a", "b"]),
+    fn(args: json.Json) -> Result[str, str]
+        a = args.get_int("a", 0)
+        b = args.get_int("b", 0)
+        return Result[str, str].Ok(str(a + b))
+    end
+)
+
+def _is_prime(n: int) -> bool
+    if n < 2
+        return False
+    end
+    if n == 2
+        return True
+    end
+    if n % 2 == 0
+        return False
+    end
+    d = 3
+    while d * d <= n
+        if n % d == 0
+            return False
+        end
+        d += 2
+    end
+    return True
+end
+
+srv.tool_ctx(
+    "count_primes",
+    "Count prime numbers up to limit with live progress notifications",
+    mcp.schema_object({
+        "limit": mcp.prop_int("Upper bound (e.g. 50000)")
+    }, ["limit"]),
+    fn(args: json.Json, ctx: mcp.ToolContext) -> Result[json.Json, str]
+        limit = args.get_int("limit", 10000)
+        if limit < 2 or limit > 1000000
+            return Result[json.Json, str].Err("limit must be between 2 and 1,000,000")
+        end
+        ctx.log("info", f"Counting primes up to {limit}...")
+        count = 0
+        step = limit // 4
+        if step < 1
+            step = 1
+        end
+        next_p = step
+        for n in range(2, limit + 1)
+            if _is_prime(n)
+                count += 1
+            end
+            if n >= next_p
+                ctx.progress(float(n), float(limit), f"Checked {n}/{limit}")
+                next_p += step
+            end
+        end
+        return Result[json.Json, str].Ok(mcp.tool_json(json.Json.Object({
+            "limit": json.Json.Int(limit),
+            "primes": json.Json.Int(count)
+        })))
+    end
+)
+
+srv.resource(
+    "newpy://runtime",
+    "NewPy Runtime Info",
+    "Live host platform, architecture, and CPU count",
+    "application/json",
+    fn() -> Result[str, str]
+        info = json.Json.Object({
+            "platform": json.Json.Str(sys.platform()),
+            "arch": json.Json.Str(sys.arch()),
+            "cpus": json.Json.Int(os.cpu_count())
+        })
+        return Result[str, str].Ok(info.stringify())
+    end
+)
+
+srv.prompt(
+    "summarize",
+    "Summarize a topic concisely",
+    [json.Json.Object({"name": json.Json.Str("topic"), "required": json.Json.Bool(True)})],
+    fn(args: json.Json) -> Result[str, str]
+        topic = args.get_str("topic", "NewPy")
+        return Result[str, str].Ok(f"Please provide a concise technical summary of {topic}.")
+    end
+)
+
+use_http = False
+for a in sys.args()
+    if a == "--http"
+        use_http = True
+    end
+end
+
+if use_http
+    io.ewriteln("Starting NewPy MCP Server on http://127.0.0.1:3333/mcp (SSE: /sse)")
+    srv.serve_http("127.0.0.1", 3333)
+else
+    srv.run_stdio()
+end

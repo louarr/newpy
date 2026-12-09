@@ -1,0 +1,738 @@
+# NewPy Standard Library: mcp (Model Context Protocol Server — Stdio, Streamable HTTP & SSE)
+
+from err import Result
+import json
+import io
+import net
+import http
+import thread
+import time
+
+PROTOCOL_VERSION: str = "2025-03-26"
+
+ERR_PARSE: int = -32700
+ERR_INVALID_REQUEST: int = -32600
+ERR_METHOD_NOT_FOUND: int = -32601
+ERR_INVALID_PARAMS: int = -32602
+ERR_INTERNAL: int = -32603
+
+# ---- JSON Schema & MCP Content Builders ----
+
+def _prop_base(kind: str, description: str) -> json.Json
+    m: dict[str, json.Json] = {"type": json.Json.Str(kind)}
+    if description != ""
+        m["description"] = json.Json.Str(description)
+    end
+    return json.Json.Object(m)
+end
+
+def prop_str(description: str = "") -> json.Json
+    return _prop_base("string", description)
+end
+
+def prop_int(description: str = "") -> json.Json
+    return _prop_base("integer", description)
+end
+
+def prop_num(description: str = "") -> json.Json
+    return _prop_base("number", description)
+end
+
+def prop_bool(description: str = "") -> json.Json
+    return _prop_base("boolean", description)
+end
+
+def prop_array(item_schema: json.Json, description: str = "") -> json.Json
+    m: dict[str, json.Json] = {
+        "type": json.Json.Str("array"),
+        "items": item_schema
+    }
+    if description != ""
+        m["description"] = json.Json.Str(description)
+    end
+    return json.Json.Object(m)
+end
+
+def prop_enum(values: list[str], description: str = "") -> json.Json
+    arr: list[json.Json] = []
+    for v in values
+        arr.append(json.Json.Str(v))
+    end
+    m: dict[str, json.Json] = {
+        "type": json.Json.Str("string"),
+        "enum": json.Json.Array(arr)
+    }
+    if description != ""
+        m["description"] = json.Json.Str(description)
+    end
+    return json.Json.Object(m)
+end
+
+def schema_object(properties: dict[str, json.Json], required: list[str] = []) -> json.Json
+    req_arr: list[json.Json] = []
+    for r in required
+        req_arr.append(json.Json.Str(r))
+    end
+    return json.Json.Object({
+        "type": json.Json.Str("object"),
+        "properties": json.Json.Object(properties),
+        "required": json.Json.Array(req_arr)
+    })
+end
+
+def text_content(text: str) -> json.Json
+    return json.Json.Object({
+        "type": json.Json.Str("text"),
+        "text": json.Json.Str(text)
+    })
+end
+
+def json_content(val: json.Json) -> json.Json
+    return text_content(val.stringify())
+end
+
+def tool_result(text: str, is_error: bool = False) -> json.Json
+    return json.Json.Object({
+        "content": json.Json.Array([text_content(text)]),
+        "isError": json.Json.Bool(is_error)
+    })
+end
+
+def tool_json(val: json.Json) -> json.Json
+    return tool_result(val.stringify(), False)
+end
+
+def tool_error(msg: str) -> json.Json
+    return tool_result(msg, True)
+end
+
+# ---- Tool Context (Progress & Logging Notifications) ----
+
+class ToolContext
+    progress_token: json.Json?
+    _sink: (json.Json) -> void
+
+    def notify(self, method: str, params: json.Json) -> void
+        pkt = json.Json.Object({
+            "jsonrpc": json.Json.Str("2.0"),
+            "method": json.Json.Str(method),
+            "params": params
+        })
+        self._sink(pkt)
+    end
+
+    def progress(self, progress: float, total: float = 0.0, message: str = "") -> void
+        tok = self.progress_token ?? json.Json.Int(0)
+        p: dict[str, json.Json] = {
+            "progressToken": tok,
+            "progress": json.Json.Float(progress)
+        }
+        if total > 0.0
+            p["total"] = json.Json.Float(total)
+        end
+        if message != ""
+            p["message"] = json.Json.Str(message)
+        end
+        self.notify("notifications/progress", json.Json.Object(p))
+    end
+
+    def log(self, level: str, message: str) -> void
+        self.notify("notifications/message", json.Json.Object({
+            "level": json.Json.Str(level),
+            "data": json.Json.Str(message)
+        }))
+    end
+end
+
+def _noop_sink(_pkt: json.Json) -> void
+end
+
+class _ToolEntry
+    name: str
+    description: str
+    input_schema: json.Json
+    handler: (json.Json, ToolContext) -> Result[json.Json, str]
+end
+
+class _ResourceEntry
+    uri: str
+    name: str
+    description: str
+    mime_type: str
+    reader: () -> Result[str, str]
+end
+
+class _PromptEntry
+    name: str
+    description: str
+    arguments: list[json.Json]
+    handler: (json.Json) -> Result[str, str]
+end
+
+def _rpc_ok(id_val: json.Json, result: json.Json) -> json.Json
+    return json.Json.Object({
+        "jsonrpc": json.Json.Str("2.0"),
+        "id": id_val,
+        "result": result
+    })
+end
+
+def _rpc_err(id_val: json.Json, code: int, message: str) -> json.Json
+    return json.Json.Object({
+        "jsonrpc": json.Json.Str("2.0"),
+        "id": id_val,
+        "error": json.Json.Object({
+            "code": json.Json.Int(code),
+            "message": json.Json.Str(message)
+        })
+    })
+end
+
+class McpHttpServer
+    host: str
+    port: int
+    _mcp: Server
+    _listener: net.TcpListener
+    _running: thread.AtomicBool
+    _thread: thread.Thread?
+
+    def broadcast(self, method: str, params: json.Json) -> int
+        return self._mcp.broadcast_notification(method, params)
+    end
+
+    def is_running(self) -> bool
+        return self._running.load()
+    end
+
+    def close(self) -> void
+        self._running.store(False)
+        self._listener.close()
+        t = self._thread
+        if t != None
+            _rc = t.join()
+            self._thread = None
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+class Server
+    name: str
+    version: str
+    instructions: str
+    _tools: list[_ToolEntry]
+    _resources: list[_ResourceEntry]
+    _prompts: list[_PromptEntry]
+    _stdio_mu: thread.Mutex
+    _stdio_active: bool
+    _sse_mu: thread.Mutex
+    _sse_clients: list[http.SseWriter]
+    _next_sid: thread.AtomicInt
+
+    def __init__(self, name: str, version: str = "1.0.0", instructions: str = "")
+        self.name = name
+        self.version = version
+        self.instructions = instructions
+        self._tools = []
+        self._resources = []
+        self._prompts = []
+        self._stdio_mu = thread.Mutex()
+        self._stdio_active = False
+        self._sse_mu = thread.Mutex()
+        self._sse_clients = []
+        self._next_sid = thread.AtomicInt(1)
+    end
+
+    def tool_ctx(
+        self,
+        name: str,
+        description: str,
+        input_schema: json.Json,
+        handler: (json.Json, ToolContext) -> Result[json.Json, str]
+    ) -> void
+        self._tools.append(_ToolEntry(name, description, input_schema, handler))
+    end
+
+    def tool(
+        self,
+        name: str,
+        description: str,
+        input_schema: json.Json,
+        handler: (json.Json) -> Result[json.Json, str]
+    ) -> void
+        self.tool_ctx(name, description, input_schema, fn(args: json.Json, _ctx: ToolContext) -> Result[json.Json, str]
+            return handler(args)
+        end)
+    end
+
+    def tool_text(
+        self,
+        name: str,
+        description: str,
+        input_schema: json.Json,
+        handler: (json.Json) -> Result[str, str]
+    ) -> void
+        self.tool_ctx(name, description, input_schema, fn(args: json.Json, _ctx: ToolContext) -> Result[json.Json, str]
+            r = handler(args)
+            if r.is_ok()
+                return Result[json.Json, str].Ok(tool_result(r.unwrap(), False))
+            end
+            return Result[json.Json, str].Err(r.unwrap_err())
+        end)
+    end
+
+    def resource(
+        self,
+        uri: str,
+        name: str,
+        description: str,
+        mime_type: str,
+        reader: () -> Result[str, str]
+    ) -> void
+        self._resources.append(_ResourceEntry(uri, name, description, mime_type, reader))
+    end
+
+    def resource_static(
+        self,
+        uri: str,
+        name: str,
+        content: str,
+        description: str = "",
+        mime_type: str = "text/plain"
+    ) -> void
+        self.resource(uri, name, description, mime_type, fn() -> Result[str, str]
+            return Result[str, str].Ok(content)
+        end)
+    end
+
+    def prompt(
+        self,
+        name: str,
+        description: str,
+        arguments: list[json.Json],
+        handler: (json.Json) -> Result[str, str]
+    ) -> void
+        self._prompts.append(_PromptEntry(name, description, arguments, handler))
+    end
+
+    def broadcast_notification(self, method: str, params: json.Json) -> int
+        pkt = json.Json.Object({
+            "jsonrpc": json.Json.Str("2.0"),
+            "method": json.Json.Str(method),
+            "params": params
+        })
+        if self._stdio_active
+            self._stdio_mu.lock()
+            io.write(pkt.stringify() + "\n")
+            io.flush()
+            self._stdio_mu.unlock()
+        end
+        self._sse_mu.lock()
+        alive: list[http.SseWriter] = []
+        sent = 0
+        for sw in self._sse_clients
+            if sw.is_open()
+                if sw.send_json(pkt, "message")
+                    alive.append(sw)
+                    sent += 1
+                end
+            end
+        end
+        self._sse_clients = alive
+        self._sse_mu.unlock()
+        return sent
+    end
+
+    def _add_sse_client(self, sw: http.SseWriter) -> void
+        self._sse_mu.lock()
+        self._sse_clients.append(sw)
+        self._sse_mu.unlock()
+    end
+
+    def _remove_sse_client(self, sw: http.SseWriter) -> void
+        self._sse_mu.lock()
+        kept: list[http.SseWriter] = []
+        for c in self._sse_clients
+            if c.is_open() and c != sw
+                kept.append(c)
+            end
+        end
+        self._sse_clients = kept
+        self._sse_mu.unlock()
+    end
+
+    def handle_json(self, msg: json.Json, sink: (json.Json) -> void = _noop_sink) -> json.Json?
+        method = msg.get_str("method", "")
+        id_opt = msg.get("id")
+        if id_opt == None
+            # Notification (e.g. notifications/initialized, notifications/cancelled)
+            return None
+        end
+        id_val = id_opt
+        params = msg.get("params") ?? json.Json.Object({})
+
+        if method == "initialize"
+            caps = json.Json.Object({
+                "tools": json.Json.Object({"listChanged": json.Json.Bool(True)}),
+                "resources": json.Json.Object({"listChanged": json.Json.Bool(True)}),
+                "prompts": json.Json.Object({"listChanged": json.Json.Bool(True)}),
+                "logging": json.Json.Object({})
+            })
+            res_map: dict[str, json.Json] = {
+                "protocolVersion": json.Json.Str(PROTOCOL_VERSION),
+                "capabilities": caps,
+                "serverInfo": json.Json.Object({
+                    "name": json.Json.Str(self.name),
+                    "version": json.Json.Str(self.version)
+                })
+            }
+            if self.instructions != ""
+                res_map["instructions"] = json.Json.Str(self.instructions)
+            end
+            return _rpc_ok(id_val, json.Json.Object(res_map))
+        elif method == "ping" or method == "logging/setLevel"
+            return _rpc_ok(id_val, json.Json.Object({}))
+        elif method == "tools/list"
+            arr: list[json.Json] = []
+            for t in self._tools
+                arr.append(json.Json.Object({
+                    "name": json.Json.Str(t.name),
+                    "description": json.Json.Str(t.description),
+                    "inputSchema": t.input_schema
+                }))
+            end
+            return _rpc_ok(id_val, json.Json.Object({"tools": json.Json.Array(arr)}))
+        elif method == "tools/call"
+            tname = params.get_str("name", "")
+            targs = params.get("arguments") ?? json.Json.Object({})
+            meta = params.get("_meta")
+            ptok: json.Json? = None
+            if meta != None
+                ptok = meta.get("progressToken")
+            end
+            ctx = ToolContext(ptok, sink)
+            for t in self._tools
+                if t.name == tname
+                    try
+                        res = t.handler(targs, ctx)
+                        if res.is_err()
+                            return _rpc_ok(id_val, tool_error(res.unwrap_err()))
+                        end
+                        v = res.unwrap()
+                        if v.get("content") != None
+                            return _rpc_ok(id_val, v)
+                        end
+                        return _rpc_ok(id_val, tool_result(v.as_str() ?? v.stringify(), False))
+                    catch e
+                        return _rpc_ok(id_val, tool_error(e))
+                    end
+                end
+            end
+            return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown tool: {tname}")
+        elif method == "resources/list"
+            arr: list[json.Json] = []
+            for r in self._resources
+                arr.append(json.Json.Object({
+                    "uri": json.Json.Str(r.uri),
+                    "name": json.Json.Str(r.name),
+                    "description": json.Json.Str(r.description),
+                    "mimeType": json.Json.Str(r.mime_type)
+                }))
+            end
+            return _rpc_ok(id_val, json.Json.Object({"resources": json.Json.Array(arr)}))
+        elif method == "resources/read"
+            ruri = params.get_str("uri", "")
+            for r in self._resources
+                if r.uri == ruri
+                    try
+                        rr = r.reader()
+                        if rr.is_err()
+                            return _rpc_err(id_val, ERR_INTERNAL, rr.unwrap_err())
+                        end
+                        return _rpc_ok(id_val, json.Json.Object({
+                            "contents": json.Json.Array([
+                                json.Json.Object({
+                                    "uri": json.Json.Str(r.uri),
+                                    "mimeType": json.Json.Str(r.mime_type),
+                                    "text": json.Json.Str(rr.unwrap())
+                                })
+                            ])
+                        }))
+                    catch e
+                        return _rpc_err(id_val, ERR_INTERNAL, e)
+                    end
+                end
+            end
+            return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown resource: {ruri}")
+        elif method == "prompts/list"
+            arr: list[json.Json] = []
+            for p in self._prompts
+                arr.append(json.Json.Object({
+                    "name": json.Json.Str(p.name),
+                    "description": json.Json.Str(p.description),
+                    "arguments": json.Json.Array(p.arguments)
+                }))
+            end
+            return _rpc_ok(id_val, json.Json.Object({"prompts": json.Json.Array(arr)}))
+        elif method == "prompts/get"
+            pname = params.get_str("name", "")
+            pargs = params.get("arguments") ?? json.Json.Object({})
+            for p in self._prompts
+                if p.name == pname
+                    try
+                        pr = p.handler(pargs)
+                        if pr.is_err()
+                            return _rpc_err(id_val, ERR_INTERNAL, pr.unwrap_err())
+                        end
+                        return _rpc_ok(id_val, json.Json.Object({
+                            "description": json.Json.Str(p.description),
+                            "messages": json.Json.Array([
+                                json.Json.Object({
+                                    "role": json.Json.Str("user"),
+                                    "content": text_content(pr.unwrap())
+                                })
+                            ])
+                        }))
+                    catch e
+                        return _rpc_err(id_val, ERR_INTERNAL, e)
+                    end
+                end
+            end
+            return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown prompt: {pname}")
+        end
+        return _rpc_err(id_val, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
+    end
+
+    def handle_line(self, line: str) -> str?
+        parsed = json.try_parse(line)
+        if parsed.is_err()
+            return _rpc_err(json.Json.Null(), ERR_PARSE, "Parse error").stringify()
+        end
+        resp = self.handle_json(parsed.unwrap(), _noop_sink)
+        if resp == None
+            return None
+        end
+        return resp.stringify()
+    end
+
+    def run_stdio(self) -> void
+        self._stdio_active = True
+        sink = fn(pkt: json.Json) -> void
+            self._stdio_mu.lock()
+            io.write(pkt.stringify() + "\n")
+            io.flush()
+            self._stdio_mu.unlock()
+        end
+        while True
+            line_opt = io.try_read_line()
+            if line_opt == None
+                break
+            end
+            trimmed = line_opt.strip()
+            if trimmed == ""
+                continue
+            end
+            parsed = json.try_parse(trimmed)
+            if parsed.is_err()
+                self._stdio_mu.lock()
+                io.write(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error").stringify() + "\n")
+                io.flush()
+                self._stdio_mu.unlock()
+                continue
+            end
+            resp = self.handle_json(parsed.unwrap(), sink)
+            if resp != None
+                self._stdio_mu.lock()
+                io.write(resp.stringify() + "\n")
+                io.flush()
+                self._stdio_mu.unlock()
+            end
+        end
+        self._stdio_active = False
+    end
+
+    def _cors_headers(self, sid: str = "") -> dict[str, str]
+        hdrs: dict[str, str] = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id"
+        }
+        if sid != ""
+            hdrs["Mcp-Session-Id"] = sid
+        end
+        return hdrs
+    end
+
+    def _handle_http_conn(
+        self,
+        conn: net.TcpStream,
+        running: thread.AtomicBool,
+        mcp_path: str,
+        sse_path: str,
+        messages_path: str
+    ) -> void
+        defer conn.close()
+        req_res = http.try_read_request(conn, 16777216)
+        if req_res.is_err()
+            http.write_response(conn, http.text_response("Bad Request", 400))
+            return
+        end
+        req = req_res.unwrap()
+        rm = req.method.upper()
+        sid = req.header("mcp-session-id", "")
+        if sid == ""
+            sid = f"np-mcp-{self._next_sid.fetch_add(1)}"
+        end
+
+        if rm == "OPTIONS"
+            resp = http.ServerResponse(204, self._cors_headers(sid), b"")
+            http.write_response(conn, resp)
+            return
+        end
+
+        if rm == "DELETE" and req.path == mcp_path
+            resp = http.ServerResponse(200, self._cors_headers(sid), b"")
+            http.write_response(conn, resp)
+            return
+        end
+
+        if rm == "POST" and req.path == mcp_path
+            parsed = json.try_parse(req.body)
+            if parsed.is_err()
+                err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
+                err_resp.set_header("Access-Control-Allow-Origin", "*")
+                http.write_response(conn, err_resp)
+                return
+            end
+            accept = req.header("accept", "").lower()
+            if "text/event-stream" in accept
+                with http.SseWriter(conn, self._cors_headers(sid)) as sse
+                    sink = fn(pkt: json.Json) -> void
+                        _ok = sse.send_json(pkt, "message")
+                    end
+                    rpc_resp = self.handle_json(parsed.unwrap(), sink)
+                    if rpc_resp != None
+                        _ok = sse.send_json(rpc_resp, "message")
+                    end
+                end
+                return
+            end
+            rpc_resp = self.handle_json(parsed.unwrap(), _noop_sink)
+            if rpc_resp == None
+                resp = http.ServerResponse(202, self._cors_headers(sid), b"")
+                http.write_response(conn, resp)
+                return
+            end
+            jresp = http.json_response(rpc_resp, 200)
+            jresp.set_header("Access-Control-Allow-Origin", "*")
+            jresp.set_header("Mcp-Session-Id", sid)
+            http.write_response(conn, jresp)
+            return
+        end
+
+        if rm == "GET" and (req.path == mcp_path or req.path == sse_path)
+            with http.SseWriter(conn, self._cors_headers(sid)) as sse
+                self._add_sse_client(sse)
+                if req.path == sse_path
+                    _ok = sse.send(f"{messages_path}?sessionId={sid}", "endpoint")
+                end
+                ticks = 0
+                while running.load() and sse.is_open()
+                    time.sleep_ms(25)
+                    ticks += 1
+                    if ticks >= 600
+                        ticks = 0
+                        if not sse.comment("ping")
+                            break
+                        end
+                    end
+                end
+                self._remove_sse_client(sse)
+            end
+            return
+        end
+
+        if rm == "POST" and req.path == messages_path
+            parsed = json.try_parse(req.body)
+            if parsed.is_err()
+                err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
+                err_resp.set_header("Access-Control-Allow-Origin", "*")
+                http.write_response(conn, err_resp)
+                return
+            end
+            sink = fn(pkt: json.Json) -> void
+                _n = self.broadcast_notification(pkt.get_str("method", ""), pkt.get("params") ?? json.Json.Object({}))
+            end
+            rpc_resp = self.handle_json(parsed.unwrap(), sink)
+            if rpc_resp != None
+                self._sse_mu.lock()
+                for sw in self._sse_clients
+                    if sw.is_open()
+                        _ok = sw.send_json(rpc_resp, "message")
+                    end
+                end
+                self._sse_mu.unlock()
+            end
+            resp = http.ServerResponse(202, self._cors_headers(sid), b"")
+            http.write_response(conn, resp)
+            return
+        end
+
+        http.write_response(conn, http.text_response("Not Found", 404))
+    end
+
+    def _accept_loop(
+        self,
+        ln: net.TcpListener,
+        running: thread.AtomicBool,
+        mcp_path: str,
+        sse_path: str,
+        messages_path: str
+    ) -> void
+        while running.load()
+            copt = ln.accept_timeout(50)
+            if copt != None
+                conn = copt
+                _ct = thread.spawn_fn(fn() => self._handle_http_conn(conn, running, mcp_path, sse_path, messages_path))
+            end
+        end
+    end
+
+    def start_http(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        path: str = "/mcp",
+        sse_path: str = "/sse",
+        messages_path: str = "/messages"
+    ) -> McpHttpServer
+        ln = net.tcp_listen(host, port)
+        actual_port = ln.local_port()
+        running = thread.AtomicBool(True)
+        hs = McpHttpServer(host, actual_port, self, ln, running, None)
+        t = thread.spawn_fn(fn() => self._accept_loop(ln, running, path, sse_path, messages_path))
+        hs._thread = t
+        return hs
+    end
+
+    def serve_http(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 3333,
+        path: str = "/mcp",
+        sse_path: str = "/sse",
+        messages_path: str = "/messages"
+    ) -> void
+        hs = self.start_http(host, port, path, sse_path, messages_path)
+        while hs.is_running()
+            time.sleep_ms(100)
+        end
+    end
+end
+
+def server(name: str, version: str = "1.0.0", instructions: str = "") -> Server
+    return Server(name, version, instructions)
+end

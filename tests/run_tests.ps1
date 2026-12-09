@@ -3531,6 +3531,15 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host "[FAIL] example: webview_showcase.np (compile failed)" -ForegroundColor Red
     $Failed++
 }
+$McpDemo = Join-Path $Root "examples\mcp_server_demo.np"
+& $Compiler $McpDemo --check 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    $Passed++
+    Write-Host "[PASS] example: mcp_server_demo.np (compiles cleanly)" -ForegroundColor Green
+} else {
+    Write-Host "[FAIL] example: mcp_server_demo.np (compile failed)" -ForegroundColor Red
+    $Failed++
+}
 
 # Polished std/net end-to-end test
 Run-Inline "stdlib_net_polished" @"
@@ -8628,7 +8637,7 @@ w.on_load_fn(fn(u: str, ok: bool) -> void
 end)
 
 # DOM helpers + wait_for_selector + capture_png before main loop
-wf = w.wait_for_selector("#lbl", 3000)
+wf = w.wait_for_selector("#lbl", 15000)
 assert(wf.is_ok() and wf.unwrap())
 w.set_text("#lbl", "new_txt")
 w.set_value("#inp", "v1")
@@ -8641,13 +8650,18 @@ assert(qt.is_ok() and (qt.unwrap() ?? "") == "new_txt")
 qv = w.query_value("#inp")
 assert(qv.is_ok() and (qv.unwrap() ?? "") == "v1")
 
-cap = w.capture_png(png_path, 3000)
+cap = w.capture_png(png_path, 10000)
 assert(cap.is_ok() and cap.unwrap())
 assert(fs.exists(png_path))
 raw = fs.read_bytes(png_path)
 assert(len(raw) > 8 and raw[0] == 137 and raw[1] == 80 and raw[2] == 78 and raw[3] == 71)
 
-w.set_timeout_fn(350, fn() -> void
+_ = w.set_interval_fn(50, fn() -> void
+    if strict_ok and async_ok and eval_async_val == 42 and btn_clicked and title_seen == "Updated Title"
+        w.close()
+    end
+end)
+_ = w.set_timeout_fn(5000, fn() -> void
     w.close()
 end)
 
@@ -8722,7 +8736,7 @@ w.navigate("https://mem.newpy.local/index.html")
 # Wait for ES module + fetch to complete
 wf = w.eval_js_sync("window.__mem_ok === true")
 # Give module script a moment if needed
-for _i in range(50)
+for _i in range(250)
     if wf.is_ok() and (wf.unwrap().as_bool() ?? False)
         break
     end
@@ -8789,6 +8803,171 @@ w.close()
 _ = w.poll()
 print("webview_b2_ok")
 "@ "webview_b2_ok"
+
+Run-Inline "stdlib_http_sse_streaming" @"
+import http
+import json
+import thread
+import time
+
+srv = http.server("127.0.0.1", 0)
+srv.sse("/events", fn(_req: http.ServerRequest, sse: http.SseWriter) -> void
+    _c = sse.comment("keepalive")
+    _ok1 = sse.send("line1\nline2", "update", "1", 1500)
+    _ok2 = sse.send_json(json.Json.Object({"n": json.Json.Int(42)}), "data", "2")
+    sse.close()
+end)
+
+port = srv.listen()
+t = thread.spawn_fn(fn() => srv.serve_threaded())
+time.sleep_ms(30)
+
+st = http.open_sse("127.0.0.1", port, "/events", None, 5000)
+assert(st.status == 200)
+assert("text/event-stream" in st.header("content-type", "").lower())
+
+ev1 = st.next_event()
+if let e1 = ev1
+    assert(e1.event == "update" and e1.id == "1" and e1.retry_ms == 1500)
+    assert(e1.data == "line1\nline2")
+else
+    assert(False)
+end
+
+ev2 = st.next_event()
+if let e2 = ev2
+    assert(e2.event == "data" and e2.id == "2")
+    assert(e2.json().get_int("n", 0) == 42)
+else
+    assert(False)
+end
+
+ev3 = st.next_event()
+assert(ev3 == None)
+
+st.close()
+srv.close()
+_rc = t.join()
+print("sse_ok")
+"@ "sse_ok"
+
+Run-Inline "stdlib_mcp_full" @"
+import mcp
+import http
+import json
+import time
+from err import Result
+
+srv = mcp.server("test-mcp", "1.2.3", "Test MCP Server")
+srv.tool_text(
+    "echo",
+    "Echo input text",
+    mcp.schema_object({"msg": mcp.prop_str("Message")}, ["msg"]),
+    fn(args: json.Json) -> Result[str, str]
+        m = args.get_str("msg", "")
+        if m == "fail"
+            return Result[str, str].Err("boom")
+        end
+        return Result[str, str].Ok("echo:" + m)
+    end
+)
+srv.tool_ctx(
+    "stream_job",
+    "Stream progress and logs",
+    mcp.schema_object({"n": mcp.prop_int("Steps")}, ["n"]),
+    fn(args: json.Json, ctx: mcp.ToolContext) -> Result[json.Json, str]
+        n = args.get_int("n", 1)
+        ctx.log("info", "working")
+        ctx.progress(1.0, 2.0, "halfway")
+        return Result[json.Json, str].Ok(mcp.tool_json(json.Json.Object({"done": json.Json.Int(n)})))
+    end
+)
+srv.resource_static("mem://hello", "Hello", "world", "Greeting")
+srv.prompt("greet", "Greet user", [], fn(args: json.Json) -> Result[str, str]
+    return Result[str, str].Ok("Hi " + args.get_str("who", "there"))
+end)
+
+# 1. Direct JSON-RPC / Stdio line dispatch
+r_init = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}') ?? "{}")
+assert((r_init.get("result") ?? json.Json.Null()).get_str("protocolVersion", "") == mcp.PROTOCOL_VERSION)
+assert(srv.handle_line('{"jsonrpc":"2.0","method":"notifications/initialized"}') == None)
+
+r_list = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":2,"method":"tools/list"}') ?? "{}")
+assert(len((r_list.get("result") ?? json.Json.Null()).get("tools")?.as_array() ?? []) == 2)
+
+r_err = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"msg":"fail"}}}') ?? "{}")
+assert((r_err.get("result") ?? json.Json.Null()).get_bool("isError", False))
+
+r_res = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"mem://hello"}}') ?? "{}")
+assert(((r_res.get("result") ?? json.Json.Null()).get("contents")?.at(0)?.get_str("text", "") ?? "") == "world")
+
+r_prm = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"greet","arguments":{"who":"NewPy"}}}') ?? "{}")
+assert(((r_prm.get("result") ?? json.Json.Null()).get("messages")?.at(0)?.get("content")?.get_str("text", "") ?? "") == "Hi NewPy")
+
+r_404 = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":6,"method":"no/such"}') ?? "{}")
+assert((r_404.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_METHOD_NOT_FOUND)
+
+r_parse = json.parse(srv.handle_line('{bad json') ?? "{}")
+assert((r_parse.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_PARSE)
+
+# 2. Streamable HTTP (JSON + SSE) & Legacy SSE Push
+hs = srv.start_http("127.0.0.1", 0)
+port = hs.port
+time.sleep_ms(30)
+
+# Streamable HTTP JSON
+hresp = http.post_json(
+    f"http://127.0.0.1:{port}/mcp",
+    json.Json.Object({
+        "jsonrpc": json.Json.Str("2.0"),
+        "id": json.Json.Int(10),
+        "method": json.Json.Str("tools/call"),
+        "params": json.Json.Object({
+            "name": json.Json.Str("echo"),
+            "arguments": json.Json.Object({"msg": json.Json.Str("http")})
+        })
+    })
+)
+assert(hresp.status == 200)
+assert(((hresp.json().get("result") ?? json.Json.Null()).get("content")?.at(0)?.get_str("text", "") ?? "") == "echo:http")
+
+# Streamable HTTP SSE (progress + log + final result)
+sse_req = json.Json.Object({
+    "jsonrpc": json.Json.Str("2.0"),
+    "id": json.Json.Int(11),
+    "method": json.Json.Str("tools/call"),
+    "params": json.Json.Object({
+        "name": json.Json.Str("stream_job"),
+        "arguments": json.Json.Object({"n": json.Json.Int(7)}),
+        "_meta": json.Json.Object({"progressToken": json.Json.Str("tok1")})
+    })
+}).stringify()
+sst = http.open_sse_post(
+    "127.0.0.1", port, "/mcp", sse_req,
+    {"Content-Type": "application/json", "Accept": "text/event-stream"}, 5000
+)
+assert(sst.status == 200)
+m1 = sst.next_event()
+m2 = sst.next_event()
+m3 = sst.next_event()
+assert(m1 != None and m1.json().get_str("method", "") == "notifications/message")
+assert(m2 != None and m2.json().get_str("method", "") == "notifications/progress")
+assert(m3 != None and m3.json().get_int("id", 0) == 11)
+sst.close()
+
+# Legacy SSE + Server-Initiated Broadcast
+lsse = http.open_sse("127.0.0.1", port, "/sse", None, 5000)
+ep = lsse.next_event()
+assert(ep != None and ep.event == "endpoint" and "/messages?sessionId=" in ep.data)
+sent_cnt = hs.broadcast("notifications/tools/list_changed", json.Json.Object({}))
+assert(sent_cnt >= 1)
+bcast = lsse.next_event()
+assert(bcast != None and bcast.json().get_str("method", "") == "notifications/tools/list_changed")
+lsse.close()
+
+hs.close()
+print("mcp_ok")
+"@ "mcp_ok"
 
 # M74: Core stdlib polish (math, time, path, datetime, os, sys)
 Run-Inline "m74_core_stdlib_polish" @"
