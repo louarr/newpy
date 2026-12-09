@@ -4613,7 +4613,14 @@ double np_gui_dpi_scale(void* wh) {
     if (!wh) return 1.0;
     NpGuiWindow* w = (NpGuiWindow*)wh;
     UINT dpi = 96;
-    if (w->hwnd) dpi = GetDpiForWindow(w->hwnd);
+    if (w->hwnd) {
+        typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
+        HMODULE u32 = GetModuleHandleA("user32.dll");
+        if (u32) {
+            GetDpiForWindowFn fn = (GetDpiForWindowFn)(void*)GetProcAddress(u32, "GetDpiForWindow");
+            if (fn) dpi = fn(w->hwnd);
+        }
+    }
     return dpi > 0 ? (double)dpi / 96.0 : 1.0;
 }
 
