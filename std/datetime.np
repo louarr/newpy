@@ -1,17 +1,29 @@
-# NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
+# NewPy Standard Library: datetime (UTC/local/offset dates, ms precision, ISO-8601/RFC3339/RFC2822, strptime, calendar math)
 from err import Result
 
 extern
     def np_dt_now_ts() -> int
+    def np_dt_now_ms() -> int
     def np_dt_parts_str(ts: int, is_utc: int) -> str
+    def np_dt_parts_offset_str(utc_ts: int, offset_sec: int) -> str
+    def np_dt_local_offset_sec(utc_ts: int) -> int
     def np_dt_to_timestamp(year: int, month: int, day: int, hour: int, minute: int, second: int, is_utc: int) -> int
     def np_dt_format(ts: int, is_utc: int, fmt: str) -> str
+    def np_dt_format_ex(utc_ts: int, ms: int, offset_sec: int, use_local: int, fmt: str) -> str
 end
 
 def _pad2(n: int) -> str
     s = str(n)
     if len(s) == 1
         return "0" + s
+    end
+    return s
+end
+
+def _pad3(n: int) -> str
+    s = str(n)
+    while len(s) < 3
+        s = "0" + s
     end
     return s
 end
@@ -24,6 +36,12 @@ def _pad4(n: int) -> str
     return s
 end
 
+def _format_offset_min(offset_min: int) -> str
+    sign = "+" if offset_min >= 0 else "-"
+    a = -offset_min if offset_min < 0 else offset_min
+    return f"{sign}{_pad2(a // 60)}:{_pad2(a % 60)}"
+end
+
 class DateTime
     year: int
     month: int
@@ -34,53 +52,196 @@ class DateTime
     weekday: int
     yearday: int
     is_utc: bool
+    millisecond: int = 0
+    tz_offset_min: int = 0
+    _has_offset: bool = False
 
     def timestamp(self) -> int
-        u = 1
-        if not self.is_utc
-            u = 0
+        if self._has_offset
+            return np_dt_to_timestamp(self.year, self.month, self.day, self.hour, self.minute, self.second, 1) - self.tz_offset_min * 60
         end
+        u = 1 if self.is_utc else 0
         return np_dt_to_timestamp(self.year, self.month, self.day, self.hour, self.minute, self.second, u)
+    end
+
+    def timestamp_ms(self) -> int
+        return self.timestamp() * 1000 + self.millisecond
+    end
+
+    def timestamp_f(self) -> float
+        return float(self.timestamp()) + float(self.millisecond) / 1000.0
+    end
+
+    def offset_minutes(self) -> int
+        if self._has_offset
+            return self.tz_offset_min
+        end
+        if self.is_utc
+            return 0
+        end
+        return np_dt_local_offset_sec(self.timestamp()) // 60
+    end
+
+    def offset_str(self) -> str
+        if self._has_offset
+            return _format_offset_min(self.tz_offset_min)
+        end
+        if self.is_utc
+            return "Z"
+        end
+        return _format_offset_min(self.offset_minutes())
     end
 
     def iso(self) -> str
         s = f"{_pad4(self.year)}-{_pad2(self.month)}-{_pad2(self.day)}T{_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)}"
+        if self._has_offset
+            return s + _format_offset_min(self.tz_offset_min)
+        end
         if self.is_utc
             return s + "Z"
         end
         return s
     end
 
-    def format(self, fmt: str) -> str
-        u = 1
-        if not self.is_utc
-            u = 0
+    def iso_ms(self) -> str
+        s = f"{_pad4(self.year)}-{_pad2(self.month)}-{_pad2(self.day)}T{_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)}.{_pad3(self.millisecond)}"
+        if self._has_offset
+            return s + _format_offset_min(self.tz_offset_min)
         end
-        return np_dt_format(self.timestamp(), u, fmt)
+        if self.is_utc
+            return s + "Z"
+        end
+        return s
+    end
+
+    def rfc3339(self) -> str
+        base = f"{_pad4(self.year)}-{_pad2(self.month)}-{_pad2(self.day)}T{_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)}"
+        if self.millisecond > 0
+            base = base + f".{_pad3(self.millisecond)}"
+        end
+        return base + self.offset_str()
+    end
+
+    def rfc2822(self) -> str
+        wdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        mons = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        wd = wdays[self.weekday] if (self.weekday >= 0 and self.weekday < 7) else "Mon"
+        mo = mons[self.month - 1] if (self.month >= 1 and self.month <= 12) else "Jan"
+        off_m = self.offset_minutes()
+        sign = "+" if off_m >= 0 else "-"
+        a = -off_m if off_m < 0 else off_m
+        tz_s = "GMT" if (self.is_utc and not self._has_offset) else f"{sign}{_pad2(a // 60)}{_pad2(a % 60)}"
+        return f"{wd}, {_pad2(self.day)} {mo} {_pad4(self.year)} {_pad2(self.hour)}:{_pad2(self.minute)}:{_pad2(self.second)} {tz_s}"
+    end
+
+    def format(self, fmt: str) -> str
+        ts = self.timestamp()
+        if self._has_offset
+            return np_dt_format_ex(ts, self.millisecond, self.tz_offset_min * 60, 0, fmt)
+        end
+        if self.is_utc
+            return np_dt_format_ex(ts, self.millisecond, 0, 0, fmt)
+        end
+        return np_dt_format_ex(ts, self.millisecond, 0, 1, fmt)
+    end
+
+    def add_ms(self, ms: int) -> DateTime
+        return from_timestamp_ms(self.timestamp_ms() + ms, self.is_utc, self.tz_offset_min, self._has_offset)
     end
 
     def add_seconds(self, secs: int) -> DateTime
-        return from_timestamp(self.timestamp() + secs, self.is_utc)
+        return self.add_ms(secs * 1000)
+    end
+
+    def add_minutes(self, mins: int) -> DateTime
+        return self.add_ms(mins * 60000)
+    end
+
+    def add_hours(self, hours: int) -> DateTime
+        return self.add_ms(hours * 3600000)
     end
 
     def add_days(self, days: int) -> DateTime
-        return from_timestamp(self.timestamp() + days * 86400, self.is_utc)
+        return self.add_ms(days * 86400000)
+    end
+
+    def add_weeks(self, weeks: int) -> DateTime
+        return self.add_ms(weeks * 7 * 86400000)
+    end
+
+    def add_months(self, months: int) -> DateTime
+        total_m = (self.year * 12 + (self.month - 1)) + months
+        ny = total_m // 12
+        nm = (total_m % 12) + 1
+        if nm <= 0
+            nm += 12
+            ny -= 1
+        end
+        dim = days_in_month(ny, nm)
+        nd = self.day if self.day <= dim else dim
+        return of(ny, nm, nd, self.hour, self.minute, self.second, self.is_utc, self.millisecond, self.tz_offset_min, self._has_offset)
+    end
+
+    def add_years(self, years: int) -> DateTime
+        ny = self.year + years
+        dim = days_in_month(ny, self.month)
+        nd = self.day if self.day <= dim else dim
+        return of(ny, self.month, nd, self.hour, self.minute, self.second, self.is_utc, self.millisecond, self.tz_offset_min, self._has_offset)
     end
 
     def diff_seconds(self, other: DateTime) -> int
         return self.timestamp() - other.timestamp()
     end
 
+    def diff_ms(self, other: DateTime) -> int
+        return self.timestamp_ms() - other.timestamp_ms()
+    end
+
+    def with_offset(self, offset_min: int) -> DateTime
+        return from_timestamp_ms(self.timestamp_ms(), False, offset_min, True)
+    end
+
+    def start_of_day(self) -> DateTime
+        return of(self.year, self.month, self.day, 0, 0, 0, self.is_utc, 0, self.tz_offset_min, self._has_offset)
+    end
+
+    def end_of_day(self) -> DateTime
+        return of(self.year, self.month, self.day, 23, 59, 59, self.is_utc, 999, self.tz_offset_min, self._has_offset)
+    end
+
+    def replace(self, year: int = -1, month: int = -1, day: int = -1, hour: int = -1, minute: int = -1, second: int = -1, millisecond: int = -1) -> DateTime
+        ny = self.year if year < 0 else year
+        nm = self.month if month < 0 else month
+        nd = self.day if day < 0 else day
+        nh = self.hour if hour < 0 else hour
+        nmin = self.minute if minute < 0 else minute
+        ns = self.second if second < 0 else second
+        nms = self.millisecond if millisecond < 0 else millisecond
+        return of(ny, nm, nd, nh, nmin, ns, self.is_utc, nms, self.tz_offset_min, self._has_offset)
+    end
+
+    def iso_week(self) -> tuple[int, int]
+        # ISO-8601 week date: week 1 contains Jan 4
+        jan4 = of(self.year, 1, 4, 0, 0, 0, True)
+        jan4_wday = jan4.weekday
+        w1_mon_day = 4 - jan4_wday
+        doy = self.yearday
+        if doy < w1_mon_day
+            prev_dec31 = of(self.year - 1, 12, 31, 0, 0, 0, True)
+            return prev_dec31.iso_week()
+        end
+        week = (doy - w1_mon_day) // 7 + 1
+        if week == 53
+            next_jan4 = of(self.year + 1, 1, 4, 0, 0, 0, True)
+            if self.month == 12 and (31 - self.day) < (3 - next_jan4.weekday)
+                return (self.year + 1, 1)
+            end
+        end
+        return (self.year, week)
+    end
+
     def __str__(self) -> str
         return self.iso()
-    end
-
-    def add_minutes(self, mins: int) -> DateTime
-        return self.add_seconds(mins * 60)
-    end
-
-    def add_hours(self, hours: int) -> DateTime
-        return self.add_seconds(hours * 3600)
     end
 
     def date_str(self) -> str
@@ -99,13 +260,21 @@ class DateTime
         return "Unknown"
     end
 
+    def month_name(self) -> str
+        names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        if self.month >= 1 and self.month <= 12
+            return names[self.month - 1]
+        end
+        return "Unknown"
+    end
+
     def is_weekend(self) -> bool
         return self.weekday == 5 or self.weekday == 6
     end
 
     def compare(self, other: DateTime) -> int
-        a = self.timestamp()
-        b = other.timestamp()
+        a = self.timestamp_ms()
+        b = other.timestamp_ms()
         if a < b
             return -1
         end
@@ -116,105 +285,451 @@ class DateTime
     end
 
     def is_before(self, other: DateTime) -> bool
-        return self.timestamp() < other.timestamp()
+        return self.timestamp_ms() < other.timestamp_ms()
     end
 
     def is_after(self, other: DateTime) -> bool
-        return self.timestamp() > other.timestamp()
+        return self.timestamp_ms() > other.timestamp_ms()
     end
 
     def to_utc(self) -> DateTime
-        return from_timestamp(self.timestamp(), True)
+        return from_timestamp_ms(self.timestamp_ms(), True)
     end
 
     def to_local(self) -> DateTime
-        return from_timestamp(self.timestamp(), False)
+        return from_timestamp_ms(self.timestamp_ms(), False)
     end
 
     def __eq__(self, other: DateTime) -> bool
-        return self.timestamp() == other.timestamp() and self.is_utc == other.is_utc
+        return self.timestamp_ms() == other.timestamp_ms() and self.is_utc == other.is_utc and self._has_offset == other._has_offset and self.tz_offset_min == other.tz_offset_min
     end
 
     def __lt__(self, other: DateTime) -> bool
-        return self.timestamp() < other.timestamp()
+        return self.timestamp_ms() < other.timestamp_ms()
     end
 
     def __le__(self, other: DateTime) -> bool
-        return self.timestamp() <= other.timestamp()
+        return self.timestamp_ms() <= other.timestamp_ms()
     end
 
     def __gt__(self, other: DateTime) -> bool
-        return self.timestamp() > other.timestamp()
+        return self.timestamp_ms() > other.timestamp_ms()
     end
 
     def __ge__(self, other: DateTime) -> bool
-        return self.timestamp() >= other.timestamp()
+        return self.timestamp_ms() >= other.timestamp_ms()
     end
 end
 
-def from_timestamp(ts: int, utc: bool = True) -> DateTime
-    u = 1
-    if not utc
-        u = 0
+def _floor_div_ms(a: int, b: int) -> int
+    q = a // b
+    r = a % b
+    if r < 0
+        q -= 1
     end
+    return q
+end
+
+def from_timestamp_ms(ts_ms: int, utc: bool = True, tz_offset_min: int = 0, _has_offset: bool = False) -> DateTime
+    ts = _floor_div_ms(ts_ms, 1000)
+    ms = ts_ms - ts * 1000
+    if _has_offset
+        parts = np_dt_parts_offset_str(ts, tz_offset_min * 60).split(" ")
+        return DateTime(
+            int(parts[0]), int(parts[1]), int(parts[2]),
+            int(parts[3]), int(parts[4]), int(parts[5]),
+            int(parts[6]), int(parts[7]), False, ms, tz_offset_min, True
+        )
+    end
+    u = 1 if utc else 0
     parts = np_dt_parts_str(ts, u).split(" ")
     return DateTime(
         int(parts[0]), int(parts[1]), int(parts[2]),
         int(parts[3]), int(parts[4]), int(parts[5]),
-        int(parts[6]), int(parts[7]), utc
+        int(parts[6]), int(parts[7]), utc, ms, 0, False
     )
 end
 
+def from_timestamp(ts: int, utc: bool = True) -> DateTime
+    return from_timestamp_ms(ts * 1000, utc, 0, False)
+end
+
+def from_timestamp_offset(ts: int, offset_min: int, millisecond: int = 0) -> DateTime
+    if millisecond < 0 or millisecond > 999
+        raise f"ValueError: millisecond {millisecond} out of range 0..999"
+    end
+    if offset_min < -1439 or offset_min > 1439
+        raise f"ValueError: timezone offset {offset_min}m out of range -1439..1439"
+    end
+    return from_timestamp_ms(ts * 1000 + millisecond, False, offset_min, True)
+end
+
 def utcnow() -> DateTime
-    return from_timestamp(np_dt_now_ts(), True)
+    return from_timestamp_ms(np_dt_now_ms(), True)
 end
 
 def now() -> DateTime
-    return from_timestamp(np_dt_now_ts(), False)
+    return from_timestamp_ms(np_dt_now_ms(), False)
 end
 
-def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True) -> DateTime
-    u = 1
-    if not utc
-        u = 0
+def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True, millisecond: int = 0, tz_offset_min: int = 0, _has_offset: bool = False) -> DateTime
+    if millisecond < 0 or millisecond > 999
+        raise f"ValueError: millisecond {millisecond} out of range 0..999"
     end
+    if _has_offset
+        if tz_offset_min < -1439 or tz_offset_min > 1439
+            raise f"ValueError: timezone offset {tz_offset_min}m out of range -1439..1439"
+        end
+        ts = np_dt_to_timestamp(year, month, day, hour, minute, second, 1) - tz_offset_min * 60
+        return from_timestamp_ms(ts * 1000 + millisecond, False, tz_offset_min, True)
+    end
+    u = 1 if utc else 0
     ts = np_dt_to_timestamp(year, month, day, hour, minute, second, u)
-    return from_timestamp(ts, utc)
+    return from_timestamp_ms(ts * 1000 + millisecond, utc, 0, False)
+end
+
+def local_offset_seconds() -> int
+    return np_dt_local_offset_sec(np_dt_now_ts())
+end
+
+def local_offset_minutes() -> int
+    return local_offset_seconds() // 60
+end
+
+def _parse_frac_ms(frac_str: str) -> int
+    if len(frac_str) == 0
+        raise "ValueError: empty fractional seconds"
+    end
+    padded = frac_str
+    while len(padded) < 3
+        padded = padded + "0"
+    end
+    return int(padded[:3])
+end
+
+def _parse_tz_offset(tz_s: str) -> int
+    if len(tz_s) < 2
+        raise f"ValueError: invalid timezone offset '{tz_s}'"
+    end
+    sign = 1
+    if tz_s[0] == "-"
+        sign = -1
+    elif tz_s[0] != "+"
+        raise f"ValueError: invalid timezone offset '{tz_s}'"
+    end
+    body = tz_s[1:]
+    oh = 0
+    om = 0
+    if ":" in body
+        parts = body.split(":")
+        if len(parts) != 2
+            raise f"ValueError: invalid timezone offset '{tz_s}'"
+        end
+        oh = int(parts[0])
+        om = int(parts[1])
+    elif len(body) == 4
+        oh = int(body[:2])
+        om = int(body[2:])
+    elif len(body) == 2
+        oh = int(body)
+    else
+        raise f"ValueError: invalid timezone offset '{tz_s}'"
+    end
+    if oh < 0 or oh > 23 or om < 0 or om > 59
+        raise f"ValueError: timezone offset out of range '{tz_s}'"
+    end
+    return sign * (oh * 60 + om)
 end
 
 def parse_iso(s: str) -> DateTime
     clean = s.strip()
     is_utc = False
-    if clean.endswith("Z")
-        is_utc = True
-        clean = clean[:len(clean) - 1]
-    end
+    has_offset = False
+    offset_min = 0
+
     date_part = clean
     time_part = "00:00:00"
-    if "T" in clean
-        idx = clean.find("T")
-        date_part = clean[:idx]
-        time_part = clean[idx + 1:]
-    elif " " in clean
-        idx = clean.find(" ")
-        date_part = clean[:idx]
-        time_part = clean[idx + 1:]
+    sep_idx = clean.find("T")
+    if sep_idx < 0
+        sep_idx = clean.find("t")
     end
+    if sep_idx < 0
+        sep_idx = clean.find(" ")
+    end
+    if sep_idx >= 0
+        date_part = clean[:sep_idx]
+        time_part = clean[sep_idx + 1:]
+        if time_part.endswith("Z") or time_part.endswith("z")
+            is_utc = True
+            time_part = time_part[:len(time_part) - 1]
+        else
+            plus_idx = time_part.find("+")
+            minus_idx = time_part.find("-")
+            tz_idx = plus_idx if plus_idx >= 0 else minus_idx
+            if tz_idx >= 0
+                has_offset = True
+                offset_min = _parse_tz_offset(time_part[tz_idx:])
+                time_part = time_part[:tz_idx]
+            end
+        end
+    end
+
     dp = date_part.split("-")
     tp = time_part.split(":")
-    if len(dp) != 3 or len(tp) < 2
+    if len(dp) != 3 or len(tp) < 2 or len(tp) > 3
         raise f"ValueError: invalid ISO-8601 datetime '{s}'"
     end
     sec = 0
-    if len(tp) >= 3
-        sec = int(tp[2])
+    ms = 0
+    if len(tp) == 3
+        sec_str = tp[2]
+        dot_idx = sec_str.find(".")
+        if dot_idx >= 0
+            sec = int(sec_str[:dot_idx])
+            ms = _parse_frac_ms(sec_str[dot_idx + 1:])
+        else
+            sec = int(sec_str)
+        end
     end
-    return of(int(dp[0]), int(dp[1]), int(dp[2]), int(tp[0]), int(tp[1]), sec, is_utc)
+    return of(int(dp[0]), int(dp[1]), int(dp[2]), int(tp[0]), int(tp[1]), sec, is_utc, ms, offset_min, has_offset)
 end
 
 def try_parse_iso(s: str) -> Result[DateTime, str]
     try
         return Result[DateTime, str].Ok(parse_iso(s))
+    catch e
+        return Result[DateTime, str].Err(e)
+    end
+end
+
+def _is_digit(ch: str) -> bool
+    return ch >= "0" and ch <= "9"
+end
+
+def _read_digits(s: str, pos: int, max_n: int, exact: bool = False) -> tuple[int, int]
+    n = len(s)
+    end_p = pos
+    while end_p < n and (end_p - pos) < max_n and _is_digit(s[end_p])
+        end_p += 1
+    end
+    if end_p == pos or (exact and (end_p - pos) != max_n)
+        raise f"ValueError: expected digits at position {pos} in '{s}'"
+    end
+    return (int(s[pos:end_p]), end_p)
+end
+
+def _match_ci_list(s: str, pos: int, items: list[str]) -> tuple[int, int]
+    rest = s[pos:].lower()
+    for i in range(len(items))
+        it = items[i].lower()
+        if rest.startswith(it)
+            return (i, pos + len(it))
+        end
+    end
+    raise f"ValueError: unexpected token at position {pos} in '{s}'"
+end
+
+def strptime(s: str, fmt: str) -> DateTime
+    mon_short = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    mon_long = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    wday_short = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    wday_long = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+    yr = 1970
+    mo = 1
+    dy = 1
+    hr = 0
+    hr12 = -1
+    ampm = ""
+    mn = 0
+    sc = 0
+    ms = 0
+    has_off = False
+    off_min = 0
+
+    si = 0
+    fi = 0
+    slen = len(s)
+    flen = len(fmt)
+    while fi < flen
+        fc = fmt[fi]
+        if fc != "%"
+            if si >= slen or s[si] != fc
+                raise f"ValueError: strptime mismatch at pos {si} in '{s}'"
+            end
+            si += 1
+            fi += 1
+            continue
+        end
+        fi += 1
+        if fi >= flen
+            raise "ValueError: trailing '%' in strptime format"
+        end
+        spec = fmt[fi]
+        fi += 1
+        if spec == "%"
+            if si >= slen or s[si] != "%"
+                raise f"ValueError: expected '%' at pos {si}"
+            end
+            si += 1
+        elif spec == "Y"
+            v, np = _read_digits(s, si, 4, True)
+            yr = v
+            si = np
+        elif spec == "y"
+            v, np = _read_digits(s, si, 2, True)
+            yr = (2000 + v) if v < 69 else (1900 + v)
+            si = np
+        elif spec == "m"
+            v, np = _read_digits(s, si, 2, False)
+            mo = v
+            si = np
+        elif spec == "d"
+            v, np = _read_digits(s, si, 2, False)
+            dy = v
+            si = np
+        elif spec == "H"
+            v, np = _read_digits(s, si, 2, False)
+            hr = v
+            si = np
+        elif spec == "I"
+            v, np = _read_digits(s, si, 2, False)
+            hr12 = v
+            si = np
+        elif spec == "M"
+            v, np = _read_digits(s, si, 2, False)
+            mn = v
+            si = np
+        elif spec == "S"
+            v, np = _read_digits(s, si, 2, False)
+            sc = v
+            si = np
+        elif spec == "L"
+            v, np = _read_digits(s, si, 3, True)
+            ms = v
+            si = np
+        elif spec == "f"
+            end_p = si
+            while end_p < slen and (end_p - si) < 6 and _is_digit(s[end_p])
+                end_p += 1
+            end
+            if end_p == si
+                raise f"ValueError: expected fractional digits at pos {si}"
+            end
+            ms = _parse_frac_ms(s[si:end_p])
+            si = end_p
+        elif spec == "p"
+            idx, np = _match_ci_list(s, si, ["AM", "PM"])
+            ampm = "AM" if idx == 0 else "PM"
+            si = np
+        elif spec == "b"
+            idx, np = _match_ci_list(s, si, mon_short)
+            mo = idx + 1
+            si = np
+        elif spec == "B"
+            idx, np = _match_ci_list(s, si, mon_long)
+            mo = idx + 1
+            si = np
+        elif spec == "a"
+            _idx, np = _match_ci_list(s, si, wday_short)
+            si = np
+        elif spec == "A"
+            _idx, np = _match_ci_list(s, si, wday_long)
+            si = np
+        elif spec == "z"
+            if si + 5 > slen
+                raise f"ValueError: expected timezone offset at pos {si}"
+            end
+            has_off = True
+            off_min = _parse_tz_offset(s[si:si + 5])
+            si += 5
+        elif spec == ":"
+            if fi >= flen or fmt[fi] != "z"
+                raise f"ValueError: unsupported format '%:{fmt[fi] if fi < flen else ''}'"
+            end
+            fi += 1
+            if si + 6 > slen
+                raise f"ValueError: expected timezone offset at pos {si}"
+            end
+            has_off = True
+            off_min = _parse_tz_offset(s[si:si + 6])
+            si += 6
+        else
+            raise f"ValueError: unsupported strptime directive '%{spec}'"
+        end
+    end
+    if si != slen
+        raise f"ValueError: unconverted trailing data '{s[si:]}' in strptime"
+    end
+    if hr12 >= 0
+        if hr12 < 1 or hr12 > 12
+            raise f"ValueError: 12-hour value {hr12} out of range 1..12"
+        end
+        if ampm == "PM"
+            hr = 12 if hr12 == 12 else (hr12 + 12)
+        else
+            hr = 0 if hr12 == 12 else hr12
+        end
+    end
+    return of(yr, mo, dy, hr, mn, sc, not has_off, ms, off_min, has_off)
+end
+
+def try_strptime(s: str, fmt: str) -> Result[DateTime, str]
+    try
+        return Result[DateTime, str].Ok(strptime(s, fmt))
+    catch e
+        return Result[DateTime, str].Err(e)
+    end
+end
+
+def parse_rfc2822(s: str) -> DateTime
+    mon_short = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    clean = s.strip()
+    comma_idx = clean.find(",")
+    if comma_idx >= 0
+        clean = clean[comma_idx + 1:].strip()
+    end
+    parts = clean.split(" ")
+    tokens: list[str] = []
+    for p in parts
+        if len(p) > 0
+            tokens.append(p)
+        end
+    end
+    if len(tokens) < 5
+        raise f"ValueError: invalid RFC-2822 datetime '{s}'"
+    end
+    dy = int(tokens[0])
+    mo = 0
+    m_low = tokens[1].lower()
+    for i in range(12)
+        if mon_short[i].lower() == m_low
+            mo = i + 1
+            break
+        end
+    end
+    if mo == 0
+        raise f"ValueError: invalid month '{tokens[1]}' in RFC-2822 datetime"
+    end
+    yr = int(tokens[2])
+    tp = tokens[3].split(":")
+    if len(tp) < 2 or len(tp) > 3
+        raise f"ValueError: invalid time '{tokens[3]}' in RFC-2822 datetime"
+    end
+    hr = int(tp[0])
+    mn = int(tp[1])
+    sc = int(tp[2]) if len(tp) == 3 else 0
+    tz = tokens[4].upper()
+    if tz == "GMT" or tz == "UTC" or tz == "UT" or tz == "Z"
+        return of(yr, mo, dy, hr, mn, sc, True)
+    end
+    off_min = _parse_tz_offset(tz)
+    return of(yr, mo, dy, hr, mn, sc, False, 0, off_min, True)
+end
+
+def try_parse_rfc2822(s: str) -> Result[DateTime, str]
+    try
+        return Result[DateTime, str].Ok(parse_rfc2822(s))
     catch e
         return Result[DateTime, str].Err(e)
     end
@@ -235,4 +750,16 @@ def days_in_month(year: int, month: int) -> int
         return 30
     end
     return 31
+end
+
+def day_of_year(year: int, month: int, day: int) -> int
+    dim = days_in_month(year, month)
+    if day < 1 or day > dim
+        raise f"ValueError: invalid day {day} for {year}-{month}"
+    end
+    total = day
+    for m in range(1, month)
+        total += days_in_month(year, m)
+    end
+    return total
 end

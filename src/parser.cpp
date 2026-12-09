@@ -47,13 +47,19 @@ void Parser::skip_separators() {
     }
 }
 
+bool Parser::at_implicit_newline() const {
+    return embedded_block_depth_ > 0 && pos_ > 0 &&
+           peek().loc.line > tokens_[pos_ - 1].loc.line;
+}
+
 void Parser::expect_stmt_end() {
     if (check(TokenKind::Newline) || check(TokenKind::Semicolon)) {
         skip_separators();
         return;
     }
     if (check(TokenKind::Eof) || check(TokenKind::KwEnd) ||
-        check(TokenKind::KwElif) || check(TokenKind::KwElse)) {
+        check(TokenKind::KwElif) || check(TokenKind::KwElse) ||
+        at_implicit_newline()) {
         return;
     }
     throw CompileError(
@@ -1068,7 +1074,8 @@ StmtPtr Parser::parse_return_stmt() {
     ExprPtr val;
     if (!check(TokenKind::Newline) && !check(TokenKind::Semicolon) &&
         !check(TokenKind::KwEnd) && !check(TokenKind::KwElif) &&
-        !check(TokenKind::KwElse) && !check(TokenKind::Eof)) {
+        !check(TokenKind::KwElse) && !check(TokenKind::Eof) &&
+        !at_implicit_newline()) {
         val = parse_expr();
         if (match(TokenKind::Comma)) {
             SourceLoc tloc = val->loc;
@@ -1264,7 +1271,7 @@ ExprPtr Parser::parse_expr() {
         ExprPtr rhs = parse_or();
         lhs = std::make_unique<Expr>(loc, BinaryExpr{BinOp::Coalesce, std::move(lhs), std::move(rhs), ""});
     }
-    if (match(TokenKind::KwIf)) {
+    if (!at_implicit_newline() && match(TokenKind::KwIf)) {
         SourceLoc loc = lhs->loc;
         ExprPtr cond = parse_or();
         expect(TokenKind::KwElse, "expected 'else' in conditional expression");
@@ -1441,6 +1448,9 @@ ExprPtr Parser::parse_power() {
 ExprPtr Parser::parse_postfix() {
     ExprPtr expr = parse_primary();
     while (true) {
+        if (at_implicit_newline() && (check(TokenKind::LParen) || check(TokenKind::LBracket))) {
+            break;
+        }
         if (match(TokenKind::LParen)) {
             SourceLoc loc = expr->loc;
             std::vector<ExprPtr> args;
@@ -1780,6 +1790,11 @@ ExprPtr Parser::parse_fn_expr() {
     }
     skip_separators();
     lam.is_expr_body = false;
+    struct EmbeddedBlockGuard {
+        int& depth;
+        explicit EmbeddedBlockGuard(int& d) : depth(d) { ++depth; }
+        ~EmbeddedBlockGuard() { --depth; }
+    } block_guard(embedded_block_depth_);
     lam.block_body = parse_block({TokenKind::KwEnd});
     expect(TokenKind::KwEnd, "expected 'end' to close 'fn' block");
     return std::make_unique<Expr>(loc, std::move(lam));

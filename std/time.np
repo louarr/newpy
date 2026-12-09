@@ -1,27 +1,59 @@
-# NewPy Standard Library: time
+# NewPy Standard Library: time (High-resolution clocks, Duration, Instant, Stopwatch, Deadline)
 
 extern
     def np_time_now_ms() -> int
+    def np_time_now_us() -> int
+    def np_time_now_ns() -> int
     def np_time_monotonic_ms() -> int
+    def np_time_monotonic_us() -> int
+    def np_time_monotonic_ns() -> int
     def np_time_sleep_ms(ms: int) -> void
+    def np_time_sleep_us(us: int) -> void
 end
 
 def now_ms() -> int
     return np_time_now_ms()
 end
 
+def now_us() -> int
+    return np_time_now_us()
+end
+
+def now_ns() -> int
+    return np_time_now_ns()
+end
+
 def monotonic_ms() -> int
     return np_time_monotonic_ms()
+end
+
+def monotonic_us() -> int
+    return np_time_monotonic_us()
+end
+
+def monotonic_ns() -> int
+    return np_time_monotonic_ns()
 end
 
 def sleep_ms(ms: int) -> void
     np_time_sleep_ms(ms)
 end
 
+def sleep_us(us: int) -> void
+    np_time_sleep_us(us)
+end
+
 def sleep(secs: float) -> void
-    ms = int(secs * 1000.0)
-    if ms > 0
-        np_time_sleep_ms(ms)
+    us = int(secs * 1000000.0)
+    if us > 0
+        np_time_sleep_us(us)
+    end
+end
+
+def sleep_until_ms(target_monotonic_ms: int) -> void
+    rem = target_monotonic_ms - np_time_monotonic_ms()
+    if rem > 0
+        np_time_sleep_ms(rem)
     end
 end
 
@@ -29,30 +61,242 @@ def now_s() -> float
     return float(np_time_now_ms()) / 1000.0
 end
 
-class Stopwatch
-    start_ms: int
+class Duration
+    _us: int
 
-    def __init__(self)
-        self.start_ms = np_time_monotonic_ms()
+    def __init__(self, us: int)
+        self._us = us
+    end
+
+    def as_us(self) -> int
+        return self._us
+    end
+
+    def as_ms(self) -> int
+        return self._us // 1000
+    end
+
+    def as_secs(self) -> int
+        return self._us // 1000000
+    end
+
+    def as_secs_f(self) -> float
+        return float(self._us) / 1000000.0
+    end
+
+    def abs(self) -> Duration
+        return Duration(-self._us if self._us < 0 else self._us)
+    end
+
+    def is_zero(self) -> bool
+        return self._us == 0
+    end
+
+    def is_negative(self) -> bool
+        return self._us < 0
+    end
+
+    def __add__(self, other: Duration) -> Duration
+        return Duration(self._us + other._us)
+    end
+
+    def __sub__(self, other: Duration) -> Duration
+        return Duration(self._us - other._us)
+    end
+
+    def __neg__(self) -> Duration
+        return Duration(-self._us)
+    end
+
+    def __mul__(self, factor: int) -> Duration
+        return Duration(self._us * factor)
+    end
+
+    def __eq__(self, other: Duration) -> bool
+        return self._us == other._us
+    end
+
+    def __lt__(self, other: Duration) -> bool
+        return self._us < other._us
+    end
+
+    def __le__(self, other: Duration) -> bool
+        return self._us <= other._us
+    end
+
+    def __gt__(self, other: Duration) -> bool
+        return self._us > other._us
+    end
+
+    def __ge__(self, other: Duration) -> bool
+        return self._us >= other._us
+    end
+
+    def __str__(self) -> str
+        return format_duration_us(self._us)
+    end
+end
+
+def duration_us(us: int) -> Duration
+    return Duration(us)
+end
+
+def duration_ms(ms: int) -> Duration
+    return Duration(ms * 1000)
+end
+
+def duration_secs(s: int) -> Duration
+    return Duration(s * 1000000)
+end
+
+def duration_secs_f(s: float) -> Duration
+    return Duration(int(s * 1000000.0))
+end
+
+def duration_mins(m: int) -> Duration
+    return Duration(m * 60000000)
+end
+
+def duration_hours(h: int) -> Duration
+    return Duration(h * 3600000000)
+end
+
+def duration_days(d: int) -> Duration
+    return Duration(d * 86400000000)
+end
+
+class Instant
+    _ns: int
+
+    def __init__(self, ns: int)
+        self._ns = ns
+    end
+
+    def elapsed(self) -> Duration
+        return Duration((np_time_monotonic_ns() - self._ns) // 1000)
     end
 
     def elapsed_ms(self) -> int
-        return np_time_monotonic_ms() - self.start_ms
+        return (np_time_monotonic_ns() - self._ns) // 1000000
+    end
+
+    def elapsed_us(self) -> int
+        return (np_time_monotonic_ns() - self._ns) // 1000
+    end
+
+    def elapsed_ns(self) -> int
+        return np_time_monotonic_ns() - self._ns
+    end
+
+    def duration_since(self, earlier: Instant) -> Duration
+        return Duration((self._ns - earlier._ns) // 1000)
+    end
+
+    def add(self, d: Duration) -> Instant
+        return Instant(self._ns + d.as_us() * 1000)
+    end
+
+    def __eq__(self, other: Instant) -> bool
+        return self._ns == other._ns
+    end
+
+    def __lt__(self, other: Instant) -> bool
+        return self._ns < other._ns
+    end
+
+    def __le__(self, other: Instant) -> bool
+        return self._ns <= other._ns
+    end
+
+    def __gt__(self, other: Instant) -> bool
+        return self._ns > other._ns
+    end
+
+    def __ge__(self, other: Instant) -> bool
+        return self._ns >= other._ns
+    end
+end
+
+def instant_now() -> Instant
+    return Instant(np_time_monotonic_ns())
+end
+
+class Stopwatch
+    start_ms: int
+    _start_ns: int = 0
+    _accum_ns: int = 0
+    _running: bool = True
+
+    def __init__(self)
+        now_ns = np_time_monotonic_ns()
+        self.start_ms = now_ns // 1000000
+        self._start_ns = now_ns
+        self._accum_ns = 0
+        self._running = True
+    end
+
+    def elapsed_ns(self) -> int
+        if self._running
+            return self._accum_ns + (np_time_monotonic_ns() - self._start_ns)
+        end
+        return self._accum_ns
+    end
+
+    def elapsed_us(self) -> int
+        return self.elapsed_ns() // 1000
+    end
+
+    def elapsed_ms(self) -> int
+        return self.elapsed_ns() // 1000000
     end
 
     def elapsed_s(self) -> float
-        return float(self.elapsed_ms()) / 1000.0
+        return float(self.elapsed_ns()) / 1000000000.0
     end
 
     def lap_ms(self) -> int
-        now = np_time_monotonic_ms()
-        dt = now - self.start_ms
-        self.start_ms = now
-        return dt
+        now_ns = np_time_monotonic_ns()
+        dt_ns = self._accum_ns + ((now_ns - self._start_ns) if self._running else 0)
+        self.start_ms = now_ns // 1000000
+        self._start_ns = now_ns
+        self._accum_ns = 0
+        return dt_ns // 1000000
+    end
+
+    def lap_us(self) -> int
+        now_ns = np_time_monotonic_ns()
+        dt_ns = self._accum_ns + ((now_ns - self._start_ns) if self._running else 0)
+        self.start_ms = now_ns // 1000000
+        self._start_ns = now_ns
+        self._accum_ns = 0
+        return dt_ns // 1000
+    end
+
+    def pause(self) -> void
+        if self._running
+            self._accum_ns += np_time_monotonic_ns() - self._start_ns
+            self._running = False
+        end
+    end
+
+    def resume(self) -> void
+        if not self._running
+            now_ns = np_time_monotonic_ns()
+            self._start_ns = now_ns
+            self.start_ms = now_ns // 1000000
+            self._running = True
+        end
+    end
+
+    def is_running(self) -> bool
+        return self._running
     end
 
     def reset(self) -> void
-        self.start_ms = np_time_monotonic_ms()
+        now_ns = np_time_monotonic_ns()
+        self.start_ms = now_ns // 1000000
+        self._start_ns = now_ns
+        self._accum_ns = 0
     end
 
     def __str__(self) -> str
@@ -75,6 +319,29 @@ class Deadline
         rem = self.end_ms - np_time_monotonic_ms()
         return rem if rem > 0 else 0
     end
+
+    def remaining_s(self) -> float
+        return float(self.remaining_ms()) / 1000.0
+    end
+
+    def extend_ms(self, extra_ms: int) -> void
+        self.end_ms += extra_ms
+    end
+
+    def sleep_remaining(self) -> void
+        rem = self.remaining_ms()
+        if rem > 0
+            np_time_sleep_ms(rem)
+        end
+    end
+
+    def __str__(self) -> str
+        rem = self.remaining_ms()
+        if rem <= 0
+            return "Deadline(expired)"
+        end
+        return f"Deadline({format_duration(rem)} remaining)"
+    end
 end
 
 def after_ms(duration_ms: int) -> Deadline
@@ -82,9 +349,31 @@ def after_ms(duration_ms: int) -> Deadline
 end
 
 def measure_ms(body: () -> void) -> int
-    t0 = np_time_monotonic_ms()
+    t0 = np_time_monotonic_ns()
     body()
-    return np_time_monotonic_ms() - t0
+    return (np_time_monotonic_ns() - t0) // 1000000
+end
+
+def measure_us(body: () -> void) -> int
+    t0 = np_time_monotonic_ns()
+    body()
+    return (np_time_monotonic_ns() - t0) // 1000
+end
+
+def measure_ns(body: () -> void) -> int
+    t0 = np_time_monotonic_ns()
+    body()
+    return np_time_monotonic_ns() - t0
+end
+
+def format_duration_us(us: int) -> str
+    neg = us < 0
+    v = -us if neg else us
+    prefix = "-" if neg else ""
+    if v < 1000
+        return f"{prefix}{v}us"
+    end
+    return prefix + format_duration(v // 1000)
 end
 
 def format_duration(ms: int) -> str

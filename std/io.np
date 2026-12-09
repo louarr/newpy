@@ -3,14 +3,31 @@
 extern
     def np_io_write_stdout(s: str) -> void
     def np_io_write_stderr(s: str) -> void
+    def np_io_write_stdout_bytes(src: ptr, nbytes: int) -> void
+    def np_io_write_stderr_bytes(src: ptr, nbytes: int) -> void
     def np_io_flush_stdout() -> void
     def np_io_flush_stderr() -> void
     def np_io_read_all_stdin() -> str
-    def np_tui_is_tty() -> int
+    def np_io_stdin_eof() -> int
+    def np_io_stdin_is_tty() -> int
+    def np_io_stdout_is_tty() -> int
+    def np_io_stderr_is_tty() -> int
+    def np_io_read_stdin_bytes_open(max_bytes: int) -> ptr
+    def np_fs_read_all_len(h: ptr) -> int
+    def np_fs_read_all_copy(h: ptr, dst: ptr) -> void
+    def np_fs_read_all_close(h: ptr) -> void
 end
 
 def read_line() -> str
     return input()
+end
+
+def try_read_line() -> str?
+    line = input()
+    if line == "" and np_io_stdin_eof() != 0
+        return None
+    end
+    return line
 end
 
 def prompt(msg: str) -> str
@@ -21,8 +38,23 @@ def read_all() -> str
     return np_io_read_all_stdin()
 end
 
-def read_lines() -> list[str]
-    raw = read_all()
+def read_bytes(max_bytes: int = -1) -> bytes
+    h = np_io_read_stdin_bytes_open(max_bytes)
+    sz = np_fs_read_all_len(h)
+    buf = bytes(sz)
+    if sz > 0
+        try
+            np_fs_read_all_copy(h, buf.ptr())
+        catch e
+            np_fs_read_all_close(h)
+            raise e
+        end
+    end
+    np_fs_read_all_close(h)
+    return buf
+end
+
+def _split_lines_text(raw: str) -> list[str]
     if raw == ""
         return []
     end
@@ -30,10 +62,11 @@ def read_lines() -> list[str]
     if clean.endswith("\n")
         clean = clean[:len(clean) - 1]
     end
-    if clean == ""
-        return []
-    end
     return clean.split("\n")
+end
+
+def read_lines() -> list[str]
+    return _split_lines_text(read_all())
 end
 
 def prompt_default(msg: str, default: str) -> str
@@ -56,6 +89,22 @@ def prompt_int(msg: str, default: int = 0) -> int
     end
 end
 
+def prompt_int_strict(msg: str) -> int
+    while True
+        ans = input(f"{msg}: ").strip()
+        if ans == "" and np_io_stdin_eof() != 0
+            raise "IOError: unexpected EOF while reading integer"
+        end
+        try
+            return int(ans)
+        catch _e
+            ewriteln(f"Invalid integer '{ans}'. Please try again.")
+        end
+    end
+    raise "IOError: unexpected EOF while reading integer"
+    return 0
+end
+
 def prompt_float(msg: str, default: float = 0.0) -> float
     ans = input(f"{msg} [{default}]: ").strip()
     if ans == ""
@@ -66,6 +115,22 @@ def prompt_float(msg: str, default: float = 0.0) -> float
     catch _e
         return default
     end
+end
+
+def prompt_float_strict(msg: str) -> float
+    while True
+        ans = input(f"{msg}: ").strip()
+        if ans == "" and np_io_stdin_eof() != 0
+            raise "IOError: unexpected EOF while reading number"
+        end
+        try
+            return float(ans)
+        catch _e
+            ewriteln(f"Invalid number '{ans}'. Please try again.")
+        end
+    end
+    raise "IOError: unexpected EOF while reading number"
+    return 0.0
 end
 
 def confirm(msg: str, default: bool = False) -> bool
@@ -83,8 +148,38 @@ def confirm(msg: str, default: bool = False) -> bool
     return default
 end
 
+def confirm_strict(msg: str) -> bool
+    while True
+        ans = input(f"{msg} [y/n]: ").strip().lower()
+        if ans == "" and np_io_stdin_eof() != 0
+            raise "IOError: unexpected EOF while reading confirmation"
+        end
+        if ans == "y" or ans == "yes" or ans == "true" or ans == "1"
+            return True
+        end
+        if ans == "n" or ans == "no" or ans == "false" or ans == "0"
+            return False
+        end
+        ewriteln("Please answer y or n.")
+    end
+    raise "IOError: unexpected EOF while reading confirmation"
+    return False
+end
+
+def stdin_is_tty() -> bool
+    return np_io_stdin_is_tty() != 0
+end
+
+def stdout_is_tty() -> bool
+    return np_io_stdout_is_tty() != 0
+end
+
+def stderr_is_tty() -> bool
+    return np_io_stderr_is_tty() != 0
+end
+
 def is_tty() -> bool
-    return np_tui_is_tty() != 0
+    return stdout_is_tty()
 end
 
 def write(s: str) -> void
@@ -95,12 +190,24 @@ def writeln(s: str) -> void
     np_io_write_stdout(s + "\n")
 end
 
+def write_bytes(data: bytes) -> void
+    if len(data) > 0
+        np_io_write_stdout_bytes(data.ptr(), len(data))
+    end
+end
+
 def ewrite(s: str) -> void
     np_io_write_stderr(s)
 end
 
 def ewriteln(s: str) -> void
     np_io_write_stderr(s + "\n")
+end
+
+def ewrite_bytes(data: bytes) -> void
+    if len(data) > 0
+        np_io_write_stderr_bytes(data.ptr(), len(data))
+    end
 end
 
 def flush() -> void

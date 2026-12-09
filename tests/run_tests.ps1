@@ -1703,6 +1703,59 @@ print("json_ok")
     "json_ok"
 )
 
+Run-Inline "stdlib_json_hardening" @"
+import json
+import err
+
+# 1. Lone low surrogate rejected with JsonError kind
+caught_low = ""
+try
+    v_low = json.parse("\"\\uDC00\"")
+catch e
+    caught_low = e
+end
+assert(err.is_kind(caught_low, "JsonError"))
+
+# 2. Nesting depth limit
+deep = "[" * 16 + "0" + "]" * 16
+assert(json.try_parse(deep, 8).is_err())
+assert(json.try_parse(deep, 32).is_ok())
+
+# 3. Non-finite floats rejected in stringify
+nan_val = 0.0 / 0.0
+inf_val = 1.0 / 0.0
+caught_nan = False
+try
+    s_nan = json.stringify(json.Json.Float(nan_val))
+catch e
+    caught_nan = err.is_kind(e, "JsonError")
+end
+assert(caught_nan)
+
+caught_inf = False
+try
+    s_inf = json.stringify(json.Json.Float(inf_val))
+catch e
+    caught_inf = err.is_kind(e, "JsonError")
+end
+assert(caught_inf)
+
+# 4. Big integer promotes to Float instead of clamping to INT64_MAX; -0 preserves Float
+big_v = json.parse("99999999999999999999")
+assert(json.as_int(big_v) == None)
+assert(json.as_float(big_v) != None)
+
+neg_zero = json.parse("-0")
+assert(json.as_int(neg_zero) == None)
+assert(json.as_float(neg_zero) == 0.0)
+
+max_i64 = json.parse("9223372036854775807")
+assert(json.as_int(max_i64) == 9223372036854775807)
+print("json_hardening_ok")
+"@ @(
+    "json_hardening_ok"
+)
+
 Run-Inline "stdlib_toml_full" @"
 import toml
 
@@ -4460,6 +4513,103 @@ print("http_batch2_ok")
     "http_batch2_ok"
 )
 
+Run-Inline "stdlib_http_security_hardening" @"
+import http
+import net
+import fs
+import os
+import path
+import thread
+
+tmp_dir = path.join(os.temp_dir(), "newpy_http_sec_hardening")
+outside_dir = path.join(os.temp_dir(), "newpy_http_sec_outside")
+fs.mkdir_all(tmp_dir)
+fs.mkdir_all(outside_dir)
+fs.write_text(path.join(tmp_dir, "ok.txt"), "safe")
+secret_file = path.join(outside_dir, "secret.txt")
+fs.write_text(secret_file, "top-secret")
+link_path = path.join(tmp_dir, "escape.txt")
+made_link = fs.symlink(secret_file, link_path)
+
+app = http.server("127.0.0.1", 0)
+app.static_dir("/files", tmp_dir)
+port = app.listen()
+
+def serve_sec() -> void
+    app.serve_n(4)
+    app.close()
+end
+
+t = thread.spawn(fn_ptr(serve_sec))
+
+# 1. Ambiguous Transfer-Encoding + Content-Length -> 400
+s1 = net.tcp_connect("127.0.0.1", port)
+s1.send_str("POST /files/ok.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n")
+r1 = s1.recv_all().to_str()
+assert("400 Bad Request" in r1)
+s1.close()
+
+# 2. Unsupported Transfer-Encoding -> 400
+s2 = net.tcp_connect("127.0.0.1", port)
+s2.send_str("POST /files/ok.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n")
+r2 = s2.recv_all().to_str()
+assert("400 Bad Request" in r2)
+s2.close()
+
+# 3. Overflowing hex chunk size -> 400
+s3 = net.tcp_connect("127.0.0.1", port)
+s3.send_str("POST /files/ok.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\n")
+r3 = s3.recv_all().to_str()
+assert("400 Bad Request" in r3)
+s3.close()
+
+# 4. Symlink escape blocked (or normal static file check if symlink privilege unavailable)
+s4 = net.tcp_connect("127.0.0.1", port)
+if made_link
+    s4.send_str("GET /files/escape.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    r4 = s4.recv_all().to_str()
+    assert("403 Forbidden" in r4)
+else
+    s4.send_str("GET /files/ok.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    r4 = s4.recv_all().to_str()
+    assert("200 OK" in r4 and "safe" in r4)
+end
+s4.close()
+
+t.join()
+fs.remove_all(tmp_dir)
+fs.remove_all(outside_dir)
+print("http_sec_ok")
+"@ @(
+    "http_sec_ok"
+)
+
+Run-Inline "stdlib_io_hardening_and_binary" @"
+import io
+
+# 1. Single blank line & CRLF line splitting
+assert(len(io._split_lines_text("")) == 0)
+single_blank = io._split_lines_text("\n")
+assert(len(single_blank) == 1 and single_blank[0] == "")
+two_lines = io._split_lines_text("a\r\nb\n")
+assert(len(two_lines) == 2 and two_lines[0] == "a" and two_lines[1] == "b")
+
+# 2. Per-stream TTY queries
+_in_tty = io.stdin_is_tty()
+_out_tty = io.stdout_is_tty()
+_err_tty = io.stderr_is_tty()
+assert(io.is_tty() == _out_tty)
+
+# 3. Binary stdout/stderr helpers
+io.write_bytes(b"")
+io.ewrite_bytes(b"")
+io.flush()
+io.eflush()
+print("io_hardening_ok")
+"@ @(
+    "io_hardening_ok"
+)
+
 # std/pdf dynamic PDFium wrapper API test
 Run-Inline "stdlib_pdf_api" @"
 import pdf
@@ -4895,6 +5045,162 @@ assert(caught == "IOError: file not found")
 print("std_err_ok")
 "@ @(
     "std_err_ok"
+)
+
+Run-Inline "stdlib_err_hardening_and_combinators" @"
+import err
+from err import Result, Error, ErrorList
+
+# 1. Constants & hardened parse()
+assert(err.IO_ERROR == "IOError")
+assert(err.TLS_ERROR == "TlsError")
+assert(err.parse("IOError: file not found").is_kind(err.IO_ERROR))
+assert(err.parse("http://example.com failed").kind == "Error")
+assert(err.parse("C:\\missing\\file.txt").kind == "Error")
+assert(err.parse("   : bad").kind == "Error")
+assert(err.kind_of("DbError: locked") == "DbError")
+assert(err.message_of("DbError: locked") == "locked")
+
+# 2. Error cause chaining & parse_chain()
+root_e = Error(err.IO_ERROR, "disk full")
+mid_e = root_e.wrap(err.DB_ERROR, "commit failed")
+top_e = mid_e.with_context("save user")
+assert(top_e.has_cause() and not root_e.has_cause())
+assert(top_e.depth() == 3)
+assert(top_e.root_cause() == root_e)
+assert(len(top_e.chain()) == 3)
+assert(top_e.has_kind(err.IO_ERROR) and top_e.has_kind(err.DB_ERROR) and not top_e.has_kind(err.HTTP_ERROR))
+assert(top_e.full_message() == "save user: DbError: commit failed: IOError: disk full")
+parsed_c = err.parse_chain(top_e.format_chain())
+assert(parsed_c.depth() == 3 and parsed_c.has_kind(err.IO_ERROR))
+
+# 3. ensure & wrap_msg
+err.ensure(True, err.VALUE_ERROR, "ok")
+caught = ""
+try
+    err.ensure(False, err.VALUE_ERROR, "bad port")
+catch ex
+    caught = ex
+end
+assert(err.is_kind(caught, err.VALUE_ERROR))
+assert(err.wrap_msg("init", "IOError: missing") == "init: IOError: missing")
+
+# 4. Result combinators
+r_ok: Result[int, str] = err.ok_str(21)
+r_bad: Result[int, str] = err.err_str[int]("IOError: boom")
+assert(r_ok.is_ok_and(fn(x: int) => x > 10))
+assert(not r_ok.is_ok_and(fn(x: int) => x > 50))
+assert(r_bad.is_err_and(fn(s: str) => err.is_kind(s, err.IO_ERROR)))
+assert(r_bad.expect_err("expected err") == "IOError: boom")
+assert(r_ok.map_or(0, fn(x: int) => x * 2) == 42)
+assert(r_bad.map_or(99, fn(x: int) => x * 2) == 99)
+assert(r_bad.map_or_else(fn(e: str) => len(e), fn(x: int) => x) == 13)
+assert(r_ok.and_val(err.ok_str("hi")).unwrap() == "hi")
+assert(r_bad.or_val(err.ok_str(7)).unwrap() == 7)
+assert(r_ok.filter_or(fn(x: int) => x > 100, "too small").is_err())
+assert(r_ok.filter_or_else(fn(x: int) => x > 100, fn(x: int) => f"bad:{x}").unwrap_err() == "bad:21")
+assert(r_bad.context("load cfg").unwrap_err() == "load cfg: IOError: boom")
+assert(r_bad.with_context(fn() -> str => "lazy ctx").unwrap_err() == "lazy ctx: IOError: boom")
+assert(r_bad.to_error().unwrap_err().is_kind(err.IO_ERROR))
+
+# 5. Constructors, Option bridges, try_call & collection combinators
+assert(err.ok[int, int](5).unwrap() == 5)
+assert(err.fail[int, int](404).unwrap_err() == 404)
+opt_some: int? = 10
+opt_none: int? = None
+assert(err.from_opt(opt_some, "missing").unwrap() == 10)
+assert(err.from_opt(opt_none, "missing").unwrap_err() == "missing")
+assert(err.from_opt_else(opt_none, fn() -> str => "lazy").unwrap_err() == "lazy")
+assert(err.try_call(fn() -> int => 123).unwrap() == 123)
+assert(err.try_call_err(fn() -> int
+    err.raise_kind(err.PARSE_ERROR, "bad token")
+    return 0
+end).unwrap_err().is_kind(err.PARSE_ERROR))
+
+all_ok = [err.ok_str(1), err.ok_str(2), err.ok_str(3)]
+mixed = [err.ok_str(1), err.err_str[int]("e1"), err.ok_str(3), err.err_str[int]("e2")]
+assert(len(err.collect(all_ok).unwrap()) == 3)
+assert(err.collect(mixed).unwrap_err() == "e1")
+oks, errs = err.partition(mixed)
+assert(len(oks) == 2 and len(errs) == 2)
+assert(len(err.ok_values(mixed)) == 2 and len(err.err_values(mixed)) == 2)
+
+# 6. ErrorList accumulator
+el = err.error_list()
+assert(el.is_empty() and not el.has_errors())
+assert(el.to_result(42).unwrap() == 42)
+el.add_msg(err.VALUE_ERROR, "port out of range")
+el.add_raw("IOError: missing cert")
+assert(el.len() == 2 and el.has_errors() and el.has_kind(err.IO_ERROR))
+assert(len(el.messages()) == 2)
+assert(el.to_result(42).is_err())
+assert(el.to_error().is_kind("MultiError"))
+print("err_hardening_ok")
+"@ @(
+    "err_hardening_ok"
+)
+
+Run-Inline "inline_block_fn_in_call_args" @"
+def call_int(f: () -> int) -> int
+    return f()
+end
+
+def apply_more(f: (int) -> int, x: int) -> int
+    return f(x) + 1
+end
+
+def run_void(f: () -> void) -> int
+    f()
+    return 99
+end
+
+# Multi-statement fn() ... end inside call args
+v1 = call_int(fn() -> int
+    x = 10
+    if x > 5
+        x += 32
+    end
+    return x
+end)
+assert(v1 == 42)
+
+# Followed by trailing arguments
+v2 = apply_more(fn(n: int) -> int
+    t = n * 3
+    return t - 1
+end, 7)
+assert(v2 == 21)
+
+# Bare return inside void inline fn() ... end
+v3 = run_void(fn() -> void
+    flag = True
+    if flag
+        return
+    end
+    assert(False)
+end)
+assert(v3 == 99)
+
+# Nested inline fn() ... end + tuple unpacking on a new line after a literal
+v4 = call_int(fn() -> int
+    inner = call_int(fn() -> int
+        a = 1
+        (b, c) = (4, 5)
+        return a + b + c
+    end)
+    return inner * 2
+end)
+assert(v4 == 20)
+
+# Inside list literal
+fns = [fn() -> int
+    k = 6
+    return k * 7
+end]
+assert(fns[0]() == 42)
+print("inline_block_fn_ok")
+"@ @(
+    "inline_block_fn_ok"
 )
 
 # Phase 3: fs.glob, fs.temp_file, fs.must_*, and `newpyc doc --markdown`
@@ -8723,6 +9029,661 @@ if (Test-MatchesFilter "m86_native_manifest") {
         Pop-Location
     }
 }
+
+# std/ffi hardening + Batches 1-3
+Run-Inline "stdlib_ffi_hardening_and_batches" @"
+import ffi
+import sys
+
+# 1. Buffer bounds checks
+buf = ffi.buffer(8)
+idx_err = 0
+for bad_fn in [0, 1, 2, 3, 4]
+    try
+        if bad_fn == 0
+            _p1 = buf.ptr(-1)
+        elif bad_fn == 1
+            _p2 = buf.ptr(9)
+        elif bad_fn == 2
+            _i1 = buf.read_i32(5)
+        elif bad_fn == 3
+            buf.write_i64(1, 1)
+        else
+            buf.write_cstr("abc", -1)
+        end
+    catch e
+        if "IndexError" in e
+            idx_err += 1
+        end
+    end
+end
+assert(idx_err == 5)
+
+# 2. Buffer __getitem__/__setitem__, fill, to_bytes, read_bytes/write_bytes, resize, equals, out_*
+buf[0] = 0xAA
+buf[-1] = 0x55
+assert(buf[0] == 0xAA and buf[7] == 0x55 and buf[-1] == 0x55)
+buf.fill(0x2A, 2, 4)
+assert(buf[2] == 0x2A and buf[5] == 0x2A and buf[1] == 0)
+snap = buf.to_bytes()
+buf[0] = 0x01
+assert(snap[0] == 0xAA)
+buf.write_bytes(b"XYZ", 1)
+assert(buf.read_bytes(1, 3) == b"XYZ")
+b2 = ffi.from_bytes(buf.to_bytes())
+assert(buf.equals(b2))
+buf.resize(12)
+assert(buf.len() == 12 and buf[11] == 0 and buf.read_bytes(1, 3) == b"XYZ")
+buf.resize(4)
+assert(buf.len() == 4 and buf.read_bytes(1, 3) == b"XYZ")
+assert(ffi.out_u32().len() == 4 and ffi.out_u64().len() == 8 and ffi.out_f32().len() == 4 and ffi.out_bool().len() == 1)
+
+# 3. Pointer / memory helpers
+assert(ffi.is_null(null_ptr()) and not ffi.is_null(buf.ptr()))
+addr = ffi.ptr_to_int(buf.ptr())
+assert(addr != 0 and ffi.int_to_ptr(addr) == buf.ptr())
+assert(ffi.ptr_diff(ffi.ptr_add(buf.ptr(), 3), buf.ptr()) == 3)
+p_raw = ffi.alloc(8)
+ffi.fill(p_raw, 0x7F, 8)
+p_raw2 = ffi.alloc(8)
+ffi.fill(p_raw2, 0x7F, 8)
+assert(ffi.memeq(p_raw, p_raw2, 8) and ffi.memcmp(p_raw, p_raw2, 8) == 0)
+ffi.free(p_raw)
+ffi.free(p_raw2)
+null_caught = False
+try
+    _rb = ffi.read_bytes(null_ptr(), 4)
+catch e
+    null_caught = "RuntimeError" in e
+end
+assert(null_caught)
+
+# 4. Endianness (LE & BE) on ffi.* and Buffer.*
+ebuf = ffi.buffer(16)
+ebuf.write_u16_be(0x1234, 0)
+assert(ebuf[0] == 0x12 and ebuf[1] == 0x34 and ebuf.read_u16_be(0) == 0x1234)
+ebuf.write_u16_le(0x1234, 0)
+assert(ebuf[0] == 0x34 and ebuf[1] == 0x12 and ebuf.read_u16_le(0) == 0x1234)
+ebuf.write_i32_be(-123456, 0)
+assert(ebuf.read_i32_be(0) == -123456)
+ebuf.write_i32_le(-123456, 0)
+assert(ebuf.read_i32_le(0) == -123456)
+ebuf.write_i64_be(-9876543210123, 0)
+assert(ebuf.read_i64_be(0) == -9876543210123)
+ebuf.write_f32_be(3.5, 0)
+assert(ebuf.read_f32_be(0) == 3.5)
+ebuf.write_f64_be(-12.25, 0)
+assert(ebuf.read_f64_be(0) == -12.25)
+ffi.write_u32_be(ebuf.ptr(), 0xAABBCCDD, 8)
+assert(ffi.read_u32_be(ebuf.ptr(), 8) == 0xAABBCCDD and ebuf[8] == 0xAA and ebuf[11] == 0xDD)
+
+# 5. UTF-16 wide strings + surrogate-pair safety
+sample_w = "Hi café 日本語 🚀"
+wb = ffi.wstr_buf(sample_w)
+assert(ffi.read_wstr(wb.ptr()) == sample_w)
+assert(ffi.read_wstr(wb.ptr(), 2) == "Hi")
+wbuf2 = ffi.buffer(6) # 3 UTF-16 units -> max 2 + NUL; 'A🚀' needs 3 so '🚀' is not split
+written_u = wbuf2.write_wstr("A🚀B", 0)
+assert(written_u == 1 and wbuf2.read_wstr(0) == "A")
+
+# 6. C string / pointer arrays
+cb = ffi.cstr_buf("hello")
+assert(ffi.read_cstr(cb.ptr()) == "hello")
+arr_buf = ffi.buffer(3 * ffi.ptr_size())
+s1 = ffi.cstr_buf("one")
+s2 = ffi.cstr_buf("two")
+arr_buf.write_ptr(s1.ptr(), 0)
+arr_buf.write_ptr(s2.ptr(), ffi.ptr_size())
+arr_buf.write_ptr(null_ptr(), 2 * ffi.ptr_size())
+assert(ffi.read_cstr_array(arr_buf.ptr()) == ["one", "two"])
+assert(ffi.read_cstr_array(arr_buf.ptr(), 2) == ["one", "two"])
+assert(len(ffi.read_ptr_array(arr_buf.ptr(), 3)) == 3)
+
+# 7. OS errors, platform ABI, dynamic libs
+ffi.set_errno(0)
+assert(ffi.last_errno() == 0)
+assert(len(ffi.format_os_error(0)) > 0)
+assert(ffi.ptr_size() == 8 and (ffi.c_long_size() == 4 or ffi.c_long_size() == 8))
+assert(ffi.wchar_size() == 2 or ffi.wchar_size() == 4)
+assert(ffi.is_little_endian())
+assert("sqlite3" in ffi.lib_name("sqlite3"))
+dl_res = ffi.try_dlopen("nonexistent_lib_ffi_test_999.dll")
+assert(dl_res.is_err() and len(ffi.dlerror()) > 0)
+with ffi.open_self() as self_lib
+    assert(self_lib.is_open())
+end
+if sys.is_windows()
+    with ffi.open_library("kernel32.dll") as k32
+        assert(k32.has_sym("GetCurrentProcessId") and not k32.has_sym("NoSuchSymFfi99"))
+    end
+    for i in range(8)
+        _leak_safe = ffi.open_library("kernel32.dll")
+    end
+    sys.gc_collect()
+end
+
+# 8. Aligned allocation + Handle.try_ptr
+ap = ffi.aligned_alloc(64, 128)
+assert(ffi.ptr_to_int(ap) % 64 == 0)
+ffi.aligned_free(ap)
+bad_align = False
+try
+    _ = ffi.aligned_alloc(24, 64)
+catch e
+    bad_align = "ValueError" in e
+end
+assert(bad_align)
+with ffi.managed_aligned_alloc(64, 64, "al64") as ah
+    assert(ah.try_ptr().is_ok())
+    assert(ffi.ptr_to_int(ah.ptr()) % 64 == 0)
+end
+assert(ah.try_ptr().is_err())
+
+# 9. Arena
+with ffi.arena() as ar
+    assert(ar.is_open() and ar.count() == 0)
+    p1 = ar.alloc(32)
+    p2 = ar.aligned_alloc(64, 64)
+    p3 = ar.cstr("arena_cstr")
+    p4 = ar.wstr("arena_wstr")
+    p5 = ar.bytes_copy(b"ABCD")
+    assert(ar.count() == 5 and ffi.ptr_to_int(p2) % 64 == 0)
+    assert(ffi.read_cstr(p3) == "arena_cstr" and ffi.read_wstr(p4) == "arena_wstr")
+    assert(ffi.read_bytes(p5, 4) == b"ABCD")
+    ar.reset()
+    assert(ar.is_open() and ar.count() == 0)
+    _ = ar.alloc(16)
+    assert(ar.count() == 1)
+end
+assert(not ar.is_open())
+ar.close()
+arena_closed_err = False
+try
+    _ = ar.alloc(8)
+catch e
+    arena_closed_err = "FfiError" in e
+end
+assert(arena_closed_err)
+for i in range(16)
+    _tmp_a = ffi.arena()
+    _ = _tmp_a.cstr("gc")
+end
+sys.gc_collect()
+
+print("stdlib_ffi_hardening_and_batches ok")
+"@ "stdlib_ffi_hardening_and_batches ok"
+
+# std/ffi Batch 4 (thread-safety/UTF-8/alignment, View, Cursor, call_*/Fn, typed arrays, secure_zero, page_size, open_any)
+Run-Inline "stdlib_ffi_batch4" @"
+import ffi
+import sys
+
+def add3_cb(a: i64, b: i64, c: i64) -> i64
+    return a + b * 10 + c * 100
+end
+
+# 1. Unaligned UTF-16 + UTF-8-safe write_cstr truncation
+ubuf = ffi.buffer(24)
+u_written = ubuf.write_wstr("Hi🚀", 1)
+assert(u_written == 4 and ubuf.read_wstr(1) == "Hi🚀")
+cbuf = ffi.buffer(8)
+cbuf.write_cstr("Aé", 0)
+# "A" (1) + "é" (2) = 3 bytes -> cap 3 (max 2 + NUL) must truncate cleanly to "A"
+cbuf2 = ffi.buffer(3)
+cbuf2.write_cstr("Aé", 0)
+assert(cbuf2.read_cstr(0) == "A" and cbuf2[1] == 0)
+cbuf3 = ffi.buffer(4)
+cbuf3.write_cstr("A🚀", 0)
+assert(cbuf3.read_cstr(0) == "A" and cbuf3[1] == 0)
+
+# 2. View (non-owning bounded view + subview + GC keepalive + Handle.view)
+v_keep = ffi.from_bytes(b"alive!").view()
+sys.gc_collect()
+assert(v_keep.len() == 6 and not v_keep.is_empty() and v_keep.to_bytes() == b"alive!")
+sub = v_keep.subview(1, 4)
+assert(sub.to_bytes() == b"live" and sub[0] == 108 and sub[-1] == 101)
+sub[0] = 76
+assert(v_keep[1] == 76)
+v_bad = False
+try
+    _vi = sub.read_i32(2)
+catch e
+    v_bad = "IndexError" in e
+end
+assert(v_bad)
+with ffi.managed_alloc(8, "hview") as hv
+    hview = hv.view(8)
+    hview.write_u32_be(0x11223344, 0)
+    assert(hview.read_u32_be(0) == 0x11223344)
+    hview.secure_zero()
+    assert(hview.read_u32_be(0) == 0)
+end
+
+# 3. Dynamic function invocation (call_* & Fn)
+assert(ffi.call_i64(fn_ptr(add3_cb), [1, 2, 3]) == 321)
+fn_obj = ffi.func(fn_ptr(add3_cb), "add3_cb")
+assert(fn_obj.call_i64([4, 5, 6]) == 654 and "add3_cb" in str(fn_obj))
+too_many = False
+try
+    _ = ffi.call_i64(fn_ptr(add3_cb), [1, 2, 3, 4, 5, 6, 7])
+catch e
+    too_many = "ValueError" in e
+end
+assert(too_many)
+null_fn = False
+try
+    _nf = ffi.Fn(null_ptr(), "bad")
+catch e
+    null_fn = "FfiError" in e
+end
+assert(null_fn)
+if sys.is_windows()
+    with ffi.open_library("kernel32.dll") as k32
+        pid = k32.func("GetCurrentProcessId").call_i64([])
+        assert(pid > 0)
+        md = k32.func("MulDiv").call_i64([10, 20, 5])
+        assert(md == 40)
+    end
+    with ffi.open_library("ucrtbase.dll") as ucrt
+        assert(ucrt.func("pow").call_f64_2(2.0, 10.0) == 1024.0)
+    end
+end
+
+# 4. Sequential Cursor
+cur_buf = ffi.buffer(64)
+cur = cur_buf.cursor()
+cur.write_u8(0x7F)
+cur.write_u16_be(0xCAFE)
+pad = cur.align(4)
+assert(pad == 1 and cur.pos() == 4)
+cur.write_i32_le(-42)
+cur.write_f64_be(3.25)
+_wc = cur.write_cstr("hi")
+_ww = cur.write_wstr("ok")
+cur.rewind()
+assert(cur.read_u8() == 0x7F)
+assert(cur.read_u16_be() == 0xCAFE)
+_ = cur.align(4)
+assert(cur.read_i32_le() == -42)
+assert(cur.read_f64_be() == 3.25)
+assert(cur.read_cstr() == "hi")
+assert(cur.read_wstr() == "ok")
+assert(cur.remaining() >= 0 and not cur.is_eof())
+
+# 5. Numeric array readers & Arena builders
+with ffi.arena() as ar
+    p_i32 = ar.i32_array([-10, 0, 42])
+    p_u32 = ar.u32_array([1, 2, 3])
+    p_i64 = ar.i64_array([-10000000000, 99999999999])
+    p_f32 = ar.f32_array([1.5, -2.5])
+    p_f64 = ar.f64_array([3.125, -9.5])
+    p_cs = ar.cstr_array(["alpha", "beta"])
+    p_ptrs = ar.ptr_array([p_i32, p_u32], True)
+    assert(ffi.read_i32_array(p_i32, 3) == [-10, 0, 42])
+    assert(ffi.read_u32_array(p_u32, 3) == [1, 2, 3])
+    assert(ffi.read_i64_array(p_i64, 2) == [-10000000000, 99999999999])
+    assert(ffi.read_f32_array(p_f32, 2) == [1.5, -2.5])
+    assert(ffi.read_f64_array(p_f64, 2) == [3.125, -9.5])
+    assert(ffi.read_cstr_array(p_cs) == ["alpha", "beta"])
+    assert(len(ffi.read_ptr_array(p_ptrs, 3)) == 3)
+end
+
+# 6. secure_zero, page_size, open_any
+sz_buf = ffi.from_bytes(b"secret123")
+sz_buf.secure_zero()
+assert(sz_buf[0] == 0 and sz_buf[8] == 0)
+ps = ffi.page_size()
+assert(ps >= 4096 and (ps & (ps - 1)) == 0)
+assert(ffi.try_open_any(["no_such_lib_a.dll", "no_such_lib_b.dll"]).is_err())
+if sys.is_windows()
+    with ffi.open_any(["no_such_lib_a.dll", "kernel32.dll"]) as oa
+        assert(oa.is_open())
+    end
+end
+
+print("stdlib_ffi_batch4 ok")
+"@ "stdlib_ffi_batch4 ok"
+
+# std/thread hardening + Batches 1-3
+Run-Inline "stdlib_thread_hardening_and_batches" @"
+import thread
+import sys
+
+# 1. Hardening: GC stop-the-world while worker is blocked in Mutex.lock() & Channel.recv()
+gc_mu = thread.Mutex()
+gc_ch = thread.Channel[int]()
+gc_mu.lock()
+def _gc_mu_worker() -> void
+    gc_mu.lock()
+    gc_mu.unlock()
+end
+def _gc_ch_worker() -> void
+    _v = gc_ch.recv()
+end
+t_gc_mu = thread.spawn_fn(_gc_mu_worker)
+t_gc_ch = thread.spawn_fn(_gc_ch_worker)
+thread.sleep_ms(10)
+for i in range(16)
+    _tmp = [i, i + 1, i + 2]
+end
+sys.gc_collect()
+gc_mu.unlock()
+gc_ch.send(77)
+_ = t_gc_mu.join()
+_ = t_gc_ch.join()
+
+# 2. Hardening: worker exception propagation, try_join, double-join safety, detach, idempotent close/free
+def boom_fn() -> void
+    raise "WorkerBoom: something failed"
+end
+t_boom = thread.spawn_fn(boom_fn)
+rj = t_boom.try_join()
+assert(rj.is_err() and "WorkerBoom" in rj.unwrap_err())
+dbl_caught = False
+try
+    _ = t_boom.join()
+catch e
+    dbl_caught = "ThreadError" in e
+end
+assert(dbl_caught)
+
+t_det = thread.spawn_fn(fn() => thread.sleep_ms(5))
+t_det.detach()
+m_idemp = thread.Mutex()
+assert(m_idemp.try_lock())
+m_idemp.unlock()
+m_idemp.close()
+m_idemp.close()
+
+# 3. Batch 1: CondVar, RwLock, AtomicInt, AtomicBool, yield_now
+cv = thread.CondVar()
+cmu = thread.Mutex()
+ready = False
+def _cv_worker() -> void
+    global ready
+    thread.sleep_ms(10)
+    cmu.lock()
+    ready = True
+    cv.notify_one()
+    cmu.unlock()
+end
+cmu.lock()
+assert(not cv.wait_timeout_ms(cmu, 1))
+cmu.unlock()
+t_cv = thread.spawn_fn(_cv_worker)
+cmu.lock()
+while not ready
+    cv.wait(cmu)
+end
+cmu.unlock()
+_ = t_cv.join()
+cv.close()
+
+rw = thread.RwLock()
+assert(rw.try_read_lock())
+rw.read_unlock()
+with rw.read_guard()
+    assert(not rw.try_write_lock())
+end
+with rw.write_guard()
+    assert(not rw.try_read_lock())
+end
+rw.close()
+
+atom = thread.AtomicInt(0)
+def _atom_worker() -> void
+    for i in range(200)
+        _ = atom.fetch_add(1)
+    end
+end
+a_ts = thread.spawn_all([_atom_worker, _atom_worker])
+_codes1 = thread.join_all(a_ts)
+assert(atom.load() == 400)
+assert(atom.swap(10) == 400 and atom.load() == 10)
+assert(atom.compare_exchange(10, 20) and not atom.compare_exchange(10, 30))
+assert(atom.load() == 20)
+ab = thread.AtomicBool(False)
+assert(not ab.load() and not ab.swap(True) and ab.load())
+thread.yield_now()
+
+# 4. Batch 2: WaitGroup, bounded/O(1) Channel[T], IntChannel/StrChannel try_recv/timeout, Event, Semaphore, Barrier, Once
+wg = thread.WaitGroup()
+wg.add(1)
+assert(not wg.wait_timeout_ms(2))
+def _wg_worker() -> void
+    thread.sleep_ms(5)
+    wg.done()
+end
+t_wg = thread.spawn_fn(_wg_worker)
+assert(wg.wait_timeout_ms(1000))
+_ = t_wg.join()
+
+bch = thread.Channel[int](2)
+assert(bch.try_send(1) and bch.try_send(2) and not bch.try_send(3))
+assert(not bch.send_timeout_ms(3, 2))
+assert(bch.recv() == 1 and bch.recv() == 2)
+assert(bch.recv_timeout_ms(2) == None)
+for i in range(500)
+    bch.send(i)
+    assert(bch.recv() == i)
+end
+bch.close()
+
+ich = thread.IntChannel()
+assert(ich.try_recv() == None)
+ich.send(0)
+assert(ich.try_recv() == 0)
+assert(ich.recv_timeout_ms(2) == None)
+ich.free()
+ich.free()
+
+sch = thread.StrChannel()
+assert(sch.try_recv() == None)
+sch.send("")
+assert(sch.try_recv() == "")
+sch.free()
+
+ev = thread.Event()
+assert(not ev.wait_timeout_ms(2))
+def _ev_worker() -> void
+    thread.sleep_ms(5)
+    ev.set()
+end
+t_ev = thread.spawn_fn(_ev_worker)
+ev.wait()
+assert(ev.is_set())
+_ = t_ev.join()
+
+sem = thread.Semaphore(2)
+with sem.guard()
+    assert(sem.available() == 1 and sem.try_acquire())
+    assert(not sem.acquire_timeout_ms(2))
+    sem.release(1)
+end
+assert(sem.available() == 2)
+
+bar = thread.Barrier(3)
+bar_sum = thread.AtomicInt(0)
+def _bar_worker() -> void
+    _ = bar.wait()
+    _ = bar_sum.add(1)
+    _ = bar.wait()
+end
+bar_ts = thread.spawn_all([_bar_worker, _bar_worker, _bar_worker])
+_codes2 = thread.join_all(bar_ts)
+assert(bar_sum.load() == 3)
+
+once = thread.Once()
+once_runs = thread.AtomicInt(0)
+once_trues = thread.AtomicInt(0)
+once_ts: list[thread.Thread] = []
+def _once_body() -> void
+    _ = once_runs.inc()
+end
+def _once_worker() -> void
+    if once.call_once(_once_body)
+        _ = once_trues.inc()
+    end
+end
+for i in range(6)
+    once_ts.append(thread.spawn_fn(_once_worker))
+end
+_codes3 = thread.join_all(once_ts)
+assert(once.is_done() and once_runs.load() == 1 and once_trues.load() == 1)
+
+# 5. Batch 3: Future[T], spawn_value, ThreadPool, submit_value, parallel_map
+f_ok = thread.spawn_value(fn() -> int => 21 * 2)
+assert(f_ok.get() == 42 and f_ok.is_ok())
+
+def fail_val() -> int
+    raise "FutureBoom"
+    return 0
+end
+f_err = thread.spawn_value(fail_val)
+assert(f_err.try_get().is_err() and f_err.is_err())
+
+with thread.pool(4) as p
+    f1 = thread.submit_value(p, fn() -> int => 10 + 5)
+    f2 = thread.submit_value(p, fn() -> int => 20 + 5)
+    p.wait_idle()
+    assert(f1.get() == 15 and f2.get() == 25)
+end
+
+mapped = thread.parallel_map([1, 2, 3, 4, 5], fn(x: int) -> int => x * x, 3)
+assert(mapped == [1, 4, 9, 16, 25])
+
+print("stdlib_thread_hardening_and_batches ok")
+"@ "stdlib_thread_hardening_and_batches ok"
+
+# std/time + std/datetime hardening & upgrades
+Run-Inline "stdlib_time_and_datetime_hardening" @"
+import time
+import datetime
+import thread
+import sys
+
+# 1. std/time: high-res clocks, GC-parked sleep, Stopwatch pause/resume, Deadline, Duration, Instant
+assert(time.now_us() > 0 and time.now_ns() > 0)
+t0_ns = time.monotonic_ns()
+t0_us = time.monotonic_us()
+assert(t0_ns > 0 and t0_us > 0)
+time.sleep_us(1500)
+assert(time.monotonic_ns() >= t0_ns)
+assert(time.measure_us(fn() => time.sleep_ms(1)) >= 0)
+assert(time.measure_ns(fn() => time.sleep_us(100)) >= 0)
+
+# GC stop-the-world while worker is in time.sleep_ms
+t_slp = thread.spawn_fn(fn() => time.sleep_ms(30))
+thread.sleep_ms(5)
+sys.gc_collect()
+_ = t_slp.join()
+
+sw = time.Stopwatch()
+time.sleep_ms(5)
+sw.pause()
+assert(not sw.is_running())
+e1 = sw.elapsed_us()
+time.sleep_ms(10)
+e2 = sw.elapsed_us()
+assert(e1 == e2)
+sw.resume()
+assert(sw.is_running())
+_lu = sw.lap_us()
+
+dl = time.after_ms(50)
+dl.extend_ms(50)
+assert(not dl.expired() and dl.remaining_s() > 0.0 and "remaining" in str(dl))
+time.sleep_until_ms(time.monotonic_ms() + 1)
+
+d1 = time.duration_ms(1500)
+d2 = time.duration_secs(2)
+d3 = d1 + d2
+assert(d3.as_ms() == 3500 and (d2 - d1).as_ms() == 500 and (-d1).is_negative() and (-d1).abs() == d1)
+assert((d1 * 2).as_secs() == 3 and d1 < d2)
+assert(time.format_duration_us(450) == "450us" and time.format_duration_us(1500000) == "1.50s")
+
+inst1 = time.instant_now()
+inst2 = inst1.add(time.duration_ms(250))
+assert(inst2 > inst1 and inst2.duration_since(inst1).as_ms() == 250)
+
+# 2. std/datetime: strict calendar validation
+bad_dates = 0
+for c in [0, 1, 2, 3]
+    try
+        if c == 0
+            _bad_dt = datetime.of(2025, 2, 30)
+        elif c == 1
+            _bad_dt = datetime.of(2025, 13, 1)
+        elif c == 2
+            _bad_dt = datetime.of(2025, 1, 1, 25, 0, 0)
+        else
+            _bad_dt = datetime.of(2025, 1, 1, 0, 0, 0, True, 1000)
+        end
+    catch e
+        if "ValueError" in e
+            bad_dates += 1
+        end
+    end
+end
+assert(bad_dates == 4)
+
+# 3. Pre-1970 negative timestamps & wide year range
+apollo = datetime.of(1969, 7, 20, 20, 17, 40, True)
+assert(apollo.timestamp() < 0)
+apollo_rt = datetime.from_timestamp(apollo.timestamp(), True)
+assert(apollo_rt.iso() == "1969-07-20T20:17:40Z")
+d1900 = datetime.of(1900, 1, 1, 0, 0, 0, True)
+d2100 = datetime.of(2100, 12, 31, 23, 59, 59, True)
+assert(d1900.iso() == "1900-01-01T00:00:00Z" and d2100.iso() == "2100-12-31T23:59:59Z")
+
+# 4. Crash-proof format()
+dt_fmt = datetime.of(2025, 1, 15, 14, 5, 9, True, 42)
+formatted = dt_fmt.format("%Y-%m-%d %H:%M:%S.%L %z %Z %a %A %b %B %p %Q %")
+assert("2025-01-15 14:05:09.042 +0000 UTC Wed Wednesday Jan January PM %Q %" == formatted)
+
+# 5. Sub-second precision, calendar math, offsets
+dt_ms = datetime.from_timestamp_ms(1736942400123, True)
+assert(dt_ms.millisecond == 123 and dt_ms.iso_ms() == "2025-01-15T12:00:00.123Z")
+assert(dt_ms.add_ms(877).millisecond == 0 and dt_ms.add_ms(877).second == 1)
+assert(dt_ms.add_ms(500).diff_ms(dt_ms) == 500)
+assert(dt_ms.add_ms(1) > dt_ms)
+
+jan31 = datetime.of(2025, 1, 31, 10, 0, 0, True)
+assert(jan31.add_months(1).date_str() == "2025-02-28")
+leap_feb = datetime.of(2024, 2, 29, 10, 0, 0, True)
+assert(leap_feb.add_years(1).date_str() == "2025-02-28")
+assert(jan31.add_weeks(1).date_str() == "2025-02-07")
+assert(jan31.month_name() == "January" and datetime.day_of_year(2024, 3, 1) == 61)
+assert(jan31.start_of_day().iso_ms() == "2025-01-31T00:00:00.000Z")
+assert(jan31.end_of_day().iso_ms() == "2025-01-31T23:59:59.999Z")
+assert(jan31.replace(day=15, millisecond=250).iso_ms() == "2025-01-15T10:00:00.250Z")
+iw_y, iw_w = datetime.of(2025, 1, 1, 0, 0, 0, True).iso_week()
+assert(iw_y == 2025 and iw_w == 1)
+
+jst = dt_ms.with_offset(540)
+assert(jst.hour == 21 and jst.offset_str() == "+09:00" and jst.rfc3339() == "2025-01-15T21:00:00.123+09:00")
+assert(jst.to_utc().timestamp_ms() == dt_ms.timestamp_ms())
+
+# 6. parse_iso, strptime, rfc2822
+p1 = datetime.parse_iso("2025-01-15t12:30:45.5+09:00")
+assert(p1.millisecond == 500 and p1.tz_offset_min == 540 and p1.rfc3339() == "2025-01-15T12:30:45.500+09:00")
+p2 = datetime.parse_iso("2025-01-15")
+assert(p2.date_str() == "2025-01-15" and p2.hour == 0)
+assert(datetime.try_parse_iso("2025-02-30T00:00:00Z").is_err())
+
+sp1 = datetime.strptime("2025/01/15 02:05:09 PM", "%Y/%m/%d %I:%M:%S %p")
+assert(sp1.hour == 14 and sp1.minute == 5 and sp1.second == 9)
+sp2 = datetime.strptime("15 Jan 2025 12:30:00 +0900", "%d %b %Y %H:%M:%S %z")
+assert(sp2.tz_offset_min == 540 and sp2.month == 1)
+assert(datetime.try_strptime("bad", "%Y-%m-%d").is_err())
+
+r2822 = datetime.of(2025, 1, 15, 12, 30, 45, True).rfc2822()
+assert(r2822 == "Wed, 15 Jan 2025 12:30:45 GMT")
+assert(datetime.parse_rfc2822(r2822).iso() == "2025-01-15T12:30:45Z")
+assert(datetime.try_parse_rfc2822("not a date").is_err())
+
+print("stdlib_time_and_datetime_hardening ok")
+"@ "stdlib_time_and_datetime_hardening ok"
 
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {

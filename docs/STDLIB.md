@@ -191,7 +191,7 @@ def dump_dicts(path: str, rows: list[dict[str, str]], headers: list[str], delimi
 ## `std/datetime`
 
 ```ruby
-# NewPy Standard Library: datetime (UTC/local dates, ISO-8601, formatting, arithmetic)
+# NewPy Standard Library: datetime (UTC/local/offset dates, ms precision, ISO-8601/RFC3339/RFC2822, strptime, calendar math)
 
 class DateTime
   year: int
@@ -203,45 +203,67 @@ class DateTime
   weekday: int
   yearday: int
   is_utc: bool
+  millisecond: int
+  tz_offset_min: int
   def timestamp(self) -> int
+  def timestamp_ms(self) -> int
+  def timestamp_f(self) -> float
+  def offset_minutes(self) -> int
+  def offset_str(self) -> str
   def iso(self) -> str
+  def iso_ms(self) -> str
+  def rfc3339(self) -> str
+  def rfc2822(self) -> str
   def format(self, fmt: str) -> str
+  def add_ms(self, ms: int) -> DateTime
   def add_seconds(self, secs: int) -> DateTime
-  def add_days(self, days: int) -> DateTime
-  def diff_seconds(self, other: DateTime) -> int
-  def __str__(self) -> str
-
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
-  def __str__(self) -> str
   def add_minutes(self, mins: int) -> DateTime
   def add_hours(self, hours: int) -> DateTime
+  def add_days(self, days: int) -> DateTime
+  def add_weeks(self, weeks: int) -> DateTime
+  def add_months(self, months: int) -> DateTime
+  def add_years(self, years: int) -> DateTime
+  def diff_seconds(self, other: DateTime) -> int
+  def diff_ms(self, other: DateTime) -> int
+  def with_offset(self, offset_min: int) -> DateTime
+  def start_of_day(self) -> DateTime
+  def end_of_day(self) -> DateTime
+  def replace(self, year: int = -1, month: int = -1, day: int = -1, hour: int = -1, minute: int = -1, second: int = -1, millisecond: int = -1) -> DateTime
+  def iso_week(self) -> tuple[int, int]
   def date_str(self) -> str
   def time_str(self) -> str
   def weekday_name(self) -> str
+  def month_name(self) -> str
   def is_weekend(self) -> bool
   def compare(self, other: DateTime) -> int
   def is_before(self, other: DateTime) -> bool
   def is_after(self, other: DateTime) -> bool
   def to_utc(self) -> DateTime
   def to_local(self) -> DateTime
+  def __str__(self) -> str
   def __eq__(self, other: DateTime) -> bool
   def __lt__(self, other: DateTime) -> bool
   def __le__(self, other: DateTime) -> bool
   def __gt__(self, other: DateTime) -> bool
   def __ge__(self, other: DateTime) -> bool
+
 def from_timestamp(ts: int, utc: bool = True) -> DateTime
+def from_timestamp_ms(ts_ms: int, utc: bool = True, tz_offset_min: int = 0) -> DateTime
+def from_timestamp_offset(ts: int, offset_min: int, millisecond: int = 0) -> DateTime
 def utcnow() -> DateTime
 def now() -> DateTime
-def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True) -> DateTime
+def of(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0, utc: bool = True, millisecond: int = 0, tz_offset_min: int = 0) -> DateTime
+def local_offset_seconds() -> int
+def local_offset_minutes() -> int
 def parse_iso(s: str) -> DateTime
 def try_parse_iso(s: str) -> Result[DateTime, str]
+def strptime(s: str, fmt: str) -> DateTime
+def try_strptime(s: str, fmt: str) -> Result[DateTime, str]
+def parse_rfc2822(s: str) -> DateTime
+def try_parse_rfc2822(s: str) -> Result[DateTime, str]
 def is_leap_year(year: int) -> bool
 def days_in_month(year: int, month: int) -> int
+def day_of_year(year: int, month: int, day: int) -> int
 ```
 
 ## `std/db`
@@ -378,7 +400,10 @@ def try_base64url_decode_str(s: str) -> Result[str, str]
 ## `std/err`
 
 ```ruby
-# NewPy Standard Library: err (Structured Error parsing, formatting & Result[T, E])
+# NewPy Standard Library: err (Structured Error parsing, chaining, accumulation & Result[T, E])
+# ---------------------------------------------------------------------------
+# Standard Error Kind Constants
+# ---------------------------------------------------------------------------
 
 enum Result[T, E]
   Ok(T)
@@ -387,36 +412,88 @@ enum Result[T, E]
 impl Result[T, E]
   def is_ok(self) -> bool
   def is_err(self) -> bool
+  def is_ok_and(self, pred: (T) -> bool) -> bool
+  def is_err_and(self, pred: (E) -> bool) -> bool
   def unwrap(self) -> T
   def unwrap_or(self, default_val: T) -> T
   def expect(self, msg: str) -> T
   def unwrap_err(self) -> E
+  def expect_err(self, msg: str) -> E
   def map[U](self, f: (T) -> U) -> Result[U, E]
   def map_err[F](self, f: (E) -> F) -> Result[T, F]
+  def map_or[U](self, default_val: U, f: (T) -> U) -> U
+  def map_or_else[U](self, default_fn: (E) -> U, f: (T) -> U) -> U
   def and_then[U](self, f: (T) -> Result[U, E]) -> Result[U, E]
   def or_else[F](self, f: (E) -> Result[T, F]) -> Result[T, F]
+  def and_val[U](self, other: Result[U, E]) -> Result[U, E]
+  def or_val(self, other: Result[T, E]) -> Result[T, E]
+  def filter_or(self, pred: (T) -> bool, err_val: E) -> Result[T, E]
+  def filter_or_else(self, pred: (T) -> bool, err_fn: (T) -> E) -> Result[T, E]
   def ok(self) -> T?
   def err(self) -> E?
   def unwrap_or_else(self, f: (E) -> T) -> T
   def inspect(self, f: (T) -> void) -> Result[T, E]
   def inspect_err(self, f: (E) -> void) -> Result[T, E]
+  def context(self, msg: str) -> Result[T, str]
+  def with_context(self, f: () -> str) -> Result[T, str]
+  def to_error(self) -> Result[T, Error]
 
 class Error
   kind: str
   message: str
+  cause: Error? = None
   def __str__(self) -> str
-
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
-  def __str__(self) -> str
+  def __eq__(self, other: Error) -> bool
   def is_kind(self, expected: str) -> bool
+  def has_cause(self) -> bool
+  def depth(self) -> int
+  def root_cause(self) -> Error
+  def chain(self) -> list[Error]
+  def has_kind(self, expected: str) -> bool
+  def wrap(self, kind: str, message: str) -> Error
+  def with_context(self, ctx: str) -> Error
+  def full_message(self) -> str
+  def format_chain(self) -> str
+  def raise_it(self) -> void
 def parse(raw: str) -> Error
+def parse_chain(raw: str) -> Error
 def is_kind(raw: str, expected: str) -> bool
+def kind_of(raw: str) -> str
+def message_of(raw: str) -> str
 def format(kind: str, message: str) -> str
+def wrap_msg(context: str, cause: str) -> str
+def raise_kind(kind: str, message: str) -> void
+def ensure(cond: bool, kind: str, message: str) -> void
+def ok[T, E](val: T) -> Result[T, E]
+def fail[T, E](err_val: E) -> Result[T, E]
+def ok_str[T](val: T) -> Result[T, str]
+def err_str[T](msg: str) -> Result[T, str]
+def from_opt[T, E](opt: T?, err_val: E) -> Result[T, E]
+def from_opt_else[T, E](opt: T?, err_fn: () -> E) -> Result[T, E]
+def try_call[T](f: () -> T) -> Result[T, str]
+def try_call_err[T](f: () -> T) -> Result[T, Error]
+def collect[T, E](results: list[Result[T, E]]) -> Result[list[T], E]
+def partition[T, E](results: list[Result[T, E]]) -> tuple[list[T], list[E]]
+def ok_values[T, E](results: list[Result[T, E]]) -> list[T]
+def err_values[T, E](results: list[Result[T, E]]) -> list[E]
+
+class ErrorList
+  errors: list[Error]
+  def add(self, e: Error) -> void
+  def add_msg(self, kind: str, message: str) -> void
+  def add_raw(self, raw: str) -> void
+  def extend(self, other: ErrorList) -> void
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def has_errors(self) -> bool
+  def first(self) -> Error?
+  def has_kind(self, expected: str) -> bool
+  def messages(self) -> list[str]
+  def __str__(self) -> str
+  def to_error(self, kind: str = "MultiError") -> Error
+  def raise_if_any(self, kind: str = "MultiError") -> void
+  def to_result[T](self, val: T) -> Result[T, str]
+def error_list() -> ErrorList
 ```
 
 ## `std/ffi`
@@ -426,10 +503,20 @@ def format(kind: str, message: str) -> str
 def alloc(nbytes: int) -> ptr
 def realloc(p: ptr, nbytes: int) -> ptr
 def free(p: ptr) -> void
+def aligned_alloc(align: int, nbytes: int) -> ptr
+def aligned_free(p: ptr) -> void
+def aligned_free_fn_ptr() -> ptr
+def is_null(p: ptr) -> bool
 def ptr_add(p: ptr, offset: int) -> ptr
 def ptr_diff(a: ptr, b: ptr) -> int
+def ptr_to_int(p: ptr) -> int
+def int_to_ptr(addr: int) -> ptr
 def copy(dst: ptr, src: ptr, nbytes: int) -> void
 def zero(dst: ptr, nbytes: int) -> void
+def secure_zero(dst: ptr, nbytes: int) -> void
+def fill(dst: ptr, byte_val: int, nbytes: int) -> void
+def memcmp(a: ptr, b: ptr, nbytes: int) -> int
+def memeq(a: ptr, b: ptr, nbytes: int) -> bool
 def read_i8(p: ptr, offset: int = 0) -> int
 def read_u8(p: ptr, offset: int = 0) -> int
 def read_i16(p: ptr, offset: int = 0) -> int
@@ -452,11 +539,82 @@ def write_u64(p: ptr, val: int, offset: int = 0) -> void
 def write_f32(p: ptr, val: float, offset: int = 0) -> void
 def write_f64(p: ptr, val: float, offset: int = 0) -> void
 def write_ptr(p: ptr, val: ptr, offset: int = 0) -> void
+def read_i16_le(p: ptr, offset: int = 0) -> int
+def read_u16_le(p: ptr, offset: int = 0) -> int
+def read_i16_be(p: ptr, offset: int = 0) -> int
+def read_u16_be(p: ptr, offset: int = 0) -> int
+def read_i32_le(p: ptr, offset: int = 0) -> int
+def read_u32_le(p: ptr, offset: int = 0) -> int
+def read_i32_be(p: ptr, offset: int = 0) -> int
+def read_u32_be(p: ptr, offset: int = 0) -> int
+def read_i64_le(p: ptr, offset: int = 0) -> int
+def read_u64_le(p: ptr, offset: int = 0) -> int
+def read_i64_be(p: ptr, offset: int = 0) -> int
+def read_u64_be(p: ptr, offset: int = 0) -> int
+def read_f32_le(p: ptr, offset: int = 0) -> float
+def read_f32_be(p: ptr, offset: int = 0) -> float
+def read_f64_le(p: ptr, offset: int = 0) -> float
+def read_f64_be(p: ptr, offset: int = 0) -> float
+def write_i16_le(p: ptr, val: int, offset: int = 0) -> void
+def write_u16_le(p: ptr, val: int, offset: int = 0) -> void
+def write_i16_be(p: ptr, val: int, offset: int = 0) -> void
+def write_u16_be(p: ptr, val: int, offset: int = 0) -> void
+def write_i32_le(p: ptr, val: int, offset: int = 0) -> void
+def write_u32_le(p: ptr, val: int, offset: int = 0) -> void
+def write_i32_be(p: ptr, val: int, offset: int = 0) -> void
+def write_u32_be(p: ptr, val: int, offset: int = 0) -> void
+def write_i64_le(p: ptr, val: int, offset: int = 0) -> void
+def write_u64_le(p: ptr, val: int, offset: int = 0) -> void
+def write_i64_be(p: ptr, val: int, offset: int = 0) -> void
+def write_u64_be(p: ptr, val: int, offset: int = 0) -> void
+def write_f32_le(p: ptr, val: float, offset: int = 0) -> void
+def write_f32_be(p: ptr, val: float, offset: int = 0) -> void
+def write_f64_le(p: ptr, val: float, offset: int = 0) -> void
+def write_f64_be(p: ptr, val: float, offset: int = 0) -> void
 def read_cstr(p: ptr, max_len: int = -1) -> str
 def write_cstr(p: ptr, s: str, cap: int) -> void
 def cstr_ptr(s: str) -> ptr
+def read_wstr(p: ptr, max_units: int = -1) -> str
+def write_wstr(p: ptr, s: str, cap_units: int) -> int
+def read_cstr_array(p: ptr, count: int = -1) -> list[str]
+def read_ptr_array(p: ptr, count: int) -> list[ptr]
+def read_i32_array(p: ptr, count: int) -> list[int]
+def read_u32_array(p: ptr, count: int) -> list[int]
+def read_i64_array(p: ptr, count: int) -> list[int]
+def read_f32_array(p: ptr, count: int) -> list[float]
+def read_f64_array(p: ptr, count: int) -> list[float]
 def read_bytes(p: ptr, nbytes: int) -> bytes
 def write_bytes(p: ptr, data: bytes) -> void
+def last_errno() -> int
+def set_errno(val: int) -> void
+def last_os_error() -> int
+def format_os_error(code: int) -> str
+def dlerror() -> str
+def ptr_size() -> int
+def page_size() -> int
+def c_long_size() -> int
+def wchar_size() -> int
+def is_little_endian() -> bool
+def lib_name(base: str) -> str
+def call_i64(fn_p: ptr, args: list[int] = []) -> int
+def call_ptr(fn_p: ptr, args: list[int] = []) -> ptr
+def call_void(fn_p: ptr, args: list[int] = []) -> void
+def call_f64_1(fn_p: ptr, a0: float) -> float
+def call_f64_2(fn_p: ptr, a0: float, a1: float) -> float
+
+class Fn
+  handle: ptr
+  name: str
+  def __init__(self, handle: ptr, name: str = "<fn>")
+  def ptr(self) -> ptr
+  def call_i64(self, args: list[int] = []) -> int
+  def call_ptr(self, args: list[int] = []) -> ptr
+  def call_void(self, args: list[int] = []) -> void
+  def call_f64_1(self, a0: float) -> float
+  def call_f64_2(self, a0: float, a1: float) -> float
+  def __str__(self) -> str
+
+def func(fn_p: ptr, name: str = "<fn>") -> Fn
 def dlopen(path: str) -> ptr
 def dlsym(lib: ptr, name: str) -> ptr
 def dlclose(lib: ptr) -> void
@@ -470,28 +628,38 @@ class Library
   def is_open(self) -> bool
   def sym(self, name: str) -> ptr
   def try_sym(self, name: str) -> Result[ptr, str]
+  def has_sym(self, name: str) -> bool
+  def func(self, name: str) -> Fn
+  def try_func(self, name: str) -> Result[Fn, str]
   def close(self) -> void
   def __exit__(self) -> void
   def __str__(self) -> str
 
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
-  def __str__(self) -> str
 def open_library(path: str) -> Library
 def try_open_library(path: str) -> Result[Library, str]
+def open_self() -> Library
+def try_open_self() -> Result[Library, str]
+def open_any(candidates: list[str]) -> Library
+def try_open_any(candidates: list[str]) -> Result[Library, str]
 
 class Buffer
   def __init__(self, size: int)
   def ptr(self, offset: int = 0) -> ptr
   def len(self) -> int
   def bytes(self) -> bytes
+  def as_bytes(self) -> bytes
+  def to_bytes(self) -> bytes
+  def __getitem__(self, idx: int) -> int
+  def __setitem__(self, idx: int, val: int) -> void
   def zero(self) -> void
+  def secure_zero(self) -> void
+  def fill(self, byte_val: int, offset: int = 0, length: int = -1) -> void
   def slice(self, offset: int, length: int) -> bytes
+  def read_bytes(self, offset: int, length: int) -> bytes
   def copy_from(self, data: bytes, offset: int = 0) -> void
+  def write_bytes(self, data: bytes, offset: int = 0) -> void
+  def resize(self, new_size: int) -> void
+  def equals(self, other: Buffer) -> bool
   def read_i8(self, offset: int = 0) -> int
   def read_u8(self, offset: int = 0) -> int
   def read_i16(self, offset: int = 0) -> int
@@ -514,46 +682,147 @@ class Buffer
   def write_f32(self, val: float, offset: int = 0) -> void
   def write_f64(self, val: float, offset: int = 0) -> void
   def write_ptr(self, val: ptr, offset: int = 0) -> void
+  def read_i16_le(self, offset: int = 0) -> int
+  def read_u16_le(self, offset: int = 0) -> int
+  def read_i16_be(self, offset: int = 0) -> int
+  def read_u16_be(self, offset: int = 0) -> int
+  def read_i32_le(self, offset: int = 0) -> int
+  def read_u32_le(self, offset: int = 0) -> int
+  def read_i32_be(self, offset: int = 0) -> int
+  def read_u32_be(self, offset: int = 0) -> int
+  def read_i64_le(self, offset: int = 0) -> int
+  def read_u64_le(self, offset: int = 0) -> int
+  def read_i64_be(self, offset: int = 0) -> int
+  def read_u64_be(self, offset: int = 0) -> int
+  def read_f32_le(self, offset: int = 0) -> float
+  def read_f32_be(self, offset: int = 0) -> float
+  def read_f64_le(self, offset: int = 0) -> float
+  def read_f64_be(self, offset: int = 0) -> float
+  def write_i16_le(self, val: int, offset: int = 0) -> void
+  def write_u16_le(self, val: int, offset: int = 0) -> void
+  def write_i16_be(self, val: int, offset: int = 0) -> void
+  def write_u16_be(self, val: int, offset: int = 0) -> void
+  def write_i32_le(self, val: int, offset: int = 0) -> void
+  def write_u32_le(self, val: int, offset: int = 0) -> void
+  def write_i32_be(self, val: int, offset: int = 0) -> void
+  def write_u32_be(self, val: int, offset: int = 0) -> void
+  def write_i64_le(self, val: int, offset: int = 0) -> void
+  def write_u64_le(self, val: int, offset: int = 0) -> void
+  def write_i64_be(self, val: int, offset: int = 0) -> void
+  def write_u64_be(self, val: int, offset: int = 0) -> void
+  def write_f32_le(self, val: float, offset: int = 0) -> void
+  def write_f32_be(self, val: float, offset: int = 0) -> void
+  def write_f64_le(self, val: float, offset: int = 0) -> void
+  def write_f64_be(self, val: float, offset: int = 0) -> void
   def read_cstr(self, offset: int = 0) -> str
   def write_cstr(self, text: str, offset: int = 0) -> void
-  def as_bytes(self) -> bytes
+  def read_wstr(self, offset: int = 0) -> str
+  def write_wstr(self, text: str, offset: int = 0) -> int
+  def view(self, offset: int = 0, length: int = -1) -> View
+  def cursor(self) -> Cursor
   def __str__(self) -> str
 
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
+class View
+  def __init__(self, base: ptr, size: int)
+  def ptr(self, offset: int = 0) -> ptr
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def subview(self, offset: int, length: int) -> View
+  def to_bytes(self) -> bytes
+  def read_bytes(self, offset: int, length: int) -> bytes
+  def write_bytes(self, data: bytes, offset: int = 0) -> void
+  def zero(self) -> void
+  def secure_zero(self) -> void
+  def fill(self, byte_val: int, offset: int = 0, length: int = -1) -> void
+  def equals(self, other: View) -> bool
+  def __getitem__(self, idx: int) -> int
+  def __setitem__(self, idx: int, val: int) -> void
+  def read_i8(self, offset: int = 0) -> int  # ..read_ptr, read_*_le/be, write_*, write_*_le/be
+  def read_cstr(self, offset: int = 0) -> str
+  def write_cstr(self, text: str, offset: int = 0) -> void
+  def read_wstr(self, offset: int = 0) -> str
+  def write_wstr(self, text: str, offset: int = 0) -> int
+  def cursor(self) -> Cursor
   def __str__(self) -> str
+
+def view(base: ptr, size: int) -> View
+
+class Cursor
+  def __init__(self, v: View)
+  def pos(self) -> int
+  def len(self) -> int
+  def remaining(self) -> int
+  def is_eof(self) -> bool
+  def rewind(self) -> void
+  def seek(self, pos: int) -> void
+  def skip(self, n: int) -> void
+  def align(self, alignment: int) -> int
+  def read_i8(self) -> int  # ..read_ptr, read_*_le/be, write_*, write_*_le/be
+  def read_bytes(self, length: int) -> bytes
+  def read_cstr(self) -> str
+  def read_wstr(self) -> str
+  def write_bytes(self, data: bytes) -> void
+  def write_cstr(self, text: str) -> int
+  def write_wstr(self, text: str) -> int
+  def __str__(self) -> str
+
+def cursor(buf: Buffer) -> Cursor
+
 def buffer(size: int) -> Buffer
 def from_bytes(data: bytes) -> Buffer
+def cstr_buf(s: str) -> Buffer
+def wstr_buf(s: str) -> Buffer
 def out_ptr() -> Buffer
 def out_i32() -> Buffer
+def out_u32() -> Buffer
 def out_i64() -> Buffer
+def out_u64() -> Buffer
+def out_f32() -> Buffer
 def out_f64() -> Buffer
+def out_bool() -> Buffer
 
 class Handle
   label: str
   def __init__(self, raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle")
   def is_open(self) -> bool
   def ptr(self) -> ptr
+  def try_ptr(self) -> Result[ptr, str]
   def raw(self) -> ptr
   def close(self) -> void
   def release(self) -> ptr
+  def view(self, size: int) -> View
   def __exit__(self) -> void
   def __str__(self) -> str
 
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
-  def __str__(self) -> str
 def free_fn_ptr() -> ptr
 def handle(raw: ptr, dtor: ptr = null_ptr(), label: str = "Handle") -> Handle
 def managed_alloc(nbytes: int, label: str = "Alloc") -> Handle
+def managed_aligned_alloc(align: int, nbytes: int, label: str = "AlignedAlloc") -> Handle
+
+class Arena
+  def __init__(self)
+  def is_open(self) -> bool
+  def count(self) -> int
+  def alloc(self, nbytes: int) -> ptr
+  def aligned_alloc(self, align: int, nbytes: int) -> ptr
+  def track(self, raw: ptr, dtor: ptr = null_ptr()) -> ptr
+  def cstr(self, s: str) -> ptr
+  def wstr(self, s: str) -> ptr
+  def bytes_copy(self, data: bytes) -> ptr
+  def cstr_array(self, items: list[str]) -> ptr
+  def wstr_array(self, items: list[str]) -> ptr
+  def i32_array(self, items: list[int]) -> ptr
+  def u32_array(self, items: list[int]) -> ptr
+  def i64_array(self, items: list[int]) -> ptr
+  def f32_array(self, items: list[float]) -> ptr
+  def f64_array(self, items: list[float]) -> ptr
+  def ptr_array(self, items: list[ptr], null_terminated: bool = False) -> ptr
+  def reset(self) -> void
+  def close(self) -> void
+  def __exit__(self) -> void
+  def __str__(self) -> str
+
+def arena() -> Arena
 ```
 
 ## `std/fs`
@@ -1496,18 +1765,28 @@ def try_from_bytes(data: bytes) -> Result[Image, str]
 ```ruby
 # NewPy Standard Library: io (streams and console I/O)
 def read_line() -> str
+def try_read_line() -> str?
 def prompt(msg: str) -> str
 def read_all() -> str
+def read_bytes(max_bytes: int = -1) -> bytes
 def read_lines() -> list[str]
 def prompt_default(msg: str, default: str) -> str
 def prompt_int(msg: str, default: int = 0) -> int
+def prompt_int_strict(msg: str) -> int
 def prompt_float(msg: str, default: float = 0.0) -> float
+def prompt_float_strict(msg: str) -> float
 def confirm(msg: str, default: bool = False) -> bool
+def confirm_strict(msg: str) -> bool
+def stdin_is_tty() -> bool
+def stdout_is_tty() -> bool
+def stderr_is_tty() -> bool
 def is_tty() -> bool
 def write(s: str) -> void
 def writeln(s: str) -> void
+def write_bytes(data: bytes) -> void
 def ewrite(s: str) -> void
 def ewriteln(s: str) -> void
+def ewrite_bytes(data: bytes) -> void
 def flush() -> void
 def eflush() -> void
 ```
@@ -2406,20 +2685,25 @@ def gc_live_bytes() -> int
 ## `std/thread`
 
 ```ruby
-# NewPy Standard Library: thread (OS Threads, Mutex, WaitGroup, Shared, Channels)
+# NewPy Standard Library: thread (OS Threads, Mutex, CondVar, RwLock, Atomics, WaitGroup, Channels, ThreadPool)
 
 class Thread
   handle: ptr
   def join(self) -> int
+  def try_join(self) -> Result[int, str]
+  def detach(self) -> void
+  def is_finished(self) -> bool
 def spawn(func: ptr, arg: int = 0) -> Thread
 def current_id() -> int
 def cpu_count() -> int
 def sleep_ms(ms: int) -> void
+def yield_now() -> void
 
 class Mutex
   handle: ptr
   def __init__(self)
   def lock(self) -> void
+  def try_lock(self) -> bool
   def unlock(self) -> void
   def guard(self) -> LockGuard
   def with_lock(self, body: () -> void) -> void
@@ -2430,12 +2714,65 @@ class LockGuard
   def unlock(self) -> void
   def __exit__(self) -> void
 
+class CondVar
+  handle: ptr
+  def __init__(self)
+  def wait(self, mu: Mutex) -> void
+  def wait_timeout_ms(self, mu: Mutex, ms: int) -> bool
+  def notify_one(self) -> void
+  def notify_all(self) -> void
+  def close(self) -> void
+
+class ReadGuard
+  def unlock(self) -> void
+  def __exit__(self) -> void
+
+class WriteGuard
+  def unlock(self) -> void
+  def __exit__(self) -> void
+
+class RwLock
+  handle: ptr
+  def __init__(self)
+  def read_lock(self) -> void
+  def try_read_lock(self) -> bool
+  def read_unlock(self) -> void
+  def write_lock(self) -> void
+  def try_write_lock(self) -> bool
+  def write_unlock(self) -> void
+  def read_guard(self) -> ReadGuard
+  def write_guard(self) -> WriteGuard
+  def with_read(self, body: () -> void) -> void
+  def with_write(self, body: () -> void) -> void
+  def close(self) -> void
+
+class AtomicInt
+  def __init__(self, initial: int = 0)
+  def load(self) -> int
+  def store(self, val: int) -> void
+  def fetch_add(self, delta: int = 1) -> int
+  def fetch_sub(self, delta: int = 1) -> int
+  def add(self, delta: int = 1) -> int
+  def sub(self, delta: int = 1) -> int
+  def inc(self) -> int
+  def dec(self) -> int
+  def swap(self, val: int) -> int
+  def compare_exchange(self, expected: int, desired: int) -> bool
+
+class AtomicBool
+  def __init__(self, initial: bool = False)
+  def load(self) -> bool
+  def store(self, val: bool) -> void
+  def swap(self, val: bool) -> bool
+  def compare_exchange(self, expected: bool, desired: bool) -> bool
+
 class WaitGroup
   def __init__(self)
   def add(self, delta: int = 1) -> void
   def done(self) -> void
   def pending(self) -> int
   def wait(self) -> void
+  def wait_timeout_ms(self, ms: int) -> bool
 
 class Shared[T]
   def __init__(self, initial: T)
@@ -2448,6 +2785,8 @@ class IntChannel
   def __init__(self)
   def send(self, val: int) -> void
   def recv(self) -> int
+  def try_recv(self) -> int?
+  def recv_timeout_ms(self, ms: int) -> int?
   def len(self) -> int
   def close(self) -> void
   def is_closed(self) -> bool
@@ -2458,6 +2797,8 @@ class StrChannel
   def __init__(self)
   def send(self, val: str) -> void
   def recv(self) -> str
+  def try_recv(self) -> str?
+  def recv_timeout_ms(self, ms: int) -> str?
   def len(self) -> int
   def close(self) -> void
   def is_closed(self) -> bool
@@ -2467,45 +2808,152 @@ class Channel[T]
   mu: Mutex
   items: list[T]
   closed: bool
-  def __init__(self)
+  def __init__(self, capacity: int = 0)
   def send(self, val: T) -> void
+  def try_send(self, val: T) -> bool
+  def send_timeout_ms(self, val: T, ms: int) -> bool
   def try_recv(self) -> T?
   def drain(self) -> list[T]
   def recv(self) -> T?
+  def recv_timeout_ms(self, ms: int) -> T?
   def len(self) -> int
+  def capacity(self) -> int
   def close(self) -> void
   def is_closed(self) -> bool
+
+class Event
+  def __init__(self, initial: bool = False)
+  def set(self) -> void
+  def clear(self) -> void
+  def is_set(self) -> bool
+  def wait(self) -> void
+  def wait_timeout_ms(self, ms: int) -> bool
+
+class SemaphoreGuard
+  def release(self) -> void
+  def __exit__(self) -> void
+
+class Semaphore
+  def __init__(self, permits: int = 1)
+  def acquire(self) -> void
+  def try_acquire(self) -> bool
+  def acquire_timeout_ms(self, ms: int) -> bool
+  def release(self, n: int = 1) -> void
+  def available(self) -> int
+  def guard(self) -> SemaphoreGuard
+
+class Barrier
+  def __init__(self, parties: int)
+  def wait(self) -> int
+
+class Once
+  def __init__(self)
+  def is_done(self) -> bool
+  def call_once(self, f: () -> void) -> bool
+
+class Future[T]
+  def is_done(self) -> bool
+  def is_ok(self) -> bool
+  def is_err(self) -> bool
+  def wait(self) -> void
+  def wait_timeout_ms(self, ms: int) -> bool
+  def get(self) -> T
+  def try_get(self) -> Result[T, str]
+
 def spawn_fn(f: () -> void) -> Thread
 def spawn_all(fns: list[() -> void]) -> list[Thread]
 def join_all(threads: list[Thread]) -> list[int]
 def shared[T](initial: T) -> Shared[T]
+def spawn_value[T](f: () -> T) -> Future[T]
+
+class ThreadPool
+  def __init__(self, workers: int = 0)
+  def submit(self, task: () -> void) -> void
+  def wait_idle(self) -> void
+  def active_workers(self) -> int
+  def pending_tasks(self) -> int
+  def worker_count(self) -> int
+  def shutdown(self) -> void
+  def __exit__(self) -> void
+  def __str__(self) -> str
+
+def pool(workers: int = 0) -> ThreadPool
+def submit_value[T](p: ThreadPool, f: () -> T) -> Future[T]
+def parallel_map[T, U](items: list[T], f: (T) -> U, workers: int = 0) -> list[U]
 ```
 
 ## `std/time`
 
 ```ruby
-# NewPy Standard Library: time
+# NewPy Standard Library: time (High-resolution clocks, Duration, Instant, Stopwatch, Deadline)
 def now_ms() -> int
+def now_us() -> int
+def now_ns() -> int
 def monotonic_ms() -> int
+def monotonic_us() -> int
+def monotonic_ns() -> int
 def sleep_ms(ms: int) -> void
+def sleep_us(us: int) -> void
 def sleep(secs: float) -> void
+def sleep_until_ms(target_monotonic_ms: int) -> void
 def now_s() -> float
+
+class Duration
+  def __init__(self, us: int)
+  def as_us(self) -> int
+  def as_ms(self) -> int
+  def as_secs(self) -> int
+  def as_secs_f(self) -> float
+  def abs(self) -> Duration
+  def is_zero(self) -> bool
+  def is_negative(self) -> bool
+  def __add__(self, other: Duration) -> Duration
+  def __sub__(self, other: Duration) -> Duration
+  def __neg__(self) -> Duration
+  def __mul__(self, factor: int) -> Duration
+  def __eq__(self, other: Duration) -> bool
+  def __lt__(self, other: Duration) -> bool
+  def __le__(self, other: Duration) -> bool
+  def __gt__(self, other: Duration) -> bool
+  def __ge__(self, other: Duration) -> bool
+  def __str__(self) -> str
+
+def duration_us(us: int) -> Duration
+def duration_ms(ms: int) -> Duration
+def duration_secs(s: int) -> Duration
+def duration_secs_f(s: float) -> Duration
+def duration_mins(m: int) -> Duration
+def duration_hours(h: int) -> Duration
+def duration_days(d: int) -> Duration
+
+class Instant
+  def elapsed(self) -> Duration
+  def elapsed_ms(self) -> int
+  def elapsed_us(self) -> int
+  def elapsed_ns(self) -> int
+  def duration_since(self, earlier: Instant) -> Duration
+  def add(self, d: Duration) -> Instant
+  def __eq__(self, other: Instant) -> bool
+  def __lt__(self, other: Instant) -> bool
+  def __le__(self, other: Instant) -> bool
+  def __gt__(self, other: Instant) -> bool
+  def __ge__(self, other: Instant) -> bool
+
+def instant_now() -> Instant
 
 class Stopwatch
   start_ms: int
   def __init__(self)
+  def elapsed_ns(self) -> int
+  def elapsed_us(self) -> int
   def elapsed_ms(self) -> int
   def elapsed_s(self) -> float
   def lap_ms(self) -> int
+  def lap_us(self) -> int
+  def pause(self) -> void
+  def resume(self) -> void
+  def is_running(self) -> bool
   def reset(self) -> void
-  def __str__(self) -> str
-
-class CompletedBytes
-  returncode: int
-  stdout: bytes
-  stderr: bytes
-  def ok(self) -> bool
-  def check(self) -> CompletedBytes
   def __str__(self) -> str
 
 class Deadline
@@ -2513,8 +2961,16 @@ class Deadline
   def __init__(self, duration_ms: int)
   def expired(self) -> bool
   def remaining_ms(self) -> int
+  def remaining_s(self) -> float
+  def extend_ms(self, extra_ms: int) -> void
+  def sleep_remaining(self) -> void
+  def __str__(self) -> str
+
 def after_ms(duration_ms: int) -> Deadline
 def measure_ms(body: () -> void) -> int
+def measure_us(body: () -> void) -> int
+def measure_ns(body: () -> void) -> int
+def format_duration_us(us: int) -> str
 def format_duration(ms: int) -> str
 ```
 

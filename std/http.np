@@ -1442,15 +1442,25 @@ def _read_chunked_body_buffered(conn: net.TcpStream, initial: bytes, max_body_by
             raise "HttpError: empty chunk size"
         end
         chunk_sz = 0
+        rem_cap = max_body_bytes - len(out)
+        if rem_cap < 0
+            rem_cap = 0
+        end
         for i in range(len(sz_str))
             hv = _hex_val(ord(sz_str[i]))
             if hv < 0
                 raise f"HttpError: invalid chunk size '{sz_str}'"
             end
+            if chunk_sz > (rem_cap - hv) // 16
+                raise "HttpError: chunked request body exceeds max_body_bytes"
+            end
             chunk_sz = chunk_sz * 16 + hv
         end
         if chunk_sz == 0
             while _find_bytes(buf, b"\r\n", 0) < 0
+                if len(buf) >= 65536
+                    raise "HttpError: chunked trailers exceed 64KB limit"
+                end
                 part = conn.recv(4096)
                 if len(part) == 0
                     break
@@ -1480,13 +1490,19 @@ def _read_chunked_body_buffered(conn: net.TcpStream, initial: bytes, max_body_by
 end
 
 def read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> ServerRequest
+    if max_body_bytes < 0
+        raise "HttpError: max_body_bytes must be non-negative"
+    end
     raw_buf = bytes(0)
     hdr_end = -1
+    max_hdr_read = 65536 + 4
     while hdr_end < 0
-        if len(raw_buf) >= 65536
+        rem = max_hdr_read - len(raw_buf)
+        if rem <= 0
             raise "HttpError: HTTP request headers exceed 64KB limit"
         end
-        part = conn.recv(4096)
+        want = 4096 if rem > 4096 else rem
+        part = conn.recv(want)
         if len(part) == 0
             break
         end
@@ -1495,6 +1511,9 @@ def read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> ServerR
     end
     if hdr_end < 0
         raise "HttpError: incomplete or empty HTTP request"
+    end
+    if hdr_end > 65536
+        raise "HttpError: HTTP request headers exceed 64KB limit"
     end
     raw_head = raw_buf[:hdr_end].to_str()
     leftover = raw_buf[hdr_end + 4:]
@@ -1550,8 +1569,23 @@ def read_request(conn: net.TcpStream, max_body_bytes: int = 16777216) -> ServerR
         end
     end
     content = b""
-    is_chunked = ("transfer-encoding" in hdrs) and ("chunked" in hdrs["transfer-encoding"].lower())
+    has_te = "transfer-encoding" in hdrs
+    has_cl = "content-length" in hdrs
+    if has_te and has_cl
+        raise "HttpError: ambiguous request with both Transfer-Encoding and Content-Length"
+    end
+    is_chunked = False
+    if has_te
+        te_val = hdrs["transfer-encoding"].strip().lower()
+        if te_val != "chunked"
+            raise f"HttpError: unsupported Transfer-Encoding '{hdrs['transfer-encoding']}'"
+        end
+        is_chunked = True
+    end
     if is_chunked
+        if len(leftover) > max_body_bytes + 65536
+            raise "HttpError: chunked request body exceeds max_body_bytes"
+        end
         content = _read_chunked_body_buffered(conn, leftover, max_body_bytes)
     elif "content-length" in hdrs
         cl_str = hdrs["content-length"].strip()
@@ -1749,12 +1783,28 @@ def static_file_response(root_dir: str, req_path: str) -> ServerResponse
     target = base
     for seg in segs
         target = target + "/" + seg
+        if fs.is_symlink(target)
+            return text_response("Forbidden", 403)
+        end
     end
     if fs.is_dir(target)
         target = target + "/index.html"
+        if fs.is_symlink(target)
+            return text_response("Forbidden", 403)
+        end
     end
     if not fs.is_file(target)
         return text_response("Not Found", 404)
+    end
+    real_root = fs.realpath(base).replace("\\", "/")
+    while real_root.endswith("/")
+        real_root = real_root[:len(real_root) - 1]
+    end
+    real_target = fs.realpath(target).replace("\\", "/")
+    if real_root != "" and real_target != ""
+        if real_target != real_root and not real_target.startswith(real_root + "/")
+            return text_response("Forbidden", 403)
+        end
     end
     return file_response(target, 200)
 end

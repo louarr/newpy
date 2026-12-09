@@ -18,6 +18,7 @@ private:
     bool match(TokenKind kind);
     const Token& expect(TokenKind kind, const std::string& msg);
     void skip_separators();
+    bool at_implicit_newline() const;
     void expect_stmt_end();
 
     // Statements
@@ -75,6 +76,7 @@ private:
 
     std::vector<Token> tokens_;
     size_t pos_ = 0;
+    int embedded_block_depth_ = 0;
 };
 
 // Deep-clone utilities for function monomorphization

@@ -28,7 +28,9 @@ __asm__(
 #include <string.h>
 #include <math.h>
 #include <stdbool.h>
+#include <errno.h>
 #include <limits.h>
+#include <wchar.h>
 #ifdef _MSC_VER
 #define NP_NORETURN __declspec(noreturn)
 #else
@@ -41,18 +43,20 @@ __asm__(
 #include <windows.h>
 #include <winhttp.h>
 #include <direct.h>
+#include <fcntl.h>
 #include <io.h>
+#include <malloc.h>
 #include <process.h>
 #include <sys/stat.h>
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <dirent.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sched.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/select.h>
@@ -3485,7 +3489,64 @@ void np_io_flush_stderr(void) {
     fflush(stderr);
 }
 
+static int64_t np_io_handle_is_tty(int fd_kind) {
+#ifdef _WIN32
+    DWORD std_id = STD_OUTPUT_HANDLE;
+    if (fd_kind == 0) std_id = STD_INPUT_HANDLE;
+    else if (fd_kind == 2) std_id = STD_ERROR_HANDLE;
+    HANDLE h = GetStdHandle(std_id);
+    DWORD mode = 0;
+    return (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) ? 1 : 0;
+#else
+    int fd = STDOUT_FILENO;
+    if (fd_kind == 0) fd = STDIN_FILENO;
+    else if (fd_kind == 2) fd = STDERR_FILENO;
+    return isatty(fd) ? 1 : 0;
+#endif
+}
+
+int64_t np_io_stdin_is_tty(void) { return np_io_handle_is_tty(0); }
+int64_t np_io_stdout_is_tty(void) { return np_io_handle_is_tty(1); }
+int64_t np_io_stderr_is_tty(void) { return np_io_handle_is_tty(2); }
+
+int64_t np_io_stdin_eof(void) {
+    return feof(stdin) ? 1 : 0;
+}
+
+static void np_io_write_stream_bytes(FILE* fp, int fd_kind, const void* src, int64_t nbytes) {
+    if (!fp || !src || nbytes <= 0) return;
+#ifdef _WIN32
+    int prev_mode = -1;
+    if (!np_io_handle_is_tty(fd_kind)) {
+        fflush(fp);
+        prev_mode = _setmode(_fileno(fp), _O_BINARY);
+    }
+    (void)fwrite(src, 1, (size_t)nbytes, fp);
+    if (prev_mode >= 0) {
+        fflush(fp);
+        (void)_setmode(_fileno(fp), prev_mode);
+    }
+#else
+    (void)fd_kind;
+    (void)fwrite(src, 1, (size_t)nbytes, fp);
+#endif
+}
+
+void np_io_write_stdout_bytes(const void* src, int64_t nbytes) {
+    np_io_write_stream_bytes(stdout, 1, src, nbytes);
+}
+
+void np_io_write_stderr_bytes(const void* src, int64_t nbytes) {
+    np_io_write_stream_bytes(stderr, 2, src, nbytes);
+}
+
 char* np_io_read_all_stdin(void) {
+#ifdef _WIN32
+    int prev_mode = -1;
+    if (!np_io_handle_is_tty(0)) {
+        prev_mode = _setmode(_fileno(stdin), _O_BINARY);
+    }
+#endif
     size_t cap = 256;
     size_t len = 0;
     char* buf = (char*)np_alloc((int64_t)cap);
@@ -3497,6 +3558,11 @@ char* np_io_read_all_stdin(void) {
         }
         buf[len++] = (char)ch;
     }
+#ifdef _WIN32
+    if (prev_mode >= 0) {
+        (void)_setmode(_fileno(stdin), prev_mode);
+    }
+#endif
     buf[len] = '\0';
     return buf;
 }
@@ -3520,26 +3586,98 @@ int64_t np_time_now_ms(void) {
 #endif
 }
 
-int64_t np_time_monotonic_ms(void) {
+int64_t np_time_now_us(void) {
 #ifdef _WIN32
-    return (int64_t)GetTickCount64();
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli;
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    uint64_t ticks = uli.QuadPart;
+    const uint64_t epoch_offset = 116444736000000000ULL;
+    if (ticks < epoch_offset) return 0;
+    return (int64_t)((ticks - epoch_offset) / 10ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+#endif
+}
+
+int64_t np_time_now_ns(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli;
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    uint64_t ticks = uli.QuadPart;
+    const uint64_t epoch_offset = 116444736000000000ULL;
+    if (ticks < epoch_offset) return 0;
+    return (int64_t)((ticks - epoch_offset) * 100ULL);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+#endif
+}
+
+int64_t np_time_monotonic_ns(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, cnt;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&cnt);
+    if (freq.QuadPart <= 0) return 0;
+    int64_t q = cnt.QuadPart / freq.QuadPart;
+    int64_t r = cnt.QuadPart % freq.QuadPart;
+    return q * 1000000000LL + (r * 1000000000LL) / freq.QuadPart;
 #else
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000L);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 #endif
+}
+
+int64_t np_time_monotonic_us(void) {
+    return np_time_monotonic_ns() / 1000LL;
+}
+
+int64_t np_time_monotonic_ms(void) {
+    return np_time_monotonic_ns() / 1000000LL;
 }
 
 void np_time_sleep_ms(int64_t ms) {
     if (ms <= 0) return;
+    np_gc_park_enter();
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
     struct timespec req;
     req.tv_sec = (time_t)(ms / 1000);
     req.tv_nsec = (long)((ms % 1000) * 1000000L);
-    nanosleep(&req, NULL);
+    while (nanosleep(&req, &req) == -1 && errno == EINTR) {
+    }
 #endif
+    np_gc_park_exit();
+}
+
+void np_time_sleep_us(int64_t us) {
+    if (us <= 0) return;
+    np_gc_park_enter();
+#ifdef _WIN32
+    if (us >= 1000) {
+        Sleep((DWORD)(us / 1000));
+    } else {
+        SwitchToThread();
+    }
+#else
+    struct timespec req;
+    req.tv_sec = (time_t)(us / 1000000);
+    req.tv_nsec = (long)((us % 1000000) * 1000L);
+    while (nanosleep(&req, &req) == -1 && errno == EINTR) {
+    }
+#endif
+    np_gc_park_exit();
 }
 
 /* --- random (SplitMix64 + xorshift64*) --- */
@@ -3913,6 +4051,71 @@ void* np_fs_read_all_open(const char* path) {
         }
     }
     fclose(f);
+    NpRawBytes* rb = (NpRawBytes*)np_alloc_finalizable((int64_t)sizeof(NpRawBytes), np_rawbytes_finalizer);
+    if (!rb) {
+        free(buf);
+        np_throw("IOError: out of memory");
+    }
+    rb->data = buf;
+    rb->len = (int64_t)len;
+    return rb;
+}
+
+void* np_io_read_stdin_bytes_open(int64_t max_bytes) {
+#ifdef _WIN32
+    int prev_mode = -1;
+    if (!np_io_handle_is_tty(0)) {
+        prev_mode = _setmode(_fileno(stdin), _O_BINARY);
+    }
+#endif
+    size_t cap = 4096;
+    size_t len = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf) {
+#ifdef _WIN32
+        if (prev_mode >= 0) (void)_setmode(_fileno(stdin), prev_mode);
+#endif
+        np_throw("IOError: out of memory reading stdin");
+    }
+    for (;;) {
+        if (max_bytes >= 0 && (int64_t)len >= max_bytes) {
+            break;
+        }
+        if (len == cap) {
+            cap *= 2;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+#ifdef _WIN32
+                if (prev_mode >= 0) (void)_setmode(_fileno(stdin), prev_mode);
+#endif
+                np_throw("IOError: out of memory reading stdin");
+            }
+            buf = nb;
+        }
+        size_t want = cap - len;
+        if (max_bytes >= 0) {
+            size_t rem = (size_t)(max_bytes - (int64_t)len);
+            if (rem < want) want = rem;
+        }
+        size_t got = fread(buf + len, 1, want, stdin);
+        len += got;
+        if (got == 0) {
+            if (ferror(stdin)) {
+                free(buf);
+#ifdef _WIN32
+                if (prev_mode >= 0) (void)_setmode(_fileno(stdin), prev_mode);
+#endif
+                np_throw("IOError: failed reading binary stdin");
+            }
+            break;
+        }
+    }
+#ifdef _WIN32
+    if (prev_mode >= 0) {
+        (void)_setmode(_fileno(stdin), prev_mode);
+    }
+#endif
     NpRawBytes* rb = (NpRawBytes*)np_alloc_finalizable((int64_t)sizeof(NpRawBytes), np_rawbytes_finalizer);
     if (!rb) {
         free(buf);
@@ -4507,8 +4710,7 @@ void* np_ffi_alloc(int64_t nbytes) {
     size_t sz = (nbytes == 0) ? 1 : (size_t)nbytes;
     void* p = calloc(1, sz);
     if (!p) {
-        fprintf(stderr, "NewPy Runtime Error: out of memory in ffi.alloc(%lld)\n", (long long)nbytes);
-        exit(1);
+        np_throwf("MemoryError: out of memory in ffi.alloc(%lld)", (long long)nbytes);
     }
     return p;
 }
@@ -4520,8 +4722,7 @@ void* np_ffi_realloc(void* p, int64_t nbytes) {
     size_t sz = (nbytes == 0) ? 1 : (size_t)nbytes;
     void* np = realloc(p, sz);
     if (!np) {
-        fprintf(stderr, "NewPy Runtime Error: out of memory in ffi.realloc(%lld)\n", (long long)nbytes);
-        exit(1);
+        np_throwf("MemoryError: out of memory in ffi.realloc(%lld)", (long long)nbytes);
     }
     return np;
 }
@@ -4576,6 +4777,7 @@ int64_t np_ffi_handle_is_open(void* vh) {
 
 void np_ffi_handle_close(void* vh) {
     np_ffi_handle_finalize(vh);
+    if (vh) np_gc_set_finalizer(vh, NULL);
 }
 
 void* np_ffi_handle_release(void* vh) {
@@ -4585,6 +4787,7 @@ void* np_ffi_handle_release(void* vh) {
     h->closed = 1;
     h->raw = NULL;
     h->dtor = NULL;
+    np_gc_set_finalizer(h, NULL);
     return raw;
 }
 
@@ -4604,7 +4807,7 @@ void* np_ffi_ptr_add(void* p, int64_t offset) {
 }
 
 int64_t np_ffi_ptr_diff(const void* a, const void* b) {
-    return (int64_t)((const uint8_t*)a - (const uint8_t*)b);
+    return (int64_t)((uintptr_t)a - (uintptr_t)b);
 }
 
 void np_ffi_copy(void* dst, const void* src, int64_t nbytes) {
@@ -4717,35 +4920,121 @@ char* np_ffi_read_cstr_n(const void* p, int64_t max_len) {
     return out;
 }
 
-void np_ffi_write_cstr(void* p, const char* s, int64_t cap) {
+int64_t np_ffi_write_cstr_n(void* p, const char* s, int64_t cap) {
     if (!p) np_throw("RuntimeError: null pointer in ffi.write_cstr");
-    if (cap <= 0) return;
+    if (cap <= 0) return 0;
     if (!s) s = "";
     size_t slen = strlen(s);
     size_t take = (slen < (size_t)(cap - 1)) ? slen : (size_t)(cap - 1);
+    if (take < slen && take > 0 && (((uint8_t)s[take]) & 0xC0) == 0x80) {
+        while (take > 0 && (((uint8_t)s[take - 1]) & 0xC0) == 0x80) {
+            take--;
+        }
+        if (take > 0) take--;
+    }
     if (take > 0) memcpy(p, s, take);
     ((char*)p)[take] = '\0';
+    return (int64_t)take;
+}
+
+void np_ffi_write_cstr(void* p, const char* s, int64_t cap) {
+    (void)np_ffi_write_cstr_n(p, s, cap);
 }
 
 void* np_ffi_cstr_ptr(const char* s) {
     return (void*)(s ? s : "");
 }
 
-void* np_ffi_dlopen(const char* path) {
-    if (!path || path[0] == '\0') return NULL;
-#ifdef _WIN32
-    return (void*)LoadLibraryA(path);
+#ifdef _MSC_VER
+static __declspec(thread) char g_np_ffi_dlerror[512] = "";
 #else
-    return dlopen(path, RTLD_LAZY);
+static _Thread_local char g_np_ffi_dlerror[512] = "";
+#endif
+
+#ifdef _WIN32
+static void np_ffi_set_dlerror_win32(DWORD err) {
+    if (err == 0) {
+        g_np_ffi_dlerror[0] = '\0';
+        return;
+    }
+    LPWSTR wbuf = NULL;
+    DWORD n = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        NULL, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPWSTR)&wbuf, 0, NULL);
+    if (n > 0 && wbuf) {
+        while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ')) {
+            wbuf[--n] = L'\0';
+        }
+        char* u8 = np_fs_w_to_u8_malloc(wbuf);
+        LocalFree(wbuf);
+        if (u8) {
+            snprintf(g_np_ffi_dlerror, sizeof(g_np_ffi_dlerror), "%s", u8);
+            free(u8);
+            return;
+        }
+    } else if (wbuf) {
+        LocalFree(wbuf);
+    }
+    snprintf(g_np_ffi_dlerror, sizeof(g_np_ffi_dlerror), "Win32 error %lu", (unsigned long)err);
+}
+#else
+static void np_ffi_set_dlerror_posix(const char* err) {
+    if (err && err[0] != '\0') {
+        snprintf(g_np_ffi_dlerror, sizeof(g_np_ffi_dlerror), "%s", err);
+    } else {
+        g_np_ffi_dlerror[0] = '\0';
+    }
+}
+#endif
+
+void* np_ffi_dlopen(const char* path) {
+    g_np_ffi_dlerror[0] = '\0';
+    if (!path || path[0] == '\0') {
+        snprintf(g_np_ffi_dlerror, sizeof(g_np_ffi_dlerror), "empty library path");
+        return NULL;
+    }
+#ifdef _WIN32
+    wchar_t* wp = np_fs_u8_to_w(path);
+    if (!wp) {
+        np_ffi_set_dlerror_win32(GetLastError());
+        return NULL;
+    }
+    HMODULE h = LoadLibraryW(wp);
+    free(wp);
+    if (!h) {
+        np_ffi_set_dlerror_win32(GetLastError());
+    }
+    return (void*)h;
+#else
+    dlerror();
+    void* h = dlopen(path, RTLD_LAZY);
+    if (!h) {
+        np_ffi_set_dlerror_posix(dlerror());
+    }
+    return h;
 #endif
 }
 
 void* np_ffi_dlsym(void* lib, const char* name) {
-    if (!lib || !name || name[0] == '\0') return NULL;
+    g_np_ffi_dlerror[0] = '\0';
+    if (!lib || !name || name[0] == '\0') {
+        snprintf(g_np_ffi_dlerror, sizeof(g_np_ffi_dlerror), "invalid library handle or symbol name");
+        return NULL;
+    }
 #ifdef _WIN32
-    return (void*)GetProcAddress((HMODULE)lib, name);
+    FARPROC p = GetProcAddress((HMODULE)lib, name);
+    if (!p) {
+        np_ffi_set_dlerror_win32(GetLastError());
+    }
+    return (void*)p;
 #else
-    return dlsym(lib, name);
+    dlerror();
+    void* p = dlsym(lib, name);
+    const char* err = dlerror();
+    if (err) {
+        np_ffi_set_dlerror_posix(err);
+    }
+    return p;
 #endif
 }
 
@@ -4755,6 +5044,810 @@ void np_ffi_dlclose(void* lib) {
     FreeLibrary((HMODULE)lib);
 #else
     dlclose(lib);
+#endif
+}
+
+char* np_ffi_dlerror(void) {
+    return np_strdup_gc(g_np_ffi_dlerror);
+}
+
+/* --- Aligned allocation --- */
+
+void* np_ffi_aligned_alloc(int64_t align, int64_t nbytes) {
+    if (align <= 0 || (align & (align - 1)) != 0) {
+        np_throwf("ValueError: ffi.aligned_alloc alignment must be a positive power of 2, got %lld", (long long)align);
+    }
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.aligned_alloc size cannot be negative (%lld)", (long long)nbytes);
+    }
+    size_t sz = (nbytes == 0) ? 1 : (size_t)nbytes;
+    size_t al = (size_t)align;
+    void* p = NULL;
+#ifdef _WIN32
+    p = _aligned_malloc(sz, al);
+#else
+    if (al < sizeof(void*)) al = sizeof(void*);
+    if (posix_memalign(&p, al, sz) != 0) {
+        p = NULL;
+    }
+#endif
+    if (!p) {
+        np_throwf("MemoryError: out of memory in ffi.aligned_alloc(%lld, %lld)", (long long)align, (long long)nbytes);
+    }
+    memset(p, 0, sz);
+    return p;
+}
+
+void np_ffi_aligned_free(void* p) {
+    if (!p) return;
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    free(p);
+#endif
+}
+
+void* np_ffi_aligned_free_fn_ptr(void) {
+    NpFfiDtorFn fn = np_ffi_aligned_free;
+    void* out = NULL;
+    memcpy(&out, &fn, sizeof(out));
+    return out;
+}
+
+/* --- Pointer / memory helpers --- */
+
+int64_t np_ffi_ptr_to_int(const void* p) {
+    return (int64_t)(uintptr_t)p;
+}
+
+void* np_ffi_int_to_ptr(int64_t addr) {
+    return (void*)(uintptr_t)addr;
+}
+
+void np_ffi_fill(void* dst, int64_t byte_val, int64_t nbytes) {
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.fill size cannot be negative (%lld)", (long long)nbytes);
+    }
+    if (nbytes == 0) return;
+    if (!dst) {
+        np_throw("RuntimeError: null pointer in ffi.fill");
+    }
+    memset(dst, (int)(byte_val & 0xFF), (size_t)nbytes);
+}
+
+int64_t np_ffi_memcmp(const void* a, const void* b, int64_t nbytes) {
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.memcmp size cannot be negative (%lld)", (long long)nbytes);
+    }
+    if (nbytes == 0) return 0;
+    if (!a || !b) {
+        np_throw("RuntimeError: null pointer in ffi.memcmp");
+    }
+    int r = memcmp(a, b, (size_t)nbytes);
+    return (r < 0) ? -1 : (r > 0 ? 1 : 0);
+}
+
+/* --- GC-finalized Library handle --- */
+
+typedef struct NpFfiLib {
+    void* handle;
+    int owned;
+    int closed;
+} NpFfiLib;
+
+static void np_ffi_lib_finalize(void* mem) {
+    NpFfiLib* l = (NpFfiLib*)mem;
+    if (l && !l->closed) {
+        l->closed = 1;
+        void* h = l->handle;
+        int owned = l->owned;
+        l->handle = NULL;
+        if (h && owned) {
+            np_ffi_dlclose(h);
+        }
+    }
+}
+
+void* np_ffi_lib_open(const char* path) {
+    void* h = np_ffi_dlopen(path);
+    if (!h) return NULL;
+    NpFfiLib* l = (NpFfiLib*)np_alloc_finalizable((int64_t)sizeof(NpFfiLib), np_ffi_lib_finalize);
+    l->handle = h;
+    l->owned = 1;
+    l->closed = 0;
+    return l;
+}
+
+void* np_ffi_lib_open_self(void) {
+    g_np_ffi_dlerror[0] = '\0';
+#ifdef _WIN32
+    HMODULE h = GetModuleHandleW(NULL);
+    if (!h) {
+        np_ffi_set_dlerror_win32(GetLastError());
+        return NULL;
+    }
+    NpFfiLib* l = (NpFfiLib*)np_alloc_finalizable((int64_t)sizeof(NpFfiLib), np_ffi_lib_finalize);
+    l->handle = (void*)h;
+    l->owned = 0;
+    l->closed = 0;
+    return l;
+#else
+    dlerror();
+    void* h = dlopen(NULL, RTLD_LAZY);
+    if (!h) {
+        np_ffi_set_dlerror_posix(dlerror());
+        return NULL;
+    }
+    NpFfiLib* l = (NpFfiLib*)np_alloc_finalizable((int64_t)sizeof(NpFfiLib), np_ffi_lib_finalize);
+    l->handle = h;
+    l->owned = 1;
+    l->closed = 0;
+    return l;
+#endif
+}
+
+void* np_ffi_lib_handle(void* vl) {
+    NpFfiLib* l = (NpFfiLib*)vl;
+    if (!l || l->closed) return NULL;
+    return l->handle;
+}
+
+int64_t np_ffi_lib_is_open(void* vl) {
+    NpFfiLib* l = (NpFfiLib*)vl;
+    return (l && !l->closed && l->handle != NULL) ? 1 : 0;
+}
+
+void* np_ffi_lib_sym(void* vl, const char* name) {
+    NpFfiLib* l = (NpFfiLib*)vl;
+    if (!l || l->closed || !l->handle) return NULL;
+    return np_ffi_dlsym(l->handle, name);
+}
+
+void np_ffi_lib_close(void* vl) {
+    np_ffi_lib_finalize(vl);
+    if (vl) np_gc_set_finalizer(vl, NULL);
+}
+
+/* --- OS error helpers --- */
+
+int64_t np_ffi_last_errno(void) {
+    return (int64_t)errno;
+}
+
+void np_ffi_set_errno(int64_t val) {
+    errno = (int)val;
+}
+
+int64_t np_ffi_last_os_error(void) {
+#ifdef _WIN32
+    return (int64_t)GetLastError();
+#else
+    return (int64_t)errno;
+#endif
+}
+
+char* np_ffi_format_os_error(int64_t code) {
+#ifdef _WIN32
+    LPWSTR wbuf = NULL;
+    DWORD n = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        NULL, (DWORD)code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPWSTR)&wbuf, 0, NULL);
+    if (n > 0 && wbuf) {
+        while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' || wbuf[n - 1] == L' ')) {
+            wbuf[--n] = L'\0';
+        }
+        char* u8 = np_fs_w_to_u8_malloc(wbuf);
+        LocalFree(wbuf);
+        if (u8) {
+            char* res = np_strdup_gc(u8);
+            free(u8);
+            return res;
+        }
+    } else if (wbuf) {
+        LocalFree(wbuf);
+    }
+    char fallback[64];
+    snprintf(fallback, sizeof(fallback), "Win32 error %lld", (long long)code);
+    return np_strdup_gc(fallback);
+#else
+    const char* msg = strerror((int)code);
+    return np_strdup_gc(msg ? msg : "unknown error");
+#endif
+}
+
+/* --- UTF-16LE wide string helpers --- */
+
+static uint32_t np_ffi_utf8_next(const uint8_t** p) {
+    const uint8_t* s = *p;
+    uint8_t c = s[0];
+    if (c < 0x80) {
+        *p = s + 1;
+        return c;
+    }
+    if ((c & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c & 0x1F) << 6) | (uint32_t)(s[1] & 0x3F);
+        *p = s + 2;
+        return (cp >= 0x80) ? cp : 0xFFFDu;
+    }
+    if ((c & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (uint32_t)(s[2] & 0x3F);
+        *p = s + 3;
+        return (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) ? cp : 0xFFFDu;
+    }
+    if ((c & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) |
+                      ((uint32_t)(s[2] & 0x3F) << 6) | (uint32_t)(s[3] & 0x3F);
+        *p = s + 4;
+        return (cp >= 0x10000 && cp <= 0x10FFFF) ? cp : 0xFFFDu;
+    }
+    *p = s + 1;
+    return 0xFFFDu;
+}
+
+static int64_t np_ffi_utf8_encode_cp(uint32_t cp, char* dst) {
+    if (cp < 0x80) {
+        if (dst) dst[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        if (dst) {
+            dst[0] = (char)(0xC0 | (cp >> 6));
+            dst[1] = (char)(0x80 | (cp & 0x3F));
+        }
+        return 2;
+    }
+    if (cp < 0x10000) {
+        if (dst) {
+            dst[0] = (char)(0xE0 | (cp >> 12));
+            dst[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            dst[2] = (char)(0x80 | (cp & 0x3F));
+        }
+        return 3;
+    }
+    if (dst) {
+        dst[0] = (char)(0xF0 | (cp >> 18));
+        dst[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        dst[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        dst[3] = (char)(0x80 | (cp & 0x3F));
+    }
+    return 4;
+}
+
+static uint16_t np_ffi_load_u16_ua(const uint8_t* raw, int64_t idx) {
+    uint16_t u = 0;
+    memcpy(&u, raw + idx * 2, 2);
+    return u;
+}
+
+static void np_ffi_store_u16_ua(uint8_t* raw, int64_t idx, uint16_t u) {
+    memcpy(raw + idx * 2, &u, 2);
+}
+
+static char* np_ffi_read_wstr_impl(const void* p, int64_t max_units) {
+    if (!p || max_units == 0) return np_strdup_gc("");
+    const uint8_t* raw = (const uint8_t*)p;
+    int64_t units = 0;
+    while ((max_units < 0 || units < max_units) && np_ffi_load_u16_ua(raw, units) != 0) {
+        units++;
+    }
+    int64_t out_len = 0;
+    for (int64_t i = 0; i < units; ++i) {
+        uint16_t u = np_ffi_load_u16_ua(raw, i);
+        uint32_t cp = u;
+        if (u >= 0xD800 && u <= 0xDBFF && (i + 1) < units) {
+            uint16_t u2 = np_ffi_load_u16_ua(raw, i + 1);
+            if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(u2 - 0xDC00u));
+                i++;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (u >= 0xD800 && u <= 0xDFFF) {
+            cp = 0xFFFDu;
+        }
+        out_len += np_ffi_utf8_encode_cp(cp, NULL);
+    }
+    char* out = (char*)np_alloc(out_len + 1);
+    int64_t pos = 0;
+    for (int64_t i = 0; i < units; ++i) {
+        uint16_t u = np_ffi_load_u16_ua(raw, i);
+        uint32_t cp = u;
+        if (u >= 0xD800 && u <= 0xDBFF && (i + 1) < units) {
+            uint16_t u2 = np_ffi_load_u16_ua(raw, i + 1);
+            if (u2 >= 0xDC00 && u2 <= 0xDFFF) {
+                cp = 0x10000u + (((uint32_t)(u - 0xD800u) << 10) | (uint32_t)(u2 - 0xDC00u));
+                i++;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (u >= 0xD800 && u <= 0xDFFF) {
+            cp = 0xFFFDu;
+        }
+        pos += np_ffi_utf8_encode_cp(cp, out + pos);
+    }
+    out[pos] = '\0';
+    return out;
+}
+
+char* np_ffi_read_wstr(const void* p) {
+    return np_ffi_read_wstr_impl(p, -1);
+}
+
+char* np_ffi_read_wstr_n(const void* p, int64_t max_units) {
+    if (max_units <= 0) return np_strdup_gc("");
+    return np_ffi_read_wstr_impl(p, max_units);
+}
+
+int64_t np_ffi_write_wstr(void* p, const char* s, int64_t cap_units) {
+    if (!p) np_throw("RuntimeError: null pointer in ffi.write_wstr");
+    if (cap_units <= 0) return 0;
+    if (!s) s = "";
+    uint8_t* raw = (uint8_t*)p;
+    int64_t max_write = cap_units - 1;
+    int64_t written = 0;
+    const uint8_t* cur = (const uint8_t*)s;
+    while (*cur != '\0') {
+        uint32_t cp = np_ffi_utf8_next(&cur);
+        if (cp < 0x10000u) {
+            if (written + 1 > max_write) break;
+            np_ffi_store_u16_ua(raw, written++, (uint16_t)cp);
+        } else {
+            if (written + 2 > max_write) break;
+            uint32_t v = cp - 0x10000u;
+            np_ffi_store_u16_ua(raw, written++, (uint16_t)(0xD800u + (v >> 10)));
+            np_ffi_store_u16_ua(raw, written++, (uint16_t)(0xDC00u + (v & 0x3FFu)));
+        }
+    }
+    np_ffi_store_u16_ua(raw, written, 0);
+    return written;
+}
+
+int64_t np_ffi_wstr_utf16_len(const char* s) {
+    if (!s) return 0;
+    int64_t units = 0;
+    const uint8_t* cur = (const uint8_t*)s;
+    while (*cur != '\0') {
+        uint32_t cp = np_ffi_utf8_next(&cur);
+        units += (cp < 0x10000u) ? 1 : 2;
+    }
+    return units;
+}
+
+/* --- Endian-explicit reads & writes --- */
+
+int64_t np_ffi_read_u16_le(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    return (int64_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
+}
+int64_t np_ffi_read_i16_le(const void* p, int64_t off) {
+    return (int64_t)(int16_t)(uint16_t)np_ffi_read_u16_le(p, off);
+}
+int64_t np_ffi_read_u16_be(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    return (int64_t)(((uint16_t)b[0] << 8) | (uint16_t)b[1]);
+}
+int64_t np_ffi_read_i16_be(const void* p, int64_t off) {
+    return (int64_t)(int16_t)(uint16_t)np_ffi_read_u16_be(p, off);
+}
+
+int64_t np_ffi_read_u32_le(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    uint32_t v = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+    return (int64_t)v;
+}
+int64_t np_ffi_read_i32_le(const void* p, int64_t off) {
+    return (int64_t)(int32_t)(uint32_t)np_ffi_read_u32_le(p, off);
+}
+int64_t np_ffi_read_u32_be(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    uint32_t v = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+    return (int64_t)v;
+}
+int64_t np_ffi_read_i32_be(const void* p, int64_t off) {
+    return (int64_t)(int32_t)(uint32_t)np_ffi_read_u32_be(p, off);
+}
+
+int64_t np_ffi_read_u64_le(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    uint64_t v = (uint64_t)b[0] | ((uint64_t)b[1] << 8) | ((uint64_t)b[2] << 16) | ((uint64_t)b[3] << 24) |
+                 ((uint64_t)b[4] << 32) | ((uint64_t)b[5] << 40) | ((uint64_t)b[6] << 48) | ((uint64_t)b[7] << 56);
+    return (int64_t)v;
+}
+int64_t np_ffi_read_i64_le(const void* p, int64_t off) {
+    return np_ffi_read_u64_le(p, off);
+}
+int64_t np_ffi_read_u64_be(const void* p, int64_t off) {
+    const uint8_t* b = np_ffi_check_ptr_r(p, off);
+    uint64_t v = ((uint64_t)b[0] << 56) | ((uint64_t)b[1] << 48) | ((uint64_t)b[2] << 40) | ((uint64_t)b[3] << 32) |
+                 ((uint64_t)b[4] << 24) | ((uint64_t)b[5] << 16) | ((uint64_t)b[6] << 8) | (uint64_t)b[7];
+    return (int64_t)v;
+}
+int64_t np_ffi_read_i64_be(const void* p, int64_t off) {
+    return np_ffi_read_u64_be(p, off);
+}
+
+double np_ffi_read_f32_le(const void* p, int64_t off) {
+    uint32_t bits = (uint32_t)np_ffi_read_u32_le(p, off);
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return (double)f;
+}
+double np_ffi_read_f32_be(const void* p, int64_t off) {
+    uint32_t bits = (uint32_t)np_ffi_read_u32_be(p, off);
+    float f = 0.0f;
+    memcpy(&f, &bits, sizeof(f));
+    return (double)f;
+}
+double np_ffi_read_f64_le(const void* p, int64_t off) {
+    uint64_t bits = (uint64_t)np_ffi_read_u64_le(p, off);
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+double np_ffi_read_f64_be(const void* p, int64_t off) {
+    uint64_t bits = (uint64_t)np_ffi_read_u64_be(p, off);
+    double d = 0.0;
+    memcpy(&d, &bits, sizeof(d));
+    return d;
+}
+
+void np_ffi_write_u16_le(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint16_t v = (uint16_t)val;
+    b[0] = (uint8_t)(v & 0xFFu);
+    b[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+void np_ffi_write_i16_le(void* p, int64_t off, int64_t val) { np_ffi_write_u16_le(p, off, val); }
+void np_ffi_write_u16_be(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint16_t v = (uint16_t)val;
+    b[0] = (uint8_t)((v >> 8) & 0xFFu);
+    b[1] = (uint8_t)(v & 0xFFu);
+}
+void np_ffi_write_i16_be(void* p, int64_t off, int64_t val) { np_ffi_write_u16_be(p, off, val); }
+
+void np_ffi_write_u32_le(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint32_t v = (uint32_t)val;
+    b[0] = (uint8_t)(v & 0xFFu);
+    b[1] = (uint8_t)((v >> 8) & 0xFFu);
+    b[2] = (uint8_t)((v >> 16) & 0xFFu);
+    b[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+void np_ffi_write_i32_le(void* p, int64_t off, int64_t val) { np_ffi_write_u32_le(p, off, val); }
+void np_ffi_write_u32_be(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint32_t v = (uint32_t)val;
+    b[0] = (uint8_t)((v >> 24) & 0xFFu);
+    b[1] = (uint8_t)((v >> 16) & 0xFFu);
+    b[2] = (uint8_t)((v >> 8) & 0xFFu);
+    b[3] = (uint8_t)(v & 0xFFu);
+}
+void np_ffi_write_i32_be(void* p, int64_t off, int64_t val) { np_ffi_write_u32_be(p, off, val); }
+
+void np_ffi_write_u64_le(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint64_t v = (uint64_t)val;
+    for (int i = 0; i < 8; ++i) b[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
+}
+void np_ffi_write_i64_le(void* p, int64_t off, int64_t val) { np_ffi_write_u64_le(p, off, val); }
+void np_ffi_write_u64_be(void* p, int64_t off, int64_t val) {
+    uint8_t* b = np_ffi_check_ptr_w(p, off);
+    uint64_t v = (uint64_t)val;
+    for (int i = 0; i < 8; ++i) b[i] = (uint8_t)((v >> ((7 - i) * 8)) & 0xFFu);
+}
+void np_ffi_write_i64_be(void* p, int64_t off, int64_t val) { np_ffi_write_u64_be(p, off, val); }
+
+void np_ffi_write_f32_le(void* p, int64_t off, double val) {
+    float f = (float)val;
+    uint32_t bits = 0;
+    memcpy(&bits, &f, sizeof(bits));
+    np_ffi_write_u32_le(p, off, (int64_t)bits);
+}
+void np_ffi_write_f32_be(void* p, int64_t off, double val) {
+    float f = (float)val;
+    uint32_t bits = 0;
+    memcpy(&bits, &f, sizeof(bits));
+    np_ffi_write_u32_be(p, off, (int64_t)bits);
+}
+void np_ffi_write_f64_le(void* p, int64_t off, double val) {
+    uint64_t bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    np_ffi_write_u64_le(p, off, (int64_t)bits);
+}
+void np_ffi_write_f64_be(void* p, int64_t off, double val) {
+    uint64_t bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    np_ffi_write_u64_be(p, off, (int64_t)bits);
+}
+
+/* --- Platform ABI queries --- */
+
+int64_t np_ffi_ptr_size(void) { return (int64_t)sizeof(void*); }
+int64_t np_ffi_c_long_size(void) { return (int64_t)sizeof(long); }
+int64_t np_ffi_wchar_size(void) { return (int64_t)sizeof(wchar_t); }
+int64_t np_ffi_is_little_endian(void) {
+    uint16_t x = 1;
+    uint8_t b = 0;
+    memcpy(&b, &x, 1);
+    return b == 1 ? 1 : 0;
+}
+
+/* --- GC-finalized Arena --- */
+
+typedef struct NpFfiArenaEntry {
+    void* ptr;
+    NpFfiDtorFn dtor;
+} NpFfiArenaEntry;
+
+typedef struct NpFfiArena {
+    NpFfiArenaEntry* items;
+    int64_t len;
+    int64_t cap;
+    int closed;
+} NpFfiArena;
+
+static void np_ffi_arena_free_entries(NpFfiArena* a) {
+    if (!a || !a->items) return;
+    for (int64_t i = a->len - 1; i >= 0; --i) {
+        if (a->items[i].ptr && a->items[i].dtor) {
+            a->items[i].dtor(a->items[i].ptr);
+        }
+    }
+    a->len = 0;
+}
+
+static void np_ffi_arena_finalize(void* mem) {
+    NpFfiArena* a = (NpFfiArena*)mem;
+    if (a && !a->closed) {
+        a->closed = 1;
+        np_ffi_arena_free_entries(a);
+        free(a->items);
+        a->items = NULL;
+        a->cap = 0;
+    }
+}
+
+void* np_ffi_arena_new(void) {
+    NpFfiArena* a = (NpFfiArena*)np_alloc_finalizable((int64_t)sizeof(NpFfiArena), np_ffi_arena_finalize);
+    a->items = NULL;
+    a->len = 0;
+    a->cap = 0;
+    a->closed = 0;
+    return a;
+}
+
+void* np_ffi_arena_track(void* va, void* raw, void* dtor_fn) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    if (!a || a->closed) {
+        np_throw("FfiError: Arena is closed");
+    }
+    if (!raw) return NULL;
+    if (a->len >= a->cap) {
+        int64_t new_cap = (a->cap == 0) ? 16 : a->cap * 2;
+        NpFfiArenaEntry* ni = (NpFfiArenaEntry*)realloc(a->items, (size_t)new_cap * sizeof(NpFfiArenaEntry));
+        if (!ni) np_throw("MemoryError: out of memory in ffi.Arena");
+        a->items = ni;
+        a->cap = new_cap;
+    }
+    NpFfiDtorFn fn = NULL;
+    if (dtor_fn) memcpy(&fn, &dtor_fn, sizeof(fn));
+    a->items[a->len].ptr = raw;
+    a->items[a->len].dtor = fn;
+    a->len++;
+    return raw;
+}
+
+void* np_ffi_arena_alloc(void* va, int64_t nbytes) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    void* p = np_ffi_alloc(nbytes);
+    return np_ffi_arena_track(va, p, np_ffi_free_fn_ptr());
+}
+
+void* np_ffi_arena_aligned_alloc(void* va, int64_t align, int64_t nbytes) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    void* p = np_ffi_aligned_alloc(align, nbytes);
+    return np_ffi_arena_track(va, p, np_ffi_aligned_free_fn_ptr());
+}
+
+int64_t np_ffi_arena_count(void* va) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    return (a && !a->closed) ? a->len : 0;
+}
+
+int64_t np_ffi_arena_is_open(void* va) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    return (a && !a->closed) ? 1 : 0;
+}
+
+void np_ffi_arena_reset(void* va) {
+    NpFfiArena* a = (NpFfiArena*)va;
+    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    np_ffi_arena_free_entries(a);
+}
+
+void np_ffi_arena_close(void* va) {
+    np_ffi_arena_finalize(va);
+    if (va) np_gc_set_finalizer(va, NULL);
+}
+
+/* --- Dynamic function pointer invocation --- */
+
+#define NP_FFI_CHECK_FN(fn) do { if (!(fn)) np_throw("RuntimeError: null function pointer in ffi.call"); } while (0)
+
+int64_t np_ffi_call_i64_0(void* fn) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(void);
+    memcpy(&f, &fn, sizeof(f));
+    return f();
+}
+int64_t np_ffi_call_i64_1(void* fn, int64_t a0) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0);
+}
+int64_t np_ffi_call_i64_2(void* fn, int64_t a0, int64_t a1) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1);
+}
+int64_t np_ffi_call_i64_3(void* fn, int64_t a0, int64_t a1, int64_t a2) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2);
+}
+int64_t np_ffi_call_i64_4(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3);
+}
+int64_t np_ffi_call_i64_5(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3, a4);
+}
+int64_t np_ffi_call_i64_6(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    NP_FFI_CHECK_FN(fn);
+    int64_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3, a4, a5);
+}
+
+void* np_ffi_call_ptr_0(void* fn) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(void);
+    memcpy(&f, &fn, sizeof(f));
+    return f();
+}
+void* np_ffi_call_ptr_1(void* fn, int64_t a0) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0);
+}
+void* np_ffi_call_ptr_2(void* fn, int64_t a0, int64_t a1) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1);
+}
+void* np_ffi_call_ptr_3(void* fn, int64_t a0, int64_t a1, int64_t a2) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2);
+}
+void* np_ffi_call_ptr_4(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3);
+}
+void* np_ffi_call_ptr_5(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3, a4);
+}
+void* np_ffi_call_ptr_6(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    NP_FFI_CHECK_FN(fn);
+    void* (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1, a2, a3, a4, a5);
+}
+
+void np_ffi_call_void_0(void* fn) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(void);
+    memcpy(&f, &fn, sizeof(f));
+    f();
+}
+void np_ffi_call_void_1(void* fn, int64_t a0) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0);
+}
+void np_ffi_call_void_2(void* fn, int64_t a0, int64_t a1) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0, a1);
+}
+void np_ffi_call_void_3(void* fn, int64_t a0, int64_t a1, int64_t a2) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0, a1, a2);
+}
+void np_ffi_call_void_4(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0, a1, a2, a3);
+}
+void np_ffi_call_void_5(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0, a1, a2, a3, a4);
+}
+void np_ffi_call_void_6(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    NP_FFI_CHECK_FN(fn);
+    void (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    f(a0, a1, a2, a3, a4, a5);
+}
+
+double np_ffi_call_f64_1d(void* fn, double a0) {
+    NP_FFI_CHECK_FN(fn);
+    double (*f)(double);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0);
+}
+
+double np_ffi_call_f64_2d(void* fn, double a0, double a1) {
+    NP_FFI_CHECK_FN(fn);
+    double (*f)(double, double);
+    memcpy(&f, &fn, sizeof(f));
+    return f(a0, a1);
+}
+
+/* --- Security & OS page size --- */
+
+void np_ffi_secure_zero(void* dst, int64_t nbytes) {
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.secure_zero size cannot be negative (%lld)", (long long)nbytes);
+    }
+    if (nbytes == 0) return;
+    if (!dst) {
+        np_throw("RuntimeError: null pointer in ffi.secure_zero");
+    }
+#ifdef _WIN32
+    SecureZeroMemory(dst, (size_t)nbytes);
+#else
+    volatile uint8_t* vp = (volatile uint8_t*)dst;
+    for (int64_t i = 0; i < nbytes; ++i) {
+        vp[i] = 0;
+    }
+#endif
+}
+
+int64_t np_ffi_page_size(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (int64_t)si.dwPageSize;
+#else
+    long ps = sysconf(_SC_PAGESIZE);
+    return ps > 0 ? (int64_t)ps : 4096;
 #endif
 }
 
@@ -4827,7 +5920,7 @@ int32_t np_abi_invoke_point_cb(NpAbiPoint p, NpAbiPoint (*cb)(NpAbiPoint)) {
 
 
 /* =========================================================================
- * Milestone 17: Concurrency (OS Threads, Mutex, Channel)
+ * Milestone 17: Concurrency (OS Threads, Mutex, CondVar, RwLock, Atomic, Channel)
  * ========================================================================= */
 
 typedef int64_t (*NpThreadFn)(int64_t);
@@ -4836,78 +5929,202 @@ typedef struct {
     NpThreadFn fn;
     int64_t arg;
     int64_t result;
-    int joined;
+    char* error_msg;
 #ifdef _WIN32
+    volatile long done;
+    volatile long refcount;
     HANDLE handle;
 #else
+    int done;
+    int refcount;
     pthread_t handle;
 #endif
-} NpThreadHandle;
+    int joined_or_detached;
+} NpThreadState;
+
+typedef struct {
+    NpThreadState* st;
+} NpThreadBox;
+
+static void np_thread_state_release(NpThreadState* st) {
+    if (!st) return;
+#ifdef _WIN32
+    if (InterlockedDecrement(&st->refcount) == 0) {
+        if (st->error_msg) free(st->error_msg);
+        free(st);
+    }
+#else
+    if (__sync_sub_and_fetch(&st->refcount, 1) == 0) {
+        if (st->error_msg) free(st->error_msg);
+        free(st);
+    }
+#endif
+}
+
+static void np_thread_box_finalize(void* mem) {
+    NpThreadBox* box = (NpThreadBox*)mem;
+    if (!box || !box->st) return;
+    NpThreadState* st = box->st;
+    box->st = NULL;
+    if (!st->joined_or_detached) {
+        st->joined_or_detached = 1;
+#ifdef _WIN32
+        if (st->handle) {
+            CloseHandle(st->handle);
+            st->handle = NULL;
+        }
+#else
+        pthread_detach(st->handle);
+#endif
+    }
+    np_thread_state_release(st);
+}
 
 #ifdef _WIN32
 static unsigned __stdcall np_thread_entry(void* p) {
+    NpThreadState* volatile st = (NpThreadState*)p;
     int stack_anchor = 0;
     np_gc_register_thread(&stack_anchor);
-    NpThreadHandle* th = (NpThreadHandle*)p;
-    th->result = th->fn(th->arg);
+    void* jb = np_try_push();
+    if (setjmp(*(jmp_buf*)jb) == 0) {
+        st->result = st->fn(st->arg);
+        np_try_pop();
+    } else {
+        size_t elen = strlen(g_last_error_buf);
+        st->error_msg = (char*)malloc(elen + 1);
+        if (st->error_msg) memcpy(st->error_msg, g_last_error_buf, elen + 1);
+    }
+    InterlockedExchange(&st->done, 1);
     np_gc_unregister_thread();
     InterlockedDecrement(&g_np_active_threads);
+    np_thread_state_release(st);
     return 0;
 }
 #else
 static void* np_thread_entry(void* p) {
+    NpThreadState* volatile st = (NpThreadState*)p;
     int stack_anchor = 0;
     np_gc_register_thread(&stack_anchor);
-    NpThreadHandle* th = (NpThreadHandle*)p;
-    th->result = th->fn(th->arg);
+    void* jb = np_try_push();
+    if (setjmp(*(jmp_buf*)jb) == 0) {
+        st->result = st->fn(st->arg);
+        np_try_pop();
+    } else {
+        size_t elen = strlen(g_last_error_buf);
+        st->error_msg = (char*)malloc(elen + 1);
+        if (st->error_msg) memcpy(st->error_msg, g_last_error_buf, elen + 1);
+    }
+    __sync_lock_test_and_set(&st->done, 1);
     np_gc_unregister_thread();
     __sync_sub_and_fetch(&g_np_active_threads, 1);
+    np_thread_state_release(st);
     return NULL;
 }
 #endif
 
 void* np_thread_spawn(void* fn_ptr, int64_t arg) {
     if (!fn_ptr) np_throw("ThreadError: null function pointer");
-    NpThreadHandle* th = (NpThreadHandle*)calloc(1, sizeof(NpThreadHandle));
-    if (!th) np_throw("MemoryError: out of memory allocating thread");
-    th->fn = (NpThreadFn)fn_ptr;
-    th->arg = arg;
+    NpThreadState* st = (NpThreadState*)calloc(1, sizeof(NpThreadState));
+    if (!st) np_throw("MemoryError: out of memory allocating thread");
+    st->fn = (NpThreadFn)fn_ptr;
+    st->arg = arg;
+    st->refcount = 2;
+    NpThreadBox* box = (NpThreadBox*)np_alloc_finalizable((int64_t)sizeof(NpThreadBox), np_thread_box_finalize);
+    box->st = st;
 #ifdef _WIN32
     InterlockedIncrement(&g_np_active_threads);
-    uintptr_t h = _beginthreadex(NULL, 0, np_thread_entry, th, 0, NULL);
+    uintptr_t h = _beginthreadex(NULL, 0, np_thread_entry, st, 0, NULL);
     if (h == 0) {
         InterlockedDecrement(&g_np_active_threads);
-        free(th);
+        box->st = NULL;
+        np_gc_set_finalizer(box, NULL);
+        free(st);
         np_throw("ThreadError: failed to spawn OS thread");
     }
-    th->handle = (HANDLE)h;
+    st->handle = (HANDLE)h;
 #else
     __sync_add_and_fetch(&g_np_active_threads, 1);
-    if (pthread_create(&th->handle, NULL, np_thread_entry, th) != 0) {
+    if (pthread_create(&st->handle, NULL, np_thread_entry, st) != 0) {
         __sync_sub_and_fetch(&g_np_active_threads, 1);
-        free(th);
+        box->st = NULL;
+        np_gc_set_finalizer(box, NULL);
+        free(st);
         np_throw("ThreadError: failed to spawn OS thread");
     }
 #endif
-    return th;
+    return box;
 }
 
-int64_t np_thread_join(void* handle) {
-    if (!handle) np_throw("ThreadError: null thread handle");
-    NpThreadHandle* th = (NpThreadHandle*)handle;
-    if (th->joined) np_throw("ThreadError: thread already joined");
-    th->joined = 1;
+int64_t np_thread_join(void* vbox) {
+    if (!vbox) np_throw("ThreadError: null thread handle");
+    NpThreadBox* box = (NpThreadBox*)vbox;
+    NpThreadState* st = box->st;
+    if (!st || st->joined_or_detached) {
+        np_throw("ThreadError: thread already joined or detached");
+    }
+    st->joined_or_detached = 1;
     np_gc_park_enter();
 #ifdef _WIN32
-    WaitForSingleObject(th->handle, INFINITE);
-    CloseHandle(th->handle);
+    WaitForSingleObject(st->handle, INFINITE);
+    CloseHandle(st->handle);
+    st->handle = NULL;
 #else
-    pthread_join(th->handle, NULL);
+    pthread_join(st->handle, NULL);
 #endif
     np_gc_park_exit();
-    int64_t res = th->result;
-    free(th);
+    int64_t res = st->result;
+    int has_err = 0;
+    char err_copy[1024];
+    if (st->error_msg) {
+        has_err = 1;
+        snprintf(err_copy, sizeof(err_copy), "%s", st->error_msg);
+    }
+    box->st = NULL;
+    np_gc_set_finalizer(box, NULL);
+    np_thread_state_release(st);
+    if (has_err) {
+        np_throw(err_copy);
+    }
     return res;
+}
+
+void np_thread_detach(void* vbox) {
+    if (!vbox) return;
+    NpThreadBox* box = (NpThreadBox*)vbox;
+    NpThreadState* st = box->st;
+    if (!st || st->joined_or_detached) return;
+    st->joined_or_detached = 1;
+#ifdef _WIN32
+    if (st->handle) {
+        CloseHandle(st->handle);
+        st->handle = NULL;
+    }
+#else
+    pthread_detach(st->handle);
+#endif
+    box->st = NULL;
+    np_gc_set_finalizer(box, NULL);
+    np_thread_state_release(st);
+}
+
+int64_t np_thread_is_finished(void* vbox) {
+    if (!vbox) return 1;
+    NpThreadBox* box = (NpThreadBox*)vbox;
+    NpThreadState* st = box->st;
+    if (!st) return 1;
+#ifdef _WIN32
+    return InterlockedCompareExchange(&st->done, 0, 0) != 0 ? 1 : 0;
+#else
+    return __sync_fetch_and_add(&st->done, 0) != 0 ? 1 : 0;
+#endif
+}
+
+void np_thread_yield(void) {
+#ifdef _WIN32
+    SwitchToThread();
+#else
+    sched_yield();
+#endif
 }
 
 int64_t np_thread_current_id(void) {
@@ -4935,13 +6152,18 @@ void np_thread_sleep_ms(int64_t ms) {
 #ifdef _WIN32
     Sleep((DWORD)ms);
 #else
-    usleep((useconds_t)(ms * 1000));
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000);
+    req.tv_nsec = (long)((ms % 1000) * 1000000L);
+    while (nanosleep(&req, &req) == -1 && errno == EINTR) {
+    }
 #endif
     np_gc_park_exit();
 }
 
-/* ---- Mutex ---- */
+/* ---- Mutex (GC-finalized + GC-parked) ---- */
 typedef struct {
+    int destroyed;
 #ifdef _WIN32
     CRITICAL_SECTION cs;
 #else
@@ -4949,9 +6171,21 @@ typedef struct {
 #endif
 } NpMutex;
 
+static void np_mutex_finalize(void* mem) {
+    NpMutex* m = (NpMutex*)mem;
+    if (m && !m->destroyed) {
+        m->destroyed = 1;
+#ifdef _WIN32
+        DeleteCriticalSection(&m->cs);
+#else
+        pthread_mutex_destroy(&m->mtx);
+#endif
+    }
+}
+
 void* np_mutex_new(void) {
-    NpMutex* m = (NpMutex*)calloc(1, sizeof(NpMutex));
-    if (!m) np_throw("MemoryError: out of memory allocating mutex");
+    NpMutex* m = (NpMutex*)np_alloc_finalizable((int64_t)sizeof(NpMutex), np_mutex_finalize);
+    m->destroyed = 0;
 #ifdef _WIN32
     InitializeCriticalSection(&m->cs);
 #else
@@ -4963,16 +6197,37 @@ void* np_mutex_new(void) {
 void np_mutex_lock(void* h) {
     if (!h) np_throw("ThreadError: null mutex");
     NpMutex* m = (NpMutex*)h;
+    if (m->destroyed) np_throw("ThreadError: mutex is closed");
 #ifdef _WIN32
-    EnterCriticalSection(&m->cs);
+    if (!TryEnterCriticalSection(&m->cs)) {
+        np_gc_park_enter();
+        EnterCriticalSection(&m->cs);
+        np_gc_park_exit();
+    }
 #else
-    pthread_mutex_lock(&m->mtx);
+    if (pthread_mutex_trylock(&m->mtx) != 0) {
+        np_gc_park_enter();
+        pthread_mutex_lock(&m->mtx);
+        np_gc_park_exit();
+    }
+#endif
+}
+
+int64_t np_mutex_try_lock(void* h) {
+    if (!h) np_throw("ThreadError: null mutex");
+    NpMutex* m = (NpMutex*)h;
+    if (m->destroyed) np_throw("ThreadError: mutex is closed");
+#ifdef _WIN32
+    return TryEnterCriticalSection(&m->cs) ? 1 : 0;
+#else
+    return pthread_mutex_trylock(&m->mtx) == 0 ? 1 : 0;
 #endif
 }
 
 void np_mutex_unlock(void* h) {
     if (!h) np_throw("ThreadError: null mutex");
     NpMutex* m = (NpMutex*)h;
+    if (m->destroyed) np_throw("ThreadError: mutex is closed");
 #ifdef _WIN32
     LeaveCriticalSection(&m->cs);
 #else
@@ -4982,16 +6237,293 @@ void np_mutex_unlock(void* h) {
 
 void np_mutex_free(void* h) {
     if (!h) return;
-    NpMutex* m = (NpMutex*)h;
-#ifdef _WIN32
-    DeleteCriticalSection(&m->cs);
-#else
-    pthread_mutex_destroy(&m->mtx);
-#endif
-    free(m);
+    np_mutex_finalize(h);
+    np_gc_set_finalizer(h, NULL);
 }
 
-/* ---- Channel (unbounded thread-safe FIFO) ---- */
+/* ---- CondVar (GC-finalized + GC-parked) ---- */
+typedef struct {
+    int destroyed;
+#ifdef _WIN32
+    CONDITION_VARIABLE cv;
+#else
+    pthread_cond_t cv;
+#endif
+} NpCondVar;
+
+static void np_cond_finalize(void* mem) {
+    NpCondVar* c = (NpCondVar*)mem;
+    if (c && !c->destroyed) {
+        c->destroyed = 1;
+#ifndef _WIN32
+        pthread_cond_destroy(&c->cv);
+#endif
+    }
+}
+
+void* np_cond_new(void) {
+    NpCondVar* c = (NpCondVar*)np_alloc_finalizable((int64_t)sizeof(NpCondVar), np_cond_finalize);
+    c->destroyed = 0;
+#ifdef _WIN32
+    InitializeConditionVariable(&c->cv);
+#else
+    pthread_cond_init(&c->cv, NULL);
+#endif
+    return c;
+}
+
+void np_cond_wait(void* vc, void* vm) {
+    if (!vc || !vm) np_throw("ThreadError: null condvar or mutex");
+    NpCondVar* c = (NpCondVar*)vc;
+    NpMutex* m = (NpMutex*)vm;
+    if (c->destroyed || m->destroyed) np_throw("ThreadError: condvar or mutex is closed");
+    np_gc_park_enter();
+#ifdef _WIN32
+    SleepConditionVariableCS(&c->cv, &m->cs, INFINITE);
+#else
+    pthread_cond_wait(&c->cv, &m->mtx);
+#endif
+    np_gc_park_exit();
+}
+
+int64_t np_cond_wait_timeout_ms(void* vc, void* vm, int64_t ms) {
+    if (!vc || !vm) np_throw("ThreadError: null condvar or mutex");
+    NpCondVar* c = (NpCondVar*)vc;
+    NpMutex* m = (NpMutex*)vm;
+    if (c->destroyed || m->destroyed) np_throw("ThreadError: condvar or mutex is closed");
+    if (ms <= 0) return 0;
+    int ok = 1;
+    np_gc_park_enter();
+#ifdef _WIN32
+    if (!SleepConditionVariableCS(&c->cv, &m->cs, (DWORD)ms)) {
+        if (GetLastError() == ERROR_TIMEOUT) ok = 0;
+    }
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(ms / 1000);
+    ts.tv_nsec += (long)((ms % 1000) * 1000000L);
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    int rc = pthread_cond_timedwait(&c->cv, &m->mtx, &ts);
+    if (rc == ETIMEDOUT) ok = 0;
+#endif
+    np_gc_park_exit();
+    return ok ? 1 : 0;
+}
+
+void np_cond_notify_one(void* vc) {
+    if (!vc) return;
+    NpCondVar* c = (NpCondVar*)vc;
+    if (c->destroyed) return;
+#ifdef _WIN32
+    WakeConditionVariable(&c->cv);
+#else
+    pthread_cond_signal(&c->cv);
+#endif
+}
+
+void np_cond_notify_all(void* vc) {
+    if (!vc) return;
+    NpCondVar* c = (NpCondVar*)vc;
+    if (c->destroyed) return;
+#ifdef _WIN32
+    WakeAllConditionVariable(&c->cv);
+#else
+    pthread_cond_broadcast(&c->cv);
+#endif
+}
+
+void np_cond_free(void* vc) {
+    if (!vc) return;
+    np_cond_finalize(vc);
+    np_gc_set_finalizer(vc, NULL);
+}
+
+/* ---- RwLock (GC-finalized + GC-parked) ---- */
+typedef struct {
+    int destroyed;
+#ifdef _WIN32
+    SRWLOCK lock;
+#else
+    pthread_rwlock_t lock;
+#endif
+} NpRwLock;
+
+static void np_rwlock_finalize(void* mem) {
+    NpRwLock* rw = (NpRwLock*)mem;
+    if (rw && !rw->destroyed) {
+        rw->destroyed = 1;
+#ifndef _WIN32
+        pthread_rwlock_destroy(&rw->lock);
+#endif
+    }
+}
+
+void* np_rwlock_new(void) {
+    NpRwLock* rw = (NpRwLock*)np_alloc_finalizable((int64_t)sizeof(NpRwLock), np_rwlock_finalize);
+    rw->destroyed = 0;
+#ifdef _WIN32
+    InitializeSRWLock(&rw->lock);
+#else
+    pthread_rwlock_init(&rw->lock, NULL);
+#endif
+    return rw;
+}
+
+void np_rwlock_read_lock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    if (!TryAcquireSRWLockShared(&rw->lock)) {
+        np_gc_park_enter();
+        AcquireSRWLockShared(&rw->lock);
+        np_gc_park_exit();
+    }
+#else
+    if (pthread_rwlock_tryrdlock(&rw->lock) != 0) {
+        np_gc_park_enter();
+        pthread_rwlock_rdlock(&rw->lock);
+        np_gc_park_exit();
+    }
+#endif
+}
+
+int64_t np_rwlock_try_read_lock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    return TryAcquireSRWLockShared(&rw->lock) ? 1 : 0;
+#else
+    return pthread_rwlock_tryrdlock(&rw->lock) == 0 ? 1 : 0;
+#endif
+}
+
+void np_rwlock_read_unlock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    ReleaseSRWLockShared(&rw->lock);
+#else
+    pthread_rwlock_unlock(&rw->lock);
+#endif
+}
+
+void np_rwlock_write_lock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    if (!TryAcquireSRWLockExclusive(&rw->lock)) {
+        np_gc_park_enter();
+        AcquireSRWLockExclusive(&rw->lock);
+        np_gc_park_exit();
+    }
+#else
+    if (pthread_rwlock_trywrlock(&rw->lock) != 0) {
+        np_gc_park_enter();
+        pthread_rwlock_wrlock(&rw->lock);
+        np_gc_park_exit();
+    }
+#endif
+}
+
+int64_t np_rwlock_try_write_lock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    return TryAcquireSRWLockExclusive(&rw->lock) ? 1 : 0;
+#else
+    return pthread_rwlock_trywrlock(&rw->lock) == 0 ? 1 : 0;
+#endif
+}
+
+void np_rwlock_write_unlock(void* h) {
+    if (!h) np_throw("ThreadError: null rwlock");
+    NpRwLock* rw = (NpRwLock*)h;
+    if (rw->destroyed) np_throw("ThreadError: rwlock is closed");
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&rw->lock);
+#else
+    pthread_rwlock_unlock(&rw->lock);
+#endif
+}
+
+void np_rwlock_free(void* h) {
+    if (!h) return;
+    np_rwlock_finalize(h);
+    np_gc_set_finalizer(h, NULL);
+}
+
+/* ---- AtomicInt ---- */
+typedef struct {
+    volatile int64_t val;
+} NpAtomicInt;
+
+void* np_atomic_new(int64_t initial) {
+    NpAtomicInt* a = (NpAtomicInt*)np_alloc((int64_t)sizeof(NpAtomicInt));
+    a->val = initial;
+    return a;
+}
+
+int64_t np_atomic_load(void* h) {
+    if (!h) np_throw("ThreadError: null atomic");
+    NpAtomicInt* a = (NpAtomicInt*)h;
+#ifdef _WIN32
+    return (int64_t)InterlockedCompareExchange64((volatile LONG64*)&a->val, 0, 0);
+#else
+    return __atomic_load_n(&a->val, __ATOMIC_SEQ_CST);
+#endif
+}
+
+void np_atomic_store(void* h, int64_t val) {
+    if (!h) np_throw("ThreadError: null atomic");
+    NpAtomicInt* a = (NpAtomicInt*)h;
+#ifdef _WIN32
+    InterlockedExchange64((volatile LONG64*)&a->val, (LONG64)val);
+#else
+    __atomic_store_n(&a->val, val, __ATOMIC_SEQ_CST);
+#endif
+}
+
+int64_t np_atomic_fetch_add(void* h, int64_t delta) {
+    if (!h) np_throw("ThreadError: null atomic");
+    NpAtomicInt* a = (NpAtomicInt*)h;
+#ifdef _WIN32
+    return (int64_t)InterlockedExchangeAdd64((volatile LONG64*)&a->val, (LONG64)delta);
+#else
+    return __atomic_fetch_add(&a->val, delta, __ATOMIC_SEQ_CST);
+#endif
+}
+
+int64_t np_atomic_swap(void* h, int64_t val) {
+    if (!h) np_throw("ThreadError: null atomic");
+    NpAtomicInt* a = (NpAtomicInt*)h;
+#ifdef _WIN32
+    return (int64_t)InterlockedExchange64((volatile LONG64*)&a->val, (LONG64)val);
+#else
+    return __atomic_exchange_n(&a->val, val, __ATOMIC_SEQ_CST);
+#endif
+}
+
+int64_t np_atomic_cas(void* h, int64_t expected, int64_t desired) {
+    if (!h) np_throw("ThreadError: null atomic");
+    NpAtomicInt* a = (NpAtomicInt*)h;
+#ifdef _WIN32
+    return (InterlockedCompareExchange64((volatile LONG64*)&a->val, (LONG64)desired, (LONG64)expected) == (LONG64)expected) ? 1 : 0;
+#else
+    int64_t exp = expected;
+    return __atomic_compare_exchange_n(&a->val, &exp, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
+#endif
+}
+
+/* ---- Channel (GC-finalized + GC-parked thread-safe FIFO) ---- */
 typedef struct NpChanNode {
     int64_t ival;
     char* sval;
@@ -5003,6 +6535,7 @@ typedef struct {
     NpChanNode* tail;
     int64_t count;
     int closed;
+    int destroyed;
 #ifdef _WIN32
     CRITICAL_SECTION cs;
     CONDITION_VARIABLE cv;
@@ -5012,9 +6545,41 @@ typedef struct {
 #endif
 } NpChannel;
 
+static NP_THREAD_LOCAL int64_t g_np_chan_last_ok = 0;
+
+int64_t np_chan_last_ok(void) {
+    return g_np_chan_last_ok;
+}
+
+static void np_chan_finalize(void* mem) {
+    NpChannel* ch = (NpChannel*)mem;
+    if (!ch || ch->destroyed) return;
+    ch->destroyed = 1;
+    NpChanNode* cur = ch->head;
+    while (cur) {
+        NpChanNode* nxt = cur->next;
+        if (cur->sval) free(cur->sval);
+        free(cur);
+        cur = nxt;
+    }
+    ch->head = NULL;
+    ch->tail = NULL;
+    ch->count = 0;
+#ifdef _WIN32
+    DeleteCriticalSection(&ch->cs);
+#else
+    pthread_mutex_destroy(&ch->mtx);
+    pthread_cond_destroy(&ch->cv);
+#endif
+}
+
 void* np_chan_new(void) {
-    NpChannel* ch = (NpChannel*)calloc(1, sizeof(NpChannel));
-    if (!ch) np_throw("MemoryError: out of memory allocating channel");
+    NpChannel* ch = (NpChannel*)np_alloc_finalizable((int64_t)sizeof(NpChannel), np_chan_finalize);
+    ch->head = NULL;
+    ch->tail = NULL;
+    ch->count = 0;
+    ch->closed = 0;
+    ch->destroyed = 0;
 #ifdef _WIN32
     InitializeCriticalSection(&ch->cs);
     InitializeConditionVariable(&ch->cv);
@@ -5027,9 +6592,17 @@ void* np_chan_new(void) {
 
 static void np_chan_lock(NpChannel* ch) {
 #ifdef _WIN32
-    EnterCriticalSection(&ch->cs);
+    if (!TryEnterCriticalSection(&ch->cs)) {
+        np_gc_park_enter();
+        EnterCriticalSection(&ch->cs);
+        np_gc_park_exit();
+    }
 #else
-    pthread_mutex_lock(&ch->mtx);
+    if (pthread_mutex_trylock(&ch->mtx) != 0) {
+        np_gc_park_enter();
+        pthread_mutex_lock(&ch->mtx);
+        np_gc_park_exit();
+    }
 #endif
 }
 
@@ -5058,16 +6631,42 @@ static void np_chan_wake_all(NpChannel* ch) {
 }
 
 static void np_chan_wait(NpChannel* ch) {
+    np_gc_park_enter();
 #ifdef _WIN32
     SleepConditionVariableCS(&ch->cv, &ch->cs, INFINITE);
 #else
     pthread_cond_wait(&ch->cv, &ch->mtx);
 #endif
+    np_gc_park_exit();
+}
+
+static int np_chan_wait_timeout_ms(NpChannel* ch, int64_t ms) {
+    if (ms <= 0) return 0;
+    int ok = 1;
+    np_gc_park_enter();
+#ifdef _WIN32
+    if (!SleepConditionVariableCS(&ch->cv, &ch->cs, (DWORD)ms)) {
+        if (GetLastError() == ERROR_TIMEOUT) ok = 0;
+    }
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += (time_t)(ms / 1000);
+    ts.tv_nsec += (long)((ms % 1000) * 1000000L);
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    if (pthread_cond_timedwait(&ch->cv, &ch->mtx, &ts) == ETIMEDOUT) ok = 0;
+#endif
+    np_gc_park_exit();
+    return ok;
 }
 
 void np_chan_send_int(void* h, int64_t val) {
     if (!h) np_throw("ChannelError: null channel");
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) np_throw("ChannelError: channel is freed");
     np_chan_lock(ch);
     if (ch->closed) {
         np_chan_unlock(ch);
@@ -5086,6 +6685,7 @@ void np_chan_send_int(void* h, int64_t val) {
 int64_t np_chan_recv_int(void* h) {
     if (!h) np_throw("ChannelError: null channel");
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) np_throw("ChannelError: channel is freed");
     np_chan_lock(ch);
     while (!ch->head && !ch->closed) {
         np_chan_wait(ch);
@@ -5104,9 +6704,55 @@ int64_t np_chan_recv_int(void* h) {
     return val;
 }
 
+int64_t np_chan_try_recv_int(void* h) {
+    g_np_chan_last_ok = 0;
+    if (!h) return 0;
+    NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return 0;
+    np_chan_lock(ch);
+    if (!ch->head) {
+        np_chan_unlock(ch);
+        return 0;
+    }
+    NpChanNode* node = ch->head;
+    ch->head = node->next;
+    if (!ch->head) ch->tail = NULL;
+    ch->count--;
+    int64_t val = node->ival;
+    free(node);
+    np_chan_unlock(ch);
+    g_np_chan_last_ok = 1;
+    return val;
+}
+
+int64_t np_chan_recv_int_timeout(void* h, int64_t ms) {
+    g_np_chan_last_ok = 0;
+    if (!h) return 0;
+    NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return 0;
+    np_chan_lock(ch);
+    while (!ch->head && !ch->closed) {
+        if (!np_chan_wait_timeout_ms(ch, ms)) break;
+    }
+    if (!ch->head) {
+        np_chan_unlock(ch);
+        return 0;
+    }
+    NpChanNode* node = ch->head;
+    ch->head = node->next;
+    if (!ch->head) ch->tail = NULL;
+    ch->count--;
+    int64_t val = node->ival;
+    free(node);
+    np_chan_unlock(ch);
+    g_np_chan_last_ok = 1;
+    return val;
+}
+
 void np_chan_send_str(void* h, const char* s) {
     if (!h) np_throw("ChannelError: null channel");
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) np_throw("ChannelError: channel is freed");
     size_t len = s ? strlen(s) : 0;
     char* copy = (char*)malloc(len + 1);
     if (!copy) np_throw("MemoryError: out of memory");
@@ -5132,6 +6778,7 @@ void np_chan_send_str(void* h, const char* s) {
 char* np_chan_recv_str(void* h) {
     if (!h) np_throw("ChannelError: null channel");
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) np_throw("ChannelError: channel is freed");
     np_chan_lock(ch);
     while (!ch->head && !ch->closed) {
         np_chan_wait(ch);
@@ -5152,9 +6799,59 @@ char* np_chan_recv_str(void* h) {
     return gc_str;
 }
 
+char* np_chan_try_recv_str(void* h) {
+    g_np_chan_last_ok = 0;
+    if (!h) return np_strdup_gc("");
+    NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return np_strdup_gc("");
+    np_chan_lock(ch);
+    if (!ch->head) {
+        np_chan_unlock(ch);
+        return np_strdup_gc("");
+    }
+    NpChanNode* node = ch->head;
+    ch->head = node->next;
+    if (!ch->head) ch->tail = NULL;
+    ch->count--;
+    char* raw = node->sval;
+    free(node);
+    np_chan_unlock(ch);
+    char* gc_str = np_strdup_gc(raw ? raw : "");
+    free(raw);
+    g_np_chan_last_ok = 1;
+    return gc_str;
+}
+
+char* np_chan_recv_str_timeout(void* h, int64_t ms) {
+    g_np_chan_last_ok = 0;
+    if (!h) return np_strdup_gc("");
+    NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return np_strdup_gc("");
+    np_chan_lock(ch);
+    while (!ch->head && !ch->closed) {
+        if (!np_chan_wait_timeout_ms(ch, ms)) break;
+    }
+    if (!ch->head) {
+        np_chan_unlock(ch);
+        return np_strdup_gc("");
+    }
+    NpChanNode* node = ch->head;
+    ch->head = node->next;
+    if (!ch->head) ch->tail = NULL;
+    ch->count--;
+    char* raw = node->sval;
+    free(node);
+    np_chan_unlock(ch);
+    char* gc_str = np_strdup_gc(raw ? raw : "");
+    free(raw);
+    g_np_chan_last_ok = 1;
+    return gc_str;
+}
+
 int64_t np_chan_len(void* h) {
     if (!h) return 0;
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return 0;
     np_chan_lock(ch);
     int64_t n = ch->count;
     np_chan_unlock(ch);
@@ -5164,6 +6861,7 @@ int64_t np_chan_len(void* h) {
 void np_chan_close(void* h) {
     if (!h) return;
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return;
     np_chan_lock(ch);
     ch->closed = 1;
     np_chan_wake_all(ch);
@@ -5173,6 +6871,7 @@ void np_chan_close(void* h) {
 int64_t np_chan_is_closed(void* h) {
     if (!h) return 1;
     NpChannel* ch = (NpChannel*)h;
+    if (ch->destroyed) return 1;
     np_chan_lock(ch);
     int64_t c = ch->closed ? 1 : 0;
     np_chan_unlock(ch);
@@ -5181,19 +6880,6 @@ int64_t np_chan_is_closed(void* h) {
 
 void np_chan_free(void* h) {
     if (!h) return;
-    NpChannel* ch = (NpChannel*)h;
-    NpChanNode* cur = ch->head;
-    while (cur) {
-        NpChanNode* nxt = cur->next;
-        if (cur->sval) free(cur->sval);
-        free(cur);
-        cur = nxt;
-    }
-#ifdef _WIN32
-    DeleteCriticalSection(&ch->cs);
-#else
-    pthread_mutex_destroy(&ch->mtx);
-    pthread_cond_destroy(&ch->cv);
-#endif
-    free(ch);
+    np_chan_finalize(h);
+    np_gc_set_finalizer(h, NULL);
 }

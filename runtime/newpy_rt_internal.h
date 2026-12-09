@@ -80,5 +80,6 @@ char* np_bytes_to_hex(NpBytes* b);
 
 void* np_ffi_dlopen(const char* name);
 void* np_ffi_dlsym(void* lib, const char* sym);
+int64_t np_time_now_ms(void);
 
 #endif /* NEWPY_RT_INTERNAL_H */

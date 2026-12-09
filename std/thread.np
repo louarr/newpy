@@ -1,22 +1,56 @@
-# NewPy Standard Library: thread (OS Threads, Mutex, WaitGroup, Shared, Channels)
+# NewPy Standard Library: thread (OS Threads, Mutex, CondVar, RwLock, Atomics, WaitGroup, Channels, ThreadPool)
+from err import Result
 
 extern
     def np_thread_spawn(func: ptr, arg: int) -> ptr
     def np_thread_join(handle: ptr) -> int
+    def np_thread_detach(handle: ptr) -> void
+    def np_thread_is_finished(handle: ptr) -> int
+    def np_thread_yield() -> void
     def np_thread_current_id() -> int
     def np_thread_cpu_count() -> int
     def np_thread_sleep_ms(ms: int) -> void
+    def np_time_monotonic_ms() -> int
 
     def np_mutex_new() -> ptr
     def np_mutex_lock(m: ptr) -> void
+    def np_mutex_try_lock(m: ptr) -> int
     def np_mutex_unlock(m: ptr) -> void
     def np_mutex_free(m: ptr) -> void
+
+    def np_cond_new() -> ptr
+    def np_cond_wait(c: ptr, m: ptr) -> void
+    def np_cond_wait_timeout_ms(c: ptr, m: ptr, ms: int) -> int
+    def np_cond_notify_one(c: ptr) -> void
+    def np_cond_notify_all(c: ptr) -> void
+    def np_cond_free(c: ptr) -> void
+
+    def np_rwlock_new() -> ptr
+    def np_rwlock_read_lock(rw: ptr) -> void
+    def np_rwlock_try_read_lock(rw: ptr) -> int
+    def np_rwlock_read_unlock(rw: ptr) -> void
+    def np_rwlock_write_lock(rw: ptr) -> void
+    def np_rwlock_try_write_lock(rw: ptr) -> int
+    def np_rwlock_write_unlock(rw: ptr) -> void
+    def np_rwlock_free(rw: ptr) -> void
+
+    def np_atomic_new(initial: int) -> ptr
+    def np_atomic_load(a: ptr) -> int
+    def np_atomic_store(a: ptr, val: int) -> void
+    def np_atomic_fetch_add(a: ptr, delta: int) -> int
+    def np_atomic_swap(a: ptr, val: int) -> int
+    def np_atomic_cas(a: ptr, expected: int, desired: int) -> int
 
     def np_chan_new() -> ptr
     def np_chan_send_int(ch: ptr, val: int) -> void
     def np_chan_recv_int(ch: ptr) -> int
+    def np_chan_try_recv_int(ch: ptr) -> int
+    def np_chan_recv_int_timeout(ch: ptr, ms: int) -> int
     def np_chan_send_str(ch: ptr, val: str) -> void
     def np_chan_recv_str(ch: ptr) -> str
+    def np_chan_try_recv_str(ch: ptr) -> str
+    def np_chan_recv_str_timeout(ch: ptr, ms: int) -> str
+    def np_chan_last_ok() -> int
     def np_chan_len(ch: ptr) -> int
     def np_chan_close(ch: ptr) -> void
     def np_chan_is_closed(ch: ptr) -> int
@@ -28,6 +62,22 @@ class Thread
 
     def join(self) -> int
         return np_thread_join(self.handle)
+    end
+
+    def try_join(self) -> Result[int, str]
+        try
+            return Result[int, str].Ok(np_thread_join(self.handle))
+        catch e
+            return Result[int, str].Err(e)
+        end
+    end
+
+    def detach(self) -> void
+        np_thread_detach(self.handle)
+    end
+
+    def is_finished(self) -> bool
+        return np_thread_is_finished(self.handle) != 0
     end
 end
 
@@ -47,6 +97,10 @@ def sleep_ms(ms: int) -> void
     np_thread_sleep_ms(ms)
 end
 
+def yield_now() -> void
+    np_thread_yield()
+end
+
 class Mutex
     handle: ptr
 
@@ -56,6 +110,10 @@ class Mutex
 
     def lock(self) -> void
         np_mutex_lock(self.handle)
+    end
+
+    def try_lock(self) -> bool
+        return np_mutex_try_lock(self.handle) != 0
     end
 
     def unlock(self) -> void
@@ -99,12 +157,214 @@ class LockGuard
     end
 end
 
+class CondVar
+    handle: ptr
+
+    def __init__(self)
+        self.handle = np_cond_new()
+    end
+
+    def wait(self, mu: Mutex) -> void
+        np_cond_wait(self.handle, mu.handle)
+    end
+
+    def wait_timeout_ms(self, mu: Mutex, ms: int) -> bool
+        return np_cond_wait_timeout_ms(self.handle, mu.handle, ms) != 0
+    end
+
+    def notify_one(self) -> void
+        np_cond_notify_one(self.handle)
+    end
+
+    def notify_all(self) -> void
+        np_cond_notify_all(self.handle)
+    end
+
+    def close(self) -> void
+        np_cond_free(self.handle)
+    end
+end
+
+class ReadGuard
+    _handle: ptr
+    _active: bool = True
+
+    def __init__(self, handle: ptr)
+        self._handle = handle
+        self._active = True
+    end
+
+    def unlock(self) -> void
+        if self._active
+            self._active = False
+            np_rwlock_read_unlock(self._handle)
+        end
+    end
+
+    def __exit__(self) -> void
+        self.unlock()
+    end
+end
+
+class WriteGuard
+    _handle: ptr
+    _active: bool = True
+
+    def __init__(self, handle: ptr)
+        self._handle = handle
+        self._active = True
+    end
+
+    def unlock(self) -> void
+        if self._active
+            self._active = False
+            np_rwlock_write_unlock(self._handle)
+        end
+    end
+
+    def __exit__(self) -> void
+        self.unlock()
+    end
+end
+
+class RwLock
+    handle: ptr
+
+    def __init__(self)
+        self.handle = np_rwlock_new()
+    end
+
+    def read_lock(self) -> void
+        np_rwlock_read_lock(self.handle)
+    end
+
+    def try_read_lock(self) -> bool
+        return np_rwlock_try_read_lock(self.handle) != 0
+    end
+
+    def read_unlock(self) -> void
+        np_rwlock_read_unlock(self.handle)
+    end
+
+    def write_lock(self) -> void
+        np_rwlock_write_lock(self.handle)
+    end
+
+    def try_write_lock(self) -> bool
+        return np_rwlock_try_write_lock(self.handle) != 0
+    end
+
+    def write_unlock(self) -> void
+        np_rwlock_write_unlock(self.handle)
+    end
+
+    def read_guard(self) -> ReadGuard
+        self.read_lock()
+        return ReadGuard(self.handle)
+    end
+
+    def write_guard(self) -> WriteGuard
+        self.write_lock()
+        return WriteGuard(self.handle)
+    end
+
+    def with_read(self, body: () -> void) -> void
+        self.read_lock()
+        defer self.read_unlock()
+        body()
+    end
+
+    def with_write(self, body: () -> void) -> void
+        self.write_lock()
+        defer self.write_unlock()
+        body()
+    end
+
+    def close(self) -> void
+        np_rwlock_free(self.handle)
+    end
+end
+
+class AtomicInt
+    _handle: ptr
+
+    def __init__(self, initial: int = 0)
+        self._handle = np_atomic_new(initial)
+    end
+
+    def load(self) -> int
+        return np_atomic_load(self._handle)
+    end
+
+    def store(self, val: int) -> void
+        np_atomic_store(self._handle, val)
+    end
+
+    def fetch_add(self, delta: int = 1) -> int
+        return np_atomic_fetch_add(self._handle, delta)
+    end
+
+    def fetch_sub(self, delta: int = 1) -> int
+        return np_atomic_fetch_add(self._handle, -delta)
+    end
+
+    def add(self, delta: int = 1) -> int
+        return np_atomic_fetch_add(self._handle, delta) + delta
+    end
+
+    def sub(self, delta: int = 1) -> int
+        return np_atomic_fetch_add(self._handle, -delta) - delta
+    end
+
+    def inc(self) -> int
+        return np_atomic_fetch_add(self._handle, 1) + 1
+    end
+
+    def dec(self) -> int
+        return np_atomic_fetch_add(self._handle, -1) - 1
+    end
+
+    def swap(self, val: int) -> int
+        return np_atomic_swap(self._handle, val)
+    end
+
+    def compare_exchange(self, expected: int, desired: int) -> bool
+        return np_atomic_cas(self._handle, expected, desired) != 0
+    end
+end
+
+class AtomicBool
+    _inner: AtomicInt
+
+    def __init__(self, initial: bool = False)
+        self._inner = AtomicInt(1 if initial else 0)
+    end
+
+    def load(self) -> bool
+        return self._inner.load() != 0
+    end
+
+    def store(self, val: bool) -> void
+        self._inner.store(1 if val else 0)
+    end
+
+    def swap(self, val: bool) -> bool
+        return self._inner.swap(1 if val else 0) != 0
+    end
+
+    def compare_exchange(self, expected: bool, desired: bool) -> bool
+        return self._inner.compare_exchange(1 if expected else 0, 1 if desired else 0)
+    end
+end
+
 class WaitGroup
     _mu: Mutex
+    _cv: CondVar
     _count: int
 
     def __init__(self)
         self._mu = Mutex()
+        self._cv = CondVar()
         self._count = 0
     end
 
@@ -116,6 +376,9 @@ class WaitGroup
             raise "ValueError: WaitGroup counter cannot be negative"
         end
         self._count = next_val
+        if next_val == 0
+            self._cv.notify_all()
+        end
         self._mu.unlock()
     end
 
@@ -131,15 +394,26 @@ class WaitGroup
     end
 
     def wait(self) -> void
-        while True
-            self._mu.lock()
-            c = self._count
-            self._mu.unlock()
-            if c == 0
-                return
-            end
-            sleep_ms(1)
+        self._mu.lock()
+        while self._count > 0
+            self._cv.wait(self._mu)
         end
+        self._mu.unlock()
+    end
+
+    def wait_timeout_ms(self, ms: int) -> bool
+        deadline = np_time_monotonic_ms() + ms
+        self._mu.lock()
+        while self._count > 0
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
+                self._mu.unlock()
+                return False
+            end
+            _ = self._cv.wait_timeout_ms(self._mu, rem)
+        end
+        self._mu.unlock()
+        return True
     end
 end
 
@@ -188,6 +462,22 @@ class IntChannel
         return np_chan_recv_int(self.handle)
     end
 
+    def try_recv(self) -> int?
+        v = np_chan_try_recv_int(self.handle)
+        if np_chan_last_ok() != 0
+            return v
+        end
+        return None
+    end
+
+    def recv_timeout_ms(self, ms: int) -> int?
+        v = np_chan_recv_int_timeout(self.handle, ms)
+        if np_chan_last_ok() != 0
+            return v
+        end
+        return None
+    end
+
     def len(self) -> int
         return np_chan_len(self.handle)
     end
@@ -220,6 +510,22 @@ class StrChannel
         return np_chan_recv_str(self.handle)
     end
 
+    def try_recv(self) -> str?
+        v = np_chan_try_recv_str(self.handle)
+        if np_chan_last_ok() != 0
+            return v
+        end
+        return None
+    end
+
+    def recv_timeout_ms(self, ms: int) -> str?
+        v = np_chan_recv_str_timeout(self.handle, ms)
+        if np_chan_last_ok() != 0
+            return v
+        end
+        return None
+    end
+
     def len(self) -> int
         return np_chan_len(self.handle)
     end
@@ -241,28 +547,94 @@ class Channel[T]
     mu: Mutex
     items: list[T]
     closed: bool
+    _head: int
+    _cap: int
+    _not_empty: CondVar
+    _not_full: CondVar
 
-    def __init__(self)
+    def __init__(self, capacity: int = 0)
+        if capacity < 0
+            raise f"ValueError: Channel capacity cannot be negative ({capacity})"
+        end
         self.mu = Mutex()
         self.items = []
         self.closed = False
+        self._head = 0
+        self._cap = capacity
+        self._not_empty = CondVar()
+        self._not_full = CondVar()
+    end
+
+    def _pop_locked(self) -> T
+        v = self.items[self._head]
+        self._head += 1
+        n = len(self.items)
+        if self._head >= n
+            self.items = []
+            self._head = 0
+        elif self._head >= 64 and self._head * 2 >= n
+            self.items = self.items[self._head:]
+            self._head = 0
+        end
+        return v
     end
 
     def send(self, val: T) -> void
         self.mu.lock()
+        while self._cap > 0 and (len(self.items) - self._head) >= self._cap and not self.closed
+            self._not_full.wait(self.mu)
+        end
         if self.closed
             self.mu.unlock()
             raise "ChannelError: send on closed channel"
         end
         self.items.append(val)
+        self._not_empty.notify_one()
         self.mu.unlock()
+    end
+
+    def try_send(self, val: T) -> bool
+        self.mu.lock()
+        if self.closed
+            self.mu.unlock()
+            raise "ChannelError: send on closed channel"
+        end
+        if self._cap > 0 and (len(self.items) - self._head) >= self._cap
+            self.mu.unlock()
+            return False
+        end
+        self.items.append(val)
+        self._not_empty.notify_one()
+        self.mu.unlock()
+        return True
+    end
+
+    def send_timeout_ms(self, val: T, ms: int) -> bool
+        deadline = np_time_monotonic_ms() + ms
+        self.mu.lock()
+        while self._cap > 0 and (len(self.items) - self._head) >= self._cap and not self.closed
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
+                self.mu.unlock()
+                return False
+            end
+            _ = self._not_full.wait_timeout_ms(self.mu, rem)
+        end
+        if self.closed
+            self.mu.unlock()
+            raise "ChannelError: send on closed channel"
+        end
+        self.items.append(val)
+        self._not_empty.notify_one()
+        self.mu.unlock()
+        return True
     end
 
     def try_recv(self) -> T?
         self.mu.lock()
-        if len(self.items) > 0
-            v = self.items[0]
-            self.items = self.items[1:]
+        if self._head < len(self.items)
+            v = self._pop_locked()
+            self._not_full.notify_one()
             self.mu.unlock()
             return v
         end
@@ -272,41 +644,70 @@ class Channel[T]
 
     def drain(self) -> list[T]
         self.mu.lock()
-        out = self.items
+        if self._head == 0
+            out = self.items
+        else
+            out = self.items[self._head:]
+        end
         self.items = []
+        self._head = 0
+        self._not_full.notify_all()
         self.mu.unlock()
         return out
     end
 
     def recv(self) -> T?
-        while True
-            self.mu.lock()
-            if len(self.items) > 0
-                v = self.items[0]
-                self.items = self.items[1:]
-                self.mu.unlock()
-                return v
-            end
-            if self.closed
+        self.mu.lock()
+        while self._head >= len(self.items) and not self.closed
+            self._not_empty.wait(self.mu)
+        end
+        if self._head < len(self.items)
+            v = self._pop_locked()
+            self._not_full.notify_one()
+            self.mu.unlock()
+            return v
+        end
+        self.mu.unlock()
+        return None
+    end
+
+    def recv_timeout_ms(self, ms: int) -> T?
+        deadline = np_time_monotonic_ms() + ms
+        self.mu.lock()
+        while self._head >= len(self.items) and not self.closed
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
                 self.mu.unlock()
                 return None
             end
-            self.mu.unlock()
-            sleep_ms(1)
+            _ = self._not_empty.wait_timeout_ms(self.mu, rem)
         end
+        if self._head < len(self.items)
+            v = self._pop_locked()
+            self._not_full.notify_one()
+            self.mu.unlock()
+            return v
+        end
+        self.mu.unlock()
         return None
     end
 
     def len(self) -> int
         self.mu.lock()
-        n = len(self.items)
+        n = len(self.items) - self._head
         self.mu.unlock()
         return n
+    end
+
+    def capacity(self) -> int
+        return self._cap
     end
 
     def close(self) -> void
         self.mu.lock()
         self.closed = True
+        self._not_empty.notify_all()
+        self._not_full.notify_all()
         self.mu.unlock()
     end
 
@@ -315,6 +716,360 @@ class Channel[T]
         c = self.closed
         self.mu.unlock()
         return c
+    end
+end
+
+class Event
+    _mu: Mutex
+    _cv: CondVar
+    _flag: bool
+
+    def __init__(self, initial: bool = False)
+        self._mu = Mutex()
+        self._cv = CondVar()
+        self._flag = initial
+    end
+
+    def set(self) -> void
+        self._mu.lock()
+        self._flag = True
+        self._cv.notify_all()
+        self._mu.unlock()
+    end
+
+    def clear(self) -> void
+        self._mu.lock()
+        self._flag = False
+        self._mu.unlock()
+    end
+
+    def is_set(self) -> bool
+        self._mu.lock()
+        f = self._flag
+        self._mu.unlock()
+        return f
+    end
+
+    def wait(self) -> void
+        self._mu.lock()
+        while not self._flag
+            self._cv.wait(self._mu)
+        end
+        self._mu.unlock()
+    end
+
+    def wait_timeout_ms(self, ms: int) -> bool
+        deadline = np_time_monotonic_ms() + ms
+        self._mu.lock()
+        while not self._flag
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
+                self._mu.unlock()
+                return False
+            end
+            _ = self._cv.wait_timeout_ms(self._mu, rem)
+        end
+        self._mu.unlock()
+        return True
+    end
+end
+
+class SemaphoreGuard
+    _sem: Semaphore
+    _active: bool = True
+
+    def __init__(self, sem: Semaphore)
+        self._sem = sem
+        self._active = True
+    end
+
+    def release(self) -> void
+        if self._active
+            self._active = False
+            self._sem.release(1)
+        end
+    end
+
+    def __exit__(self) -> void
+        self.release()
+    end
+end
+
+class Semaphore
+    _mu: Mutex
+    _cv: CondVar
+    _permits: int
+
+    def __init__(self, permits: int = 1)
+        if permits < 0
+            raise f"ValueError: Semaphore permits cannot be negative ({permits})"
+        end
+        self._mu = Mutex()
+        self._cv = CondVar()
+        self._permits = permits
+    end
+
+    def acquire(self) -> void
+        self._mu.lock()
+        while self._permits <= 0
+            self._cv.wait(self._mu)
+        end
+        self._permits -= 1
+        self._mu.unlock()
+    end
+
+    def try_acquire(self) -> bool
+        self._mu.lock()
+        if self._permits > 0
+            self._permits -= 1
+            self._mu.unlock()
+            return True
+        end
+        self._mu.unlock()
+        return False
+    end
+
+    def acquire_timeout_ms(self, ms: int) -> bool
+        deadline = np_time_monotonic_ms() + ms
+        self._mu.lock()
+        while self._permits <= 0
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
+                self._mu.unlock()
+                return False
+            end
+            _ = self._cv.wait_timeout_ms(self._mu, rem)
+        end
+        self._permits -= 1
+        self._mu.unlock()
+        return True
+    end
+
+    def release(self, n: int = 1) -> void
+        if n <= 0
+            return
+        end
+        self._mu.lock()
+        self._permits += n
+        if n == 1
+            self._cv.notify_one()
+        else
+            self._cv.notify_all()
+        end
+        self._mu.unlock()
+    end
+
+    def available(self) -> int
+        self._mu.lock()
+        p = self._permits
+        self._mu.unlock()
+        return p
+    end
+
+    def guard(self) -> SemaphoreGuard
+        self.acquire()
+        return SemaphoreGuard(self)
+    end
+end
+
+class Barrier
+    _mu: Mutex
+    _cv: CondVar
+    _parties: int
+    _count: int
+    _gen: int
+
+    def __init__(self, parties: int)
+        if parties <= 0
+            raise f"ValueError: Barrier parties must be positive ({parties})"
+        end
+        self._mu = Mutex()
+        self._cv = CondVar()
+        self._parties = parties
+        self._count = 0
+        self._gen = 0
+    end
+
+    def wait(self) -> int
+        self._mu.lock()
+        gen = self._gen
+        idx = self._count
+        self._count += 1
+        if self._count >= self._parties
+            self._count = 0
+            self._gen += 1
+            self._cv.notify_all()
+            self._mu.unlock()
+            return idx
+        end
+        while gen == self._gen
+            self._cv.wait(self._mu)
+        end
+        self._mu.unlock()
+        return idx
+    end
+end
+
+class Once
+    _mu: Mutex
+    _cv: CondVar
+    _state: int
+
+    def __init__(self)
+        self._mu = Mutex()
+        self._cv = CondVar()
+        self._state = 0
+    end
+
+    def is_done(self) -> bool
+        self._mu.lock()
+        d = self._state == 2
+        self._mu.unlock()
+        return d
+    end
+
+    def call_once(self, f: () -> void) -> bool
+        self._mu.lock()
+        if self._state == 2
+            self._mu.unlock()
+            return False
+        end
+        if self._state == 1
+            while self._state == 1
+                self._cv.wait(self._mu)
+            end
+            self._mu.unlock()
+            return False
+        end
+        self._state = 1
+        self._mu.unlock()
+        try
+            f()
+            self._mu.lock()
+            self._state = 2
+            self._cv.notify_all()
+            self._mu.unlock()
+            return True
+        catch e
+            self._mu.lock()
+            self._state = 0
+            self._cv.notify_all()
+            self._mu.unlock()
+            raise e
+        end
+        return False
+    end
+end
+
+class Future[T]
+    _mu: Mutex
+    _cv: CondVar
+    _done: bool
+    _has_err: bool
+    _err: str
+    _vals: list[T]
+
+    def __init__(self)
+        self._mu = Mutex()
+        self._cv = CondVar()
+        self._done = False
+        self._has_err = False
+        self._err = ""
+        self._vals = []
+    end
+
+    def _resolve(self, val: T) -> void
+        self._mu.lock()
+        if not self._done
+            self._vals.append(val)
+            self._done = True
+            self._cv.notify_all()
+        end
+        self._mu.unlock()
+    end
+
+    def _reject(self, err: str) -> void
+        self._mu.lock()
+        if not self._done
+            self._has_err = True
+            self._err = err
+            self._done = True
+            self._cv.notify_all()
+        end
+        self._mu.unlock()
+    end
+
+    def _run_into(self, f: () -> T) -> void
+        try
+            self._resolve(f())
+        catch e
+            self._reject(e)
+        end
+    end
+
+    def is_done(self) -> bool
+        self._mu.lock()
+        d = self._done
+        self._mu.unlock()
+        return d
+    end
+
+    def is_ok(self) -> bool
+        self._mu.lock()
+        ok = self._done and not self._has_err
+        self._mu.unlock()
+        return ok
+    end
+
+    def is_err(self) -> bool
+        self._mu.lock()
+        er = self._done and self._has_err
+        self._mu.unlock()
+        return er
+    end
+
+    def wait(self) -> void
+        self._mu.lock()
+        while not self._done
+            self._cv.wait(self._mu)
+        end
+        self._mu.unlock()
+    end
+
+    def wait_timeout_ms(self, ms: int) -> bool
+        deadline = np_time_monotonic_ms() + ms
+        self._mu.lock()
+        while not self._done
+            rem = deadline - np_time_monotonic_ms()
+            if rem <= 0
+                self._mu.unlock()
+                return False
+            end
+            _ = self._cv.wait_timeout_ms(self._mu, rem)
+        end
+        self._mu.unlock()
+        return True
+    end
+
+    def get(self) -> T
+        self.wait()
+        self._mu.lock()
+        if self._has_err
+            err = self._err
+            self._mu.unlock()
+            raise err
+        end
+        v = self._vals[0]
+        self._mu.unlock()
+        return v
+    end
+
+    def try_get(self) -> Result[T, str]
+        try
+            return Result[T, str].Ok(self.get())
+        catch e
+            return Result[T, str].Err(e)
+        end
     end
 end
 
@@ -337,7 +1092,17 @@ def spawn_fn(f: () -> void) -> Thread
     _next_closure_id = _next_closure_id + 1
     _closures[cid] = f
     _closure_mu.unlock()
-    return spawn(fn_ptr(_run_closure), cid)
+    try
+        return spawn(fn_ptr(_run_closure), cid)
+    catch e
+        _closure_mu.lock()
+        if cid in _closures
+            _ = _closures.pop(cid)
+        end
+        _closure_mu.unlock()
+        raise e
+    end
+    return Thread(null_ptr())
 end
 
 def spawn_all(fns: list[() -> void]) -> list[Thread]
@@ -358,4 +1123,158 @@ end
 
 def shared[T](initial: T) -> Shared[T]
     return Shared[T](initial)
+end
+
+def spawn_value[T](f: () -> T) -> Future[T]
+    fut = Future[T]()
+    t = spawn_fn(fn() => fut._run_into(f))
+    t.detach()
+    return fut
+end
+
+class ThreadPool
+    _tasks: Channel[() -> void]
+    _threads: list[Thread]
+    _mu: Mutex
+    _idle_cv: CondVar
+    _active: int
+    _pending: int
+    _closed: bool
+
+    def __init__(self, workers: int = 0)
+        n = workers
+        if n <= 0
+            n = cpu_count()
+        end
+        self._tasks = Channel[() -> void]()
+        self._threads = []
+        self._mu = Mutex()
+        self._idle_cv = CondVar()
+        self._active = 0
+        self._pending = 0
+        self._closed = False
+        for i in range(n)
+            self._threads.append(spawn_fn(fn() => self._worker_loop()))
+        end
+    end
+
+    def _worker_loop(self) -> void
+        while True
+            task_opt = self._tasks.recv()
+            if task_opt == None
+                return
+            end
+            task = task_opt
+            self._mu.lock()
+            self._pending -= 1
+            self._active += 1
+            self._mu.unlock()
+            try
+                task()
+            catch _e
+                # Keep worker alive on unhandled task error
+            end
+            self._mu.lock()
+            self._active -= 1
+            if self._active == 0 and self._pending == 0
+                self._idle_cv.notify_all()
+            end
+            self._mu.unlock()
+        end
+    end
+
+    def submit(self, task: () -> void) -> void
+        self._mu.lock()
+        if self._closed
+            self._mu.unlock()
+            raise "ThreadError: ThreadPool is shut down"
+        end
+        self._pending += 1
+        self._mu.unlock()
+        self._tasks.send(task)
+    end
+
+    def wait_idle(self) -> void
+        self._mu.lock()
+        while self._active > 0 or self._pending > 0
+            self._idle_cv.wait(self._mu)
+        end
+        self._mu.unlock()
+    end
+
+    def active_workers(self) -> int
+        self._mu.lock()
+        a = self._active
+        self._mu.unlock()
+        return a
+    end
+
+    def pending_tasks(self) -> int
+        self._mu.lock()
+        p = self._pending
+        self._mu.unlock()
+        return p
+    end
+
+    def worker_count(self) -> int
+        return len(self._threads)
+    end
+
+    def shutdown(self) -> void
+        self._mu.lock()
+        if self._closed
+            self._mu.unlock()
+            return
+        end
+        self._closed = True
+        self._mu.unlock()
+        self._tasks.close()
+        for t in self._threads
+            _ = t.join()
+        end
+    end
+
+    def __exit__(self) -> void
+        self.shutdown()
+    end
+
+    def __str__(self) -> str
+        return f"ThreadPool(workers={len(self._threads)}, active={self.active_workers()}, pending={self.pending_tasks()})"
+    end
+end
+
+def pool(workers: int = 0) -> ThreadPool
+    return ThreadPool(workers)
+end
+
+def submit_value[T](p: ThreadPool, f: () -> T) -> Future[T]
+    fut = Future[T]()
+    p.submit(fn() => fut._run_into(f))
+    return fut
+end
+
+def parallel_map[T, U](items: list[T], f: (T) -> U, workers: int = 0) -> list[U]
+    n = len(items)
+    if n == 0
+        return []
+    end
+    w = workers
+    if w <= 0
+        w = cpu_count()
+    end
+    if w > n
+        w = n
+    end
+    futs: list[Future[U]] = []
+    with ThreadPool(w) as p
+        for item in items
+            x = item
+            futs.append(submit_value(p, fn() => f(x)))
+        end
+    end
+    out: list[U] = []
+    for fut in futs
+        out.append(fut.get())
+    end
+    return out
 end

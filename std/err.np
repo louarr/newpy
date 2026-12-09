@@ -1,4 +1,40 @@
-# NewPy Standard Library: err (Structured Error parsing, formatting & Result[T, E])
+# NewPy Standard Library: err (Structured Error parsing, chaining, accumulation & Result[T, E])
+
+# ---------------------------------------------------------------------------
+# Standard Error Kind Constants
+# ---------------------------------------------------------------------------
+
+ERROR = "Error"
+IO_ERROR = "IOError"
+VALUE_ERROR = "ValueError"
+INDEX_ERROR = "IndexError"
+KEY_ERROR = "KeyError"
+ZERO_DIVISION_ERROR = "ZeroDivisionError"
+ASSERTION_ERROR = "AssertionError"
+TYPE_ERROR = "TypeError"
+PARSE_ERROR = "ParseError"
+NOT_FOUND_ERROR = "NotFoundError"
+PERMISSION_ERROR = "PermissionError"
+TIMEOUT_ERROR = "TimeoutError"
+NET_ERROR = "NetError"
+TLS_ERROR = "TlsError"
+HTTP_ERROR = "HttpError"
+DB_ERROR = "DbError"
+REGEX_ERROR = "RegexError"
+SUBPROCESS_ERROR = "SubprocessError"
+CLI_ERROR = "CliError"
+FFI_ERROR = "FfiError"
+CHANNEL_ERROR = "ChannelError"
+ZIP_ERROR = "ZipError"
+PDF_ERROR = "PdfError"
+IMAGE_ERROR = "ImageError"
+COM_ERROR = "ComError"
+PY_ERROR = "PyError"
+WEBVIEW_ERROR = "WebViewError"
+
+# ---------------------------------------------------------------------------
+# Result[T, E]
+# ---------------------------------------------------------------------------
 
 enum Result[T, E]
     Ok(T)
@@ -17,6 +53,20 @@ impl Result[T, E]
         return match self
             case Result.Ok(_) => False
             case Result.Err(_) => True
+        end
+    end
+
+    def is_ok_and(self, pred: (T) -> bool) -> bool
+        return match self
+            case Result.Ok(v) => pred(v)
+            case Result.Err(_) => False
+        end
+    end
+
+    def is_err_and(self, pred: (E) -> bool) -> bool
+        return match self
+            case Result.Ok(_) => False
+            case Result.Err(e) => pred(e)
         end
     end
 
@@ -54,6 +104,15 @@ impl Result[T, E]
         end
     end
 
+    def expect_err(self, msg: str) -> E
+        match self
+            case Result.Err(e)
+                return e
+            case Result.Ok(v)
+                raise f"{msg}: {v}"
+        end
+    end
+
     def map[U](self, f: (T) -> U) -> Result[U, E]
         match self
             case Result.Ok(v)
@@ -72,6 +131,20 @@ impl Result[T, E]
         end
     end
 
+    def map_or[U](self, default_val: U, f: (T) -> U) -> U
+        return match self
+            case Result.Ok(v) => f(v)
+            case Result.Err(_) => default_val
+        end
+    end
+
+    def map_or_else[U](self, default_fn: (E) -> U, f: (T) -> U) -> U
+        return match self
+            case Result.Ok(v) => f(v)
+            case Result.Err(e) => default_fn(e)
+        end
+    end
+
     def and_then[U](self, f: (T) -> Result[U, E]) -> Result[U, E]
         match self
             case Result.Ok(v)
@@ -87,6 +160,48 @@ impl Result[T, E]
                 return Result[T, F].Ok(v)
             case Result.Err(e)
                 return f(e)
+        end
+    end
+
+    def and_val[U](self, other: Result[U, E]) -> Result[U, E]
+        match self
+            case Result.Ok(_)
+                return other
+            case Result.Err(e)
+                return Result[U, E].Err(e)
+        end
+    end
+
+    def or_val(self, other: Result[T, E]) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                return Result[T, E].Ok(v)
+            case Result.Err(_)
+                return other
+        end
+    end
+
+    def filter_or(self, pred: (T) -> bool, err_val: E) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                if pred(v)
+                    return Result[T, E].Ok(v)
+                end
+                return Result[T, E].Err(err_val)
+            case Result.Err(e)
+                return Result[T, E].Err(e)
+        end
+    end
+
+    def filter_or_else(self, pred: (T) -> bool, err_fn: (T) -> E) -> Result[T, E]
+        match self
+            case Result.Ok(v)
+                if pred(v)
+                    return Result[T, E].Ok(v)
+                end
+                return Result[T, E].Err(err_fn(v))
+            case Result.Err(e)
+                return Result[T, E].Err(e)
         end
     end
 
@@ -136,38 +251,475 @@ impl Result[T, E]
         end
         return self
     end
+
+    def context(self, msg: str) -> Result[T, str]
+        match self
+            case Result.Ok(v)
+                return Result[T, str].Ok(v)
+            case Result.Err(e)
+                return Result[T, str].Err(wrap_msg(msg, f"{e}"))
+        end
+    end
+
+    def with_context(self, f: () -> str) -> Result[T, str]
+        match self
+            case Result.Ok(v)
+                return Result[T, str].Ok(v)
+            case Result.Err(e)
+                return Result[T, str].Err(wrap_msg(f(), f"{e}"))
+        end
+    end
+
+    def to_error(self) -> Result[T, Error]
+        match self
+            case Result.Ok(v)
+                return Result[T, Error].Ok(v)
+            case Result.Err(e)
+                return Result[T, Error].Err(parse(f"{e}"))
+        end
+    end
 end
+
+# ---------------------------------------------------------------------------
+# Structured Error with Optional Cause Chaining
+# ---------------------------------------------------------------------------
 
 class Error
     kind: str
     message: str
+    cause: Error? = None
 
     def __str__(self) -> str
         if len(self.kind) == 0
             return self.message
         end
+        if len(self.message) == 0
+            return self.kind
+        end
         return f"{self.kind}: {self.message}"
+    end
+
+    def __eq__(self, other: Error) -> bool
+        if self.kind != other.kind or self.message != other.message
+            return False
+        end
+        if let c1 = self.cause
+            if let c2 = other.cause
+                return c1 == c2
+            end
+            return False
+        end
+        return other.cause == None
     end
 
     def is_kind(self, expected: str) -> bool
         return self.kind == expected
     end
+
+    def has_cause(self) -> bool
+        return self.cause != None
+    end
+
+    def depth(self) -> int
+        d = 1
+        cur: Error? = self.cause
+        while let c = cur
+            d += 1
+            cur = c.cause
+        end
+        return d
+    end
+
+    def root_cause(self) -> Error
+        top = self
+        cur: Error? = self.cause
+        while let c = cur
+            top = c
+            cur = c.cause
+        end
+        return top
+    end
+
+    def chain(self) -> list[Error]
+        out: list[Error] = [self]
+        cur: Error? = self.cause
+        while let c = cur
+            out.append(c)
+            cur = c.cause
+        end
+        return out
+    end
+
+    def has_kind(self, expected: str) -> bool
+        if self.kind == expected
+            return True
+        end
+        cur: Error? = self.cause
+        while let c = cur
+            if c.kind == expected
+                return True
+            end
+            cur = c.cause
+        end
+        return False
+    end
+
+    def wrap(self, kind: str, message: str) -> Error
+        return Error(kind, message, self)
+    end
+
+    def with_context(self, ctx: str) -> Error
+        return Error("", ctx, self)
+    end
+
+    def full_message(self) -> str
+        parts: list[str] = [str(self)]
+        cur: Error? = self.cause
+        while let c = cur
+            parts.append(str(c))
+            cur = c.cause
+        end
+        return ": ".join(parts)
+    end
+
+    def format_chain(self) -> str
+        lines: list[str] = [str(self)]
+        cur: Error? = self.cause
+        while let c = cur
+            lines.append(f"  Caused by: {c}")
+            cur = c.cause
+        end
+        return "\n".join(lines)
+    end
+
+    def raise_it(self) -> void
+        raise self.full_message()
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Parsing, Formatting & Guard Helpers
+# ---------------------------------------------------------------------------
+
+def _is_alpha_or_us(ch: int) -> bool
+    return (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or ch == 95
+end
+
+def _is_kind_char(ch: int) -> bool
+    return _is_alpha_or_us(ch) or (ch >= 48 and ch <= 57) or ch == 46 or ch == 45
+end
+
+def _is_valid_kind(s: str) -> bool
+    n = len(s)
+    if n == 0
+        return False
+    end
+    if not _is_alpha_or_us(ord(s[0]))
+        return False
+    end
+    for i in range(1, n)
+        if not _is_kind_char(ord(s[i]))
+            return False
+        end
+    end
+    return True
 end
 
 def parse(raw: str) -> Error
-    idx = raw.find(":")
+    trimmed = raw.strip()
+    idx = trimmed.find(":")
     if idx > 0
-        k = raw[:idx].strip()
-        m = raw[idx + 1:].strip()
-        return Error(k, m)
+        # Do not treat URL schemes ("http://...") or Windows drive letters ("C:\...") as error kinds
+        is_url = idx + 2 < len(trimmed) and trimmed[idx:idx + 3] == "://"
+        is_drive = idx == 1 and idx + 1 < len(trimmed) and (trimmed[idx + 1] == "\\" or trimmed[idx + 1] == "/")
+        if not is_url and not is_drive
+            k = trimmed[:idx].strip()
+            if _is_valid_kind(k)
+                m = trimmed[idx + 1:].strip()
+                return Error(k, m)
+            end
+        end
     end
     return Error("Error", raw)
+end
+
+def parse_chain(raw: str) -> Error
+    # Support multi-line format_chain() output ("...\n  Caused by: ...")
+    if "\n" in raw and "Caused by:" in raw
+        raw_lines = raw.splitlines()
+        items: list[Error] = []
+        for ln in raw_lines
+            s = ln.strip()
+            if len(s) == 0
+                continue
+            end
+            if s.startswith("Caused by:")
+                s = s[10:].strip()
+            end
+            items.append(parse(s))
+        end
+        if len(items) > 0
+            acc = items[len(items) - 1]
+            i = len(items) - 2
+            while i >= 0
+                cur = items[i]
+                acc = Error(cur.kind, cur.message, acc)
+                i -= 1
+            end
+            return acc
+        end
+    end
+    return parse(raw)
 end
 
 def is_kind(raw: str, expected: str) -> bool
     return parse(raw).kind == expected
 end
 
+def kind_of(raw: str) -> str
+    return parse(raw).kind
+end
+
+def message_of(raw: str) -> str
+    return parse(raw).message
+end
+
 def format(kind: str, message: str) -> str
+    if len(kind) == 0
+        return message
+    end
+    if len(message) == 0
+        return kind
+    end
     return f"{kind}: {message}"
+end
+
+def wrap_msg(context: str, cause: str) -> str
+    c = context.strip()
+    if len(c) == 0
+        return cause
+    end
+    if len(cause) == 0
+        return c
+    end
+    return f"{c}: {cause}"
+end
+
+def raise_kind(kind: str, message: str) -> void
+    raise format(kind, message)
+end
+
+def ensure(cond: bool, kind: str, message: str) -> void
+    if not cond
+        raise format(kind, message)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Result Constructors, Option Bridges & Collection Combinators
+# ---------------------------------------------------------------------------
+
+def ok[T, E](val: T) -> Result[T, E]
+    return Result[T, E].Ok(val)
+end
+
+def fail[T, E](err_val: E) -> Result[T, E]
+    return Result[T, E].Err(err_val)
+end
+
+def ok_str[T](val: T) -> Result[T, str]
+    return Result[T, str].Ok(val)
+end
+
+def err_str[T](msg: str) -> Result[T, str]
+    return Result[T, str].Err(msg)
+end
+
+def from_opt[T, E](opt: T?, err_val: E) -> Result[T, E]
+    if let v = opt
+        return Result[T, E].Ok(v)
+    end
+    return Result[T, E].Err(err_val)
+end
+
+def from_opt_else[T, E](opt: T?, err_fn: () -> E) -> Result[T, E]
+    if let v = opt
+        return Result[T, E].Ok(v)
+    end
+    return Result[T, E].Err(err_fn())
+end
+
+def try_call[T](f: () -> T) -> Result[T, str]
+    try
+        return Result[T, str].Ok(f())
+    catch e
+        return Result[T, str].Err(e)
+    end
+end
+
+def try_call_err[T](f: () -> T) -> Result[T, Error]
+    try
+        return Result[T, Error].Ok(f())
+    catch e
+        return Result[T, Error].Err(parse(e))
+    end
+end
+
+def collect[T, E](results: list[Result[T, E]]) -> Result[list[T], E]
+    out: list[T] = []
+    for r in results
+        match r
+            case Result.Ok(v)
+                out.append(v)
+            case Result.Err(e)
+                return Result[list[T], E].Err(e)
+        end
+    end
+    return Result[list[T], E].Ok(out)
+end
+
+def partition[T, E](results: list[Result[T, E]]) -> tuple[list[T], list[E]]
+    oks: list[T] = []
+    errs: list[E] = []
+    for r in results
+        match r
+            case Result.Ok(v)
+                oks.append(v)
+            case Result.Err(e)
+                errs.append(e)
+        end
+    end
+    return (oks, errs)
+end
+
+def ok_values[T, E](results: list[Result[T, E]]) -> list[T]
+    out: list[T] = []
+    for r in results
+        match r
+            case Result.Ok(v)
+                out.append(v)
+            case Result.Err(_)
+                pass
+        end
+    end
+    return out
+end
+
+def err_values[T, E](results: list[Result[T, E]]) -> list[E]
+    out: list[E] = []
+    for r in results
+        match r
+            case Result.Ok(_)
+                pass
+            case Result.Err(e)
+                out.append(e)
+        end
+    end
+    return out
+end
+
+# ---------------------------------------------------------------------------
+# Multi-Error Accumulator (ErrorList)
+# ---------------------------------------------------------------------------
+
+class ErrorList
+    errors: list[Error]
+
+    def add(self, e: Error) -> void
+        self.errors.append(e)
+    end
+
+    def add_msg(self, kind: str, message: str) -> void
+        self.errors.append(Error(kind, message))
+    end
+
+    def add_raw(self, raw: str) -> void
+        self.errors.append(parse(raw))
+    end
+
+    def extend(self, other: ErrorList) -> void
+        for e in other.errors
+            self.errors.append(e)
+        end
+    end
+
+    def len(self) -> int
+        return len(self.errors)
+    end
+
+    def is_empty(self) -> bool
+        return len(self.errors) == 0
+    end
+
+    def has_errors(self) -> bool
+        return len(self.errors) > 0
+    end
+
+    def first(self) -> Error?
+        if len(self.errors) == 0
+            return None
+        end
+        return self.errors[0]
+    end
+
+    def has_kind(self, expected: str) -> bool
+        for e in self.errors
+            if e.has_kind(expected)
+                return True
+            end
+        end
+        return False
+    end
+
+    def messages(self) -> list[str]
+        out: list[str] = []
+        for e in self.errors
+            out.append(e.full_message())
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        n = len(self.errors)
+        if n == 0
+            return ""
+        end
+        if n == 1
+            return self.errors[0].full_message()
+        end
+        lines: list[str] = [f"{n} errors:"]
+        for i in range(n)
+            lines.append(f"  [{i + 1}] {self.errors[i].full_message()}")
+        end
+        return "\n".join(lines)
+    end
+
+    def to_error(self, kind: str = "MultiError") -> Error
+        n = len(self.errors)
+        if n == 0
+            return Error(kind, "")
+        end
+        if n == 1
+            return self.errors[0]
+        end
+        return Error(kind, "; ".join(self.messages()), self.errors[0])
+    end
+
+    def raise_if_any(self, kind: str = "MultiError") -> void
+        if len(self.errors) > 0
+            raise str(self.to_error(kind))
+        end
+    end
+
+    def to_result[T](self, val: T) -> Result[T, str]
+        if len(self.errors) == 0
+            return Result[T, str].Ok(val)
+        end
+        return Result[T, str].Err(str(self))
+    end
+end
+
+def error_list() -> ErrorList
+    empty: list[Error] = []
+    return ErrorList(empty)
 end

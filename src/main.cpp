@@ -575,9 +575,23 @@ static bool line_opens_block(const std::string& trimmed) {
         // Single-line `extern ... def ...` does not open a block; `extern` / `extern "lib"` does
         return trimmed.find(" def ") == std::string::npos;
     }
-    // Multi-statement `fn(...) ...` (not single-line `=>`)
-    if (trimmed.find("= fn(") != std::string::npos && !has_fat_arrow_outside_str(trimmed)) {
-        return true;
+    // Multi-statement `fn(...) ...` (not single-line `=>`), including inside calls/collections
+    if (!has_fat_arrow_outside_str(trimmed)) {
+        char q = 0;
+        for (size_t i = 0; i + 2 < trimmed.size(); ++i) {
+            char c = trimmed[i];
+            if (q != 0) {
+                if (c == '\\' && i + 1 < trimmed.size()) ++i;
+                else if (c == q) q = 0;
+                continue;
+            }
+            if (c == '#') break;
+            if (c == '"' || c == '\'') { q = c; continue; }
+            if (trimmed[i] == 'f' && trimmed[i + 1] == 'n' && trimmed[i + 2] == '(') {
+                bool word_start = (i == 0) || (!std::isalnum(static_cast<unsigned char>(trimmed[i - 1])) && trimmed[i - 1] != '_');
+                if (word_start) return true;
+            }
+        }
     }
     // Match expression assigned or returned: `x = match ...` / `return match ...`
     if (trimmed.find("= match ") != std::string::npos || trimmed.rfind("return match ", 0) == 0) {
@@ -872,7 +886,7 @@ static int run_repl_command(const std::string& self_exe) {
 }
 
 static int run_doctor_command(const std::string& self_exe) {
-    std::cout << "NewPy Toolchain Doctor (newpyc 0.48.23)\n";
+    std::cout << "NewPy Toolchain Doctor (newpyc 0.48.32)\n";
     int missing = 0;
     std::error_code ec;
 
@@ -1868,7 +1882,7 @@ int main(int argc, char** argv) {
         } else if (arg == "--check") {
             check_only = true;
         } else if (arg == "-V" || arg == "--version") {
-            std::cout << "newpyc 0.48.23 (NewPy LLVM Native Compiler)\n";
+            std::cout << "newpyc 0.48.32 (NewPy LLVM Native Compiler)\n";
             return 0;
         } else if (arg == "--json") {
             json_diagnostics = true;
