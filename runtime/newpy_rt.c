@@ -48,6 +48,7 @@ __asm__(
 #include <malloc.h>
 #include <process.h>
 #include <sys/stat.h>
+#include <tlhelp32.h>
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -2538,43 +2539,115 @@ char* np_sys_arch(void) {
 /* --- os --- */
 bool np_os_has_env(const char* name) {
     if (!name || !name[0]) return false;
+#ifdef _WIN32
+    wchar_t* wn = np_fs_u8_to_w(name);
+    if (!wn) return false;
+    DWORD n = GetEnvironmentVariableW(wn, NULL, 0);
+    DWORD err = GetLastError();
+    free(wn);
+    return (n > 0 || err != ERROR_ENVVAR_NOT_FOUND);
+#else
     return getenv(name) != NULL;
+#endif
 }
 
 char* np_os_getenv(const char* name) {
     if (!name || !name[0]) return np_strdup_gc("");
+#ifdef _WIN32
+    wchar_t* wn = np_fs_u8_to_w(name);
+    if (!wn) return np_strdup_gc("");
+    DWORD needed = GetEnvironmentVariableW(wn, NULL, 0);
+    if (needed == 0) {
+        free(wn);
+        return np_strdup_gc("");
+    }
+    wchar_t* wv = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
+    if (!wv) {
+        free(wn);
+        return np_strdup_gc("");
+    }
+    DWORD got = GetEnvironmentVariableW(wn, wv, needed);
+    free(wn);
+    if (got == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+        free(wv);
+        return np_strdup_gc("");
+    }
+    char* u8 = np_fs_w_to_u8_malloc(wv);
+    free(wv);
+    char* res = np_strdup_gc(u8 ? u8 : "");
+    free(u8);
+    return res;
+#else
     const char* v = getenv(name);
     return np_strdup_gc(v ? v : "");
+#endif
 }
 
 bool np_os_setenv(const char* name, const char* value) {
     if (!name || !name[0]) return false;
     if (!value) value = "";
 #ifdef _WIN32
-    return _putenv_s(name, value) == 0;
+    wchar_t* wn = np_fs_u8_to_w(name);
+    wchar_t* wv = np_fs_u8_to_w(value);
+    if (!wn || !wv) {
+        free(wn);
+        free(wv);
+        return false;
+    }
+    BOOL ok = SetEnvironmentVariableW(wn, wv);
+    free(wn);
+    free(wv);
+    return ok != 0;
 #else
     return setenv(name, value, 1) == 0;
 #endif
 }
 
-char* np_os_getcwd(void) {
-    char buf[4096];
+bool np_os_unsetenv(const char* name) {
+    if (!name || !name[0]) return false;
 #ifdef _WIN32
-    if (!_getcwd(buf, (int)sizeof(buf))) {
+    wchar_t* wn = np_fs_u8_to_w(name);
+    if (!wn) return false;
+    BOOL ok = SetEnvironmentVariableW(wn, NULL);
+    free(wn);
+    return ok != 0;
+#else
+    return unsetenv(name) == 0;
+#endif
+}
+
+char* np_os_getcwd(void) {
+#ifdef _WIN32
+    DWORD needed = GetCurrentDirectoryW(0, NULL);
+    if (needed == 0) return np_strdup_gc("");
+    wchar_t* wb = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
+    if (!wb) return np_strdup_gc("");
+    if (GetCurrentDirectoryW(needed, wb) == 0) {
+        free(wb);
         return np_strdup_gc("");
     }
+    char* u8 = np_fs_w_to_u8_malloc(wb);
+    free(wb);
+    char* res = np_strdup_gc(u8 ? u8 : "");
+    free(u8);
+    return res;
 #else
+    char buf[4096];
     if (!getcwd(buf, sizeof(buf))) {
         return np_strdup_gc("");
     }
-#endif
     return np_strdup_gc(buf);
+#endif
 }
 
 bool np_os_chdir(const char* dir) {
     if (!dir || !dir[0]) return false;
 #ifdef _WIN32
-    return _chdir(dir) == 0;
+    wchar_t* wd = np_fs_u8_to_w(dir);
+    if (!wd) return false;
+    BOOL ok = SetCurrentDirectoryW(wd);
+    free(wd);
+    return ok != 0;
 #else
     return chdir(dir) == 0;
 #endif
@@ -2582,7 +2655,16 @@ bool np_os_chdir(const char* dir) {
 
 int64_t np_os_system(const char* cmd) {
     if (!cmd) cmd = "";
-    return (int64_t)system(cmd);
+    np_gc_park_enter();
+#ifdef _WIN32
+    wchar_t* wc = np_fs_u8_to_w(cmd);
+    int rc = wc ? _wsystem(wc) : -1;
+    free(wc);
+#else
+    int rc = system(cmd);
+#endif
+    np_gc_park_exit();
+    return (int64_t)rc;
 }
 
 int64_t np_os_pid(void) {
@@ -2590,6 +2672,29 @@ int64_t np_os_pid(void) {
     return (int64_t)_getpid();
 #else
     return (int64_t)getpid();
+#endif
+}
+
+int64_t np_os_ppid(void) {
+#ifdef _WIN32
+    DWORD pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    int64_t ppid = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                ppid = (int64_t)pe.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return ppid;
+#else
+    return (int64_t)getppid();
 #endif
 }
 
@@ -2602,6 +2707,184 @@ int64_t np_os_cpu_count(void) {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? (int64_t)n : 1;
 #endif
+}
+
+char* np_os_exe_path(void) {
+#ifdef _WIN32
+    wchar_t buf[4096];
+    DWORD n = GetModuleFileNameW(NULL, buf, 4096);
+    if (n == 0 || n >= 4096) return np_strdup_gc("");
+    buf[n] = L'\0';
+    char* u8 = np_fs_w_to_u8_malloc(buf);
+    char* res = np_strdup_gc(u8 ? u8 : "");
+    free(u8);
+    return res;
+#elif defined(__APPLE__)
+    uint32_t sz = 0;
+    _NSGetExecutablePath(NULL, &sz);
+    char* buf = (char*)malloc(sz + 1);
+    if (!buf) return np_strdup_gc("");
+    if (_NSGetExecutablePath(buf, &sz) != 0) { free(buf); return np_strdup_gc(""); }
+    char* res = np_strdup_gc(buf);
+    free(buf);
+    return res;
+#else
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n <= 0) return np_strdup_gc("");
+    buf[n] = '\0';
+    return np_strdup_gc(buf);
+#endif
+}
+
+char* np_os_hostname(void) {
+#ifdef _WIN32
+    wchar_t buf[512];
+    DWORD sz = 512;
+    if (!GetComputerNameExW(ComputerNameDnsHostname, buf, &sz)) return np_strdup_gc("");
+    char* u8 = np_fs_w_to_u8_malloc(buf);
+    char* res = np_strdup_gc(u8 ? u8 : "");
+    free(u8);
+    return res;
+#else
+    char buf[512];
+    if (gethostname(buf, sizeof(buf) - 1) != 0) return np_strdup_gc("");
+    buf[sizeof(buf) - 1] = '\0';
+    return np_strdup_gc(buf);
+#endif
+}
+
+bool np_os_is_executable(const char* path) {
+    if (!path || !path[0]) return false;
+#ifdef _WIN32
+    wchar_t* wp = np_fs_u8_to_w(path);
+    if (!wp) return false;
+    DWORD attr = GetFileAttributesW(wp);
+    free(wp);
+    return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    if (S_ISDIR(st.st_mode)) return false;
+    return access(path, X_OK) == 0;
+#endif
+}
+
+typedef struct {
+    char** keys;
+    char** vals;
+    int64_t count;
+} NpEnvironSnap;
+
+static void np_os_environ_finalize(void* mem) {
+    NpEnvironSnap* env = (NpEnvironSnap*)mem;
+    if (!env) return;
+    for (int64_t i = 0; i < env->count; ++i) {
+        free(env->keys[i]);
+        free(env->vals[i]);
+    }
+    free(env->keys);
+    free(env->vals);
+    env->keys = NULL;
+    env->vals = NULL;
+    env->count = 0;
+}
+
+void* np_os_environ_open(void) {
+    NpEnvironSnap* snap = (NpEnvironSnap*)np_alloc_finalizable((int64_t)sizeof(NpEnvironSnap), np_os_environ_finalize);
+    snap->keys = NULL;
+    snap->vals = NULL;
+    snap->count = 0;
+    int64_t cap = 0;
+#ifdef _WIN32
+    LPWCH block = GetEnvironmentStringsW();
+    if (block) {
+        const wchar_t* cur = block;
+        while (*cur != L'\0') {
+            size_t wlen = wcslen(cur);
+            if (cur[0] != L'=') {
+                const wchar_t* eq = wcschr(cur, L'=');
+                if (eq) {
+                    size_t klen = (size_t)(eq - cur);
+                    wchar_t* wk = (wchar_t*)malloc((klen + 1) * sizeof(wchar_t));
+                    if (wk) {
+                        memcpy(wk, cur, klen * sizeof(wchar_t));
+                        wk[klen] = L'\0';
+                        char* k8 = np_fs_w_to_u8_malloc(wk);
+                        char* v8 = np_fs_w_to_u8_malloc(eq + 1);
+                        free(wk);
+                        if (k8 && v8) {
+                            if (snap->count >= cap) {
+                                cap = cap == 0 ? 32 : cap * 2;
+                                snap->keys = (char**)realloc(snap->keys, (size_t)cap * sizeof(char*));
+                                snap->vals = (char**)realloc(snap->vals, (size_t)cap * sizeof(char*));
+                            }
+                            snap->keys[snap->count] = k8;
+                            snap->vals[snap->count] = v8;
+                            snap->count++;
+                        } else {
+                            free(k8);
+                            free(v8);
+                        }
+                    }
+                }
+            }
+            cur += wlen + 1;
+        }
+        FreeEnvironmentStringsW(block);
+    }
+#else
+    extern char** environ;
+    if (environ) {
+        for (char** p = environ; *p != NULL; ++p) {
+            const char* entry = *p;
+            const char* eq = strchr(entry, '=');
+            if (!eq) continue;
+            size_t klen = (size_t)(eq - entry);
+            char* k = (char*)malloc(klen + 1);
+            char* v = strdup(eq + 1);
+            if (k && v) {
+                memcpy(k, entry, klen);
+                k[klen] = '\0';
+                if (snap->count >= cap) {
+                    cap = cap == 0 ? 32 : cap * 2;
+                    snap->keys = (char**)realloc(snap->keys, (size_t)cap * sizeof(char*));
+                    snap->vals = (char**)realloc(snap->vals, (size_t)cap * sizeof(char*));
+                }
+                snap->keys[snap->count] = k;
+                snap->vals[snap->count] = v;
+                snap->count++;
+            } else {
+                free(k);
+                free(v);
+            }
+        }
+    }
+#endif
+    return snap;
+}
+
+int64_t np_os_environ_count(void* h) {
+    NpEnvironSnap* s = (NpEnvironSnap*)h;
+    return s ? s->count : 0;
+}
+
+char* np_os_environ_key(void* h, int64_t idx) {
+    NpEnvironSnap* s = (NpEnvironSnap*)h;
+    if (!s || idx < 0 || idx >= s->count) return np_strdup_gc("");
+    return np_strdup_gc(s->keys[idx]);
+}
+
+char* np_os_environ_val(void* h, int64_t idx) {
+    NpEnvironSnap* s = (NpEnvironSnap*)h;
+    if (!s || idx < 0 || idx >= s->count) return np_strdup_gc("");
+    return np_strdup_gc(s->vals[idx]);
+}
+
+void np_os_environ_close(void* h) {
+    if (!h) return;
+    np_os_environ_finalize(h);
+    np_gc_set_finalizer(h, NULL);
 }
 
 /* --- fs --- */
@@ -4590,14 +4873,26 @@ typedef struct NpCaptureResult {
     char* output;
 } NpCaptureResult;
 
+static void np_os_capture_finalize(void* mem) {
+    NpCaptureResult* res = (NpCaptureResult*)mem;
+    if (res && res->output) {
+        free(res->output);
+        res->output = NULL;
+    }
+}
+
 void* np_os_capture_run(const char* cmd) {
     if (!cmd) cmd = "";
+    np_gc_park_enter();
 #ifdef _WIN32
-    FILE* pipe = _popen(cmd, "r");
+    wchar_t* wc = np_fs_u8_to_w(cmd);
+    FILE* pipe = wc ? _wpopen(wc, L"r") : NULL;
+    free(wc);
 #else
     FILE* pipe = popen(cmd, "r");
 #endif
     if (!pipe) {
+        np_gc_park_exit();
         np_throwf("IOError: failed executing command '%s'", cmd);
     }
     size_t cap = 512;
@@ -4609,8 +4904,8 @@ void* np_os_capture_run(const char* cmd) {
 #else
         pclose(pipe);
 #endif
-        fprintf(stderr, "NewPy Runtime Error: out of memory reading process output\n");
-        exit(1);
+        np_gc_park_exit();
+        np_throw("MemoryError: out of memory reading process output");
     }
     char chunk[512];
     size_t n;
@@ -4625,8 +4920,8 @@ void* np_os_capture_run(const char* cmd) {
 #else
                 pclose(pipe);
 #endif
-                fprintf(stderr, "NewPy Runtime Error: out of memory growing capture buffer\n");
-                exit(1);
+                np_gc_park_exit();
+                np_throw("MemoryError: out of memory growing capture buffer");
             }
             buf = nb;
         }
@@ -4641,12 +4936,8 @@ void* np_os_capture_run(const char* cmd) {
     int status = pclose(pipe);
     int64_t code = WIFEXITED(status) ? (int64_t)WEXITSTATUS(status) : (int64_t)status;
 #endif
-    NpCaptureResult* res = (NpCaptureResult*)malloc(sizeof(NpCaptureResult));
-    if (!res) {
-        free(buf);
-        fprintf(stderr, "NewPy Runtime Error: out of memory storing capture result\n");
-        exit(1);
-    }
+    np_gc_park_exit();
+    NpCaptureResult* res = (NpCaptureResult*)np_alloc_finalizable((int64_t)sizeof(NpCaptureResult), np_os_capture_finalize);
     res->exit_code = code;
     res->output = buf;
     return res;
@@ -4663,10 +4954,9 @@ char* np_os_capture_output(void* h) {
 }
 
 void np_os_capture_close(void* h) {
-    NpCaptureResult* res = (NpCaptureResult*)h;
-    if (!res) return;
-    free(res->output);
-    free(res);
+    if (!h) return;
+    np_os_capture_finalize(h);
+    np_gc_set_finalizer(h, NULL);
 }
 
 

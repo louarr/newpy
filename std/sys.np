@@ -39,7 +39,7 @@ def gc_finalized_count() -> int
     return np_gc_finalized_count()
 end
 
-VERSION = "0.49.0"
+VERSION = "0.49.1"
 
 def version() -> str
     return VERSION

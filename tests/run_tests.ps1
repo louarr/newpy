@@ -9864,6 +9864,100 @@ assert(log.default_logger().get_level() == log.ERROR)
 print("stdlib_log ok")
 "@ "stdlib_log ok"
 
+# std/encoding + std/os hardening & upgrades
+Run-Inline "stdlib_encoding_and_os_hardening" @"
+import encoding
+import os
+import fs
+import path
+
+# 1. std/encoding: strict base64 padding, CSPRNG, hashes, checksums, KDFs, base32, URL, HTML
+assert(encoding.try_base64_decode("AA==AAAA").is_err())
+assert(encoding.try_base64_decode("AA=A").is_err())
+raw_bin = b"\x00\x01\x02\xff\xfe"
+assert(encoding.base64_decode(encoding.base64_encode(raw_bin)) == raw_bin)
+assert(encoding.base64url_decode(encoding.base64url_encode(raw_bin)) == raw_bin)
+
+r1 = encoding.random_bytes(32)
+r2 = encoding.random_bytes(32)
+assert(len(r1) == 32 and r1 != r2)
+assert(len(encoding.token_hex(16)) == 32 and len(encoding.token_urlsafe(24)) > 0)
+
+assert(encoding.sha256_str("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+assert(encoding.sha512_str("abc") == "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")
+assert(encoding.sha1_str("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d")
+assert(encoding.md5_str("abc") == "900150983cd24fb0d6963f7d28e17f72")
+assert(encoding.crc32_str("123456789") == 3421780262) # 0xCBF43926
+assert(encoding.fnv1a_64_str("") != 0)
+assert(len(encoding.hmac_sha512_str("key", "msg")) == 128)
+
+tmp_f = path.join(fs.temp_dir(), "np_enc_hash_test.bin")
+fs.write_text(tmp_f, "abc")
+assert(encoding.sha256_file(tmp_f) == encoding.sha256_str("abc"))
+assert(encoding.sha512_file(tmp_f) == encoding.sha512_str("abc"))
+_ = fs.try_remove(tmp_f)
+
+# RFC 6070 PBKDF2-HMAC-SHA256
+assert(encoding.pbkdf2_hmac_sha256_str("password", "salt", 1, 32) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+# RFC 5869 HKDF-SHA256
+ikm = encoding.hex_decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+salt = encoding.hex_decode("000102030405060708090a0b0c")
+info = encoding.hex_decode("f0f1f2f3f4f5f6f7f8f9")
+assert(encoding.hkdf_sha256_hex(ikm, salt, info, 42) == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+
+assert(encoding.constant_time_eq("secret", "secret") and not encoding.constant_time_eq("secret", "secreX"))
+assert(encoding.constant_time_eq_bytes(b"\x00\x01", b"\x00\x01") and not encoding.constant_time_eq_bytes(b"\x00\x01", b"\x00\x02"))
+
+assert(encoding.base32_encode(b"foobar") == "MZXW6YTBOI======")
+assert(encoding.base32_decode("MZXW6YTBOI======") == b"foobar")
+assert(encoding.try_base32_decode("!!!").is_err())
+
+assert(encoding.url_encode("hello world! café", True) == "hello+world%21+caf%C3%A9")
+assert(encoding.url_decode("hello+world%21+caf%C3%A9", True) == "hello world! café")
+assert(encoding.html_escape("<a href=\"x\">a & b</a>") == "&lt;a href=&quot;x&quot;&gt;a &amp; b&lt;/a&gt;")
+assert(encoding.html_unescape("&lt;a&gt; &amp; &quot;b&quot;") == "<a> & \"b\"")
+
+# 2. std/os: UTF-8 env, empty env vs unset, environ(), expand_vars, process info, which, TempEnv, TempCwd
+assert(os.setenv("NP_OS_U8", "café 日本語"))
+assert(os.has_env("NP_OS_U8") and os.getenv("NP_OS_U8") == "café 日本語")
+assert(os.setenv("NP_OS_EMPTY", ""))
+assert(os.has_env("NP_OS_EMPTY") and os.getenv("NP_OS_EMPTY") == "")
+assert(os.unsetenv("NP_OS_EMPTY") and not os.has_env("NP_OS_EMPTY") and os.getenv("NP_OS_EMPTY") == None)
+
+env_map = os.environ()
+assert("NP_OS_U8" in env_map and env_map["NP_OS_U8"] == "café 日本語")
+assert(os.unsetenv("NP_OS_U8"))
+
+assert(os.setenv("NP_OS_FLT", "3.25"))
+assert(os.getenv_float("NP_OS_FLT", 0.0) == 3.25)
+assert(os.setenv("NP_OS_LST", "a, b , c"))
+assert(os.getenv_list("NP_OS_LST") == ["a", "b", "c"])
+assert(os.expand_vars("`${NP_OS_FLT}-`${NP_OS_MISSING_99:-fallback}") == "3.25-fallback")
+_u1 = os.unsetenv("NP_OS_FLT")
+_u2 = os.unsetenv("NP_OS_LST")
+
+assert(os.ppid() > 0 and len(os.exe_path()) > 0 and len(os.hostname()) > 0)
+assert(len(os.config_dir()) > 0 and len(os.cache_dir()) > 0 and len(os.data_dir()) > 0)
+sys_tool = "cmd" if os.is_windows() else "sh"
+assert(os.which(sys_tool) != None and os.which("definitely_no_such_bin_xyz_999") == None)
+
+with os.temp_env("NP_TEMP_ENV_K", "inside")
+    assert(os.getenv("NP_TEMP_ENV_K") == "inside")
+end
+assert(not os.has_env("NP_TEMP_ENV_K"))
+
+orig_cwd = os.getcwd()
+sub_dir = path.join(fs.temp_dir(), "np_os_cwd_café")
+_mk = fs.mkdir_all(sub_dir)
+with os.temp_cwd(sub_dir)
+    assert(os.getcwd() != orig_cwd)
+end
+assert(os.getcwd() == orig_cwd)
+_rm = fs.remove_all(sub_dir)
+
+print("stdlib_encoding_and_os_hardening ok")
+"@ "stdlib_encoding_and_os_hardening ok"
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"

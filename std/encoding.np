@@ -1,21 +1,51 @@
-# NewPy Standard Library: encoding (Base64, Base64URL, Hex, SHA-256, HMAC-SHA256, UUIDv4)
-import fs as _fs
+# NewPy Standard Library: encoding (Base64/Base64URL/Base32, Hex, URL, HTML, SHA-256/512/1, MD5, CRC32, FNV-1a, HMAC, PBKDF2, HKDF, CSPRNG, UUIDv4)
 from err import Result
 
 extern
     def np_b64_encode_hex(hex_in: str) -> str
     def np_b64_decode_hex(b64: str) -> str
+    def np_b64_encode_raw(data: ptr, nbytes: int) -> str
+    def np_b64_decode_raw_open(s: str) -> ptr
+    def np_b64_decode_raw_len(h: ptr) -> int
+    def np_b64_decode_raw_copy(h: ptr, dst: ptr) -> void
+    def np_b64_decode_raw_close(h: ptr) -> void
+
     def np_sha256_hex_in(hex_in: str) -> str
     def np_hmac_sha256_hex_in(key_hex: str, msg_hex: str) -> str
+    def np_sha256_raw_hex(data: ptr, nbytes: int) -> str
+    def np_sha256_file_hex(path: str) -> str
+    def np_hmac_sha256_raw_hex(key: ptr, klen: int, msg: ptr, mlen: int) -> str
+
+    def np_sha512_raw_hex(data: ptr, nbytes: int) -> str
+    def np_sha512_file_hex(path: str) -> str
+    def np_hmac_sha512_raw_hex(key: ptr, klen: int, msg: ptr, mlen: int) -> str
+    def np_sha1_raw_hex(data: ptr, nbytes: int) -> str
+    def np_md5_raw_hex(data: ptr, nbytes: int) -> str
+    def np_crc32_raw(data: ptr, nbytes: int) -> int
+    def np_fnv1a_64_raw(data: ptr, nbytes: int) -> int
+
+    def np_pbkdf2_sha256_raw_hex(pwd: ptr, plen: int, salt: ptr, slen: int, iterations: int, dklen: int) -> str
+    def np_hkdf_sha256_raw_hex(ikm: ptr, ilen: int, salt: ptr, slen: int, info: ptr, infolen: int, out_len: int) -> str
+    def np_crypto_random_fill(dst: ptr, nbytes: int) -> void
+    def np_crypto_ct_eq(a: ptr, alen: int, b: ptr, blen: int) -> int
     def np_uuid4() -> str
 end
 
+# --- Base64 / Base64URL ---
+
 def base64_encode(data: bytes) -> str
-    return np_b64_encode_hex(data.to_hex())
+    return np_b64_encode_raw(data.ptr(), len(data))
 end
 
 def base64_decode(s: str) -> bytes
-    return bytes_from_hex(np_b64_decode_hex(s))
+    h = np_b64_decode_raw_open(s)
+    n = np_b64_decode_raw_len(h)
+    out = bytes(n)
+    if n > 0
+        np_b64_decode_raw_copy(h, out.ptr())
+    end
+    np_b64_decode_raw_close(h)
+    return out
 end
 
 def base64_encode_str(s: str) -> str
@@ -55,8 +85,119 @@ def base64url_decode_str(s: str) -> str
     return base64url_decode(s).to_str()
 end
 
+# --- Base32 (RFC 4648) ---
+
+_B32_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+def base32_encode(data: bytes) -> str
+    n = len(data)
+    if n == 0
+        return ""
+    end
+    out = ""
+    i = 0
+    while i < n
+        b0 = data[i]
+        b1 = data[i + 1] if (i + 1) < n else 0
+        b2 = data[i + 2] if (i + 2) < n else 0
+        b3 = data[i + 3] if (i + 3) < n else 0
+        b4 = data[i + 4] if (i + 4) < n else 0
+        rem = n - i
+
+        out = out + _B32_ALPHA[(b0 >> 3) & 31]
+        out = out + _B32_ALPHA[((b0 & 7) << 2) | ((b1 >> 6) & 3)]
+        if rem == 1
+            out = out + "======"
+            break
+        end
+        out = out + _B32_ALPHA[(b1 >> 1) & 31]
+        out = out + _B32_ALPHA[((b1 & 1) << 4) | ((b2 >> 4) & 15)]
+        if rem == 2
+            out = out + "===="
+            break
+        end
+        out = out + _B32_ALPHA[((b2 & 15) << 1) | ((b3 >> 7) & 1)]
+        if rem == 3
+            out = out + "==="
+            break
+        end
+        out = out + _B32_ALPHA[(b3 >> 2) & 31]
+        out = out + _B32_ALPHA[((b3 & 3) << 3) | ((b4 >> 5) & 7)]
+        if rem == 4
+            out = out + "="
+            break
+        end
+        out = out + _B32_ALPHA[b4 & 31]
+        i += 5
+    end
+    return out
+end
+
+def base32_decode(s: str) -> bytes
+    clean = s.strip().upper().replace(" ", "")
+    while clean.endswith("=")
+        clean = clean[:len(clean) - 1]
+    end
+    if len(clean) == 0
+        return b""
+    end
+    out_list: list[int] = []
+    buf = 0
+    bits = 0
+    for i in range(len(clean))
+        ch = clean[i]
+        val = _B32_ALPHA.find(ch)
+        if val < 0
+            raise f"ValueError: invalid base32 character '{ch}'"
+        end
+        buf = (buf << 5) | val
+        bits += 5
+        if bits >= 8
+            bits -= 8
+            out_list.append((buf >> bits) & 255)
+        end
+    end
+    return bytes(out_list)
+end
+
+def try_base32_decode(s: str) -> Result[bytes, str]
+    try
+        return Result[bytes, str].Ok(base32_decode(s))
+    catch e
+        return Result[bytes, str].Err(e)
+    end
+end
+
+# --- OS CSPRNG & UUIDv4 ---
+
+def random_bytes(n: int) -> bytes
+    if n < 0
+        raise f"ValueError: random_bytes size cannot be negative ({n})"
+    end
+    if n == 0
+        return b""
+    end
+    out = bytes(n)
+    np_crypto_random_fill(out.ptr(), n)
+    return out
+end
+
+def token_hex(nbytes: int = 32) -> str
+    return random_bytes(nbytes).to_hex()
+end
+
+def token_urlsafe(nbytes: int = 32) -> str
+    return base64url_encode(random_bytes(nbytes))
+end
+
+def uuid4() -> str
+    return np_uuid4()
+end
+
+# --- SHA-256 & HMAC-SHA256 ---
+
 def sha256_hex(data: bytes) -> str
-    return np_sha256_hex_in(data.to_hex())
+    return np_sha256_raw_hex(data.ptr(), len(data))
 end
 
 def sha256_bytes(data: bytes) -> bytes
@@ -68,11 +209,11 @@ def sha256_str(s: str) -> str
 end
 
 def sha256_file(file_path: str) -> str
-    return sha256_hex(_fs.read_bytes(file_path))
+    return np_sha256_file_hex(file_path)
 end
 
 def hmac_sha256_hex(key: bytes, msg: bytes) -> str
-    return np_hmac_sha256_hex_in(key.to_hex(), msg.to_hex())
+    return np_hmac_sha256_raw_hex(key.ptr(), len(key), msg.ptr(), len(msg))
 end
 
 def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
@@ -83,22 +224,123 @@ def hmac_sha256_str(key: str, msg: str) -> str
     return hmac_sha256_hex(bytes(key), bytes(msg))
 end
 
-def constant_time_eq(a: str, b: str) -> bool
-    ba = bytes(a)
-    bb = bytes(b)
-    if len(ba) != len(bb)
-        return False
-    end
-    diff = 0
-    for i in range(len(ba))
-        diff = diff | (ba[i] ^ bb[i])
-    end
-    return diff == 0
+# --- SHA-512, HMAC-SHA512, SHA-1, MD5 ---
+
+def sha512_hex(data: bytes) -> str
+    return np_sha512_raw_hex(data.ptr(), len(data))
 end
 
-def uuid4() -> str
-    return np_uuid4()
+def sha512_bytes(data: bytes) -> bytes
+    return bytes_from_hex(sha512_hex(data))
 end
+
+def sha512_str(s: str) -> str
+    return sha512_hex(bytes(s))
+end
+
+def sha512_file(file_path: str) -> str
+    return np_sha512_file_hex(file_path)
+end
+
+def hmac_sha512_hex(key: bytes, msg: bytes) -> str
+    return np_hmac_sha512_raw_hex(key.ptr(), len(key), msg.ptr(), len(msg))
+end
+
+def hmac_sha512_bytes(key: bytes, msg: bytes) -> bytes
+    return bytes_from_hex(hmac_sha512_hex(key, msg))
+end
+
+def hmac_sha512_str(key: str, msg: str) -> str
+    return hmac_sha512_hex(bytes(key), bytes(msg))
+end
+
+def sha1_hex(data: bytes) -> str
+    return np_sha1_raw_hex(data.ptr(), len(data))
+end
+
+def sha1_bytes(data: bytes) -> bytes
+    return bytes_from_hex(sha1_hex(data))
+end
+
+def sha1_str(s: str) -> str
+    return sha1_hex(bytes(s))
+end
+
+def md5_hex(data: bytes) -> str
+    return np_md5_raw_hex(data.ptr(), len(data))
+end
+
+def md5_bytes(data: bytes) -> bytes
+    return bytes_from_hex(md5_hex(data))
+end
+
+def md5_str(s: str) -> str
+    return md5_hex(bytes(s))
+end
+
+# --- Checksums (CRC-32 & FNV-1a 64) ---
+
+def crc32(data: bytes) -> int
+    return np_crc32_raw(data.ptr(), len(data))
+end
+
+def crc32_str(s: str) -> int
+    return crc32(bytes(s))
+end
+
+def crc32_hex(data: bytes) -> str
+    v = crc32(data)
+    hex_chars = "0123456789abcdef"
+    out = ""
+    i = 28
+    while i >= 0
+        out = out + hex_chars[(v >> i) & 15]
+        i -= 4
+    end
+    return out
+end
+
+def fnv1a_64(data: bytes) -> int
+    return np_fnv1a_64_raw(data.ptr(), len(data))
+end
+
+def fnv1a_64_str(s: str) -> int
+    return fnv1a_64(bytes(s))
+end
+
+# --- KDFs (PBKDF2-HMAC-SHA256 & HKDF-SHA256) ---
+
+def pbkdf2_hmac_sha256_hex(password: bytes, salt: bytes, iterations: int = 100000, dklen: int = 32) -> str
+    return np_pbkdf2_sha256_raw_hex(password.ptr(), len(password), salt.ptr(), len(salt), iterations, dklen)
+end
+
+def pbkdf2_hmac_sha256(password: bytes, salt: bytes, iterations: int = 100000, dklen: int = 32) -> bytes
+    return bytes_from_hex(pbkdf2_hmac_sha256_hex(password, salt, iterations, dklen))
+end
+
+def pbkdf2_hmac_sha256_str(password: str, salt: str, iterations: int = 100000, dklen: int = 32) -> str
+    return pbkdf2_hmac_sha256_hex(bytes(password), bytes(salt), iterations, dklen)
+end
+
+def hkdf_sha256_hex(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> str
+    return np_hkdf_sha256_raw_hex(ikm.ptr(), len(ikm), salt.ptr(), len(salt), info.ptr(), len(info), length)
+end
+
+def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
+    return bytes_from_hex(hkdf_sha256_hex(ikm, salt, info, length))
+end
+
+# --- Constant-time comparison ---
+
+def constant_time_eq_bytes(a: bytes, b: bytes) -> bool
+    return np_crypto_ct_eq(a.ptr(), len(a), b.ptr(), len(b)) != 0
+end
+
+def constant_time_eq(a: str, b: str) -> bool
+    return constant_time_eq_bytes(bytes(a), bytes(b))
+end
+
+# --- Hex ---
 
 def hex_encode(data: bytes) -> str
     return data.to_hex()
@@ -146,4 +388,85 @@ def try_base64url_decode_str(s: str) -> Result[str, str]
     catch e
         return Result[str, str].Err(e)
     end
+end
+
+# --- URL Percent-Encoding & HTML Escaping ---
+
+def _is_unreserved(b: int) -> bool
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or (b >= 48 and b <= 57) or b == 45 or b == 95 or b == 46 or b == 126
+end
+
+def url_encode(s: str, space_as_plus: bool = False) -> str
+    raw = bytes(s)
+    hex_chars = "0123456789ABCDEF"
+    out = ""
+    for i in range(len(raw))
+        b = raw[i]
+        if _is_unreserved(b)
+            out = out + chr(b)
+        elif space_as_plus and b == 32
+            out = out + "+"
+        else
+            out = out + "%" + hex_chars[(b >> 4) & 15] + hex_chars[b & 15]
+        end
+    end
+    return out
+end
+
+def _hex_val(ch: str) -> int
+    if ch >= "0" and ch <= "9"
+        return ord(ch) - 48
+    elif ch >= "A" and ch <= "F"
+        return ord(ch) - 55
+    elif ch >= "a" and ch <= "f"
+        return ord(ch) - 87
+    end
+    return -1
+end
+
+def url_decode(s: str, plus_as_space: bool = False) -> str
+    out_bytes: list[int] = []
+    i = 0
+    n = len(s)
+    while i < n
+        ch = s[i]
+        if plus_as_space and ch == "+"
+            out_bytes.append(32)
+            i += 1
+        elif ch == "%"
+            if i + 2 >= n
+                raise f"ValueError: incomplete percent-escape in url_decode('{s}')"
+            end
+            hi = _hex_val(s[i + 1])
+            lo = _hex_val(s[i + 2])
+            if hi < 0 or lo < 0
+                raise f"ValueError: invalid hex escape '%{s[i + 1]}{s[i + 2]}' in url_decode"
+            end
+            out_bytes.append((hi << 4) | lo)
+            i += 3
+        else
+            raw = bytes(ch)
+            for j in range(len(raw))
+                out_bytes.append(raw[j])
+            end
+            i += 1
+        end
+    end
+    return bytes(out_bytes).to_str()
+end
+
+def try_url_decode(s: str, plus_as_space: bool = False) -> Result[str, str]
+    try
+        return Result[str, str].Ok(url_decode(s, plus_as_space))
+    catch e
+        return Result[str, str].Err(e)
+    end
+end
+
+def html_escape(s: str) -> str
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+end
+
+def html_unescape(s: str) -> str
+    return s.replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 end

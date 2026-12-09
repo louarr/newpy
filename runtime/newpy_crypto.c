@@ -356,6 +356,13 @@ NpBytes* np_b64_decode(const char* s) {
     NpBytes* out = np_bytes_new((int64_t)out_len);
     size_t oi = 0;
     for (size_t i = 0; i < clen; i += 4) {
+        int is_last = (i + 4 == clen);
+        if (clean[i] == '=' || clean[i + 1] == '=' ||
+            (!is_last && (clean[i + 2] == '=' || clean[i + 3] == '=')) ||
+            (clean[i + 2] == '=' && clean[i + 3] != '=')) {
+            free(clean);
+            np_throw("ValueError: invalid base64 padding");
+        }
         int a = np_b64_val(clean[i]);
         int b = np_b64_val(clean[i + 1]);
         int c = (clean[i + 2] == '=') ? 0 : np_b64_val(clean[i + 2]);
@@ -506,8 +513,9 @@ NpBytes* np_hmac_sha256(NpBytes* key, NpBytes* msg) {
     return out;
 }
 
-/* ---- UUIDv4 ---- */
-static void np_os_random_bytes(uint8_t* dst, size_t n) {
+/* ---- UUIDv4 & OS CSPRNG ---- */
+static int np_os_random_bytes_strict(uint8_t* dst, size_t n) {
+    if (n == 0) return 1;
 #ifdef _WIN32
     typedef BOOLEAN (WINAPI *RtlGenRandomFn)(PVOID, ULONG);
     static RtlGenRandomFn fn = NULL;
@@ -517,25 +525,39 @@ static void np_os_random_bytes(uint8_t* dst, size_t n) {
         HMODULE adv = LoadLibraryA("advapi32.dll");
         if (adv) fn = (RtlGenRandomFn)GetProcAddress(adv, "SystemFunction036");
     }
-    if (fn && fn(dst, (ULONG)n)) return;
+    if (fn && fn(dst, (ULONG)n)) return 1;
+    return 0;
 #else
     FILE* f = fopen("/dev/urandom", "rb");
-    if (f) {
-        size_t got = fread(dst, 1, n, f);
-        fclose(f);
-        if (got == n) return;
+    if (!f) return 0;
+    size_t off = 0;
+    while (off < n) {
+        size_t got = fread(dst + off, 1, n - off, f);
+        if (got == 0) {
+            fclose(f);
+            return 0;
+        }
+        off += got;
     }
+    fclose(f);
+    return 1;
 #endif
-    uint64_t st = (uint64_t)time(NULL) ^ ((uint64_t)(uintptr_t)dst << 13) ^ 0x9e3779b97f4a7c15ULL;
-    for (size_t i = 0; i < n; ++i) {
-        st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
-        dst[i] = (uint8_t)((st * 2685821657736338717ULL) >> 56);
+}
+
+void np_crypto_random_fill(void* dst, int64_t nbytes) {
+    if (nbytes < 0) np_throwf("ValueError: random_bytes size cannot be negative (%lld)", (long long)nbytes);
+    if (nbytes == 0) return;
+    if (!dst) np_throw("RuntimeError: null buffer in random_bytes");
+    if (!np_os_random_bytes_strict((uint8_t*)dst, (size_t)nbytes)) {
+        np_throw("CryptoError: OS CSPRNG unavailable");
     }
 }
 
 char* np_uuid4(void) {
     uint8_t b[16];
-    np_os_random_bytes(b, 16);
+    if (!np_os_random_bytes_strict(b, 16)) {
+        np_throw("CryptoError: OS CSPRNG unavailable for uuid4");
+    }
     b[6] = (uint8_t)((b[6] & 0x0F) | 0x40); /* version 4 */
     b[8] = (uint8_t)((b[8] & 0x3F) | 0x80); /* variant RFC 4122 */
     char buf[37];
@@ -597,5 +619,529 @@ char* np_hmac_sha256_hex_in(const char* key_hex, const char* msg_hex) {
     NpBytes* m = np_bytes_from_hex(msg_hex);
     NpBytes* d = np_hmac_sha256(k, m);
     return np_bytes_to_hex(d);
+}
+
+/* ---- Direct raw-pointer crypto & hashing APIs ---- */
+
+static char* np_crypto_hex_from_raw(const uint8_t* raw, size_t n) {
+    static const char hex_tbl[] = "0123456789abcdef";
+    char* out = (char*)np_alloc((int64_t)(n * 2 + 1));
+    for (size_t i = 0; i < n; ++i) {
+        out[i * 2]     = hex_tbl[(raw[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hex_tbl[raw[i] & 0x0F];
+    }
+    out[n * 2] = '\0';
+    return out;
+}
+
+static FILE* np_crypto_fopen_rb(const char* path) {
+    if (!path || !path[0]) return NULL;
+#ifdef _WIN32
+    int needed = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (needed <= 0) return NULL;
+    wchar_t* wp = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
+    if (!wp) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, needed) <= 0) {
+        free(wp);
+        return NULL;
+    }
+    FILE* f = _wfopen(wp, L"rb");
+    free(wp);
+    return f;
+#else
+    return fopen(path, "rb");
+#endif
+}
+
+char* np_b64_encode_raw(const void* data, int64_t len) {
+    NpBytes tmp;
+    tmp.data = (uint8_t*)(data ? data : (const void*)"");
+    tmp.len = (len > 0) ? len : 0;
+    tmp.cap = tmp.len;
+    return np_b64_encode(&tmp);
+}
+
+typedef struct NpCryptoBuf {
+    uint8_t* data;
+    int64_t len;
+} NpCryptoBuf;
+
+static void np_crypto_buf_finalize(void* mem) {
+    NpCryptoBuf* cb = (NpCryptoBuf*)mem;
+    if (cb && cb->data) {
+        free(cb->data);
+        cb->data = NULL;
+        cb->len = 0;
+    }
+}
+
+void* np_b64_decode_raw_open(const char* s) {
+    NpBytes* b = np_b64_decode(s);
+    NpCryptoBuf* cb = (NpCryptoBuf*)np_alloc_finalizable((int64_t)sizeof(NpCryptoBuf), np_crypto_buf_finalize);
+    cb->len = b ? b->len : 0;
+    cb->data = NULL;
+    if (cb->len > 0) {
+        cb->data = (uint8_t*)malloc((size_t)cb->len);
+        if (!cb->data) np_throw("MemoryError: out of memory in base64_decode");
+        memcpy(cb->data, b->data, (size_t)cb->len);
+    }
+    return cb;
+}
+
+int64_t np_b64_decode_raw_len(void* h) {
+    NpCryptoBuf* cb = (NpCryptoBuf*)h;
+    return cb ? cb->len : 0;
+}
+
+void np_b64_decode_raw_copy(void* h, void* dst) {
+    NpCryptoBuf* cb = (NpCryptoBuf*)h;
+    if (cb && cb->data && cb->len > 0 && dst) {
+        memcpy(dst, cb->data, (size_t)cb->len);
+    }
+}
+
+void np_b64_decode_raw_close(void* h) {
+    if (!h) return;
+    np_crypto_buf_finalize(h);
+    np_gc_set_finalizer(h, NULL);
+}
+
+char* np_sha256_raw_hex(const void* data, int64_t len) {
+    NpSha256Ctx ctx;
+    np_sha256_init(&ctx);
+    if (data && len > 0) np_sha256_update(&ctx, (const uint8_t*)data, (size_t)len);
+    uint8_t out[32];
+    np_sha256_final(&ctx, out);
+    return np_crypto_hex_from_raw(out, 32);
+}
+
+char* np_sha256_file_hex(const char* path) {
+    FILE* f = np_crypto_fopen_rb(path);
+    if (!f) np_throwf("IOError: cannot open file '%s' for sha256", path ? path : "");
+    NpSha256Ctx ctx;
+    np_sha256_init(&ctx);
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        np_sha256_update(&ctx, buf, n);
+    }
+    fclose(f);
+    uint8_t out[32];
+    np_sha256_final(&ctx, out);
+    return np_crypto_hex_from_raw(out, 32);
+}
+
+static void np_hmac_sha256_raw_bytes(const uint8_t* key, size_t klen, const uint8_t* msg, size_t mlen, uint8_t out[32]) {
+    uint8_t kblk[64];
+    memset(kblk, 0, sizeof(kblk));
+    if (klen > 64) {
+        NpSha256Ctx kctx;
+        np_sha256_init(&kctx);
+        if (key) np_sha256_update(&kctx, key, klen);
+        np_sha256_final(&kctx, kblk);
+    } else if (klen > 0 && key) {
+        memcpy(kblk, key, klen);
+    }
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; ++i) {
+        ipad[i] = (uint8_t)(kblk[i] ^ 0x36);
+        opad[i] = (uint8_t)(kblk[i] ^ 0x5c);
+    }
+    uint8_t inner[32];
+    NpSha256Ctx ictx;
+    np_sha256_init(&ictx);
+    np_sha256_update(&ictx, ipad, 64);
+    if (msg && mlen > 0) np_sha256_update(&ictx, msg, mlen);
+    np_sha256_final(&ictx, inner);
+
+    NpSha256Ctx octx;
+    np_sha256_init(&octx);
+    np_sha256_update(&octx, opad, 64);
+    np_sha256_update(&octx, inner, 32);
+    np_sha256_final(&octx, out);
+}
+
+char* np_hmac_sha256_raw_hex(const void* key, int64_t klen, const void* msg, int64_t mlen) {
+    uint8_t out[32];
+    np_hmac_sha256_raw_bytes((const uint8_t*)key, klen > 0 ? (size_t)klen : 0,
+                             (const uint8_t*)msg, mlen > 0 ? (size_t)mlen : 0, out);
+    return np_crypto_hex_from_raw(out, 32);
+}
+
+/* ---- SHA-512 (FIPS 180-4) & HMAC-SHA512 ---- */
+typedef struct {
+    uint64_t h[8];
+    uint64_t lo, hi;
+    uint8_t buf[128];
+    size_t buflen;
+} NpSha512Ctx;
+
+static const uint64_t np_sha512_k[80] = {
+    0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,
+    0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,
+    0xd807aa98a3030242ULL,0x12835b0145706fbeULL,0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,
+    0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,
+    0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,0x0fc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,
+    0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,
+    0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,
+    0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,0x06ca6351e003826fULL,0x142929670a0e6e70ULL,
+    0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,
+    0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,0x81c2c92e47edaee6ULL,0x92722c851482353bULL,
+    0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,
+    0xd192e819d6ef5218ULL,0xd69906245565a910ULL,0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,
+    0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,
+    0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,
+    0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,
+    0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,
+    0xca273eceea26619cULL,0xd186b8c721c0c207ULL,0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,
+    0x06f067aa72176fbaULL,0x0a637dc5a2c898a6ULL,0x113f9804bef90daeULL,0x1b710b35131c471bULL,
+    0x28db77f523047d84ULL,0x32caab7b40c72493ULL,0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,
+    0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL
+};
+
+static uint64_t np_rotr64(uint64_t x, uint64_t n) { return (x >> n) | (x << (64 - n)); }
+
+static void np_sha512_compress(NpSha512Ctx* ctx, const uint8_t blk[128]) {
+    uint64_t w[80];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint64_t)blk[i * 8 + 0] << 56) | ((uint64_t)blk[i * 8 + 1] << 48) |
+               ((uint64_t)blk[i * 8 + 2] << 40) | ((uint64_t)blk[i * 8 + 3] << 32) |
+               ((uint64_t)blk[i * 8 + 4] << 24) | ((uint64_t)blk[i * 8 + 5] << 16) |
+               ((uint64_t)blk[i * 8 + 6] << 8)  |  (uint64_t)blk[i * 8 + 7];
+    }
+    for (int i = 16; i < 80; ++i) {
+        uint64_t s0 = np_rotr64(w[i - 15], 1) ^ np_rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        uint64_t s1 = np_rotr64(w[i - 2], 19) ^ np_rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint64_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
+    uint64_t e = ctx->h[4], f = ctx->h[5], g = ctx->h[6], h = ctx->h[7];
+    for (int i = 0; i < 80; ++i) {
+        uint64_t S1 = np_rotr64(e, 14) ^ np_rotr64(e, 18) ^ np_rotr64(e, 41);
+        uint64_t ch = (e & f) ^ ((~e) & g);
+        uint64_t t1 = h + S1 + ch + np_sha512_k[i] + w[i];
+        uint64_t S0 = np_rotr64(a, 28) ^ np_rotr64(a, 34) ^ np_rotr64(a, 39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t t2 = S0 + maj;
+        h = g; g = f; f = e; e = d + t1;
+        d = c; c = b; b = a; a = t1 + t2;
+    }
+    ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
+    ctx->h[4] += e; ctx->h[5] += f; ctx->h[6] += g; ctx->h[7] += h;
+}
+
+static void np_sha512_init(NpSha512Ctx* ctx) {
+    ctx->h[0] = 0x6a09e667f3bcc908ULL; ctx->h[1] = 0xbb67ae8584caa73bULL;
+    ctx->h[2] = 0x3c6ef372fe94f82bULL; ctx->h[3] = 0xa54ff53a5f1d36f1ULL;
+    ctx->h[4] = 0x510e527fade682d1ULL; ctx->h[5] = 0x9b05688c2b3e6c1fULL;
+    ctx->h[6] = 0x1f83d9abfb41bd6bULL; ctx->h[7] = 0x5be0cd19137e2179ULL;
+    ctx->lo = 0; ctx->hi = 0; ctx->buflen = 0;
+}
+
+static void np_sha512_update(NpSha512Ctx* ctx, const uint8_t* data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        ctx->buf[ctx->buflen++] = data[i];
+        if (ctx->buflen == 128) {
+            np_sha512_compress(ctx, ctx->buf);
+            uint64_t prev = ctx->lo;
+            ctx->lo += 1024;
+            if (ctx->lo < prev) ctx->hi++;
+            ctx->buflen = 0;
+        }
+    }
+}
+
+static void np_sha512_final(NpSha512Ctx* ctx, uint8_t out[64]) {
+    uint64_t add = (uint64_t)ctx->buflen * 8;
+    uint64_t prev = ctx->lo;
+    ctx->lo += add;
+    if (ctx->lo < prev) ctx->hi++;
+    ctx->buf[ctx->buflen++] = 0x80;
+    if (ctx->buflen > 112) {
+        while (ctx->buflen < 128) ctx->buf[ctx->buflen++] = 0;
+        np_sha512_compress(ctx, ctx->buf);
+        ctx->buflen = 0;
+    }
+    while (ctx->buflen < 112) ctx->buf[ctx->buflen++] = 0;
+    for (int i = 7; i >= 0; --i) ctx->buf[112 + (7 - i)] = (uint8_t)((ctx->hi >> (i * 8)) & 0xFF);
+    for (int i = 7; i >= 0; --i) ctx->buf[120 + (7 - i)] = (uint8_t)((ctx->lo >> (i * 8)) & 0xFF);
+    np_sha512_compress(ctx, ctx->buf);
+    for (int i = 0; i < 8; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            out[i * 8 + j] = (uint8_t)((ctx->h[i] >> ((7 - j) * 8)) & 0xFF);
+        }
+    }
+}
+
+char* np_sha512_raw_hex(const void* data, int64_t len) {
+    NpSha512Ctx ctx;
+    np_sha512_init(&ctx);
+    if (data && len > 0) np_sha512_update(&ctx, (const uint8_t*)data, (size_t)len);
+    uint8_t out[64];
+    np_sha512_final(&ctx, out);
+    return np_crypto_hex_from_raw(out, 64);
+}
+
+char* np_sha512_file_hex(const char* path) {
+    FILE* f = np_crypto_fopen_rb(path);
+    if (!f) np_throwf("IOError: cannot open file '%s' for sha512", path ? path : "");
+    NpSha512Ctx ctx;
+    np_sha512_init(&ctx);
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        np_sha512_update(&ctx, buf, n);
+    }
+    fclose(f);
+    uint8_t out[64];
+    np_sha512_final(&ctx, out);
+    return np_crypto_hex_from_raw(out, 64);
+}
+
+char* np_hmac_sha512_raw_hex(const void* key, int64_t klen, const void* msg, int64_t mlen) {
+    uint8_t kblk[128];
+    memset(kblk, 0, sizeof(kblk));
+    size_t kl = klen > 0 ? (size_t)klen : 0;
+    if (kl > 128) {
+        NpSha512Ctx kctx;
+        np_sha512_init(&kctx);
+        if (key) np_sha512_update(&kctx, (const uint8_t*)key, kl);
+        np_sha512_final(&kctx, kblk);
+    } else if (kl > 0 && key) {
+        memcpy(kblk, key, kl);
+    }
+    uint8_t ipad[128], opad[128];
+    for (int i = 0; i < 128; ++i) {
+        ipad[i] = (uint8_t)(kblk[i] ^ 0x36);
+        opad[i] = (uint8_t)(kblk[i] ^ 0x5c);
+    }
+    uint8_t inner[64];
+    NpSha512Ctx ictx;
+    np_sha512_init(&ictx);
+    np_sha512_update(&ictx, ipad, 128);
+    if (msg && mlen > 0) np_sha512_update(&ictx, (const uint8_t*)msg, (size_t)mlen);
+    np_sha512_final(&ictx, inner);
+    uint8_t out[64];
+    NpSha512Ctx octx;
+    np_sha512_init(&octx);
+    np_sha512_update(&octx, opad, 128);
+    np_sha512_update(&octx, inner, 64);
+    np_sha512_final(&octx, out);
+    return np_crypto_hex_from_raw(out, 64);
+}
+
+/* ---- SHA-1 (FIPS 180-4) ---- */
+static uint32_t np_rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32 - n)); }
+
+char* np_sha1_raw_hex(const void* data, int64_t len) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    const uint8_t* src = (const uint8_t*)(data ? data : (const void*)"");
+    size_t slen = len > 0 ? (size_t)len : 0;
+    size_t padded_len = ((slen + 8) / 64 + 1) * 64;
+    uint8_t* buf = (uint8_t*)calloc(1, padded_len);
+    if (!buf) np_throw("MemoryError: out of memory in sha1");
+    if (slen > 0) memcpy(buf, src, slen);
+    buf[slen] = 0x80;
+    uint64_t bits = (uint64_t)slen * 8;
+    for (int i = 0; i < 8; ++i) buf[padded_len - 1 - i] = (uint8_t)((bits >> (i * 8)) & 0xFF);
+    for (size_t off = 0; off < padded_len; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = ((uint32_t)buf[off + i * 4] << 24) | ((uint32_t)buf[off + i * 4 + 1] << 16) |
+                   ((uint32_t)buf[off + i * 4 + 2] << 8) | (uint32_t)buf[off + i * 4 + 3];
+        }
+        for (int i = 16; i < 80; ++i) w[i] = np_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20)      { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d;            k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else             { f = b ^ c ^ d;            k = 0xCA62C1D6u; }
+            uint32_t tmp = np_rotl32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = np_rotl32(b, 30); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(buf);
+    uint8_t out[20];
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; ++i) {
+        out[i * 4 + 0] = (uint8_t)((hs[i] >> 24) & 0xFF);
+        out[i * 4 + 1] = (uint8_t)((hs[i] >> 16) & 0xFF);
+        out[i * 4 + 2] = (uint8_t)((hs[i] >> 8) & 0xFF);
+        out[i * 4 + 3] = (uint8_t)(hs[i] & 0xFF);
+    }
+    return np_crypto_hex_from_raw(out, 20);
+}
+
+/* ---- MD5 (RFC 1321) ---- */
+char* np_md5_raw_hex(const void* data, int64_t len) {
+    static const uint32_t s[64] = {
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    };
+    static const uint32_t k[64] = {
+        0xd76aa478u,0xe8c7b756u,0x242070dbu,0xc1bdceeeu,0xf57c0fafu,0x4787c62au,0xa8304613u,0xfd469501u,
+        0x698098d8u,0x8b44f7afu,0xffff5bb1u,0x895cd7beu,0x6b901122u,0xfd987193u,0xa679438eu,0x49b40821u,
+        0xf61e2562u,0xc040b340u,0x265e5a51u,0xe9b6c7aau,0xd62f105du,0x02441453u,0xd8a1e681u,0xe7d3fbc8u,
+        0x21e1cde6u,0xc33707d6u,0xf4d50d87u,0x455a14edu,0xa9e3e905u,0xfcefa3f8u,0x676f02d9u,0x8d2a4c8au,
+        0xfffa3942u,0x8771f681u,0x6d9d6122u,0xfde5380cu,0xa4beea44u,0x4bdecfa9u,0xf6bb4b60u,0xbebfbc70u,
+        0x289b7ec6u,0xeaa127fau,0xd4ef3085u,0x04881d05u,0xd9d4d039u,0xe6db99e5u,0x1fa27cf8u,0xc4ac5665u,
+        0xf4292244u,0x432aff97u,0xab9423a7u,0xfc93a039u,0x655b59c3u,0x8f0ccc92u,0xffeff47du,0x85845dd1u,
+        0x6fa87e4fu,0xfe2ce6e0u,0xa3014314u,0x4e0811a1u,0xf7537e82u,0xbd3af235u,0x2ad7d2bbu,0xeb86d391u
+    };
+    const uint8_t* src = (const uint8_t*)(data ? data : (const void*)"");
+    size_t slen = len > 0 ? (size_t)len : 0;
+    size_t padded_len = ((slen + 8) / 64 + 1) * 64;
+    uint8_t* buf = (uint8_t*)calloc(1, padded_len);
+    if (!buf) np_throw("MemoryError: out of memory in md5");
+    if (slen > 0) memcpy(buf, src, slen);
+    buf[slen] = 0x80;
+    uint64_t bits = (uint64_t)slen * 8;
+    for (int i = 0; i < 8; ++i) buf[padded_len - 8 + i] = (uint8_t)((bits >> (i * 8)) & 0xFF);
+    uint32_t a0 = 0x67452301u, b0 = 0xefcdab89u, c0 = 0x98badcfeu, d0 = 0x10325476u;
+    for (size_t off = 0; off < padded_len; off += 64) {
+        uint32_t M[16];
+        for (int i = 0; i < 16; ++i) {
+            M[i] = (uint32_t)buf[off + i * 4] | ((uint32_t)buf[off + i * 4 + 1] << 8) |
+                   ((uint32_t)buf[off + i * 4 + 2] << 16) | ((uint32_t)buf[off + i * 4 + 3] << 24);
+        }
+        uint32_t A = a0, B = b0, C = c0, D = d0;
+        for (uint32_t i = 0; i < 64; ++i) {
+            uint32_t F, g;
+            if (i < 16)      { F = (B & C) | ((~B) & D); g = i; }
+            else if (i < 32) { F = (D & B) | ((~D) & C); g = (5 * i + 1) % 16; }
+            else if (i < 48) { F = B ^ C ^ D;            g = (3 * i + 5) % 16; }
+            else             { F = C ^ (B | (~D));       g = (7 * i) % 16; }
+            F = F + A + k[i] + M[g];
+            A = D; D = C; C = B; B = B + np_rotl32(F, s[i]);
+        }
+        a0 += A; b0 += B; c0 += C; d0 += D;
+    }
+    free(buf);
+    uint8_t out[16];
+    uint32_t hs[4] = {a0, b0, c0, d0};
+    for (int i = 0; i < 4; ++i) {
+        out[i * 4 + 0] = (uint8_t)(hs[i] & 0xFF);
+        out[i * 4 + 1] = (uint8_t)((hs[i] >> 8) & 0xFF);
+        out[i * 4 + 2] = (uint8_t)((hs[i] >> 16) & 0xFF);
+        out[i * 4 + 3] = (uint8_t)((hs[i] >> 24) & 0xFF);
+    }
+    return np_crypto_hex_from_raw(out, 16);
+}
+
+/* ---- CRC-32 (IEEE 802.3) & FNV-1a 64-bit ---- */
+int64_t np_crc32_raw(const void* data, int64_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    uint32_t crc = 0xFFFFFFFFu;
+    if (p && len > 0) {
+        for (int64_t i = 0; i < len; ++i) {
+            crc ^= p[i];
+            for (int b = 0; b < 8; ++b) {
+                crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+            }
+        }
+    }
+    return (int64_t)(crc ^ 0xFFFFFFFFu);
+}
+
+int64_t np_fnv1a_64_raw(const void* data, int64_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    uint64_t h = 14695981039346656037ULL;
+    if (p && len > 0) {
+        for (int64_t i = 0; i < len; ++i) {
+            h ^= (uint64_t)p[i];
+            h *= 1099511628211ULL;
+        }
+    }
+    return (int64_t)h;
+}
+
+/* ---- PBKDF2-HMAC-SHA256 (RFC 2898) ---- */
+char* np_pbkdf2_sha256_raw_hex(const void* pwd, int64_t plen, const void* salt, int64_t slen, int64_t iterations, int64_t dklen) {
+    if (iterations < 1) np_throw("ValueError: PBKDF2 iterations must be >= 1");
+    if (dklen < 1) np_throw("ValueError: PBKDF2 dklen must be >= 1");
+    size_t pl = plen > 0 ? (size_t)plen : 0;
+    size_t sl = slen > 0 ? (size_t)slen : 0;
+    const uint8_t* kp = (const uint8_t*)(pwd ? pwd : (const void*)"");
+    const uint8_t* sp = (const uint8_t*)(salt ? salt : (const void*)"");
+    uint8_t* sbuf = (uint8_t*)malloc(sl + 4);
+    uint8_t* dk = (uint8_t*)malloc((size_t)dklen);
+    if (!sbuf || !dk) { free(sbuf); free(dk); np_throw("MemoryError: out of memory in pbkdf2"); }
+    if (sl > 0) memcpy(sbuf, sp, sl);
+
+    int64_t blocks = (dklen + 31) / 32;
+    size_t out_off = 0;
+    for (int64_t blk = 1; blk <= blocks; ++blk) {
+        uint32_t bi = (uint32_t)blk;
+        sbuf[sl + 0] = (uint8_t)((bi >> 24) & 0xFF);
+        sbuf[sl + 1] = (uint8_t)((bi >> 16) & 0xFF);
+        sbuf[sl + 2] = (uint8_t)((bi >> 8) & 0xFF);
+        sbuf[sl + 3] = (uint8_t)(bi & 0xFF);
+        uint8_t u[32], t[32];
+        np_hmac_sha256_raw_bytes(kp, pl, sbuf, sl + 4, u);
+        memcpy(t, u, 32);
+        for (int64_t it = 1; it < iterations; ++it) {
+            np_hmac_sha256_raw_bytes(kp, pl, u, 32, u);
+            for (int j = 0; j < 32; ++j) t[j] ^= u[j];
+        }
+        size_t take = ((size_t)dklen - out_off < 32) ? ((size_t)dklen - out_off) : 32;
+        memcpy(dk + out_off, t, take);
+        out_off += take;
+    }
+    char* hex = np_crypto_hex_from_raw(dk, (size_t)dklen);
+    free(sbuf);
+    free(dk);
+    return hex;
+}
+
+/* ---- HKDF-SHA256 (RFC 5869) ---- */
+char* np_hkdf_sha256_raw_hex(const void* ikm, int64_t ilen, const void* salt, int64_t slen, const void* info, int64_t infolen, int64_t out_len) {
+    if (out_len < 1 || out_len > 255 * 32) np_throw("ValueError: HKDF length must be in 1..8160");
+    uint8_t zeros[32];
+    memset(zeros, 0, sizeof(zeros));
+    const uint8_t* sp = (salt && slen > 0) ? (const uint8_t*)salt : zeros;
+    size_t sl = (salt && slen > 0) ? (size_t)slen : 32;
+    uint8_t prk[32];
+    np_hmac_sha256_raw_bytes(sp, sl, (const uint8_t*)(ikm ? ikm : (const void*)""), ilen > 0 ? (size_t)ilen : 0, prk);
+
+    size_t infol = (info && infolen > 0) ? (size_t)infolen : 0;
+    uint8_t* tbuf = (uint8_t*)malloc(32 + infol + 1);
+    uint8_t* okm = (uint8_t*)malloc((size_t)out_len);
+    if (!tbuf || !okm) { free(tbuf); free(okm); np_throw("MemoryError: out of memory in hkdf"); }
+    uint8_t prev[32];
+    size_t prev_len = 0;
+    size_t off = 0;
+    int64_t n = (out_len + 31) / 32;
+    for (int64_t i = 1; i <= n; ++i) {
+        if (prev_len > 0) memcpy(tbuf, prev, prev_len);
+        if (infol > 0 && info) memcpy(tbuf + prev_len, info, infol);
+        tbuf[prev_len + infol] = (uint8_t)i;
+        np_hmac_sha256_raw_bytes(prk, 32, tbuf, prev_len + infol + 1, prev);
+        prev_len = 32;
+        size_t take = ((size_t)out_len - off < 32) ? ((size_t)out_len - off) : 32;
+        memcpy(okm + off, prev, take);
+        off += take;
+    }
+    char* hex = np_crypto_hex_from_raw(okm, (size_t)out_len);
+    free(tbuf);
+    free(okm);
+    return hex;
+}
+
+/* ---- Constant-time byte comparison ---- */
+int64_t np_crypto_ct_eq(const void* a, int64_t alen, const void* b, int64_t blen) {
+    if (alen != blen) return 0;
+    if (alen <= 0) return 1;
+    const volatile uint8_t* pa = (const volatile uint8_t*)a;
+    const volatile uint8_t* pb = (const volatile uint8_t*)b;
+    uint8_t diff = 0;
+    for (int64_t i = 0; i < alen; ++i) {
+        diff |= (uint8_t)(pa[i] ^ pb[i]);
+    }
+    return (diff == 0) ? 1 : 0;
 }
 

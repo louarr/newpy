@@ -1,16 +1,26 @@
+# NewPy Standard Library: os (Environment, Process, System Info, Standard Dirs, RAII Helpers)
 from err import Result
 import sys
-# NewPy Standard Library: os
 
 extern
     def np_os_has_env(name: str) -> bool
     def np_os_getenv(name: str) -> str
     def np_os_setenv(name: str, value: str) -> bool
+    def np_os_unsetenv(name: str) -> bool
     def np_os_getcwd() -> str
     def np_os_chdir(dir: str) -> bool
     def np_os_system(cmd: str) -> int
     def np_os_pid() -> int
+    def np_os_ppid() -> int
     def np_os_cpu_count() -> int
+    def np_os_exe_path() -> str
+    def np_os_hostname() -> str
+    def np_os_is_executable(p: str) -> bool
+    def np_os_environ_open() -> ptr
+    def np_os_environ_count(h: ptr) -> int
+    def np_os_environ_key(h: ptr, idx: int) -> str
+    def np_os_environ_val(h: ptr, idx: int) -> str
+    def np_os_environ_close(h: ptr) -> void
     def np_os_capture_run(cmd: str) -> ptr
     def np_os_capture_code(h: ptr) -> int
     def np_os_capture_output(h: ptr) -> str
@@ -26,6 +36,21 @@ end
 
 def setenv(name: str, value: str) -> bool
     return np_os_setenv(name, value)
+end
+
+def unsetenv(name: str) -> bool
+    return np_os_unsetenv(name)
+end
+
+def environ() -> dict[str, str]
+    h = np_os_environ_open()
+    n = np_os_environ_count(h)
+    out: dict[str, str] = {}
+    for i in range(n)
+        out[np_os_environ_key(h, i)] = np_os_environ_val(h, i)
+    end
+    np_os_environ_close(h)
+    return out
 end
 
 def getcwd() -> str
@@ -44,8 +69,46 @@ def pid() -> int
     return np_os_pid()
 end
 
+def ppid() -> int
+    return np_os_ppid()
+end
+
 def cpu_count() -> int
     return np_os_cpu_count()
+end
+
+def exe_path() -> str
+    return np_os_exe_path()
+end
+
+def hostname() -> str
+    return np_os_hostname()
+end
+
+def username() -> str
+    if is_windows()
+        u = getenv("USERNAME")
+        if u != None and len(u) > 0
+            return u
+        end
+    end
+    u2 = getenv("USER")
+    if u2 != None and len(u2) > 0
+        return u2
+    end
+    u3 = getenv("LOGNAME")
+    if u3 != None and len(u3) > 0
+        return u3
+    end
+    return ""
+end
+
+def path_sep() -> str
+    return ";" if is_windows() else ":"
+end
+
+def line_sep() -> str
+    return "\r\n" if is_windows() else "\n"
 end
 
 def capture(cmd: str) -> tuple[int, str]
@@ -54,6 +117,17 @@ def capture(cmd: str) -> tuple[int, str]
     out = np_os_capture_output(h)
     np_os_capture_close(h)
     return code, out
+end
+
+def _join2(a: str, b: str) -> str
+    sep = "\\" if is_windows() else "/"
+    if len(a) == 0
+        return b
+    end
+    if a.endswith("/") or a.endswith("\\")
+        return a + b
+    end
+    return a + sep + b
 end
 
 def home_dir() -> str
@@ -66,6 +140,78 @@ def home_dir() -> str
         return h2
     end
     return ""
+end
+
+def config_dir() -> str
+    if is_windows()
+        ap = getenv("APPDATA")
+        if ap != None and len(ap) > 0
+            return ap
+        end
+    elif is_macos()
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, "Library/Application Support")
+        end
+    else
+        xdg = getenv("XDG_CONFIG_HOME")
+        if xdg != None and len(xdg) > 0
+            return xdg
+        end
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, ".config")
+        end
+    end
+    return home_dir()
+end
+
+def cache_dir() -> str
+    if is_windows()
+        la = getenv("LOCALAPPDATA")
+        if la != None and len(la) > 0
+            return la
+        end
+    elif is_macos()
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, "Library/Caches")
+        end
+    else
+        xdg = getenv("XDG_CACHE_HOME")
+        if xdg != None and len(xdg) > 0
+            return xdg
+        end
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, ".cache")
+        end
+    end
+    return temp_dir()
+end
+
+def data_dir() -> str
+    if is_windows()
+        la = getenv("LOCALAPPDATA")
+        if la != None and len(la) > 0
+            return la
+        end
+    elif is_macos()
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, "Library/Application Support")
+        end
+    else
+        xdg = getenv("XDG_DATA_HOME")
+        if xdg != None and len(xdg) > 0
+            return xdg
+        end
+        hd = home_dir()
+        if len(hd) > 0
+            return _join2(hd, ".local/share")
+        end
+    end
+    return home_dir()
 end
 
 def getenv_or(name: str, default: str) -> str
@@ -110,6 +256,18 @@ def getenv_int(name: str, default: int = 0) -> int
     end
 end
 
+def getenv_float(name: str, default: float = 0.0) -> float
+    v = getenv(name)
+    if v == None or v.strip() == ""
+        return default
+    end
+    try
+        return float(v.strip())
+    catch _e
+        return default
+    end
+end
+
 def getenv_bool(name: str, default: bool = False) -> bool
     v = getenv(name)
     if v == None or v.strip() == ""
@@ -123,6 +281,125 @@ def getenv_bool(name: str, default: bool = False) -> bool
         return False
     end
     return default
+end
+
+def getenv_list(name: str, sep: str = ",") -> list[str]
+    v = getenv(name)
+    if v == None or len(v.strip()) == 0
+        return []
+    end
+    out: list[str] = []
+    for part in v.split(sep)
+        p = part.strip()
+        if len(p) > 0
+            out.append(p)
+        end
+    end
+    return out
+end
+
+def _is_var_char(ch: str) -> bool
+    return (ch >= "A" and ch <= "Z") or (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") or ch == "_"
+end
+
+def expand_vars(s: str) -> str
+    out = ""
+    i = 0
+    n = len(s)
+    while i < n
+        ch = s[i]
+        if ch == "$" and (i + 1) < n
+            if s[i + 1] == "$"
+                out = out + "$"
+                i += 2
+                continue
+            elif s[i + 1] == "{"
+                rel = s[i + 2:].find("}")
+                if rel > 0
+                    close = i + 2 + rel
+                    inner = s[i + 2:close]
+                    def_idx = inner.find(":-")
+                    if def_idx >= 0
+                        k = inner[:def_idx]
+                        dv = inner[def_idx + 2:]
+                        out = out + getenv_or(k, dv)
+                    else
+                        out = out + getenv_or(inner, "")
+                    end
+                    i = close + 1
+                    continue
+                end
+            elif _is_var_char(s[i + 1])
+                j = i + 1
+                while j < n and _is_var_char(s[j])
+                    j += 1
+                end
+                k = s[i + 1:j]
+                out = out + getenv_or(k, "")
+                i = j
+                continue
+            end
+        elif is_windows() and ch == "%" and (i + 1) < n
+            rel_p = s[i + 1:].find("%")
+            if rel_p > 0
+                close = i + 1 + rel_p
+                k = s[i + 1:close]
+                v = getenv(k)
+                if v != None
+                    out = out + v
+                else
+                    out = out + s[i:close + 1]
+                end
+                i = close + 1
+                continue
+            end
+        end
+        out = out + ch
+        i += 1
+    end
+    return out
+end
+
+def which(program: str) -> str?
+    if len(program.strip()) == 0
+        return None
+    end
+    exts: list[str] = [""]
+    if is_windows()
+        pe = getenv_or("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        for e in pe.split(";")
+            es = e.strip()
+            if len(es) > 0
+                exts.append(es)
+            end
+        end
+    end
+    if "/" in program or "\\" in program
+        for ex in exts
+            cand = program + ex
+            if np_os_is_executable(cand)
+                return cand
+            end
+        end
+        return None
+    end
+    path_val = getenv_or("PATH", "")
+    if len(path_val) == 0
+        return None
+    end
+    for dir in path_val.split(path_sep())
+        d = dir.strip()
+        if len(d) == 0
+            continue
+        end
+        for ex in exts
+            cand = _join2(d, program + ex)
+            if np_os_is_executable(cand)
+                return cand
+            end
+        end
+    end
+    return None
 end
 
 def is_windows() -> bool
@@ -143,4 +420,72 @@ def try_capture(cmd: str) -> Result[tuple[int, str], str]
     catch e
         return Result[tuple[int, str], str].Err(e)
     end
+end
+
+class TempEnv
+    name: str
+    _had_prev: bool
+    _prev_val: str
+    _closed: bool = False
+
+    def __init__(self, name: str, value: str?)
+        self.name = name
+        self._had_prev = has_env(name)
+        self._prev_val = getenv_or(name, "")
+        self._closed = False
+        if value == None
+            _ = unsetenv(name)
+        else
+            _ = setenv(name, value)
+        end
+    end
+
+    def close(self) -> void
+        if not self._closed
+            self._closed = True
+            if self._had_prev
+                _ = setenv(self.name, self._prev_val)
+            else
+                _ = unsetenv(self.name)
+            end
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def temp_env(name: str, value: str?) -> TempEnv
+    return TempEnv(name, value)
+end
+
+class TempCwd
+    prev_dir: str
+    _closed: bool = False
+
+    def __init__(self, dir: str)
+        self.prev_dir = getcwd()
+        self._closed = False
+        if not chdir(dir)
+            raise f"IOError: cannot chdir to '{dir}'"
+        end
+    end
+
+    def close(self) -> void
+        if not self._closed
+            self._closed = True
+            if len(self.prev_dir) > 0
+                _ = chdir(self.prev_dir)
+            end
+        end
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+end
+
+def temp_cwd(dir: str) -> TempCwd
+    return TempCwd(dir)
 end

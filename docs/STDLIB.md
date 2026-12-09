@@ -563,7 +563,7 @@ def try_open_readonly(path: str, lib_path: str = "") -> Result[Connection, str]
 ## `std/encoding`
 
 ```ruby
-# NewPy Standard Library: encoding (Base64, Base64URL, Hex, SHA-256, HMAC-SHA256, UUIDv4)
+# NewPy Standard Library: encoding (Base64/Base64URL/Base32, Hex, URL, HTML, SHA-256/512/1, MD5, CRC32, FNV-1a, HMAC, PBKDF2, HKDF, CSPRNG, UUIDv4)
 def base64_encode(data: bytes) -> str
 def base64_decode(s: str) -> bytes
 def base64_encode_str(s: str) -> str
@@ -572,6 +572,13 @@ def base64url_encode(data: bytes) -> str
 def base64url_decode(s: str) -> bytes
 def base64url_encode_str(s: str) -> str
 def base64url_decode_str(s: str) -> str
+def base32_encode(data: bytes) -> str
+def base32_decode(s: str) -> bytes
+def try_base32_decode(s: str) -> Result[bytes, str]
+def random_bytes(n: int) -> bytes
+def token_hex(nbytes: int = 32) -> str
+def token_urlsafe(nbytes: int = 32) -> str
+def uuid4() -> str
 def sha256_hex(data: bytes) -> str
 def sha256_bytes(data: bytes) -> bytes
 def sha256_str(s: str) -> str
@@ -579,8 +586,31 @@ def sha256_file(file_path: str) -> str
 def hmac_sha256_hex(key: bytes, msg: bytes) -> str
 def hmac_sha256_bytes(key: bytes, msg: bytes) -> bytes
 def hmac_sha256_str(key: str, msg: str) -> str
+def sha512_hex(data: bytes) -> str
+def sha512_bytes(data: bytes) -> bytes
+def sha512_str(s: str) -> str
+def sha512_file(file_path: str) -> str
+def hmac_sha512_hex(key: bytes, msg: bytes) -> str
+def hmac_sha512_bytes(key: bytes, msg: bytes) -> bytes
+def hmac_sha512_str(key: str, msg: str) -> str
+def sha1_hex(data: bytes) -> str
+def sha1_bytes(data: bytes) -> bytes
+def sha1_str(s: str) -> str
+def md5_hex(data: bytes) -> str
+def md5_bytes(data: bytes) -> bytes
+def md5_str(s: str) -> str
+def crc32(data: bytes) -> int
+def crc32_str(s: str) -> int
+def crc32_hex(data: bytes) -> str
+def fnv1a_64(data: bytes) -> int
+def fnv1a_64_str(s: str) -> int
+def pbkdf2_hmac_sha256_hex(password: bytes, salt: bytes, iterations: int = 100000, dklen: int = 32) -> str
+def pbkdf2_hmac_sha256(password: bytes, salt: bytes, iterations: int = 100000, dklen: int = 32) -> bytes
+def pbkdf2_hmac_sha256_str(password: str, salt: str, iterations: int = 100000, dklen: int = 32) -> str
+def hkdf_sha256_hex(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> str
+def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
+def constant_time_eq_bytes(a: bytes, b: bytes) -> bool
 def constant_time_eq(a: str, b: str) -> bool
-def uuid4() -> str
 def hex_encode(data: bytes) -> str
 def hex_decode(s: str) -> bytes
 def try_hex_decode(s: str) -> Result[bytes, str]
@@ -588,6 +618,11 @@ def try_base64_decode(s: str) -> Result[bytes, str]
 def try_base64_decode_str(s: str) -> Result[str, str]
 def try_base64url_decode(s: str) -> Result[bytes, str]
 def try_base64url_decode_str(s: str) -> Result[str, str]
+def url_encode(s: str, space_as_plus: bool = False) -> str
+def url_decode(s: str, plus_as_space: bool = False) -> str
+def try_url_decode(s: str, plus_as_space: bool = False) -> Result[str, str]
+def html_escape(s: str) -> str
+def html_unescape(s: str) -> str
 ```
 
 ## `std/err`
@@ -2453,25 +2488,57 @@ def try_resolve(host: str) -> Result[list[str], str]
 ## `std/os`
 
 ```ruby
+# NewPy Standard Library: os (Environment, Process, System Info, Standard Dirs, RAII Helpers)
 def getenv(name: str) -> str?
 def setenv(name: str, value: str) -> bool
+def unsetenv(name: str) -> bool
+def environ() -> dict[str, str]
 def getcwd() -> str
 def chdir(dir: str) -> bool
 def system(cmd: str) -> int
 def pid() -> int
+def ppid() -> int
 def cpu_count() -> int
+def exe_path() -> str
+def hostname() -> str
+def username() -> str
+def path_sep() -> str
+def line_sep() -> str
 def capture(cmd: str) -> tuple[int, str]
 def home_dir() -> str
+def config_dir() -> str
+def cache_dir() -> str
+def data_dir() -> str
 def getenv_or(name: str, default: str) -> str
 def temp_dir() -> str
 def has_env(name: str) -> bool
 def require_env(name: str) -> str
 def getenv_int(name: str, default: int = 0) -> int
+def getenv_float(name: str, default: float = 0.0) -> float
 def getenv_bool(name: str, default: bool = False) -> bool
+def getenv_list(name: str, sep: str = ",") -> list[str]
+def expand_vars(s: str) -> str
+def which(program: str) -> str?
 def is_windows() -> bool
 def is_linux() -> bool
 def is_macos() -> bool
 def try_capture(cmd: str) -> Result[tuple[int, str], str]
+
+class TempEnv
+  name: str
+  def __init__(self, name: str, value: str?)
+  def close(self) -> void
+  def __exit__(self) -> void
+
+def temp_env(name: str, value: str?) -> TempEnv
+
+class TempCwd
+  prev_dir: str
+  def __init__(self, dir: str)
+  def close(self) -> void
+  def __exit__(self) -> void
+
+def temp_cwd(dir: str) -> TempCwd
 ```
 
 ## `std/path`
