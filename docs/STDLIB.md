@@ -2264,6 +2264,8 @@ def prop_enum(values: list[str], description: str = "") -> json.Json
 def schema_object(properties: dict[str, json.Json], required: list[str] = []) -> json.Json
 def text_content(text: str) -> json.Json
 def json_content(val: json.Json) -> json.Json
+def image_content(base64_data: str, mime_type: str) -> json.Json
+def resource_content(uri: str, text: str, mime_type: str = "text/plain") -> json.Json
 def tool_result(text: str, is_error: bool = False) -> json.Json
 def tool_json(val: json.Json) -> json.Json
 def tool_error(msg: str) -> json.Json
@@ -2294,6 +2296,19 @@ class Server
   def resource_static(self, uri: str, name: str, content: str, description: str = "", mime_type: str = "text/plain") -> void
   def prompt(self, name: str, description: str, arguments: list[json.Json], handler: (json.Json) -> Result[str, str]) -> void
   def broadcast_notification(self, method: str, params: json.Json) -> int
+  def notify_tools_changed(self) -> int
+  def notify_resources_changed(self) -> int
+  def notify_prompts_changed(self) -> int
+  def set_auth_token(self, token: str) -> void
+  def allow_origin(self, origin: str) -> void
+  def set_allowed_origins(self, origins: list[str]) -> void
+  def set_max_body_bytes(self, limit: int) -> void
+  def set_max_sse_clients(self, limit: int) -> void
+  def set_read_timeout_ms(self, timeout_ms: int) -> void
+  def set_max_connections(self, limit: int) -> void
+  def remove_tool(self, name: str) -> bool
+  def remove_resource(self, uri: str) -> bool
+  def remove_prompt(self, name: str) -> bool
   def handle_json(self, msg: json.Json, sink: (json.Json) -> void = ...) -> json.Json?
   def handle_line(self, line: str) -> str?
   def run_stdio(self) -> void

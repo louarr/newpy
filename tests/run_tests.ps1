@@ -8969,6 +8969,147 @@ hs.close()
 print("mcp_ok")
 "@ "mcp_ok"
 
+Run-Inline "stdlib_mcp_hardening" @"
+import mcp
+import http
+import json
+import time
+from err import Result
+
+srv = mcp.server("hardened-mcp", "1.0.0")
+srv.tool_text("ping_t", "v1", mcp.schema_object({}, []), fn(_a: json.Json) -> Result[str, str]
+    return Result[str, str].Ok("v1")
+end)
+# Upsert duplicate tool name
+srv.tool_text("ping_t", "v2", mcp.schema_object({}, []), fn(_a: json.Json) -> Result[str, str]
+    return Result[str, str].Ok("v2")
+end)
+
+# 1. JSON-RPC 2.0 validation & batching
+bad_obj = json.parse(srv.handle_line('123') ?? "{}")
+assert((bad_obj.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_REQUEST)
+
+bad_ver = json.parse(srv.handle_line('{"jsonrpc":"1.0","id":1,"method":"ping"}') ?? "{}")
+assert((bad_ver.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_REQUEST)
+
+bad_meth = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":1}') ?? "{}")
+assert((bad_meth.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_REQUEST)
+
+empty_batch = json.parse(srv.handle_line('[]') ?? "{}")
+assert((empty_batch.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_REQUEST)
+
+batch_resp = json.parse(srv.handle_line('[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping_t","arguments":{}}}]') ?? "[]")
+batch_arr = batch_resp.as_array() ?? []
+assert(len(batch_arr) == 2)
+assert(len((batch_arr[0].get("result") ?? json.Json.Null()).get("tools")?.as_array() ?? []) == 1)
+assert(((batch_arr[1].get("result") ?? json.Json.Null()).get("content")?.at(0)?.get_str("text", "") ?? "") == "v2")
+
+# 2. HTTP Origin validation, Bearer auth, SSE cap, session-targeted POST /messages, DELETE /mcp
+srv.set_auth_token("sec-tok-123")
+srv.set_max_sse_clients(1)
+hs = srv.start_http("127.0.0.1", 0)
+port = hs.port
+time.sleep_ms(30)
+
+# Unauthenticated -> 401
+r_unauth = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json"})
+assert(r_unauth.status == 401)
+
+# Disallowed Origin -> 403
+r_evil = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Origin": "https://evil.example", "Authorization": "Bearer sec-tok-123"})
+assert(r_evil.status == 403)
+
+# Allowed localhost Origin + valid Bearer -> 200
+r_ok = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Origin": "http://localhost:3000", "Authorization": "Bearer sec-tok-123"})
+assert(r_ok.status == 200)
+
+# Legacy SSE with auth + max_sse_clients(1)
+lsse = http.open_sse("127.0.0.1", port, "/sse", {"Authorization": "Bearer sec-tok-123"}, 5000)
+assert(lsse.status == 200)
+ep = lsse.next_event()
+assert(ep != None and ep.event == "endpoint")
+ep_path = ""
+if let ep_ev = ep
+    ep_path = ep_ev.data
+end
+sid = ""
+eq_pos = ep_path.find("sessionId=")
+if eq_pos >= 0
+    sid = ep_path[eq_pos + 10:]
+end
+
+# Second concurrent SSE client -> 503
+r_cap = http.get(f"http://127.0.0.1:{port}/sse", {"Authorization": "Bearer sec-tok-123"})
+assert(r_cap.status == 503)
+
+# Session-targeted POST /messages?sessionId=<sid>
+r_msg = http.post(f"http://127.0.0.1:{port}{ep_path}", '{"jsonrpc":"2.0","id":9,"method":"ping"}', {"Content-Type": "application/json", "Authorization": "Bearer sec-tok-123"})
+assert(r_msg.status == 202)
+pong_ev = lsse.next_event()
+assert(pong_ev != None and pong_ev.json().get_int("id", 0) == 9)
+
+# DELETE /mcp terminates the session SSE stream
+r_del = http.delete(f"http://127.0.0.1:{port}/mcp", {"Authorization": "Bearer sec-tok-123", "Mcp-Session-Id": sid})
+assert(r_del.status == 200)
+lsse.close()
+
+# 3. Review fixes: image_content/resource_content, remove_*, invalid id, progressToken gating, logging/setLevel, 202 notification, 415, 404 unknown sessionId, CSPRNG sid
+ic = mcp.image_content("AQID", "image/png")
+assert(ic.get_str("type", "") == "image" and ic.get_str("mimeType", "") == "image/png")
+rc = mcp.resource_content("mem://x", "hello", "text/plain")
+assert(rc.get_str("type", "") == "resource")
+
+bad_id = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":{"bad":1},"method":"ping"}') ?? "{}")
+assert((bad_id.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_REQUEST)
+
+# Protocol version 2024-11-05 negotiation
+r_v24 = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":20,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}') ?? "{}")
+assert((r_v24.get("result") ?? json.Json.Null()).get_str("protocolVersion", "") == "2024-11-05")
+
+# logging/setLevel filtering & validation
+r_bad_lvl = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":21,"method":"logging/setLevel","params":{"level":"bogus"}}') ?? "{}")
+assert((r_bad_lvl.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_PARAMS)
+r_set_lvl = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":22,"method":"logging/setLevel","params":{"level":"warning"}}') ?? "{}")
+assert(r_set_lvl.get("result") != None)
+
+# ToolContext.progress() without progressToken is a no-op; log("info") is filtered, log("error") is emitted
+emitted: list[str] = []
+srv.tool_ctx("log_prog", "test", mcp.schema_object({}, []), fn(_a: json.Json, ctx: mcp.ToolContext) -> Result[json.Json, str]
+    ctx.progress(1.0, 2.0, "ignored")
+    ctx.log("info", "suppressed")
+    ctx.log("error", "kept")
+    return Result[json.Json, str].Ok(mcp.tool_result("ok", False))
+end)
+_ = srv.handle_json(json.parse('{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"log_prog","arguments":{}}}'), fn(pkt: json.Json) -> void
+    emitted.append(pkt.get_str("method", "") + ":" + (pkt.get("params")?.get_str("level", "") ?? ""))
+end)
+assert(len(emitted) == 1 and emitted[0] == "notifications/message:error")
+assert(srv.remove_tool("log_prog"))
+assert(not srv.remove_tool("log_prog"))
+
+# Origin port-spoof -> 403
+r_spoof = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Origin": "http://localhost:80@evil.com", "Authorization": "Bearer sec-tok-123"})
+assert(r_spoof.status == 403)
+
+# Non-JSON Content-Type -> 415
+r_ct = http.post(f"http://127.0.0.1:{port}/mcp", 'hello', {"Content-Type": "text/plain", "Authorization": "Bearer sec-tok-123"})
+assert(r_ct.status == 415)
+
+# Notification-only POST /mcp with Accept: text/event-stream -> 202 (not SSE 200)
+r_notif = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","method":"notifications/initialized"}', {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer sec-tok-123"})
+assert(r_notif.status == 202)
+assert("Mcp-Session-Id" in r_notif.header("access-control-expose-headers", ""))
+csprng_sid = r_notif.header("mcp-session-id", "")
+assert(len(csprng_sid) == 32 and not csprng_sid.startswith("np-mcp-"))
+
+# Unknown sessionId on POST /messages -> 404 (no broadcast leak)
+r_nosess = http.post(f"http://127.0.0.1:{port}/messages?sessionId=nonexistent-sid", '{"jsonrpc":"2.0","id":99,"method":"ping"}', {"Content-Type": "application/json", "Authorization": "Bearer sec-tok-123"})
+assert(r_nosess.status == 404)
+
+hs.close()
+print("mcp_hardening_ok")
+"@ "mcp_hardening_ok"
+
 # M74: Core stdlib polish (math, time, path, datetime, os, sys)
 Run-Inline "m74_core_stdlib_polish" @"
 import math

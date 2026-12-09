@@ -7,6 +7,7 @@ import net
 import http
 import thread
 import time
+import encoding
 
 PROTOCOL_VERSION: str = "2025-03-26"
 
@@ -91,6 +92,25 @@ def json_content(val: json.Json) -> json.Json
     return text_content(val.stringify())
 end
 
+def image_content(base64_data: str, mime_type: str) -> json.Json
+    return json.Json.Object({
+        "type": json.Json.Str("image"),
+        "data": json.Json.Str(base64_data),
+        "mimeType": json.Json.Str(mime_type)
+    })
+end
+
+def resource_content(uri: str, text: str, mime_type: str = "text/plain") -> json.Json
+    return json.Json.Object({
+        "type": json.Json.Str("resource"),
+        "resource": json.Json.Object({
+            "uri": json.Json.Str(uri),
+            "mimeType": json.Json.Str(mime_type),
+            "text": json.Json.Str(text)
+        })
+    })
+end
+
 def tool_result(text: str, is_error: bool = False) -> json.Json
     return json.Json.Object({
         "content": json.Json.Array([text_content(text)]),
@@ -108,9 +128,32 @@ end
 
 # ---- Tool Context (Progress & Logging Notifications) ----
 
+def _log_level_rank(level: str) -> int
+    l = level.lower()
+    if l == "debug"
+        return 0
+    elif l == "info"
+        return 1
+    elif l == "notice"
+        return 2
+    elif l == "warning"
+        return 3
+    elif l == "error"
+        return 4
+    elif l == "critical"
+        return 5
+    elif l == "alert"
+        return 6
+    elif l == "emergency"
+        return 7
+    end
+    return -1
+end
+
 class ToolContext
     progress_token: json.Json?
     _sink: (json.Json) -> void
+    _min_log_level: int
 
     def notify(self, method: str, params: json.Json) -> void
         pkt = json.Json.Object({
@@ -122,7 +165,10 @@ class ToolContext
     end
 
     def progress(self, progress: float, total: float = 0.0, message: str = "") -> void
-        tok = self.progress_token ?? json.Json.Int(0)
+        tok = self.progress_token
+        if tok == None
+            return
+        end
         p: dict[str, json.Json] = {
             "progressToken": tok,
             "progress": json.Json.Float(progress)
@@ -137,6 +183,10 @@ class ToolContext
     end
 
     def log(self, level: str, message: str) -> void
+        rank = _log_level_rank(level)
+        if rank >= 0 and rank < self._min_log_level
+            return
+        end
         self.notify("notifications/message", json.Json.Object({
             "level": json.Json.Str(level),
             "data": json.Json.Str(message)
@@ -207,6 +257,7 @@ class McpHttpServer
     def close(self) -> void
         self._running.store(False)
         self._listener.close()
+        self._mcp._close_all_sse_clients()
         t = self._thread
         if t != None
             _rc = t.join()
@@ -219,31 +270,84 @@ class McpHttpServer
     end
 end
 
+class _SseClient
+    sid: str
+    writer: http.SseWriter
+end
+
 class Server
     name: str
     version: str
     instructions: str
+    _reg_mu: thread.Mutex
     _tools: list[_ToolEntry]
     _resources: list[_ResourceEntry]
     _prompts: list[_PromptEntry]
     _stdio_mu: thread.Mutex
-    _stdio_active: bool
+    _stdio_active: thread.AtomicBool
     _sse_mu: thread.Mutex
-    _sse_clients: list[http.SseWriter]
-    _next_sid: thread.AtomicInt
+    _sse_clients: list[_SseClient]
+    _sse_reserved: int
+    _active_conns: thread.AtomicInt
+    _max_conns: int
+    _min_log_level: thread.AtomicInt
+    _auth_token: str
+    _allowed_origins: list[str]
+    _max_body_bytes: int
+    _max_sse_clients: int
+    _read_timeout_ms: int
 
     def __init__(self, name: str, version: str = "1.0.0", instructions: str = "")
         self.name = name
         self.version = version
         self.instructions = instructions
+        self._reg_mu = thread.Mutex()
         self._tools = []
         self._resources = []
         self._prompts = []
         self._stdio_mu = thread.Mutex()
-        self._stdio_active = False
+        self._stdio_active = thread.AtomicBool(False)
         self._sse_mu = thread.Mutex()
         self._sse_clients = []
-        self._next_sid = thread.AtomicInt(1)
+        self._sse_reserved = 0
+        self._active_conns = thread.AtomicInt(0)
+        self._max_conns = 256
+        self._min_log_level = thread.AtomicInt(0)
+        self._auth_token = ""
+        self._allowed_origins = []
+        self._max_body_bytes = 4194304
+        self._max_sse_clients = 64
+        self._read_timeout_ms = 30000
+    end
+
+    def set_max_connections(self, limit: int) -> void
+        self._max_conns = limit if limit > 0 else 256
+    end
+
+    def set_auth_token(self, token: str) -> void
+        self._auth_token = token
+    end
+
+    def allow_origin(self, origin: str) -> void
+        if origin != "" and not (origin in self._allowed_origins)
+            self._allowed_origins.append(origin)
+        end
+    end
+
+    def set_allowed_origins(self, origins: list[str]) -> void
+        self._allowed_origins = origins
+    end
+
+    def set_max_body_bytes(self, limit: int) -> void
+        self._max_body_bytes = limit if limit > 0 else 4194304
+    end
+
+    def set_max_sse_clients(self, limit: int) -> void
+        self._max_sse_clients = limit if limit > 0 else 64
+    end
+
+    def set_read_timeout_ms(self, timeout_ms: int) -> void
+        self._read_timeout_ms = timeout_ms if timeout_ms > 0 else 30000
     end
 
     def tool_ctx(
@@ -253,7 +357,33 @@ class Server
         input_schema: json.Json,
         handler: (json.Json, ToolContext) -> Result[json.Json, str]
     ) -> void
-        self._tools.append(_ToolEntry(name, description, input_schema, handler))
+        entry = _ToolEntry(name, description, input_schema, handler)
+        self._reg_mu.lock()
+        for i in range(len(self._tools))
+            if self._tools[i].name == name
+                self._tools[i] = entry
+                self._reg_mu.unlock()
+                return
+            end
+        end
+        self._tools.append(entry)
+        self._reg_mu.unlock()
+    end
+
+    def remove_tool(self, name: str) -> bool
+        self._reg_mu.lock()
+        kept: list[_ToolEntry] = []
+        removed = False
+        for t in self._tools
+            if t.name == name
+                removed = True
+            else
+                kept.append(t)
+            end
+        end
+        self._tools = kept
+        self._reg_mu.unlock()
+        return removed
     end
 
     def tool(
@@ -292,7 +422,33 @@ class Server
         mime_type: str,
         reader: () -> Result[str, str]
     ) -> void
-        self._resources.append(_ResourceEntry(uri, name, description, mime_type, reader))
+        entry = _ResourceEntry(uri, name, description, mime_type, reader)
+        self._reg_mu.lock()
+        for i in range(len(self._resources))
+            if self._resources[i].uri == uri
+                self._resources[i] = entry
+                self._reg_mu.unlock()
+                return
+            end
+        end
+        self._resources.append(entry)
+        self._reg_mu.unlock()
+    end
+
+    def remove_resource(self, uri: str) -> bool
+        self._reg_mu.lock()
+        kept: list[_ResourceEntry] = []
+        removed = False
+        for r in self._resources
+            if r.uri == uri
+                removed = True
+            else
+                kept.append(r)
+            end
+        end
+        self._resources = kept
+        self._reg_mu.unlock()
+        return removed
     end
 
     def resource_static(
@@ -315,7 +471,45 @@ class Server
         arguments: list[json.Json],
         handler: (json.Json) -> Result[str, str]
     ) -> void
-        self._prompts.append(_PromptEntry(name, description, arguments, handler))
+        entry = _PromptEntry(name, description, arguments, handler)
+        self._reg_mu.lock()
+        for i in range(len(self._prompts))
+            if self._prompts[i].name == name
+                self._prompts[i] = entry
+                self._reg_mu.unlock()
+                return
+            end
+        end
+        self._prompts.append(entry)
+        self._reg_mu.unlock()
+    end
+
+    def remove_prompt(self, name: str) -> bool
+        self._reg_mu.lock()
+        kept: list[_PromptEntry] = []
+        removed = False
+        for p in self._prompts
+            if p.name == name
+                removed = True
+            else
+                kept.append(p)
+            end
+        end
+        self._prompts = kept
+        self._reg_mu.unlock()
+        return removed
+    end
+
+    def notify_tools_changed(self) -> int
+        return self.broadcast_notification("notifications/tools/list_changed", json.Json.Object({}))
+    end
+
+    def notify_resources_changed(self) -> int
+        return self.broadcast_notification("notifications/resources/list_changed", json.Json.Object({}))
+    end
+
+    def notify_prompts_changed(self) -> int
+        return self.broadcast_notification("notifications/prompts/list_changed", json.Json.Object({}))
     end
 
     def broadcast_notification(self, method: str, params: json.Json) -> int
@@ -324,57 +518,219 @@ class Server
             "method": json.Json.Str(method),
             "params": params
         })
-        if self._stdio_active
+        if self._stdio_active.load()
             self._stdio_mu.lock()
             io.write(pkt.stringify() + "\n")
             io.flush()
             self._stdio_mu.unlock()
         end
         self._sse_mu.lock()
-        alive: list[http.SseWriter] = []
-        sent = 0
-        for sw in self._sse_clients
-            if sw.is_open()
-                if sw.send_json(pkt, "message")
-                    alive.append(sw)
-                    sent += 1
-                end
+        writers: list[http.SseWriter] = []
+        for sc in self._sse_clients
+            if sc.writer.is_open()
+                writers.append(sc.writer)
             end
         end
-        self._sse_clients = alive
         self._sse_mu.unlock()
+
+        sent = 0
+        dead: list[http.SseWriter] = []
+        for w in writers
+            if w.send_json(pkt, "message")
+                sent += 1
+            else
+                dead.append(w)
+            end
+        end
+        if len(dead) > 0
+            self._sse_mu.lock()
+            kept: list[_SseClient] = []
+            for sc in self._sse_clients
+                if sc.writer.is_open()
+                    is_dead = False
+                    for dw in dead
+                        if sc.writer == dw
+                            is_dead = True
+                            break
+                        end
+                    end
+                    if not is_dead
+                        kept.append(sc)
+                    end
+                end
+            end
+            self._sse_clients = kept
+            self._sse_mu.unlock()
+        end
         return sent
     end
 
-    def _add_sse_client(self, sw: http.SseWriter) -> void
+    def _reserve_sse_slot(self) -> bool
         self._sse_mu.lock()
-        self._sse_clients.append(sw)
+        if len(self._sse_clients) + self._sse_reserved >= self._max_sse_clients
+            self._sse_mu.unlock()
+            return False
+        end
+        self._sse_reserved += 1
+        self._sse_mu.unlock()
+        return True
+    end
+
+    def _commit_sse_slot(self, sid: str, sw: http.SseWriter) -> void
+        self._sse_mu.lock()
+        if self._sse_reserved > 0
+            self._sse_reserved -= 1
+        end
+        self._sse_clients.append(_SseClient(sid, sw))
+        self._sse_mu.unlock()
+    end
+
+    def _release_sse_slot(self) -> void
+        self._sse_mu.lock()
+        if self._sse_reserved > 0
+            self._sse_reserved -= 1
+        end
         self._sse_mu.unlock()
     end
 
     def _remove_sse_client(self, sw: http.SseWriter) -> void
         self._sse_mu.lock()
-        kept: list[http.SseWriter] = []
-        for c in self._sse_clients
-            if c.is_open() and c != sw
-                kept.append(c)
+        kept: list[_SseClient] = []
+        for sc in self._sse_clients
+            if sc.writer.is_open() and sc.writer != sw
+                kept.append(sc)
             end
         end
         self._sse_clients = kept
         self._sse_mu.unlock()
     end
 
-    def handle_json(self, msg: json.Json, sink: (json.Json) -> void = _noop_sink) -> json.Json?
-        method = msg.get_str("method", "")
+    def _close_all_sse_clients(self) -> void
+        self._sse_mu.lock()
+        to_close: list[http.SseWriter] = []
+        for sc in self._sse_clients
+            to_close.append(sc.writer)
+        end
+        self._sse_clients = []
+        self._sse_mu.unlock()
+        for sw in to_close
+            sw.close()
+        end
+    end
+
+    def _has_sse_session(self, sid: str) -> bool
+        if sid == ""
+            return False
+        end
+        self._sse_mu.lock()
+        found = False
+        for sc in self._sse_clients
+            if sc.sid == sid and sc.writer.is_open()
+                found = True
+                break
+            end
+        end
+        self._sse_mu.unlock()
+        return found
+    end
+
+    def _close_sse_session(self, sid: str) -> void
+        if sid == ""
+            return
+        end
+        self._sse_mu.lock()
+        kept: list[_SseClient] = []
+        to_close: list[http.SseWriter] = []
+        for sc in self._sse_clients
+            if sc.sid == sid
+                to_close.append(sc.writer)
+            elif sc.writer.is_open()
+                kept.append(sc)
+            end
+        end
+        self._sse_clients = kept
+        self._sse_mu.unlock()
+        for sw in to_close
+            sw.close()
+        end
+    end
+
+    def _send_to_session(self, sid: str, pkt: json.Json) -> bool
+        if sid != ""
+            self._sse_mu.lock()
+            target: http.SseWriter? = None
+            for sc in self._sse_clients
+                if sc.sid == sid and sc.writer.is_open()
+                    target = sc.writer
+                    break
+                end
+            end
+            self._sse_mu.unlock()
+            if let tw = target
+                ok = tw.send_json(pkt, "message")
+                if not ok
+                    self._remove_sse_client(tw)
+                end
+                return ok
+            end
+            return False
+        end
+        self._sse_mu.lock()
+        writers: list[http.SseWriter] = []
+        for sc in self._sse_clients
+            if sc.writer.is_open()
+                writers.append(sc.writer)
+            end
+        end
+        self._sse_mu.unlock()
+        for w in writers
+            if not w.send_json(pkt, "message")
+                self._remove_sse_client(w)
+            end
+        end
+        return True
+    end
+
+    def _is_valid_rpc_id(self, v: json.Json) -> bool
+        return v.as_str() != None or v.as_int() != None or v.as_float() != None or v.is_null()
+    end
+
+    def _handle_single_json(self, msg: json.Json, sink: (json.Json) -> void) -> json.Json?
+        if msg.as_object() == None
+            return _rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Invalid Request: expected object")
+        end
         id_opt = msg.get("id")
+        if id_opt != None and not self._is_valid_rpc_id(id_opt)
+            return _rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Invalid Request: invalid id type")
+        end
+        id_or_null = id_opt ?? json.Json.Null()
+        if msg.get_str("jsonrpc", "") != "2.0"
+            return _rpc_err(id_or_null, ERR_INVALID_REQUEST, "Invalid Request: jsonrpc must be '2.0'")
+        end
+        m_opt = msg.get("method")?.as_str()
+        if m_opt == None or m_opt == ""
+            return _rpc_err(id_or_null, ERR_INVALID_REQUEST, "Invalid Request: missing method")
+        end
+        method = m_opt
         if id_opt == None
             # Notification (e.g. notifications/initialized, notifications/cancelled)
             return None
         end
         id_val = id_opt
-        params = msg.get("params") ?? json.Json.Object({})
+        params_opt = msg.get("params")
+        params = json.Json.Object({})
+        if params_opt != None
+            if not params_opt.is_null()
+                if params_opt.as_object() == None
+                    return _rpc_err(id_val, ERR_INVALID_PARAMS, "Invalid params: expected object")
+                end
+                params = params_opt
+            end
+        end
 
         if method == "initialize"
+            req_ver = params.get_str("protocolVersion", "")
+            neg_ver = "2024-11-05" if req_ver == "2024-11-05" else PROTOCOL_VERSION
             caps = json.Json.Object({
                 "tools": json.Json.Object({"listChanged": json.Json.Bool(True)}),
                 "resources": json.Json.Object({"listChanged": json.Json.Bool(True)}),
@@ -382,7 +738,7 @@ class Server
                 "logging": json.Json.Object({})
             })
             res_map: dict[str, json.Json] = {
-                "protocolVersion": json.Json.Str(PROTOCOL_VERSION),
+                "protocolVersion": json.Json.Str(neg_ver),
                 "capabilities": caps,
                 "serverInfo": json.Json.Object({
                     "name": json.Json.Str(self.name),
@@ -393,10 +749,19 @@ class Server
                 res_map["instructions"] = json.Json.Str(self.instructions)
             end
             return _rpc_ok(id_val, json.Json.Object(res_map))
-        elif method == "ping" or method == "logging/setLevel"
+        elif method == "ping"
+            return _rpc_ok(id_val, json.Json.Object({}))
+        elif method == "logging/setLevel"
+            lvl = params.get_str("level", "")
+            rank = _log_level_rank(lvl)
+            if rank < 0
+                return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Invalid log level: {lvl}")
+            end
+            self._min_log_level.store(rank)
             return _rpc_ok(id_val, json.Json.Object({}))
         elif method == "tools/list"
             arr: list[json.Json] = []
+            self._reg_mu.lock()
             for t in self._tools
                 arr.append(json.Json.Object({
                     "name": json.Json.Str(t.name),
@@ -404,6 +769,7 @@ class Server
                     "inputSchema": t.input_schema
                 }))
             end
+            self._reg_mu.unlock()
             return _rpc_ok(id_val, json.Json.Object({"tools": json.Json.Array(arr)}))
         elif method == "tools/call"
             tname = params.get_str("name", "")
@@ -413,27 +779,35 @@ class Server
             if meta != None
                 ptok = meta.get("progressToken")
             end
-            ctx = ToolContext(ptok, sink)
+            ctx = ToolContext(ptok, sink, self._min_log_level.load())
+            found_tool: _ToolEntry? = None
+            self._reg_mu.lock()
             for t in self._tools
                 if t.name == tname
-                    try
-                        res = t.handler(targs, ctx)
-                        if res.is_err()
-                            return _rpc_ok(id_val, tool_error(res.unwrap_err()))
-                        end
-                        v = res.unwrap()
-                        if v.get("content") != None
-                            return _rpc_ok(id_val, v)
-                        end
-                        return _rpc_ok(id_val, tool_result(v.as_str() ?? v.stringify(), False))
-                    catch e
-                        return _rpc_ok(id_val, tool_error(e))
+                    found_tool = t
+                    break
+                end
+            end
+            self._reg_mu.unlock()
+            if let ft = found_tool
+                try
+                    res = ft.handler(targs, ctx)
+                    if res.is_err()
+                        return _rpc_ok(id_val, tool_error(res.unwrap_err()))
                     end
+                    v = res.unwrap()
+                    if v.get("content") != None
+                        return _rpc_ok(id_val, v)
+                    end
+                    return _rpc_ok(id_val, tool_result(v.as_str() ?? v.stringify(), False))
+                catch e
+                    return _rpc_ok(id_val, tool_error(e))
                 end
             end
             return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown tool: {tname}")
         elif method == "resources/list"
             arr: list[json.Json] = []
+            self._reg_mu.lock()
             for r in self._resources
                 arr.append(json.Json.Object({
                     "uri": json.Json.Str(r.uri),
@@ -442,33 +816,42 @@ class Server
                     "mimeType": json.Json.Str(r.mime_type)
                 }))
             end
+            self._reg_mu.unlock()
             return _rpc_ok(id_val, json.Json.Object({"resources": json.Json.Array(arr)}))
         elif method == "resources/read"
             ruri = params.get_str("uri", "")
+            found_res: _ResourceEntry? = None
+            self._reg_mu.lock()
             for r in self._resources
                 if r.uri == ruri
-                    try
-                        rr = r.reader()
-                        if rr.is_err()
-                            return _rpc_err(id_val, ERR_INTERNAL, rr.unwrap_err())
-                        end
-                        return _rpc_ok(id_val, json.Json.Object({
-                            "contents": json.Json.Array([
-                                json.Json.Object({
-                                    "uri": json.Json.Str(r.uri),
-                                    "mimeType": json.Json.Str(r.mime_type),
-                                    "text": json.Json.Str(rr.unwrap())
-                                })
-                            ])
-                        }))
-                    catch e
-                        return _rpc_err(id_val, ERR_INTERNAL, e)
+                    found_res = r
+                    break
+                end
+            end
+            self._reg_mu.unlock()
+            if let fr = found_res
+                try
+                    rr = fr.reader()
+                    if rr.is_err()
+                        return _rpc_err(id_val, ERR_INTERNAL, rr.unwrap_err())
                     end
+                    return _rpc_ok(id_val, json.Json.Object({
+                        "contents": json.Json.Array([
+                            json.Json.Object({
+                                "uri": json.Json.Str(fr.uri),
+                                "mimeType": json.Json.Str(fr.mime_type),
+                                "text": json.Json.Str(rr.unwrap())
+                            })
+                        ])
+                    }))
+                catch e
+                    return _rpc_err(id_val, ERR_INTERNAL, e)
                 end
             end
             return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown resource: {ruri}")
         elif method == "prompts/list"
             arr: list[json.Json] = []
+            self._reg_mu.lock()
             for p in self._prompts
                 arr.append(json.Json.Object({
                     "name": json.Json.Str(p.name),
@@ -476,34 +859,62 @@ class Server
                     "arguments": json.Json.Array(p.arguments)
                 }))
             end
+            self._reg_mu.unlock()
             return _rpc_ok(id_val, json.Json.Object({"prompts": json.Json.Array(arr)}))
         elif method == "prompts/get"
             pname = params.get_str("name", "")
             pargs = params.get("arguments") ?? json.Json.Object({})
+            found_prm: _PromptEntry? = None
+            self._reg_mu.lock()
             for p in self._prompts
                 if p.name == pname
-                    try
-                        pr = p.handler(pargs)
-                        if pr.is_err()
-                            return _rpc_err(id_val, ERR_INTERNAL, pr.unwrap_err())
-                        end
-                        return _rpc_ok(id_val, json.Json.Object({
-                            "description": json.Json.Str(p.description),
-                            "messages": json.Json.Array([
-                                json.Json.Object({
-                                    "role": json.Json.Str("user"),
-                                    "content": text_content(pr.unwrap())
-                                })
-                            ])
-                        }))
-                    catch e
-                        return _rpc_err(id_val, ERR_INTERNAL, e)
+                    found_prm = p
+                    break
+                end
+            end
+            self._reg_mu.unlock()
+            if let fp = found_prm
+                try
+                    pr = fp.handler(pargs)
+                    if pr.is_err()
+                        return _rpc_err(id_val, ERR_INTERNAL, pr.unwrap_err())
                     end
+                    return _rpc_ok(id_val, json.Json.Object({
+                        "description": json.Json.Str(fp.description),
+                        "messages": json.Json.Array([
+                            json.Json.Object({
+                                "role": json.Json.Str("user"),
+                                "content": text_content(pr.unwrap())
+                            })
+                        ])
+                    }))
+                catch e
+                    return _rpc_err(id_val, ERR_INTERNAL, e)
                 end
             end
             return _rpc_err(id_val, ERR_INVALID_PARAMS, f"Unknown prompt: {pname}")
         end
         return _rpc_err(id_val, ERR_METHOD_NOT_FOUND, f"Method not found: {method}")
+    end
+
+    def handle_json(self, msg: json.Json, sink: (json.Json) -> void = _noop_sink) -> json.Json?
+        if let items = msg.as_array()
+            if len(items) == 0
+                return _rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Invalid Request: empty batch")
+            end
+            out: list[json.Json] = []
+            for item in items
+                r = self._handle_single_json(item, sink)
+                if r != None
+                    out.append(r)
+                end
+            end
+            if len(out) == 0
+                return None
+            end
+            return json.Json.Array(out)
+        end
+        return self._handle_single_json(msg, sink)
     end
 
     def handle_line(self, line: str) -> str?
@@ -519,7 +930,7 @@ class Server
     end
 
     def run_stdio(self) -> void
-        self._stdio_active = True
+        self._stdio_active.store(True)
         sink = fn(pkt: json.Json) -> void
             self._stdio_mu.lock()
             io.write(pkt.stringify() + "\n")
@@ -535,6 +946,13 @@ class Server
             if trimmed == ""
                 continue
             end
+            if len(trimmed) > self._max_body_bytes
+                self._stdio_mu.lock()
+                io.write(_rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Request too large").stringify() + "\n")
+                io.flush()
+                self._stdio_mu.unlock()
+                continue
+            end
             parsed = json.try_parse(trimmed)
             if parsed.is_err()
                 self._stdio_mu.lock()
@@ -543,27 +961,139 @@ class Server
                 self._stdio_mu.unlock()
                 continue
             end
-            resp = self.handle_json(parsed.unwrap(), sink)
-            if resp != None
+            try
+                resp = self.handle_json(parsed.unwrap(), sink)
+                if resp != None
+                    self._stdio_mu.lock()
+                    io.write(resp.stringify() + "\n")
+                    io.flush()
+                    self._stdio_mu.unlock()
+                end
+            catch e
                 self._stdio_mu.lock()
-                io.write(resp.stringify() + "\n")
+                io.write(_rpc_err(json.Json.Null(), ERR_INTERNAL, e).stringify() + "\n")
                 io.flush()
                 self._stdio_mu.unlock()
             end
         end
-        self._stdio_active = False
+        self._stdio_active.store(False)
     end
 
-    def _cors_headers(self, sid: str = "") -> dict[str, str]
+    def _normalize_origin(self, o: str) -> str
+        s = o.strip().lower()
+        while len(s) > 1 and s.endswith("/")
+            s = s[:len(s) - 1]
+        end
+        return s
+    end
+
+    def _is_origin_allowed(self, origin: str) -> bool
+        if origin == ""
+            return True
+        end
+        ol = self._normalize_origin(origin)
+        if len(self._allowed_origins) > 0
+            for ao in self._allowed_origins
+                if ao == "*" or self._normalize_origin(ao) == ol
+                    return True
+                end
+            end
+            return False
+        end
+        for prefix in ["http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1", "http://[::1]", "https://[::1]"]
+            if ol == prefix
+                return True
+            end
+            if ol.startswith(prefix + ":")
+                rest = ol[len(prefix) + 1:]
+                if rest != "" and rest.isdigit()
+                    pnum = int(rest)
+                    if pnum >= 1 and pnum <= 65535
+                        return True
+                    end
+                end
+            end
+        end
+        return False
+    end
+
+    def _is_valid_session_id(self, sid: str) -> bool
+        if len(sid) == 0 or len(sid) > 128
+            return False
+        end
+        for ch in sid
+            code = ord(ch)
+            if code < 33 or code > 126
+                return False
+            end
+            if ch == "&" or ch == "?" or ch == "#" or ch == ";"
+                return False
+            end
+        end
+        return True
+    end
+
+    def _is_notification_obj(self, msg: json.Json) -> bool
+        if msg.as_object() == None
+            return False
+        end
+        if msg.get_str("jsonrpc", "") != "2.0"
+            return False
+        end
+        m = msg.get("method")?.as_str() ?? ""
+        if m == ""
+            return False
+        end
+        return msg.get("id") == None
+    end
+
+    def _is_notification_only(self, msg: json.Json) -> bool
+        if let items = msg.as_array()
+            if len(items) == 0
+                return False
+            end
+            for item in items
+                if not self._is_notification_obj(item)
+                    return False
+                end
+            end
+            return True
+        end
+        return self._is_notification_obj(msg)
+    end
+
+    def _cors_headers(self, sid: str = "", origin: str = "") -> dict[str, str]
+        allow_orig = origin if origin != "" else "*"
         hdrs: dict[str, str] = {
-            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Origin": allow_orig,
             "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id"
+            "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, Mcp-Session-Id",
+            "Access-Control-Expose-Headers": "Mcp-Session-Id",
+            "Vary": "Origin"
         }
         if sid != ""
             hdrs["Mcp-Session-Id"] = sid
         end
         return hdrs
+    end
+
+    def _apply_cors(self, resp: http.ServerResponse, sid: str, origin: str) -> void
+        hdrs = self._cors_headers(sid, origin)
+        for k in hdrs
+            resp.set_header(k, hdrs[k])
+        end
+    end
+
+    def _check_auth(self, req: http.ServerRequest) -> bool
+        if self._auth_token == ""
+            return True
+        end
+        auth = req.header("authorization", "")
+        if not auth.startswith("Bearer ")
+            return False
+        end
+        provided = auth[7:]
+        return encoding.constant_time_eq(provided, self._auth_token)
     end
 
     def _handle_http_conn(
@@ -575,113 +1105,166 @@ class Server
         messages_path: str
     ) -> void
         defer conn.close()
-        req_res = http.try_read_request(conn, 16777216)
-        if req_res.is_err()
-            http.write_response(conn, http.text_response("Bad Request", 400))
-            return
-        end
-        req = req_res.unwrap()
-        rm = req.method.upper()
-        sid = req.header("mcp-session-id", "")
-        if sid == ""
-            sid = f"np-mcp-{self._next_sid.fetch_add(1)}"
-        end
-
-        if rm == "OPTIONS"
-            resp = http.ServerResponse(204, self._cors_headers(sid), b"")
-            http.write_response(conn, resp)
-            return
-        end
-
-        if rm == "DELETE" and req.path == mcp_path
-            resp = http.ServerResponse(200, self._cors_headers(sid), b"")
-            http.write_response(conn, resp)
-            return
-        end
-
-        if rm == "POST" and req.path == mcp_path
-            parsed = json.try_parse(req.body)
-            if parsed.is_err()
-                err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
-                err_resp.set_header("Access-Control-Allow-Origin", "*")
-                http.write_response(conn, err_resp)
+        defer self._active_conns.fetch_sub(1)
+        try
+            conn.set_read_timeout(self._read_timeout_ms)
+            req_res = http.try_read_request(conn, self._max_body_bytes)
+            if req_res.is_err()
+                http.write_response(conn, http.text_response("Bad Request", 400))
                 return
             end
-            accept = req.header("accept", "").lower()
-            if "text/event-stream" in accept
-                with http.SseWriter(conn, self._cors_headers(sid)) as sse
-                    sink = fn(pkt: json.Json) -> void
-                        _ok = sse.send_json(pkt, "message")
-                    end
-                    rpc_resp = self.handle_json(parsed.unwrap(), sink)
-                    if rpc_resp != None
-                        _ok = sse.send_json(rpc_resp, "message")
-                    end
-                end
+            req = req_res.unwrap()
+            rm = req.method.upper()
+            origin = req.header("origin", "")
+            if not self._is_origin_allowed(origin)
+                http.write_response(conn, http.text_response("Forbidden: Origin not allowed", 403))
                 return
             end
-            rpc_resp = self.handle_json(parsed.unwrap(), _noop_sink)
-            if rpc_resp == None
-                resp = http.ServerResponse(202, self._cors_headers(sid), b"")
+            raw_sid = req.header("mcp-session-id", "")
+            sid = raw_sid if self._is_valid_session_id(raw_sid) else encoding.token_hex(16)
+
+            if rm == "OPTIONS"
+                resp = http.ServerResponse(204, self._cors_headers(sid, origin), b"")
                 http.write_response(conn, resp)
                 return
             end
-            jresp = http.json_response(rpc_resp, 200)
-            jresp.set_header("Access-Control-Allow-Origin", "*")
-            jresp.set_header("Mcp-Session-Id", sid)
-            http.write_response(conn, jresp)
-            return
-        end
 
-        if rm == "GET" and (req.path == mcp_path or req.path == sse_path)
-            with http.SseWriter(conn, self._cors_headers(sid)) as sse
-                self._add_sse_client(sse)
-                if req.path == sse_path
-                    _ok = sse.send(f"{messages_path}?sessionId={sid}", "endpoint")
-                end
-                ticks = 0
-                while running.load() and sse.is_open()
-                    time.sleep_ms(25)
-                    ticks += 1
-                    if ticks >= 600
-                        ticks = 0
-                        if not sse.comment("ping")
-                            break
-                        end
-                    end
-                end
-                self._remove_sse_client(sse)
-            end
-            return
-        end
-
-        if rm == "POST" and req.path == messages_path
-            parsed = json.try_parse(req.body)
-            if parsed.is_err()
-                err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
-                err_resp.set_header("Access-Control-Allow-Origin", "*")
-                http.write_response(conn, err_resp)
+            if not self._check_auth(req)
+                unauth_hdrs = self._cors_headers(sid, origin)
+                unauth_hdrs["WWW-Authenticate"] = "Bearer"
+                http.write_response(conn, http.ServerResponse(401, unauth_hdrs, bytes("Unauthorized")))
                 return
             end
-            sink = fn(pkt: json.Json) -> void
-                _n = self.broadcast_notification(pkt.get_str("method", ""), pkt.get("params") ?? json.Json.Object({}))
+
+            if rm == "DELETE" and req.path == mcp_path
+                self._close_sse_session(raw_sid)
+                resp = http.ServerResponse(200, self._cors_headers(sid, origin), b"")
+                http.write_response(conn, resp)
+                return
             end
-            rpc_resp = self.handle_json(parsed.unwrap(), sink)
-            if rpc_resp != None
-                self._sse_mu.lock()
-                for sw in self._sse_clients
-                    if sw.is_open()
-                        _ok = sw.send_json(rpc_resp, "message")
+
+            if rm == "POST" and req.path == mcp_path
+                ct = req.header("content-type", "").lower()
+                if ct != "" and not ("application/json" in ct)
+                    err_ct = http.text_response("Unsupported Media Type: expected application/json", 415)
+                    self._apply_cors(err_ct, sid, origin)
+                    http.write_response(conn, err_ct)
+                    return
+                end
+                parsed = json.try_parse(req.body)
+                if parsed.is_err()
+                    err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
+                    self._apply_cors(err_resp, sid, origin)
+                    http.write_response(conn, err_resp)
+                    return
+                end
+                parsed_msg = parsed.unwrap()
+                if self._is_notification_only(parsed_msg)
+                    _ = self.handle_json(parsed_msg, _noop_sink)
+                    resp = http.ServerResponse(202, self._cors_headers(sid, origin), b"")
+                    http.write_response(conn, resp)
+                    return
+                end
+                accept = req.header("accept", "").lower()
+                if "text/event-stream" in accept
+                    with http.SseWriter(conn, self._cors_headers(sid, origin)) as sse
+                        sink = fn(pkt: json.Json) -> void
+                            _ok = sse.send_json(pkt, "message")
+                        end
+                        rpc_resp = self.handle_json(parsed_msg, sink)
+                        if rpc_resp != None
+                            _ok = sse.send_json(rpc_resp, "message")
+                        end
+                    end
+                    return
+                end
+                rpc_resp = self.handle_json(parsed_msg, _noop_sink)
+                if rpc_resp == None
+                    resp = http.ServerResponse(202, self._cors_headers(sid, origin), b"")
+                    http.write_response(conn, resp)
+                    return
+                end
+                jresp = http.json_response(rpc_resp, 200)
+                self._apply_cors(jresp, sid, origin)
+                http.write_response(conn, jresp)
+                return
+            end
+
+            if rm == "GET" and (req.path == mcp_path or req.path == sse_path)
+                if not self._reserve_sse_slot()
+                    err_cap = http.text_response("Service Unavailable: too many SSE clients", 503)
+                    self._apply_cors(err_cap, "", origin)
+                    http.write_response(conn, err_cap)
+                    return
+                end
+                sse_sid = encoding.token_hex(16) if req.path == sse_path else sid
+                committed = False
+                try
+                    with http.SseWriter(conn, self._cors_headers(sse_sid, origin)) as sse
+                        self._commit_sse_slot(sse_sid, sse)
+                        committed = True
+                        if req.path == sse_path
+                            _ok = sse.send(f"{messages_path}?sessionId={sse_sid}", "endpoint")
+                        end
+                        ticks = 0
+                        while running.load() and sse.is_open()
+                            time.sleep_ms(25)
+                            ticks += 1
+                            if ticks >= 600
+                                ticks = 0
+                                if not sse.comment("ping")
+                                    break
+                                end
+                            end
+                        end
+                        self._remove_sse_client(sse)
+                    end
+                catch _
+                    if not committed
+                        self._release_sse_slot()
                     end
                 end
-                self._sse_mu.unlock()
+                return
             end
-            resp = http.ServerResponse(202, self._cors_headers(sid), b"")
-            http.write_response(conn, resp)
-            return
-        end
 
-        http.write_response(conn, http.text_response("Not Found", 404))
+            if rm == "POST" and req.path == messages_path
+                ct = req.header("content-type", "").lower()
+                if ct != "" and not ("application/json" in ct)
+                    err_ct = http.text_response("Unsupported Media Type: expected application/json", 415)
+                    self._apply_cors(err_ct, sid, origin)
+                    http.write_response(conn, err_ct)
+                    return
+                end
+                parsed = json.try_parse(req.body)
+                if parsed.is_err()
+                    err_resp = http.json_response(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error"), 400)
+                    self._apply_cors(err_resp, sid, origin)
+                    http.write_response(conn, err_resp)
+                    return
+                end
+                qp = req.query_params()
+                target_sid = qp["sessionId"] if "sessionId" in qp else raw_sid
+                if target_sid != "" and not self._has_sse_session(target_sid)
+                    err_nf = http.text_response("Session not found", 404)
+                    self._apply_cors(err_nf, sid, origin)
+                    http.write_response(conn, err_nf)
+                    return
+                end
+                sink = fn(pkt: json.Json) -> void
+                    _ok = self._send_to_session(target_sid, pkt)
+                end
+                rpc_resp = self.handle_json(parsed.unwrap(), sink)
+                if rpc_resp != None
+                    _ok = self._send_to_session(target_sid, rpc_resp)
+                end
+                resp = http.ServerResponse(202, self._cors_headers(sid, origin), b"")
+                http.write_response(conn, resp)
+                return
+            end
+
+            http.write_response(conn, http.text_response("Not Found", 404))
+        catch _
+        end
     end
 
     def _accept_loop(
@@ -696,7 +1279,17 @@ class Server
             copt = ln.accept_timeout(50)
             if copt != None
                 conn = copt
-                _ct = thread.spawn_fn(fn() => self._handle_http_conn(conn, running, mcp_path, sse_path, messages_path))
+                if self._active_conns.load() >= self._max_conns
+                    try
+                        http.write_response(conn, http.text_response("Service Unavailable: too many connections", 503))
+                    catch _
+                    end
+                    conn.close()
+                    continue
+                end
+                _n = self._active_conns.fetch_add(1)
+                ct = thread.spawn_fn(fn() => self._handle_http_conn(conn, running, mcp_path, sse_path, messages_path))
+                ct.detach()
             end
         end
     end
