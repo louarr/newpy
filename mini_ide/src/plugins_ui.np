@@ -1,0 +1,180 @@
+import gui
+import config
+import dialogs
+import plugins
+import state
+
+def show_plugin_html_panel(win: gui.Window, theme: str, title: str, html: str) -> void
+    pw = win.dialog(title, 760, 520)
+    dialogs.center_dialog(win, pw, 760, 520)
+    hl = pw.html_lite(0, 0, 760, 520)
+    hl.set_html(html)
+    root = gui.VBox(padding=0, gap=0)
+    root.add(hl.hwnd(), weight=1)
+    pw.set_vbox(root)
+    pw.set_theme(theme)
+    pw.show_modal()
+end
+
+def open_installed_plugins_dialog(win: gui.Window, st: state.IdeState) -> void
+    html = plugins.render_installed_plugins_html(st.plugin_specs, st.workspace, st.settings.disabled_plugins, st.plugin_daemons)
+    show_plugin_html_panel(win, st.theme, "Installed Mini-IDE Plugins", html)
+end
+
+def open_plugin_palette_dialog(
+    win: gui.Window,
+    st: state.IdeState,
+    on_run_cmd: (plugins.PluginCommand) -> void
+) -> void
+    pw = gui.Window("Plugin Commands", 580, 380)
+    dialogs.center_dialog(win, pw, 580, 380)
+    pi = pw.input("", x=0, y=0, w=340, h=26)
+    pt = pw.table(["Command", "Plugin"], x=0, y=0, w=540, h=284)
+    shown_cmds: list[plugins.PluginCommand] = []
+
+    apply_filter = fn() -> void
+        q = pi.value().strip().lower()
+        pt.clear()
+        shown_cmds.clear()
+        cmds = plugins.enabled_commands(st.plugin_specs, st.settings.disabled_plugins)
+        for c in cmds
+            hay = (c.plugin_name + " " + c.title + " " + c.id).lower()
+            if q == "" or q in hay
+                shown_cmds.append(c)
+                pt.add_row([c.title, f"{c.plugin_name} ({c.id})"])
+            end
+        end
+    end
+
+    pick_row = fn(row: int) -> void
+        if row < 0 or row >= len(shown_cmds)
+            return
+        end
+        cmd = shown_cmds[row]
+        pw.end_modal()
+        on_run_cmd(cmd)
+    end
+
+    pb1 = pw.button_fn("Filter", x=0, y=0, w=74, h=26, on_click=apply_filter)
+    pb2 = pw.button_fn("Run 1st", x=0, y=0, w=82, h=26, on_click=fn() -> void
+        if len(shown_cmds) > 0
+            pick_row(0)
+        end
+    end)
+    pw.set_vbox(dialogs.build_dual_picker_layout(pi.handle, pb1.handle, pb2.handle, pt.handle))
+    pt.set_col_width(0, 310)
+    pt.set_col_width(1, 210)
+    pt.on_select_fn(pick_row)
+    pi.on_change_fn(apply_filter)
+    apply_filter()
+    pw.set_theme(st.theme)
+    pi.focus()
+    pw.show_modal()
+end
+
+def open_plugin_manager_dialog(
+    win: gui.Window,
+    st: state.IdeState,
+    on_reload: () -> void,
+    on_clear_plugin_problems: (str) -> void,
+    on_status: (str) -> void
+) -> void
+    pw = win.dialog("Plugin Manager", 680, 420)
+    dialogs.center_dialog(win, pw, 680, 420)
+    pt = pw.table(["Plugin", "Ver", "Mode", "Status", "Capabilities"], x=0, y=0, w=640, h=310)
+    pt.set_col_width(0, 140)
+    pt.set_col_width(1, 56)
+    pt.set_col_width(2, 74)
+    pt.set_col_width(3, 150)
+    pt.set_col_width(4, 190)
+
+    sel_name: list[str] = [""]
+
+    refresh_table = fn() -> void
+        pt.clear()
+        for sp in st.plugin_specs
+            dis = plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+            status = "Disabled"
+            if not dis
+                if sp.mode == "daemon"
+                    status = "Running (daemon)" if plugins.is_daemon_running(st.plugin_daemons, sp.name) else "Enabled (idle)"
+                else
+                    status = "Enabled"
+                end
+            end
+            pt.add_row([sp.name, sp.version, sp.mode, status, f"{len(sp.commands)} cmd / {len(sp.hooks)} hook"])
+        end
+    end
+
+    selected_spec = fn() -> plugins.PluginSpec?
+        row = pt.selected_row()
+        if row >= 0 and row < len(st.plugin_specs)
+            sel_name[0] = st.plugin_specs[row].name
+            return st.plugin_specs[row]
+        end
+        if sel_name[0] != ""
+            return plugins.find_plugin(st.plugin_specs, sel_name[0])
+        end
+        return None
+    end
+
+    b_tog = pw.button_fn("Enable / Disable", x=0, y=0, w=126, h=28, on_click=fn() -> void
+        sp = selected_spec()
+        if sp == None
+            return
+        end
+        if plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
+            kept: list[str] = []
+            for d in st.settings.disabled_plugins
+                if d != sp.name
+                    kept.append(d)
+                end
+            end
+            st.settings.disabled_plugins = kept
+            on_status(f"Enabled plugin: {sp.name}")
+        else
+            st.settings.disabled_plugins.append(sp.name)
+            plugins.stop_daemon(st.plugin_daemons, sp.name)
+            on_clear_plugin_problems(sp.name)
+            on_status(f"Disabled plugin: {sp.name}")
+        end
+        config.save_settings(st.settings)
+        refresh_table()
+    end)
+
+    b_rst = pw.button_fn("Reset Daemon", x=0, y=0, w=120, h=28, on_click=fn() -> void
+        sp = selected_spec()
+        if sp == None
+            return
+        end
+        if sp.mode != "daemon"
+            on_status(f"Plugin '{sp.name}' is not a daemon (mode: {sp.mode})")
+            return
+        end
+        plugins.stop_daemon(st.plugin_daemons, sp.name)
+        on_status(f"Reset daemon: {sp.name} (starts on next use)")
+        refresh_table()
+    end)
+
+    b_rel = pw.button_fn("Reload All", x=0, y=0, w=96, h=28, on_click=fn() -> void
+        on_reload()
+        refresh_table()
+        on_status(f"Reloaded {len(st.plugin_specs)} plugin(s)")
+    end)
+
+    b_cls = pw.button_fn("Close", x=0, y=0, w=84, h=28, on_click=fn() -> void => pw.end_modal())
+
+    brow = gui.HBox(padding=0, gap=8)
+    brow.add(b_tog.handle, width=126, height=28)
+    brow.add(b_rst.handle, width=120, height=28)
+    brow.add(b_rel.handle, width=96, height=28)
+    brow.add_spacer(weight=1)
+    brow.add(b_cls.handle, width=84, height=28)
+    root = gui.VBox(padding=12, gap=10)
+    root.add(pt.handle, weight=1)
+    root.add_hbox(brow, height=28)
+    pw.set_vbox(root)
+    refresh_table()
+    pw.set_theme(st.theme)
+    pw.show_modal()
+end

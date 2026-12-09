@@ -22,8 +22,14 @@ import palettes
 import git
 import watch
 import plugins
+import os
+import time
+import settings_ui
+import palettes_ui
+import plugins_ui
+import poll_handlers
 
-APP_VERSION = "0.11.0"
+APP_VERSION = "0.11.1"
 
 st = state.IdeState()
 
@@ -130,14 +136,25 @@ tv_ch.set_image_list(il)
 p_ch.fill(tv_ch.handle)
 
 def set_output(text: str) -> void
-    out_ta.set_value(text)
+    t = text
+    if len(t) > 120000
+        t = t[len(t) - 100000:]
+    end
+    out_ta.set_value(t)
+    out_ta.scroll_to_end()
+end
+
+def append_output_raw(text: str) -> void
+    cur = out_ta.value() + text
+    if len(cur) > 120000
+        cur = cur[len(cur) - 100000:]
+    end
+    out_ta.set_value(cur)
     out_ta.scroll_to_end()
 end
 
 def append_output(text: str) -> void
-    cur = out_ta.value()
-    out_ta.set_value(cur + text + "\r\n")
-    out_ta.scroll_to_end()
+    append_output_raw(text + "\r\n")
 end
 
 def find_project_dir() -> str
@@ -271,8 +288,9 @@ eval_out_lbl = p_vars.label("", x=366, y=10, w=420, h=20)
 p_vars.anchor(eval_out_lbl.handle, left=True, top=True, right=True, bottom=False)
 
 def has_breakpoint_at(fpath: str, ln: int) -> bool
+    fp_norm = tabs.norm_path(fpath)
     for bp in st.breakpoints
-        if bp.file == fpath and bp.line == ln
+        if tabs.norm_path(bp.file) == fp_norm and bp.line == ln
             return True
         end
     end
@@ -283,20 +301,22 @@ def restore_tab_breakpoints(ed: gui.CodeEditor, fpath: str) -> void
     if fpath == ""
         return
     end
+    fp_norm = tabs.norm_path(fpath)
     for bp in st.breakpoints
-        if bp.file == fpath
+        if tabs.norm_path(bp.file) == fp_norm
             ed.set_marker(bp.line, 1)
         end
     end
-    if st.dbg_paused and st.dbg_cur_file == fpath and st.dbg_cur_line > 0
+    if st.dbg_paused and tabs.norm_path(st.dbg_cur_file) == fp_norm and st.dbg_cur_line > 0
         ed.set_marker(st.dbg_cur_line, 3)
     end
 end
 
 def clear_exec_marker() -> void
     if st.dbg_cur_file != "" and st.dbg_cur_line > 0
+        cf = tabs.norm_path(st.dbg_cur_file)
         for tab in st.tabs
-            if tab.path == st.dbg_cur_file
+            if tabs.norm_path(tab.path) == cf
                 mk = 1 if has_breakpoint_at(st.dbg_cur_file, st.dbg_cur_line) else 0
                 tab.editor.set_marker(st.dbg_cur_line, mk)
             end
@@ -313,8 +333,9 @@ def set_exec_marker(fpath: str, ln: int) -> void
     end
     st.dbg_cur_file = fpath
     st.dbg_cur_line = ln
+    fp_norm = tabs.norm_path(fpath)
     for tab in st.tabs
-        if tab.path == fpath
+        if tabs.norm_path(tab.path) == fp_norm
             tab.editor.set_marker(ln, 3)
         end
     end
@@ -358,9 +379,7 @@ def update_tab_title(idx: int) -> void
         return
     end
     tab = st.tabs[idx]
-    base = path.basename(tab.path) if tab.path != "" else "Untitled"
-    title = ("*" + base) if tab.dirty else base
-    dock.set_pane_title(tab.pane, title)
+    dock.set_pane_title(tab.pane, tabs.format_tab_title(tab.path, tab.dirty))
 end
 
 def save_tab(idx: int) -> str
@@ -377,7 +396,13 @@ def save_tab(idx: int) -> str
         p = chosen
         tab.path = p
     end
-    fs.write_text(p, tab.editor.text())
+    try
+        fs.write_text(p, tab.editor.text())
+    catch err
+        sb.set_text(f"Save failed: {err}")
+        append_output(f"[Save Error] {p}: {err}")
+        return ""
+    end
     tab.dirty = False
     update_tab_title(idx)
     sb.set_text(f"Saved | {p}")
@@ -389,9 +414,13 @@ def save_all_open_files() -> void
     while i < len(st.tabs)
         tab = st.tabs[i]
         if tab.is_open and tab.path != ""
-            fs.write_text(tab.path, tab.editor.text())
-            tab.dirty = False
-            update_tab_title(i)
+            try
+                fs.write_text(tab.path, tab.editor.text())
+                tab.dirty = False
+                update_tab_title(i)
+            catch err
+                append_output(f"[Save Error] {tab.path}: {err}")
+            end
         end
         i = i + 1
     end
@@ -417,7 +446,7 @@ def confirm_close_tab(idx: int) -> bool
 end
 
 def _norm_diag_path(p: str) -> str
-    return p.lower().replace("\\", "/")
+    return tabs.norm_path(p)
 end
 
 def rebuild_problems_ui(target_path: str = "") -> void
@@ -467,7 +496,7 @@ def check_file(fpath: str, ed: gui.CodeEditor) -> void
     end
     res = subprocess.run([st.compiler, fpath, "--check", "--json"], cwd=run_cwd)
     if res.ok()
-        replace_problems_for_source("compiler", "", [])
+        replace_problems_for_source("compiler", fpath, [])
         sb.set_text(f"Check passed | {path.basename(fpath)}")
         return
     end
@@ -480,24 +509,37 @@ def check_file(fpath: str, ed: gui.CodeEditor) -> void
     for d in items
         new_entries.append(state.ProblemEntry(fpath, d.line, d.col, d.message, d.severity, d.sev_num, "compiler"))
     end
-    replace_problems_for_source("compiler", "", new_entries)
+    replace_problems_for_source("compiler", fpath, new_entries)
     sb.set_text(f"Check: {len(new_entries)} problem(s) | {path.basename(fpath)}")
 end
 
-def on_editor_save() -> void
-    idx = active_tab_index()
+def save_and_postprocess_tab(idx: int) -> str
+    if idx < 0 or idx >= len(st.tabs)
+        return ""
+    end
+    tab = st.tabs[idx]
+    if st.settings.format_on_save and tab.path != "" and tab.path.lower().endswith(".np")
+        cur_txt = tab.editor.text()
+        formatted = lsp.lsp_format(st.compiler, tab.path, cur_txt, st.settings.tab_size)
+        if formatted != cur_txt
+            tab.editor.set_text(formatted)
+        end
+    end
     p = save_tab(idx)
     if p != ""
         set_output(f"Saved {p}\r\n")
-        if idx >= 0 and idx < len(st.tabs)
-            if p.lower().endswith(".np")
-                lsp.notify_save(st.compiler, p, st.tabs[idx].editor.text())
-            end
-            check_file(p, st.tabs[idx].editor)
-            refresh_outline()
-            run_plugin_hooks("on_save", p, st.tabs[idx].editor.text())
+        if p.lower().endswith(".np")
+            lsp.notify_save(st.compiler, p, tab.editor.text())
         end
+        check_file(p, tab.editor)
+        refresh_outline()
+        run_plugin_hooks("on_save", p, tab.editor.text())
     end
+    return p
+end
+
+def on_editor_save() -> void
+    save_and_postprocess_tab(active_tab_index())
 end
 
 def on_gutter_click(ln: int) -> void
@@ -508,6 +550,7 @@ def on_gutter_click(ln: int) -> void
     tab = st.tabs[idx]
     ed = tab.editor
     fpath = tab.path
+    fp_norm = tabs.norm_path(fpath)
     cur = ed.get_marker(ln)
     if cur != 0
         st.breakpoints.append(state.BreakpointEntry(fpath, ln))
@@ -515,7 +558,7 @@ def on_gutter_click(ln: int) -> void
     else
         kept: list[state.BreakpointEntry] = []
         for bp in st.breakpoints
-            if not (bp.file == fpath and bp.line == ln)
+            if not (tabs.norm_path(bp.file) == fp_norm and bp.line == ln)
                 kept.append(bp)
             end
         end
@@ -567,22 +610,22 @@ def add_editor_tab(title: str, fpath: str, content: str) -> void
     ed.on_cursor(fn_ptr(on_editor_cursor))
     ed.on_hover(fn_ptr(on_editor_hover))
     ed.on_gutter_click(fn_ptr(on_gutter_click))
-    ed.add_context_item("Go to Definition\tF12", fn_ptr(on_ctx_goto_def))
-    ed.add_context_item("Show Call Hierarchy\tShift+Alt+H", fn_ptr(on_ctx_call_hierarchy))
-    ed.add_context_item("Hover / Docs at Cursor\tCtrl+K", fn_ptr(on_ctx_hover_info))
-    ed.add_context_item("Autocomplete\tCtrl+Space", fn_ptr(on_ctx_complete))
-    ed.add_context_item("Signature Help", fn_ptr(on_ctx_sig_help))
-    ed.add_context_item("Format File\tCtrl+Shift+F", fn_ptr(on_ctx_format))
+    ed.add_context_item_fn("Go to Definition\tF12", fn() -> void => on_goto_def(0))
+    ed.add_context_item_fn("Show Call Hierarchy\tShift+Alt+H", fn() -> void => on_call_hierarchy(0))
+    ed.add_context_item_fn("Hover / Docs at Cursor\tCtrl+K", fn() -> void => on_hover_info(0))
+    ed.add_context_item_fn("Autocomplete\tCtrl+Space", fn() -> void => on_complete(0))
+    ed.add_context_item_fn("Signature Help", fn() -> void => on_sig_help(0))
+    ed.add_context_item_fn("Format File\tCtrl+Shift+F", fn() -> void => on_format(0))
     ed.add_context_separator()
-    ed.add_context_item("Toggle Breakpoint\tF9", fn_ptr(on_ctx_toggle_bp))
-    ed.add_context_item("Evaluate at Cursor", fn_ptr(on_ctx_eval_cursor))
+    ed.add_context_item_fn("Toggle Breakpoint\tF9", fn() -> void => on_toggle_breakpoint(0))
+    ed.add_context_item_fn("Evaluate at Cursor", fn() -> void => on_eval_cursor(0))
     ed.add_context_separator()
-    ed.add_context_item("Start Debugging\tCtrl+F5", fn_ptr(on_ctx_dbg_start))
-    ed.add_context_item("Continue\tF5", fn_ptr(on_ctx_dbg_continue))
-    ed.add_context_item("Step Over\tF10", fn_ptr(on_ctx_dbg_next))
-    ed.add_context_item("Step Into\tF11", fn_ptr(on_ctx_dbg_step_in))
-    ed.add_context_item("Step Out\tShift+F11", fn_ptr(on_ctx_dbg_step_out))
-    ed.add_context_item("Stop Debugging\tShift+F5", fn_ptr(on_ctx_dbg_stop))
+    ed.add_context_item_fn("Start Debugging\tCtrl+F5", fn() -> void => on_debug_start(0))
+    ed.add_context_item_fn("Continue\tF5", fn() -> void => on_debug_continue(0))
+    ed.add_context_item_fn("Step Over\tF10", fn() -> void => on_debug_next(0))
+    ed.add_context_item_fn("Step Into\tF11", fn() -> void => on_debug_step_in(0))
+    ed.add_context_item_fn("Step Out\tShift+F11", fn() -> void => on_debug_step_out(0))
+    ed.add_context_item_fn("Stop Debugging\tShift+F5", fn() -> void => on_debug_stop(0))
     restore_tab_breakpoints(ed, fpath)
     p_ed.fill(ed.hwnd())
     st.tabs.append(state.EditorTab(pane_idx, fpath, ed, True, False))
@@ -640,12 +683,20 @@ def open_file_path(fpath: str) -> void
         set_output(msg + "\r\n")
         return
     end
+    fn_target = tabs.norm_path(fpath)
     i = 0
     while i < len(st.tabs)
         tab = st.tabs[i]
-        if tab.path == fpath
+        if tabs.norm_path(tab.path) == fn_target
             if not tab.is_open
-                tab.editor.set_text(fs.read_text(fpath))
+                reopen_txt = ""
+                try
+                    reopen_txt = fs.read_text(fpath)
+                catch err
+                    sb.set_text(f"Failed to read {path.basename(fpath)}: {err}")
+                    return
+                end
+                tab.editor.set_text(reopen_txt)
                 restore_tab_breakpoints(tab.editor, fpath)
                 tab.dirty = False
                 update_tab_title(i)
@@ -660,7 +711,15 @@ def open_file_path(fpath: str) -> void
         end
         i = i + 1
     end
-    content = fs.read_text(fpath)
+    content = ""
+    try
+        content = fs.read_text(fpath)
+    catch err
+        msg = f"Failed to open {path.basename(fpath)}: {err}"
+        sb.set_text(msg)
+        append_output(msg)
+        return
+    end
     title = path.basename(fpath)
     if title == ""
         title = fpath
@@ -673,23 +732,32 @@ def open_file_path(fpath: str) -> void
     set_output(f"Opened {fpath}\r\n")
 end
 
-def on_close_tab(_: int) -> void
-    idx = active_tab_index()
+def close_tab_at(idx: int) -> bool
     if idx < 0 or idx >= len(st.tabs)
-        return
+        return False
     end
     if not confirm_close_tab(idx)
-        return
+        return False
     end
     tab = st.tabs[idx]
     if is_lsp_file(tab.path)
         lsp.notify_close(tab.path)
+        if tab.path != ""
+            replace_problems_for_source("lsp", tab.path, [])
+        end
     end
     tab.is_open = False
     tab.dirty = False
     dock.close_pane(tab.pane)
-    refresh_outline()
-    sb.set_text("Closed tab")
+    return True
+end
+
+def on_close_tab(_: int) -> void
+    idx = active_tab_index()
+    if close_tab_at(idx)
+        refresh_outline()
+        sb.set_text("Closed tab")
+    end
 end
 
 def on_problem_select(row: int) -> void
@@ -787,463 +855,77 @@ def sync_terminal_cwd(dir_path: str) -> void
     end
 end
 
+def _show_output_pane() -> void
+    dock.show_pane(PANE_OUTPUT)
+end
+
+def _show_debug_pane() -> void
+    dock.show_pane(PANE_DEBUG)
+end
+
+def _show_vars_pane() -> void
+    dock.show_pane(PANE_VARS)
+end
+
+def _show_callhier_pane() -> void
+    dock.show_pane(PANE_CALLHIER)
+    dock.select_pane(PANE_CALLHIER)
+end
+
+def _set_status(msg: str) -> void
+    sb.set_text(msg)
+end
+
+def _replace_lsp_diags(fpath: str, entries: list[state.ProblemEntry]) -> void
+    replace_problems_for_source("lsp", fpath, entries)
+end
+
+dap_ui = poll_handlers.DapUiHooks(
+    dbg_tbl,
+    vars_tbl,
+    eval_out_lbl,
+    append_output_raw,
+    append_output,
+    _set_status,
+    _show_debug_pane,
+    _show_vars_pane,
+    open_file_path,
+    active_tab_index,
+    set_exec_marker,
+    clear_debug_ui,
+    eval_all_watches
+)
+
+lsp_ui = poll_handlers.LspUiHooks(
+    tv_ch,
+    ICO_FOLDER,
+    ICO_FILE,
+    active_tab_index,
+    _replace_lsp_diags,
+    _set_status,
+    set_output,
+    _show_output_pane,
+    lookup_doc_module,
+    _show_filtered_completions,
+    _show_callhier_pane,
+    open_file_path
+)
+
 def on_poll_proc() -> void
-    tp = st.term_proc
-    if tp != None
-        tchunk = tp.read_available()
-        if tchunk != ""
-            term_append(tchunk)
-        end
-        tcode = tp.poll()
-        if tcode != None
-            ttail = tp.read_available()
-            if ttail != ""
-                term_append(ttail)
-            end
-            st.term_proc = None
-            if tcode != 0
-                term_append(f"[Exited with code {tcode}]\r\n")
-            end
-            sb.set_text(f"Terminal command finished (exit {tcode})")
-        end
-    end
-    p = st.running_proc
-    if p != None
-        chunk = p.read_available()
-        if chunk != ""
-            norm = chunk.replace("\r\n", "\n").replace("\n", "\r\n")
-            st.running_output = st.running_output + norm
-            set_output(st.running_output)
-        end
-        code = p.poll()
-        if code != None
-            tail = p.read_available()
-            if tail != ""
-                st.running_output = st.running_output + tail.replace("\r\n", "\n").replace("\n", "\r\n")
-            end
-            st.running_proc = None
-            st.running_output = st.running_output + f"\r\n[Exited with code {code}]\r\n"
-            set_output(st.running_output)
-            sb.set_text(f"{st.running_label} finished (exit {code})")
-            dock.show_pane(PANE_OUTPUT)
-        end
-    end
-    dp = st.dbg_proc
-    if dp != None
-        dchunk = dp.read_available()
-        if dchunk != ""
-            st.dbg_buf = st.dbg_buf + dchunk
-            msgs = debug.pop_messages(st)
-            mi = 0
-            while mi < len(msgs)
-                raw_msg = msgs[mi]
-                mi = mi + 1
-                try
-                    parsed = json.parse(raw_msg)
-                    mtype = json.get_str(parsed, "type", "")
-                    if mtype == "event"
-                        ev_name = json.get_str(parsed, "event", "")
-                        body = json.get(parsed, "body")
-                        if ev_name == "output"
-                            if body != None
-                                out_txt = json.get_str(body, "output", "")
-                                if out_txt != ""
-                                    norm_o = out_txt.replace("\r\n", "\n").replace("\n", "\r\n")
-                                    cur_o = out_ta.value()
-                                    out_ta.set_value(cur_o + norm_o)
-                                    out_ta.scroll_to_end()
-                                end
-                            end
-                        elif ev_name == "stopped"
-                            st.dbg_paused = True
-                            reason = "paused"
-                            desc = ""
-                            if body != None
-                                st.dbg_thread_id = json.get_int(body, "threadId", 1)
-                                reason = json.get_str(body, "reason", "paused")
-                                desc = json.get_str(body, "description", "")
-                            end
-                            debug.send_req(st, "stackTrace", "{\"threadId\":" + f"{st.dbg_thread_id}" + "}")
-                            if desc != ""
-                                sb.set_text(f"Debugger {reason}: {desc}")
-                            else
-                                sb.set_text(f"Debugger stopped ({reason})")
-                            end
-                            if reason != "step"
-                                append_output(f"[Debug] Stopped ({reason}) on thread {st.dbg_thread_id}")
-                            end
-                            dock.show_pane(PANE_DEBUG)
-                        elif ev_name == "exited"
-                            ec = 0
-                            if body != None
-                                ec = json.get_int(body, "exitCode", 0)
-                            end
-                            sb.set_text(f"Debug target exited (code {ec})")
-                            append_output(f"[Debug] Target exited with code {ec}")
-                        elif ev_name == "terminated"
-                            clear_debug_ui()
-                            debug.stop_session(st)
-                            sb.set_text("Debug session terminated")
-                            append_output("[Debug] Session terminated")
-                        end
-                    elif mtype == "response"
-                        cmd_name = json.get_str(parsed, "command", "")
-                        req_seq = json.get_int(parsed, "request_seq", 0)
-                        body = json.get(parsed, "body")
-                        if cmd_name == "stackTrace"
-                            if body != None
-                                dbg_tbl.clear()
-                                st.dbg_frames = []
-                                frames_v = json.get(body, "stackFrames")
-                                if frames_v != None
-                                    arr = json.as_array(frames_v)
-                                    if arr != None
-                                        fi = 0
-                                        while fi < len(arr)
-                                            fr = arr[fi]
-                                            fid = json.get_int(fr, "id", fi + 1)
-                                            fn_name = json.get_str(fr, "name", "?")
-                                            ln_num = json.get_int(fr, "line", 0)
-                                            src_obj = json.get(fr, "source")
-                                            src_p = ""
-                                            if src_obj != None
-                                                src_p = json.get_str(src_obj, "path", "")
-                                            end
-                                            st.dbg_frames.append(state.DebugFrame(fid, src_p, ln_num))
-                                            dbg_tbl.add_row([f"#{fi}", fn_name, path.basename(src_p), f"{ln_num}"])
-                                            if fi == 0
-                                                st.dbg_active_frame_id = fid
-                                                if src_p != "" and fs.exists(src_p)
-                                                    open_file_path(src_p)
-                                                end
-                                                if src_p != "" and ln_num > 0
-                                                    set_exec_marker(src_p, ln_num)
-                                                end
-                                                tidx = active_tab_index()
-                                                if tidx >= 0 and tidx < len(st.tabs) and ln_num > 0
-                                                    st.tabs[tidx].editor.goto_line(ln_num, 1)
-                                                    st.tabs[tidx].editor.focus()
-                                                end
-                                                debug.send_req(st, "scopes", "{\"frameId\":" + f"{fid}" + "}")
-                                            end
-                                            fi = fi + 1
-                                        end
-                                    end
-                                end
-                            end
-                        elif cmd_name == "scopes"
-                            if body != None
-                                vars_tbl.clear()
-    st.dbg_var_row_refs = []
-    st.dbg_var_row_names = []
-                                st.dbg_var_reqs = []
-                                eval_all_watches()
-                                scopes_v = json.get(body, "scopes")
-                                if scopes_v != None
-                                    sarr = json.as_array(scopes_v)
-                                    if sarr != None
-                                        si = 0
-                                        while si < len(sarr)
-                                            sc = sarr[si]
-                                            sname = json.get_str(sc, "name", "Scope")
-                                            vref = json.get_int(sc, "variablesReference", 0)
-                                            if vref > 0
-                                                vseq = debug.send_req_seq(st, "variables", "{\"variablesReference\":" + f"{vref}" + "}")
-                                                if vseq > 0
-                                                    st.dbg_var_reqs.append(state.VarRequest(vseq, sname))
-                                                end
-                                            end
-                                            si = si + 1
-                                        end
-                                    end
-                                end
-                            end
-                        elif cmd_name == "variables"
-                            if body != None
-                                scope_lbl = "Variables"
-                                for vr_req in st.dbg_var_reqs
-                                    if vr_req.seq == req_seq
-                                        scope_lbl = vr_req.scope
-                                        break
-                                    end
-                                end
-                                vars_v = json.get(body, "variables")
-                                if vars_v != None
-                                    varr = json.as_array(vars_v)
-                                    if varr != None
-                                        vi = 0
-                                        while vi < len(varr)
-                                            vr = varr[vi]
-                                            vname = json.get_str(vr, "name", "?")
-                                            vval = json.get_str(vr, "value", "")
-                                            vchild_ref = json.get_int(vr, "variablesReference", 0)
-                                            disp_name = ("+ " + vname) if vchild_ref > 0 else vname
-                                            vars_tbl.add_row([scope_lbl, disp_name, vval])
-                                            st.dbg_var_row_refs.append(vchild_ref)
-                                            st.dbg_var_row_names.append(vname)
-                                            vi = vi + 1
-                                        end
-                                    end
-                                end
-                            end
-                        elif cmd_name == "evaluate"
-                            if body != None
-                                eval_res = json.get_str(body, "result", "")
-                                ev_expr = ""
-                                ev_mode = "panel"
-                                for er in st.dbg_eval_reqs
-                                    if er.seq == req_seq
-                                        ev_expr = er.expr
-                                        ev_mode = er.mode
-                                        break
-                                    end
-                                end
-                                ev_ref = json.get_int(body, "variablesReference", 0)
-                                ev_disp = ("+ " + ev_expr) if ev_ref > 0 else ev_expr
-                                if ev_mode == "watch"
-                                    watch.update_watch_value(st.watch_exprs, st.watch_vals, ev_expr, eval_res)
-                                    vars_tbl.add_row(["Watch", ev_disp, eval_res])
-                                    st.dbg_var_row_refs.append(ev_ref)
-                                    st.dbg_var_row_names.append(ev_expr)
-                                elif ev_mode == "hover"
-                                    if eval_res != "" and eval_res != "<not available>"
-                                        tidx = active_tab_index()
-                                        if tidx >= 0 and tidx < len(st.tabs)
-                                            tip = f"{ev_expr} = {eval_res}"
-                                            st.tabs[tidx].editor.show_tooltip(tip)
-                                            sb.set_text(f"Debug | {tip}")
-                                        end
-                                    end
-                                else
-                                    eval_out_lbl.set_text(f"{ev_expr} = {eval_res}")
-                                    vars_tbl.add_row(["Eval", ev_disp, eval_res])
-                                    st.dbg_var_row_refs.append(ev_ref)
-                                    st.dbg_var_row_names.append(ev_expr)
-                                    dock.show_pane(PANE_VARS)
-                                    sb.set_text(f"Eval | {ev_expr} = {eval_res}")
-                                end
-                            end
-                        elif cmd_name == "setBreakpoints"
-                            if body != None
-                                bp_file = ""
-                                for br in st.dbg_bp_reqs
-                                    if br.seq == req_seq
-                                        bp_file = br.file
-                                        break
-                                    end
-                                end
-                                bps_v = json.get(body, "breakpoints")
-                                if bps_v != None and bp_file != ""
-                                    barr = json.as_array(bps_v)
-                                    if barr != None
-                                        unverified = 0
-                                        for tab in st.tabs
-                                            if tab.path == bp_file
-                                                tab.editor.clear_markers()
-                                            end
-                                        end
-                                        new_bps: list[state.BreakpointEntry] = []
-                                        for old_bp in st.breakpoints
-                                            if old_bp.file != bp_file
-                                                new_bps.append(old_bp)
-                                            end
-                                        end
-                                        bi = 0
-                                        while bi < len(barr)
-                                            bobj = barr[bi]
-                                            ver_v = json.get(bobj, "verified")
-                                            is_ver = False
-                                            if ver_v != None
-                                                is_ver = json.as_bool(ver_v) ?? False
-                                            end
-                                            rln = json.get_int(bobj, "line", 0)
-                                            if is_ver and rln > 0
-                                                new_bps.append(state.BreakpointEntry(bp_file, rln))
-                                                for tab in st.tabs
-                                                    if tab.path == bp_file
-                                                        tab.editor.set_marker(rln, 1)
-                                                    end
-                                                end
-                                            else
-                                                unverified = unverified + 1
-                                            end
-                                            bi = bi + 1
-                                        end
-                                        st.breakpoints = new_bps
-                                        if st.dbg_paused and st.dbg_cur_file == bp_file and st.dbg_cur_line > 0
-                                            set_exec_marker(bp_file, st.dbg_cur_line)
-                                        end
-                                        if unverified > 0
-                                            sb.set_text(f"Breakpoint: {unverified} unverified line(s) in {path.basename(bp_file)}")
-                                        end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                catch err
-                end
+    poll_handlers.poll_terminal_proc(st, term_append, _set_status)
+    poll_handlers.poll_running_proc(st, set_output, _set_status, _show_output_pane)
+    poll_handlers.poll_dap_proc(st, dap_ui)
+    if st.edit_dirty_lsp and (time.monotonic_ms() - st.edit_last_ms >= 400)
+        st.edit_dirty_lsp = False
+        etidx = active_tab_index()
+        if etidx >= 0 and etidx < len(st.tabs)
+            refresh_outline()
+            if is_lsp_file(st.tabs[etidx].path)
+                lsp.notify_open(st.compiler, st.tabs[etidx].path, st.tabs[etidx].editor.text())
             end
         end
     end
-    lsp_resps = lsp.poll_responses()
-    for (rkind, rmeta, rbody) in lsp_resps
-        tidx = active_tab_index()
-        if tidx < 0 or tidx >= len(st.tabs)
-            continue
-        end
-        ed = st.tabs[tidx].editor
-        if rkind == "diag"
-            try
-                droot = json.parse(rbody)
-                dparams = json.get(droot, "params")
-                if dparams != None
-                    darr_v = json.get(dparams, "diagnostics")
-                    if darr_v != None
-                        darr = json.as_array(darr_v)
-                        if darr != None
-                            target_ed: gui.CodeEditor? = None
-                            for tab in st.tabs
-                                if tab.path.lower().replace("\\", "/") == rmeta.lower().replace("\\", "/")
-                                    target_ed = tab.editor
-                                    break
-                                end
-                            end
-                            if target_ed != None
-                                target_ed.clear_diagnostics()
-                                for ditem in darr
-                                    drng = json.get(ditem, "range")
-                                    dln = 1
-                                    dcol = 1
-                                    dend_col = 7
-                                    if drng != None
-                                        dst = json.get(drng, "start")
-                                        dend = json.get(drng, "end")
-                                        if dst != None
-                                            dln = json.get_int(dst, "line", 0) + 1
-                                            dcol = json.get_int(dst, "character", 0) + 1
-                                        end
-                                        if dend != None
-                                            dend_col = json.get_int(dend, "character", dcol + 5) + 1
-                                        end
-                                    end
-                                    if dend_col <= dcol
-                                        dend_col = dcol + 6
-                                    end
-                                    dsev = json.get_int(ditem, "severity", 1)
-                                    dmsg = json.get_str(ditem, "message", "Error")
-                                    target_ed.add_diagnostic(dln, dcol, dend_col, dsev, dmsg)
-                                end
-                            end
-                        end
-                    end
-                end
-            catch err
-            end
-        elif rkind == "hover"
-            info = lsp.parse_hover_resp(rbody)
-            if info != ""
-                clean = info.replace("```newpy\n", "").replace("\n```", "").replace("\n", " ")
-                sb.set_text(f"Hover | {clean}")
-                ed.show_tooltip(clean)
-            end
-        elif rkind == "hover_cmd"
-            info = lsp.parse_hover_resp(rbody)
-            if info != ""
-                sb.set_text("LSP Hover (see Output)")
-                set_output(f"[LSP Hover]\r\n{info}\r\n")
-                dock.show_pane(PANE_OUTPUT)
-            elif rmeta != ""
-                lookup_doc_module(rmeta)
-                sb.set_text(f"Docs lookup | {rmeta}")
-            else
-                sb.set_text("LSP: No hover info at cursor")
-            end
-        elif rkind == "sig"
-            sig = lsp.parse_signature_resp(rbody)
-            if sig != ""
-                ed.show_caret_tooltip(sig)
-                sb.set_text(f"Sig | {sig}")
-            end
-        elif rkind == "complete" or rkind == "complete_silent"
-            st.comp_all_items = lsp.parse_completion_resp(rbody)
-            _show_filtered_completions(ed, rmeta, rkind == "complete_silent")
-        elif rkind == "ch_prepare"
-            (ch_name, ch_uri, ch_fpath, ch_ln) = lsp.parse_ch_prepare_resp(rbody)
-            tv_ch.clear()
-            st.ch_entries = []
-            st.ch_in_node = None
-            st.ch_out_node = None
-            if ch_name == "" or ch_ln < 0
-                tv_ch.add_root("No symbol under cursor")
-                sb.set_text("LSP: No Call Hierarchy symbol at cursor", 0)
-            else
-                bn = path.basename(ch_fpath) if ch_fpath != "" else "Untitled"
-                root_lbl = f"{ch_name} ({bn}:{ch_ln})"
-                rn = tv_ch.add_root(root_lbl, ICO_FILE)
-                st.ch_entries.append(state.CallHierEntry(root_lbl, ch_fpath, ch_ln))
-                in_n = tv_ch.add_child(rn, "Incoming Calls (Callers)", ICO_FOLDER)
-                out_n = tv_ch.add_child(rn, "Outgoing Calls (Callees)", ICO_FOLDER)
-                st.ch_in_node = in_n
-                st.ch_out_node = out_n
-                tv_ch.expand(rn)
-                dock.show_pane(PANE_CALLHIER)
-                dock.select_pane(PANE_CALLHIER)
-                lsp.request_incoming_calls(ch_name, ch_uri)
-                lsp.request_outgoing_calls(ch_name, ch_uri)
-                sb.set_text(f"Call Hierarchy | {ch_name}", 0)
-            end
-        elif rkind == "ch_incoming"
-            inc_node = st.ch_in_node
-            if inc_node != None
-                calls = lsp.parse_ch_calls_resp(rbody, "from")
-                if len(calls) == 0
-                    tv_ch.add_child(inc_node, "(no callers found)")
-                else
-                    for (cn, cpath, _, cln) in calls
-                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
-                        clbl = f"<- {cn} ({cbn}:{cln})"
-                        tv_ch.add_child(inc_node, clbl, ICO_FILE)
-                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, cln))
-                    end
-                end
-                tv_ch.expand(inc_node)
-            end
-        elif rkind == "ch_outgoing"
-            out_node = st.ch_out_node
-            if out_node != None
-                calls = lsp.parse_ch_calls_resp(rbody, "to")
-                if len(calls) == 0
-                    tv_ch.add_child(out_node, "(no callees found)")
-                else
-                    for (cn, cpath, dln, _) in calls
-                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
-                        clbl = f"-> {cn} ({cbn}:{dln})"
-                        tv_ch.add_child(out_node, clbl, ICO_FILE)
-                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, dln))
-                    end
-                end
-                tv_ch.expand(out_node)
-            end
-        elif rkind == "def"
-            (def_path, ln) = lsp.parse_definition_resp(rbody)
-            if ln > 0
-                fpath = st.tabs[tidx].path
-                if def_path != "" and def_path != fpath and fs.exists(def_path)
-                    open_file_path(def_path)
-                    tidx = active_tab_index()
-                    if tidx >= 0 and tidx < len(st.tabs)
-                        ed = st.tabs[tidx].editor
-                    end
-                end
-                ed.goto_line(ln, 1)
-                ed.focus()
-                sb.set_text(f"LSP Definition -> line {ln}")
-            else
-                sb.set_text("LSP: Definition not found")
-            end
-        end
-    end
+    poll_handlers.poll_lsp_responses(st, lsp_ui)
 end
 
 win.set_timer(50, fn_ptr(on_poll_proc))
@@ -1265,7 +947,12 @@ def on_new_file(_: int) -> void
     if p == ""
         return
     end
-    fs.write_text(p, "def main() -> void\n    print(\"Hello from NewPy!\")\nend\n\nmain()\n")
+    try
+        fs.write_text(p, "def main() -> void\n    print(\"Hello from NewPy!\")\nend\n\nmain()\n")
+    catch err
+        gui.alert("New File", f"Failed to create file: {err}")
+        return
+    end
     refresh_explorer()
     open_file_path(p)
 end
@@ -1277,131 +964,38 @@ def on_open(_: int) -> void
     end
 end
 
+def switch_workspace(new_ws: str, refresh_welcome: bool = False) -> void
+    st.workspace = new_ws
+    lsp.set_workspace(new_ws)
+    reload_plugins()
+    sync_terminal_cwd(new_ws)
+    st.settings.recent_folders = config.add_recent(st.settings.recent_folders, new_ws)
+    save_ide_config()
+    rebuild_recent_menus()
+    refresh_explorer()
+    if refresh_welcome
+        refresh_welcome_html()
+    end
+    sb.set_text(f"Workspace | {new_ws}")
+end
+
 def on_open_folder(_: int) -> void
     d = gui.open_folder_dialog("Open Workspace Folder") ?? ""
     if d != ""
-        st.workspace = d
-        reload_plugins()
-        sync_terminal_cwd(d)
-        st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
-        save_ide_config()
-        rebuild_recent_menus()
-        refresh_explorer()
-        sb.set_text(f"Workspace | {d}")
+        switch_workspace(d)
     end
 end
 
-def open_recent_file_slot(slot: int) -> void
-    if slot >= 0 and slot < len(st.settings.recent_files)
-        p = st.settings.recent_files[slot]
-        if fs.exists(p)
-            open_file_path(p)
-        end
+def _open_recent_file(p: str) -> void
+    if fs.exists(p)
+        open_file_path(p)
     end
 end
 
-def open_recent_folder_slot(slot: int) -> void
-    if slot >= 0 and slot < len(st.settings.recent_folders)
-        d = st.settings.recent_folders[slot]
-        if fs.is_dir(d)
-            st.workspace = d
-            reload_plugins()
-            sync_terminal_cwd(d)
-            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, d)
-            save_ide_config()
-            rebuild_recent_menus()
-            refresh_explorer()
-            sb.set_text(f"Workspace | {d}")
-        end
+def _open_recent_folder(d: str) -> void
+    if fs.is_dir(d)
+        switch_workspace(d)
     end
-end
-
-def _rf0(_: int) -> void
-    open_recent_file_slot(0)
-end
-def _rf1(_: int) -> void
-    open_recent_file_slot(1)
-end
-def _rf2(_: int) -> void
-    open_recent_file_slot(2)
-end
-def _rf3(_: int) -> void
-    open_recent_file_slot(3)
-end
-def _rf4(_: int) -> void
-    open_recent_file_slot(4)
-end
-def _rf5(_: int) -> void
-    open_recent_file_slot(5)
-end
-def _rf6(_: int) -> void
-    open_recent_file_slot(6)
-end
-def _rf7(_: int) -> void
-    open_recent_file_slot(7)
-end
-
-def _rd0(_: int) -> void
-    open_recent_folder_slot(0)
-end
-def _rd1(_: int) -> void
-    open_recent_folder_slot(1)
-end
-def _rd2(_: int) -> void
-    open_recent_folder_slot(2)
-end
-def _rd3(_: int) -> void
-    open_recent_folder_slot(3)
-end
-def _rd4(_: int) -> void
-    open_recent_folder_slot(4)
-end
-def _rd5(_: int) -> void
-    open_recent_folder_slot(5)
-end
-def _rd6(_: int) -> void
-    open_recent_folder_slot(6)
-end
-def _rd7(_: int) -> void
-    open_recent_folder_slot(7)
-end
-
-def _rf_cb(i: int) -> ptr
-    if i == 0
-        return fn_ptr(_rf0)
-    elif i == 1
-        return fn_ptr(_rf1)
-    elif i == 2
-        return fn_ptr(_rf2)
-    elif i == 3
-        return fn_ptr(_rf3)
-    elif i == 4
-        return fn_ptr(_rf4)
-    elif i == 5
-        return fn_ptr(_rf5)
-    elif i == 6
-        return fn_ptr(_rf6)
-    end
-    return fn_ptr(_rf7)
-end
-
-def _rd_cb(i: int) -> ptr
-    if i == 0
-        return fn_ptr(_rd0)
-    elif i == 1
-        return fn_ptr(_rd1)
-    elif i == 2
-        return fn_ptr(_rd2)
-    elif i == 3
-        return fn_ptr(_rd3)
-    elif i == 4
-        return fn_ptr(_rd4)
-    elif i == 5
-        return fn_ptr(_rd5)
-    elif i == 6
-        return fn_ptr(_rd6)
-    end
-    return fn_ptr(_rd7)
 end
 
 def on_new_project(_: int) -> void
@@ -1442,13 +1036,7 @@ def on_new_project(_: int) -> void
         dlg.close()
         run_compiler(args, pdir, f"newpyc new {dest}")
         if fs.is_dir(dest)
-            st.workspace = dest
-            reload_plugins()
-            sync_terminal_cwd(dest)
-            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, dest)
-            save_ide_config()
-            rebuild_recent_menus()
-            refresh_explorer()
+            switch_workspace(dest)
             entry_np = project_wizard.entry_file_for_kind(dest, klabel)
             if fs.exists(entry_np)
                 open_file_path(entry_np)
@@ -1595,7 +1183,8 @@ def on_build(_: int) -> void
     if run_cwd == ""
         run_cwd = st.workspace
     end
-    start_async_compiler([p], run_cwd, f"newpyc {p}")
+    opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
+    start_async_compiler([p, opt], run_cwd, f"newpyc {opt} {p}")
 end
 
 def on_run(_: int) -> void
@@ -1615,7 +1204,8 @@ def on_run(_: int) -> void
     if run_cwd == ""
         run_cwd = st.workspace
     end
-    start_async_compiler(["run", p], run_cwd, f"newpyc run {p}")
+    opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
+    start_async_compiler([p, opt, "--run"], run_cwd, f"newpyc {opt} --run {p}")
 end
 
 def on_test(_: int) -> void
@@ -1675,18 +1265,6 @@ def on_theme_nord(_: int) -> void
     apply_theme("nord")
 end
 
-def do_find_next(_: int) -> void
-    fi = st.find_in
-    if fi == None
-        return
-    end
-    q = fi.value()
-    idx = active_tab_index()
-    if q != "" and idx >= 0 and idx < len(st.tabs)
-        st.tabs[idx].editor.find(q)
-    end
-end
-
 def on_call_hierarchy(_: int) -> void
     idx = active_tab_index()
     if idx < 0 or idx >= len(st.tabs)
@@ -1725,24 +1303,7 @@ def on_show_callhier(_: int) -> void
     dock.select_pane(PANE_CALLHIER)
 end
 
-def on_rn_cancel(_: int) -> void
-    if let rw = st.rn_win
-        rw.close()
-    end
-    st.rn_win = None
-    st.rn_in = None
-end
-
-def on_rn_ok(_: int) -> void
-    rin = st.rn_in
-    if rin == None
-        return
-    end
-    new_name = rin.value().strip()
-    on_rn_cancel(0)
-    if new_name == "" or new_name == st.rn_old
-        return
-    end
+def _apply_lsp_rename(old_name: str, new_name: str) -> void
     idx = active_tab_index()
     if idx < 0 or idx >= len(st.tabs)
         return
@@ -1755,40 +1316,46 @@ def on_rn_ok(_: int) -> void
         sb.set_text("Rename: no occurrences found")
         return
     end
-    # Apply edits in reverse order per file so column offsets stay valid
+    by_file_path: dict[str, str] = {}
+    by_file_edits: dict[str, list[tuple[int, int, int, str]]] = {}
+    for ed_item in edits
+        fp, l0, cs, ce, nt = ed_item
+        fp_norm = tabs.norm_path(fp)
+        if not (fp_norm in by_file_path)
+            by_file_path[fp_norm] = fp
+            by_file_edits[fp_norm] = []
+        end
+        by_file_edits[fp_norm].append((l0, cs, ce, nt))
+    end
     applied = 0
-    k = len(edits) - 1
-    while k >= 0
-        fp, l0, cs, ce, nt = edits[k]
-        fp_norm = fp.replace("\\", "/").lower()
+    for fp_norm in by_file_path.keys()
+        fp = by_file_path[fp_norm]
+        f_edits = by_file_edits[fp_norm]
         hit_open = False
         for ti in range(len(st.tabs))
-            if st.tabs[ti].path.replace("\\", "/").lower() == fp_norm
+            if st.tabs[ti].is_open and tabs.norm_path(st.tabs[ti].path) == fp_norm
                 cur_t = st.tabs[ti].editor.text()
-                upd_t = lsp.apply_line_edit(cur_t, l0, cs, ce, nt)
+                upd_t = lsp.apply_file_edits(cur_t, f_edits)
                 st.tabs[ti].editor.set_text(upd_t)
                 st.tabs[ti].dirty = True
                 update_tab_title(ti)
                 hit_open = True
-                applied = applied + 1
+                applied = applied + len(f_edits)
                 break
             end
         end
         if not hit_open and fs.exists(fp)
-            disk_t = fs.read_text(fp)
-            upd_d = lsp.apply_line_edit(disk_t, l0, cs, ce, nt)
-            fs.write_text(fp, upd_d)
-            applied = applied + 1
+            try
+                disk_t = fs.read_text(fp)
+                upd_d = lsp.apply_file_edits(disk_t, f_edits)
+                fs.write_text(fp, upd_d)
+                applied = applied + len(f_edits)
+            catch err
+                append_output(f"[Rename Error] {fp}: {err}")
+            end
         end
-        k = k - 1
     end
-    sb.set_text(f"Renamed '{st.rn_old}' -> '{new_name}' ({applied} edits)")
-end
-
-def on_rn_key(vk: int) -> void
-    if vk == 27
-        on_rn_cancel(0)
-    end
+    sb.set_text(f"Renamed '{old_name}' -> '{new_name}' ({applied} edits)")
 end
 
 def on_lsp_rename(_: int) -> void
@@ -1811,23 +1378,7 @@ def on_lsp_rename(_: int) -> void
             return
         end
     end
-    st.rn_old = w
-    on_rn_cancel(0)
-    dlg = win.dialog(f"Rename Symbol '{w}'", 360, 128, resizable=False)
-    dialogs.center_dialog(win, dlg, 360, 128)
-    dlg.set_theme(st.theme)
-    rlbl = dlg.label("New name:", 0, 0, 80, 22)
-    rin = dlg.input(w, 0, 0, 240, 26)
-    rin.on_submit(fn_ptr(on_rn_ok))
-    rin.on_key(fn_ptr(on_rn_key))
-    rok = dlg.button("Rename", 0, 0, 84, 28, fn_ptr(on_rn_ok))
-    rcan = dlg.button("Cancel", 0, 0, 84, 28, fn_ptr(on_rn_cancel))
-    dialogs.build_prompt_layout(rlbl.handle, rin.handle, rok.handle, rcan.handle, label_w=80).apply(0, 0, 344, 90)
-    st.rn_win = dlg
-    st.rn_in = rin
-    dlg.show()
-    rin.focus()
-    rin.select_all()
+    palettes_ui.open_rename_dialog(win, st, w, fn(new_name: str) -> void => _apply_lsp_rename(w, new_name))
 end
 
 def on_lsp_quick_fix(_: int) -> void
@@ -1842,8 +1393,9 @@ def on_lsp_quick_fix(_: int) -> void
     ln = tab.editor.cursor_line()
     col = tab.editor.cursor_col()
     diag_msg = ""
+    tab_norm = tabs.norm_path(tab.path)
     for d in st.problems
-        if d.line == ln
+        if d.line == ln and (d.file == "" or tabs.norm_path(d.file) == tab_norm)
             diag_msg = d.message
             break
         end
@@ -2003,6 +1555,8 @@ def on_editor_change() -> void
         st.tabs[idx].dirty = True
         update_tab_title(idx)
     end
+    st.edit_dirty_lsp = True
+    st.edit_last_ms = time.monotonic_ms()
     ed = st.tabs[idx].editor
     ln = ed.cursor_line()
     col = ed.cursor_col()
@@ -2035,14 +1589,7 @@ def on_editor_change() -> void
     end
 end
 
-def do_replace_all(_: int) -> void
-    fi = st.find_in
-    ri = st.replace_in
-    if fi == None or ri == None
-        return
-    end
-    q = fi.value()
-    rep = ri.value()
+def _replace_all_in_active(q: str, rep: str) -> void
     idx = active_tab_index()
     if q == "" or idx < 0 or idx >= len(st.tabs)
         return
@@ -2063,7 +1610,8 @@ def do_replace_all(_: int) -> void
 end
 
 def _collect_ws_files(dir_path: str, prefix: str, depth: int, out_paths: list[str], out_rels: list[str]) -> void
-    palettes.collect_ws_files(dir_path, prefix, depth, out_paths, out_rels)
+    excludes = config.parse_excludes(st.settings.search_excludes)
+    palettes.collect_ws_files(dir_path, prefix, depth, out_paths, out_rels, excludes)
 end
 
 def on_run_search(_: int) -> void
@@ -2085,7 +1633,13 @@ def on_run_search(_: int) -> void
         fp = paths[i]
         rel = rels[i]
         if explorer.is_supported_file(fp)
-            txt = fs.read_text(fp)
+            txt = ""
+            try
+                txt = fs.read_text(fp)
+            catch _
+                i = i + 1
+                continue
+            end
             ln = 1
             for line in txt.split("\n")
                 hay = line if cs else line.lower()
@@ -2285,56 +1839,19 @@ def on_git_unstage_file(_: int) -> void
     end
 end
 
-def on_git_commit_cancel(_: int) -> void
-    if let gw = st.git_commit_win
-        gw.close()
-    end
-    st.git_commit_win = None
-    st.git_commit_in = None
-end
-
-def on_git_commit_ok(_: int) -> void
-    gin = st.git_commit_in
-    if gin == None
-        return
-    end
-    msg = gin.value().strip()
-    on_git_commit_cancel(0)
-    if msg == ""
-        sb.set_text("Commit cancelled (empty message)")
-        return
-    end
-    ok, out = git.commit(st.workspace, msg)
-    dock.show_pane(PANE_OUTPUT)
-    dock.select_pane(PANE_OUTPUT)
-    set_output(out)
-    sb.set_text("Git commit succeeded" if ok else "Git commit failed")
-    refresh_explorer()
-end
-
-def on_git_commit_key(vk: int) -> void
-    if vk == 27
-        on_git_commit_cancel(0)
-    end
-end
-
 def on_git_commit(_: int) -> void
-    on_git_commit_cancel(0)
-    dlg = win.dialog("Git Commit", 420, 128, resizable=False)
-    dialogs.center_dialog(win, dlg, 420, 128)
-    dlg.set_theme(st.theme)
-    glbl = dlg.label("Message:", 0, 0, 72, 22)
-    gin = dlg.input("", 0, 0, 300, 26)
-    gin.set_placeholder("Enter commit message...")
-    gin.on_submit(fn_ptr(on_git_commit_ok))
-    gin.on_key(fn_ptr(on_git_commit_key))
-    gok = dlg.button("Commit", 0, 0, 84, 28, fn_ptr(on_git_commit_ok))
-    gcan = dlg.button("Cancel", 0, 0, 84, 28, fn_ptr(on_git_commit_cancel))
-    dialogs.build_prompt_layout(glbl.handle, gin.handle, gok.handle, gcan.handle, label_w=72).apply(0, 0, 404, 90)
-    st.git_commit_win = dlg
-    st.git_commit_in = gin
-    dlg.show()
-    gin.focus()
+    palettes_ui.open_git_commit_dialog(win, st, fn(msg: str) -> void
+        if msg == ""
+            sb.set_text("Commit cancelled (empty message)")
+            return
+        end
+        ok, out = git.commit(st.workspace, msg)
+        dock.show_pane(PANE_OUTPUT)
+        dock.select_pane(PANE_OUTPUT)
+        set_output(out)
+        sb.set_text("Git commit succeeded" if ok else "Git commit failed")
+        refresh_explorer()
+    end)
 end
 
 def on_show_terminal(_: int) -> void
@@ -2343,120 +1860,8 @@ def on_show_terminal(_: int) -> void
     term_in.focus()
 end
 
-def _qo_apply_filter() -> void
-    qi = st.qo_in
-    qt = st.qo_tbl
-    if qi == None or qt == None
-        return
-    end
-    q = qi.value().strip().lower()
-    qt.clear()
-    st.qo_shown_paths = []
-    i = 0
-    while i < len(st.qo_all_paths) and len(st.qo_shown_paths) < 150
-        rel = st.qo_all_rels[i]
-        if q == "" or q in rel.lower()
-            st.qo_shown_paths.append(st.qo_all_paths[i])
-            bn = path.basename(rel)
-            dn = path.dirname(rel)
-            qt.add_row([bn, dn])
-        end
-        i = i + 1
-    end
-end
-
-def on_qo_filter(_: int) -> void
-    _qo_apply_filter()
-end
-
-def on_qo_change(_: int, code: int) -> void
-    if code == 768
-        _qo_apply_filter()
-    end
-end
-
-def on_qo_select(row: int) -> void
-    if row < 0 or row >= len(st.qo_shown_paths)
-        return
-    end
-    target = st.qo_shown_paths[row]
-    qw = st.qo_win
-    if qw != None
-        qw.close()
-    end
-    open_file_path(target)
-end
-
-def on_qo_open_first(_: int) -> void
-    if len(st.qo_shown_paths) > 0
-        on_qo_select(0)
-    end
-end
-
 def on_quick_open(_: int) -> void
-    st.qo_all_paths = []
-    st.qo_all_rels = []
-    _collect_ws_files(st.workspace, "", 0, st.qo_all_paths, st.qo_all_rels)
-    qw = gui.Window("Quick Open (Ctrl+P)", 560, 380)
-    dialogs.center_dialog(win, qw, 560, 380)
-    qi = qw.input("", x=0, y=0, w=340, h=26)
-    qb1 = qw.button("Filter", x=0, y=0, w=74, h=26, on_click=fn_ptr(on_qo_filter))
-    qb2 = qw.button("Open 1st", x=0, y=0, w=82, h=26, on_click=fn_ptr(on_qo_open_first))
-    qt = qw.table(["File", "Path"], x=0, y=0, w=520, h=284)
-    qw.set_vbox(dialogs.build_dual_picker_layout(qi.handle, qb1.handle, qb2.handle, qt.handle))
-    qt.set_col_width(0, 190)
-    qt.set_col_width(1, 310)
-    qt.on_select(fn_ptr(on_qo_select))
-    qw.on_command(qi.hwnd(), 768, fn_ptr(on_qo_change))
-    st.qo_win = qw
-    st.qo_in = qi
-    st.qo_tbl = qt
-    _qo_apply_filter()
-    qw.set_theme(st.theme)
-    qi.focus()
-    qw.show_modal()
-    st.qo_win = None
-    st.qo_in = None
-    st.qo_tbl = None
-end
-
-def on_gl_cancel(_: int) -> void
-    gw = st.gl_win
-    if gw != None
-        gw.end_modal()
-    end
-end
-
-def on_gl_ok(_: int) -> void
-    gi = st.gl_in
-    gw = st.gl_win
-    if gi == None or gw == None
-        return
-    end
-    raw = gi.value().strip()
-    ln = 0
-    try
-        ln = int(raw)
-    catch _
-        ln = 0
-    end
-    if ln < 1
-        sb.set_text("Enter a valid line number (>= 1)")
-        return
-    end
-    gw.end_modal()
-    idx = active_tab_index()
-    if idx >= 0 and idx < len(st.tabs)
-        st.tabs[idx].editor.goto_line(ln, 1)
-        st.tabs[idx].editor.focus()
-        sb.set_text(f"Jumped to line {ln}")
-    end
-end
-
-def on_gl_key(vk: int) -> void
-    if vk == 27
-        on_gl_cancel(0)
-    end
+    palettes_ui.open_quick_open_dialog(win, st, open_file_path)
 end
 
 def on_goto_line(_: int) -> void
@@ -2466,84 +1871,14 @@ def on_goto_line(_: int) -> void
         return
     end
     cur_ln = st.tabs[idx].editor.cursor_line()
-    gw = win.dialog("Go to Line (Ctrl+G)", 340, 128)
-    dialogs.center_dialog(win, gw, 340, 128, fallback=60)
-    glbl = gw.label("Line number:", x=0, y=0, w=90, h=22)
-    gi = gw.input(f"{cur_ln}", x=0, y=0, w=200, h=26)
-    gi.set_placeholder("e.g. 42")
-    gi.on_submit(fn_ptr(on_gl_ok))
-    gi.on_key(fn_ptr(on_gl_key))
-    gok = gw.button("Go", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_gl_ok))
-    gcan = gw.button("Cancel", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_gl_cancel))
-    gw.set_vbox(dialogs.build_prompt_layout(glbl.handle, gi.handle, gok.handle, gcan.handle, label_w=90))
-    st.gl_win = gw
-    st.gl_in = gi
-    gw.set_theme(st.theme)
-    gi.focus()
-    gi.move_caret_end()
-    gw.show_modal()
-    st.gl_win = None
-    st.gl_in = None
-end
-
-def _gs_apply_filter() -> void
-    gi = st.gs_in
-    gt = st.gs_tbl
-    if gi == None or gt == None
-        return
-    end
-    q = gi.value().strip().lower()
-    gt.clear()
-    st.gs_lines = []
-    for item in st.outline
-        lbl = item.label
-        if q == "" or (q in lbl.lower())
-            st.gs_lines.append(item.line)
-            gt.add_row([lbl, f"{item.line}"])
+    palettes_ui.open_goto_line_dialog(win, st, cur_ln, fn(ln: int) -> void
+        tidx = active_tab_index()
+        if tidx >= 0 and tidx < len(st.tabs)
+            st.tabs[tidx].editor.goto_line(ln, 1)
+            st.tabs[tidx].editor.focus()
+            sb.set_text(f"Jumped to line {ln}")
         end
-    end
-end
-
-def on_gs_change(_: int, __: int) -> void
-    _gs_apply_filter()
-end
-
-def on_gs_cancel(_: int) -> void
-    gw = st.gs_win
-    if gw != None
-        gw.end_modal()
-    end
-end
-
-def _gs_jump_to(ln: int) -> void
-    gw = st.gs_win
-    if gw != None
-        gw.end_modal()
-    end
-    idx = active_tab_index()
-    if idx >= 0 and idx < len(st.tabs)
-        st.tabs[idx].editor.goto_line(ln, 1)
-        st.tabs[idx].editor.focus()
-        sb.set_text(f"Jumped to symbol at line {ln}")
-    end
-end
-
-def on_gs_select(row: int) -> void
-    if row >= 0 and row < len(st.gs_lines)
-        _gs_jump_to(st.gs_lines[row])
-    end
-end
-
-def on_gs_open_first(_: int) -> void
-    if len(st.gs_lines) > 0
-        _gs_jump_to(st.gs_lines[0])
-    end
-end
-
-def on_gs_key(vk: int) -> void
-    if vk == 27
-        on_gs_cancel(0)
-    end
+    end, _set_status)
 end
 
 def on_goto_symbol(_: int) -> void
@@ -2553,125 +1888,26 @@ def on_goto_symbol(_: int) -> void
         return
     end
     refresh_outline()
-    gw = win.dialog("Go to Symbol in File (Ctrl+Shift+O)", 520, 380)
-    dialogs.center_dialog(win, gw, 520, 380)
-    gi = gw.input("", x=0, y=0, w=396, h=26)
-    gi.set_placeholder("Filter functions, classes, enums...")
-    gi.on_submit(fn_ptr(on_gs_open_first))
-    gi.on_key(fn_ptr(on_gs_key))
-    gb = gw.button("Jump", x=0, y=0, w=76, h=26, on_click=fn_ptr(on_gs_open_first))
-    gt = gw.table(["Symbol", "Line"], x=0, y=0, w=480, h=284)
-    gw.set_vbox(dialogs.build_picker_layout(gi.handle, gb.handle, gt.handle, btn1_w=76))
-    gt.set_col_width(0, 390)
-    gt.set_col_width(1, 70)
-    gt.on_select(fn_ptr(on_gs_select))
-    gw.on_command(gi.hwnd(), 768, fn_ptr(on_gs_change))
-    st.gs_win = gw
-    st.gs_in = gi
-    st.gs_tbl = gt
-    _gs_apply_filter()
-    gw.set_theme(st.theme)
-    gi.focus()
-    gi.move_caret_end()
-    gw.show_modal()
-    st.gs_win = None
-    st.gs_in = None
-    st.gs_tbl = None
-end
-
-def _ws_apply_filter() -> void
-    wi = st.ws_in
-    wt = st.ws_tbl
-    if wi == None or wt == None
-        return
-    end
-    q = wi.value().strip()
-    wt.clear()
-    st.ws_paths = []
-    st.ws_lines = []
-    syms = lsp.lsp_workspace_symbols(st.compiler, st.workspace, q)
-    for sym in syms
-        sname, fpath, ln1 = sym
-        st.ws_paths.append(fpath)
-        st.ws_lines.append(ln1)
-        wt.add_row([sname, path.basename(fpath), f"{ln1}"])
-    end
-end
-
-def on_ws_change(_: int, __: int) -> void
-    _ws_apply_filter()
-end
-
-def on_ws_cancel(_: int) -> void
-    ww = st.ws_win
-    if ww != None
-        ww.end_modal()
-    end
-end
-
-def _ws_jump_to(row: int) -> void
-    if row < 0 or row >= len(st.ws_paths)
-        return
-    end
-    fp = st.ws_paths[row]
-    ln = st.ws_lines[row]
-    ww = st.ws_win
-    if ww != None
-        ww.end_modal()
-    end
-    if fp != ""
-        open_file_path(fp)
-        idx = active_tab_index()
-        if idx >= 0 and idx < len(st.tabs)
-            st.tabs[idx].editor.goto_line(ln, 1)
-            st.tabs[idx].editor.focus()
-            sb.set_text(f"Jumped to workspace symbol | {path.basename(fp)}:{ln}")
+    palettes_ui.open_goto_symbol_dialog(win, st, fn(ln: int) -> void
+        tidx = active_tab_index()
+        if tidx >= 0 and tidx < len(st.tabs)
+            st.tabs[tidx].editor.goto_line(ln, 1)
+            st.tabs[tidx].editor.focus()
+            sb.set_text(f"Jumped to symbol at line {ln}")
         end
-    end
-end
-
-def on_ws_select(row: int) -> void
-    _ws_jump_to(row)
-end
-
-def on_ws_open_first(_: int) -> void
-    if len(st.ws_paths) > 0
-        _ws_jump_to(0)
-    end
-end
-
-def on_ws_key(vk: int) -> void
-    if vk == 27
-        on_ws_cancel(0)
-    end
+    end)
 end
 
 def on_goto_workspace_symbol(_: int) -> void
-    ww = win.dialog("Go to Symbol in Workspace (Ctrl+Shift+T)", 620, 400)
-    dialogs.center_dialog(win, ww, 620, 400)
-    wi = ww.input("", x=0, y=0, w=496, h=26)
-    wi.set_placeholder("Search workspace symbols (functions, structs, enums, types)...")
-    wi.on_submit(fn_ptr(on_ws_open_first))
-    wi.on_key(fn_ptr(on_ws_key))
-    wb = ww.button("Jump", x=0, y=0, w=76, h=26, on_click=fn_ptr(on_ws_open_first))
-    wt = ww.table(["Symbol", "File", "Line"], x=0, y=0, w=580, h=304)
-    ww.set_vbox(dialogs.build_picker_layout(wi.handle, wb.handle, wt.handle, btn1_w=76))
-    wt.set_col_width(0, 290)
-    wt.set_col_width(1, 210)
-    wt.set_col_width(2, 60)
-    wt.on_select(fn_ptr(on_ws_select))
-    ww.on_command(wi.hwnd(), 768, fn_ptr(on_ws_change))
-    st.ws_win = ww
-    st.ws_in = wi
-    st.ws_tbl = wt
-    _ws_apply_filter()
-    ww.set_theme(st.theme)
-    wi.focus()
-    wi.move_caret_end()
-    ww.show_modal()
-    st.ws_win = None
-    st.ws_in = None
-    st.ws_tbl = None
+    palettes_ui.open_workspace_symbol_dialog(win, st, fn(fp: str, ln: int) -> void
+        open_file_path(fp)
+        tidx = active_tab_index()
+        if tidx >= 0 and tidx < len(st.tabs)
+            st.tabs[tidx].editor.goto_line(ln, 1)
+            st.tabs[tidx].editor.focus()
+            sb.set_text(f"Jumped to workspace symbol | {path.basename(fp)}:{ln}")
+        end
+    end)
 end
 
 def on_check_workspace(_: int) -> void
@@ -2679,13 +1915,21 @@ def on_check_workspace(_: int) -> void
     dock.show_pane(PANE_PROBLEMS)
     dock.select_pane(PANE_PROBLEMS)
     files = fs.walk_files(st.workspace)
+    excludes = config.parse_excludes(st.settings.search_excludes)
     checked = 0
     ws_entries: list[state.ProblemEntry] = []
     for fpath in files
         if not fpath.lower().endswith(".np")
             continue
         end
-        if ("\\build\\" in fpath) or ("/build/" in fpath) or ("\\.git\\" in fpath)
+        skip = False
+        for seg in fpath.replace("\\", "/").split("/")
+            if config.is_excluded_name(seg, excludes)
+                skip = True
+                break
+            end
+        end
+        if skip
             continue
         end
         checked = checked + 1
@@ -2726,7 +1970,8 @@ def on_run_in_terminal(_: int) -> void
         term_append("[A command is still running — click Stop first]\r\n")
         return
     end
-    cmd = "\"" + st.compiler + "\" \"" + tab.path + "\" --run"
+    opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
+    cmd = "\"" + st.compiler + "\" \"" + tab.path + "\" " + opt + " --run"
     term_append(f"{st.term_cwd}> {cmd}\r\n")
     try
         st.term_proc = subprocess.popen_shell(cmd, cwd=st.term_cwd)
@@ -2769,213 +2014,21 @@ def apply_all_settings() -> void
     save_ide_config()
 end
 
-def _settings_show_cat(cat: str) -> void
-    dlg = st.settings_dlg
-    if dlg == None
-        return
-    end
-    dlg.p_app.set_visible(cat == "Appearance")
-    dlg.p_ed.set_visible(cat == "Editor")
-    dlg.p_search.set_visible(cat == "Search")
-    dlg.p_tool.set_visible(cat == "Toolchain & LSP")
-end
-
-def on_settings_tree_select(label: str) -> void
-    _settings_show_cat(label)
-end
-
-def _settings_populate_controls() -> void
-    dlg = st.settings_dlg
-    if dlg == None
-        return
-    end
-    cfg = st.settings
-    dlg.sel_theme.set_value(cfg.theme)
-    dlg.sel_out_sz.set_value(f"{cfg.output_font_size}")
-    dlg.sel_ed_font.set_value(cfg.editor_font)
-    dlg.sel_ed_sz.set_value(f"{cfg.editor_font_size}")
-    dlg.sel_tab_sz.set_value(f"{cfg.tab_size}")
-    dlg.chk_line_nums.set_checked(cfg.show_line_numbers)
-    dlg.chk_fmt_save.set_checked(cfg.format_on_save)
-    dlg.chk_search_case.set_checked(cfg.search_case_sensitive)
-    dlg.sel_search_max.set_value(f"{cfg.search_max_results}")
-    dlg.in_search_excl.set_value(cfg.search_excludes)
-    dlg.in_compiler.set_value(cfg.compiler_path)
-    dlg.sel_opt.set_value(cfg.default_opt)
-    dlg.chk_ac_dot.set_checked(cfg.auto_complete_dot)
-    dlg.chk_inlay_hints.set_checked(cfg.show_inlay_hints)
-end
-
-def _settings_commit_from_controls() -> void
-    dlg = st.settings_dlg
-    if dlg == None
-        return
-    end
-    cfg = st.settings
-    th = dlg.sel_theme.value().strip()
-    if th != ""
-        cfg.theme = th
-    end
-    cfg.output_font_size = _parse_int_or(dlg.sel_out_sz.value(), 10)
-    ef = dlg.sel_ed_font.value().strip()
-    if ef != ""
-        cfg.editor_font = ef
-    end
-    cfg.editor_font_size = _parse_int_or(dlg.sel_ed_sz.value(), 11)
-    cfg.tab_size = _parse_int_or(dlg.sel_tab_sz.value(), 4)
-    cfg.show_line_numbers = dlg.chk_line_nums.is_checked()
-    cfg.format_on_save = dlg.chk_fmt_save.is_checked()
-    cfg.search_case_sensitive = dlg.chk_search_case.is_checked()
-    cfg.search_max_results = _parse_int_or(dlg.sel_search_max.value(), 300)
-    cfg.search_excludes = dlg.in_search_excl.value().strip()
-    cfg.compiler_path = dlg.in_compiler.value().strip()
-    opt = dlg.sel_opt.value().strip()
-    if opt != ""
-        cfg.default_opt = opt
-    end
-    cfg.auto_complete_dot = dlg.chk_ac_dot.is_checked()
-    cfg.show_inlay_hints = dlg.chk_inlay_hints.is_checked()
-    lsp.notify_inlay_hints_config(st.compiler, cfg.show_inlay_hints)
-    apply_all_settings()
-    dlg.win.set_theme(cfg.theme)
-    sb.set_text("Settings applied", 0)
-end
-
-def on_settings_apply(_: int) -> void
-    _settings_commit_from_controls()
-end
-
-def on_settings_ok(_: int) -> void
-    _settings_commit_from_controls()
-    dlg = st.settings_dlg
-    if dlg != None
-        dlg.win.close()
-    end
-end
-
-def on_settings_cancel(_: int) -> void
-    dlg = st.settings_dlg
-    if dlg != None
-        dlg.win.close()
-    end
-end
-
-def on_settings_reset(_: int) -> void
-    def_cfg = config.IdeSettings(st.workspace)
-    st.settings.theme = def_cfg.theme
-    st.settings.editor_font = def_cfg.editor_font
-    st.settings.editor_font_size = def_cfg.editor_font_size
-    st.settings.output_font_size = def_cfg.output_font_size
-    st.settings.tab_size = def_cfg.tab_size
-    st.settings.show_line_numbers = def_cfg.show_line_numbers
-    st.settings.format_on_save = def_cfg.format_on_save
-    st.settings.search_case_sensitive = def_cfg.search_case_sensitive
-    st.settings.search_max_results = def_cfg.search_max_results
-    st.settings.search_excludes = def_cfg.search_excludes
-    st.settings.compiler_path = def_cfg.compiler_path
-    st.settings.default_opt = def_cfg.default_opt
-    st.settings.auto_complete_dot = def_cfg.auto_complete_dot
-    st.settings.show_inlay_hints = def_cfg.show_inlay_hints
-    _settings_populate_controls()
-    apply_all_settings()
-    dlg = st.settings_dlg
-    if dlg != None
-        dlg.win.set_theme(st.settings.theme)
-    end
-    sb.set_text("Settings reset to defaults", 0)
-end
-
 def on_open_settings(_: int) -> void
-    sw = gui.Window("Settings (Ctrl+,)", 640, 440)
-    sx = win.x() + (win.width() - 640) // 2
-    sy = win.y() + (win.height() - 440) // 2
-    if sx < 0
-        sx = 40
-    end
-    if sy < 0
-        sy = 40
-    end
-    sw.set_bounds(sx, sy, 640, 440)
-
-    # Left Category TreeView
-    stv = sw.treeview(x=12, y=12, w=176, h=338)
-    stv.set_image_list(il)
-    stv.add_root("Appearance", ICO_FOLDER)
-    stv.add_root("Editor", ICO_FOLDER)
-    stv.add_root("Search", ICO_FOLDER)
-    stv.add_root("Toolchain & LSP", ICO_FOLDER)
-    stv.on_select(fn_ptr(on_settings_tree_select))
-
-    # Right Stacked Category Panels (x=198, y=12, w=414, h=338)
-    # 1. Appearance Panel
-    p_app = sw.panel(x=198, y=12, w=414, h=338, border=False)
-    p_app.label("Appearance", x=10, y=8, w=200, h=22)
-    p_app.label("IDE & Editor Theme:", x=10, y=44, w=150, h=22)
-    sel_theme = p_app.select(["dark", "light", "monokai", "dracula", "nord"], x=168, y=40, w=220, h=26)
-    p_app.label("Output Console Font Size:", x=10, y=82, w=150, h=22)
-    sel_out_sz = p_app.select(["9", "10", "11", "12", "13", "14"], x=168, y=78, w=100, h=26)
-
-    # 2. Editor Panel
-    p_ed = sw.panel(x=198, y=12, w=414, h=338, border=False)
-    p_ed.label("Editor", x=10, y=8, w=200, h=22)
-    p_ed.label("Font Family:", x=10, y=44, w=140, h=22)
-    sel_ed_font = p_ed.select(["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"], x=158, y=40, w=230, h=26)
-    p_ed.label("Font Size:", x=10, y=82, w=140, h=22)
-    sel_ed_sz = p_ed.select(["9", "10", "11", "12", "13", "14", "16", "18", "20"], x=158, y=78, w=100, h=26)
-    p_ed.label("Tab Size (spaces):", x=10, y=120, w=140, h=22)
-    sel_tab_sz = p_ed.select(["2", "4", "8"], x=158, y=116, w=100, h=26)
-    chk_line_nums = p_ed.checkbox("Show Line Numbers", x=10, y=160, w=220, h=24, checked=True)
-    chk_fmt_save = p_ed.checkbox("Format .np File on Save", x=10, y=192, w=220, h=24, checked=False)
-
-    # 3. Search Panel
-    p_search_s = sw.panel(x=198, y=12, w=414, h=338, border=False)
-    p_search_s.label("Search", x=10, y=8, w=200, h=22)
-    chk_search_case = p_search_s.checkbox("Case-Sensitive Search by Default", x=10, y=44, w=280, h=24, checked=False)
-    p_search_s.label("Max Search Results:", x=10, y=84, w=150, h=22)
-    sel_search_max = p_search_s.select(["100", "300", "500", "1000"], x=168, y=80, w=100, h=26)
-    p_search_s.label("Exclude Folders:", x=10, y=122, w=150, h=22)
-    in_search_excl = p_search_s.input("", x=10, y=148, w=384, h=26)
-
-    # 4. Toolchain & LSP Panel
-    p_tool = sw.panel(x=198, y=12, w=414, h=338, border=False)
-    p_tool.label("Toolchain & LSP", x=10, y=8, w=200, h=22)
-    p_tool.label("Compiler Path (blank = auto-detect):", x=10, y=44, w=260, h=22)
-    in_compiler = p_tool.input("", x=10, y=68, w=384, h=26)
-    p_tool.label("Default Optimization:", x=10, y=108, w=150, h=22)
-    sel_opt = p_tool.select(["-O0", "-O1", "-O2", "-O3"], x=168, y=104, w=100, h=26)
-    chk_ac_dot = p_tool.checkbox("Auto-Trigger LSP Completion on '.'", x=10, y=148, w=280, h=24, checked=True)
-    chk_inlay_hints = p_tool.checkbox("Show Inferred Type Inlay Hints (LSP)", x=10, y=180, w=300, h=24, checked=True)
-
-    # Bottom Action Bar
-    sw.button("Reset Defaults", x=12, y=362, w=116, h=28, on_click=fn_ptr(on_settings_reset))
-    sw.button("Apply", x=364, y=362, w=76, h=28, on_click=fn_ptr(on_settings_apply))
-    sw.button("OK", x=446, y=362, w=76, h=28, on_click=fn_ptr(on_settings_ok))
-    sw.button("Cancel", x=528, y=362, w=82, h=28, on_click=fn_ptr(on_settings_cancel))
-
-    st.settings_dlg = state.SettingsDlg(
-        sw, p_app, p_ed, p_search_s, p_tool,
-        sel_theme, sel_out_sz, sel_ed_font, sel_ed_sz, sel_tab_sz,
-        chk_line_nums, chk_fmt_save, chk_search_case, sel_search_max,
-        in_search_excl, in_compiler, sel_opt, chk_ac_dot, chk_inlay_hints
-    )
-    _settings_populate_controls()
-    _settings_show_cat("Appearance")
-    sw.set_theme(st.settings.theme)
-    sw.show_modal()
-    st.settings_dlg = None
+    settings_ui.open_settings_dialog(win, st, il, ICO_FOLDER, apply_all_settings, _set_status)
 end
 
 def on_find(_: int) -> void
-    dlg = win.dialog("Find / Replace", width=400, height=145)
-    dlg.label("Search:", x=12, y=16, w=60, h=22)
-    q_in = dlg.input("", x=76, y=14, w=210, h=24)
-    dlg.label("Replace:", x=12, y=50, w=60, h=22)
-    r_in = dlg.input("", x=76, y=48, w=210, h=24)
-    st.find_in = q_in
-    st.replace_in = r_in
-    dlg.button("Find Next", x=294, y=14, w=90, h=24, on_click=fn_ptr(do_find_next))
-    dlg.button("Replace All", x=294, y=48, w=90, h=24, on_click=fn_ptr(do_replace_all))
-    dlg.show()
+    palettes_ui.open_find_replace_dialog(
+        win,
+        fn(q: str) -> void
+            idx = active_tab_index()
+            if q != "" and idx >= 0 and idx < len(st.tabs)
+                st.tabs[idx].editor.find(q)
+            end
+        end,
+        _replace_all_in_active
+    )
 end
 
 def on_show_explorer(_: int) -> void
@@ -3027,7 +2080,22 @@ def on_save_split_editor(_: int) -> void
         return
     end
     if let sed = st.split_ed
-        fs.write_text(st.split_path, sed.text())
+        txt = sed.text()
+        try
+            fs.write_text(st.split_path, txt)
+        catch err
+            sb.set_text(f"Split save failed: {err}")
+            append_output(f"[Save Error] {st.split_path}: {err}")
+            return
+        end
+        sp_norm = tabs.norm_path(st.split_path)
+        for ti in range(len(st.tabs))
+            if st.tabs[ti].is_open and tabs.norm_path(st.tabs[ti].path) == sp_norm
+                st.tabs[ti].editor.set_text(txt)
+                st.tabs[ti].dirty = False
+                update_tab_title(ti)
+            end
+        end
         sb.set_text(f"Saved split file: {path.basename(st.split_path)}")
     end
 end
@@ -3035,6 +2103,7 @@ end
 def on_close_split_editor(_: int) -> void
     if st.split_pane >= 0
         dock.close_pane(st.split_pane)
+        st.split_path = ""
         sb.set_text("Closed Split Editor")
     end
 end
@@ -3076,7 +2145,7 @@ def rebuild_recent_menus() -> void
     mf = st.m_rec_files
     md = st.m_rec_folders
     if mf != None and md != None
-        recents.rebuild_menus(mf, md, st.settings.recent_files, st.settings.recent_folders, _rf_cb, _rd_cb)
+        recents.rebuild_menus(mf, md, st.settings.recent_files, st.settings.recent_folders, _open_recent_file, _open_recent_folder)
     end
 end
 
@@ -3122,11 +2191,12 @@ def on_toggle_breakpoint(_: int) -> void
         return
     end
     cur = tab.editor.get_marker(ln)
+    fp_norm = tabs.norm_path(tab.path)
     if cur == 1
-        tab.editor.set_marker(ln, 3 if (st.dbg_paused and st.dbg_cur_file == tab.path and st.dbg_cur_line == ln) else 0)
+        tab.editor.set_marker(ln, 3 if (st.dbg_paused and tabs.norm_path(st.dbg_cur_file) == fp_norm and st.dbg_cur_line == ln) else 0)
         kept: list[state.BreakpointEntry] = []
         for bp in st.breakpoints
-            if not (bp.file == tab.path and bp.line == ln)
+            if not (tabs.norm_path(bp.file) == fp_norm and bp.line == ln)
                 kept.append(bp)
             end
         end
@@ -3168,11 +2238,12 @@ def on_eval_cursor(_: int) -> void
 end
 
 def on_debug_start(_: int) -> void
+    debug.stop_session(st)
     proj = find_project_dir()
     target_src = ""
     run_cwd = ""
     build_args: list[str] = []
-    dbg_exe = path.join(fs.temp_dir(), "newpy_debug_target.exe")
+    dbg_exe = path.join(fs.temp_dir(), f"newpy_debug_target_{os.pid()}.exe")
     if proj != ""
         save_all_open_files()
         idx = active_tab_index()
@@ -3415,15 +2486,7 @@ def reload_plugins() -> void
 end
 
 def show_plugin_html_panel(title: str, html: str) -> void
-    pw = win.dialog(title, 760, 520)
-    dialogs.center_dialog(win, pw, 760, 520)
-    hl = pw.html_lite(0, 0, 760, 520)
-    hl.set_html(html)
-    root = gui.VBox(padding=0, gap=0)
-    root.add(hl.hwnd(), weight=1)
-    pw.set_vbox(root)
-    pw.set_theme(st.theme)
-    pw.show_modal()
+    plugins_ui.show_plugin_html_panel(win, st.theme, title, html)
 end
 
 def apply_plugin_actions(res: plugins.PluginResult, pname: str, interactive: bool = True) -> void
@@ -3536,76 +2599,11 @@ def run_plugin_hooks(event: str, filepath: str, text: str) -> void
     end
 end
 
-def _pl_apply_filter() -> void
-    pi = st.pl_in
-    pt = st.pl_tbl
-    if pi == None or pt == None
-        return
-    end
-    q = pi.value().strip().lower()
-    pt.clear()
-    st.pl_shown_cmds = []
-    cmds = plugins.enabled_commands(st.plugin_specs, st.settings.disabled_plugins)
-    for c in cmds
-        hay = (c.plugin_name + " " + c.title + " " + c.id).lower()
-        if q == "" or q in hay
-            st.pl_shown_cmds.append(c)
-            pt.add_row([c.title, f"{c.plugin_name} ({c.id})"])
-        end
-    end
-end
-
-def on_pl_filter(_: int) -> void
-    _pl_apply_filter()
-end
-
-def on_pl_change() -> void
-    _pl_apply_filter()
-end
-
-def on_pl_select(row: int) -> void
-    if row < 0 or row >= len(st.pl_shown_cmds)
-        return
-    end
-    cmd = st.pl_shown_cmds[row]
-    pw = st.pl_win
-    if pw != None
-        pw.end_modal()
-    end
-    run_plugin_command(cmd)
-end
-
-def on_pl_run_first(_: int) -> void
-    if len(st.pl_shown_cmds) > 0
-        on_pl_select(0)
-    end
-end
-
 def on_plugin_palette(_: int) -> void
     if len(st.plugin_specs) == 0
         reload_plugins()
     end
-    pw = gui.Window("Plugin Commands", 580, 380)
-    dialogs.center_dialog(win, pw, 580, 380)
-    pi = pw.input("", x=0, y=0, w=340, h=26)
-    pb1 = pw.button("Filter", x=0, y=0, w=74, h=26, on_click=fn_ptr(on_pl_filter))
-    pb2 = pw.button("Run 1st", x=0, y=0, w=82, h=26, on_click=fn_ptr(on_pl_run_first))
-    pt = pw.table(["Command", "Plugin"], x=0, y=0, w=540, h=284)
-    pw.set_vbox(dialogs.build_dual_picker_layout(pi.handle, pb1.handle, pb2.handle, pt.handle))
-    pt.set_col_width(0, 310)
-    pt.set_col_width(1, 210)
-    pt.on_select(fn_ptr(on_pl_select))
-    pw.on_command(pi.hwnd(), 768, fn_ptr(on_pl_change))
-    st.pl_win = pw
-    st.pl_in = pi
-    st.pl_tbl = pt
-    _pl_apply_filter()
-    pw.set_theme(st.theme)
-    pi.focus()
-    pw.show_modal()
-    st.pl_win = None
-    st.pl_in = None
-    st.pl_tbl = None
+    plugins_ui.open_plugin_palette_dialog(win, st, run_plugin_command)
 end
 
 def on_reload_plugins(_: int) -> void
@@ -3620,131 +2618,20 @@ def on_list_plugins(_: int) -> void
     if len(st.plugin_specs) == 0
         reload_plugins()
     end
-    html = plugins.render_installed_plugins_html(st.plugin_specs, st.workspace, st.settings.disabled_plugins, st.plugin_daemons)
-    show_plugin_html_panel("Installed Mini-IDE Plugins", html)
-end
-
-
-def _pm_refresh_table() -> void
-    pt = st.pm_tbl
-    if pt == None
-        return
-    end
-    pt.clear()
-    for sp in st.plugin_specs
-        dis = plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
-        status = "Disabled"
-        if not dis
-            if sp.mode == "daemon"
-                status = "Running (daemon)" if plugins.is_daemon_running(st.plugin_daemons, sp.name) else "Enabled (idle)"
-            else
-                status = "Enabled"
-            end
-        end
-        pt.add_row([sp.name, sp.version, sp.mode, status, f"{len(sp.commands)} cmd / {len(sp.hooks)} hook"])
-    end
-end
-
-def _pm_selected_spec() -> plugins.PluginSpec?
-    pt = st.pm_tbl
-    if pt != None
-        row = pt.selected_row()
-        if row >= 0 and row < len(st.plugin_specs)
-            st.pm_sel_name = st.plugin_specs[row].name
-            return st.plugin_specs[row]
-        end
-    end
-    if st.pm_sel_name != ""
-        return plugins.find_plugin(st.plugin_specs, st.pm_sel_name)
-    end
-    return None
-end
-
-def on_pm_toggle(_: int) -> void
-    sp = _pm_selected_spec()
-    if sp == None
-        return
-    end
-    if plugins.is_plugin_disabled(sp.name, st.settings.disabled_plugins)
-        kept: list[str] = []
-        for d in st.settings.disabled_plugins
-            if d != sp.name
-                kept.append(d)
-            end
-        end
-        st.settings.disabled_plugins = kept
-        sb.set_text(f"Enabled plugin: {sp.name}")
-    else
-        st.settings.disabled_plugins.append(sp.name)
-        plugins.stop_daemon(st.plugin_daemons, sp.name)
-        replace_problems_for_source("plugin:" + sp.name, "", [])
-        sb.set_text(f"Disabled plugin: {sp.name}")
-    end
-    config.save_settings(st.settings)
-    _pm_refresh_table()
-end
-
-def on_pm_restart(_: int) -> void
-    sp = _pm_selected_spec()
-    if sp == None
-        return
-    end
-    if sp.mode != "daemon"
-        sb.set_text(f"Plugin '{sp.name}' is not a daemon (mode: {sp.mode})")
-        return
-    end
-    plugins.stop_daemon(st.plugin_daemons, sp.name)
-    sb.set_text(f"Reset daemon: {sp.name} (starts on next use)")
-    _pm_refresh_table()
-end
-
-def on_pm_reload(_: int) -> void
-    reload_plugins()
-    _pm_refresh_table()
-    sb.set_text(f"Reloaded {len(st.plugin_specs)} plugin(s)")
-end
-
-def on_pm_close(_: int) -> void
-    pw = st.pm_win
-    if pw != None
-        pw.end_modal()
-    end
+    plugins_ui.open_installed_plugins_dialog(win, st)
 end
 
 def on_manage_plugins(_: int) -> void
     if len(st.plugin_specs) == 0
         reload_plugins()
     end
-    pw = win.dialog("Plugin Manager", 680, 420)
-    dialogs.center_dialog(win, pw, 680, 420)
-    pt = pw.table(["Plugin", "Ver", "Mode", "Status", "Capabilities"], x=0, y=0, w=640, h=310)
-    pt.set_col_width(0, 140)
-    pt.set_col_width(1, 56)
-    pt.set_col_width(2, 74)
-    pt.set_col_width(3, 150)
-    pt.set_col_width(4, 190)
-    b_tog = pw.button("Enable / Disable", x=0, y=0, w=126, h=28, on_click=fn_ptr(on_pm_toggle))
-    b_rst = pw.button("Reset Daemon", x=0, y=0, w=120, h=28, on_click=fn_ptr(on_pm_restart))
-    b_rel = pw.button("Reload All", x=0, y=0, w=96, h=28, on_click=fn_ptr(on_pm_reload))
-    b_cls = pw.button("Close", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_pm_close))
-    brow = gui.HBox(padding=0, gap=8)
-    brow.add(b_tog.handle, width=126, height=28)
-    brow.add(b_rst.handle, width=120, height=28)
-    brow.add(b_rel.handle, width=96, height=28)
-    brow.add_spacer(weight=1)
-    brow.add(b_cls.handle, width=84, height=28)
-    root = gui.VBox(padding=12, gap=10)
-    root.add(pt.handle, weight=1)
-    root.add_hbox(brow, height=28)
-    pw.set_vbox(root)
-    st.pm_win = pw
-    st.pm_tbl = pt
-    _pm_refresh_table()
-    pw.set_theme(st.theme)
-    pw.show_modal()
-    st.pm_win = None
-    st.pm_tbl = None
-    st.pm_sel_name = ""
+    plugins_ui.open_plugin_manager_dialog(
+        win,
+        st,
+        reload_plugins,
+        fn(pname: str) -> void => replace_problems_for_source("plugin:" + pname, "", []),
+        _set_status
+    )
 end
 
 m_plugins = win.menu("Plugins")
@@ -3837,14 +2724,7 @@ def on_drop_files(paths_nl: str) -> void
             continue
         end
         if fs.is_dir(p)
-            st.workspace = p
-            reload_plugins()
-            sync_terminal_cwd(p)
-            st.settings.recent_folders = config.add_recent(st.settings.recent_folders, p)
-            save_ide_config()
-            rebuild_recent_menus()
-            refresh_explorer()
-            sb.set_text(f"Workspace | {p}")
+            switch_workspace(p)
         else
             open_file_path(p)
         end
@@ -3866,23 +2746,13 @@ end
 def on_tab_ctx_save(pane_idx: int) -> void
     idx = _tab_idx_for_pane(pane_idx)
     if idx >= 0
-        p = save_tab(idx)
-        if p != ""
-            check_file(p, st.tabs[idx].editor)
-            refresh_outline()
-        end
+        save_and_postprocess_tab(idx)
     end
 end
 
 def on_tab_ctx_close(pane_idx: int) -> void
     idx = _tab_idx_for_pane(pane_idx)
-    if idx >= 0
-        if not confirm_close_tab(idx)
-            return
-        end
-        st.tabs[idx].is_open = False
-        st.tabs[idx].dirty = False
-        dock.close_pane(st.tabs[idx].pane)
+    if close_tab_at(idx)
         refresh_outline()
         sb.set_text("Closed tab")
     end
@@ -3892,11 +2762,7 @@ def on_tab_ctx_close_others(pane_idx: int) -> void
     i = 0
     while i < len(st.tabs)
         if st.tabs[i].is_open and st.tabs[i].pane != pane_idx
-            if confirm_close_tab(i)
-                st.tabs[i].is_open = False
-                st.tabs[i].dirty = False
-                dock.close_pane(st.tabs[i].pane)
-            end
+            close_tab_at(i)
         end
         i = i + 1
     end
@@ -3908,11 +2774,7 @@ def on_tab_ctx_close_all(_: int) -> void
     i = 0
     while i < len(st.tabs)
         if st.tabs[i].is_open
-            if confirm_close_tab(i)
-                st.tabs[i].is_open = False
-                st.tabs[i].dirty = False
-                dock.close_pane(st.tabs[i].pane)
-            end
+            close_tab_at(i)
         end
         i = i + 1
     end
@@ -3988,15 +2850,7 @@ def on_welcome_link(href: str) -> void
         if idx >= 0 and idx < len(st.welcome_paths)
             target = st.welcome_paths[idx]
             if fs.is_dir(target)
-                st.workspace = target
-                reload_plugins()
-                sync_terminal_cwd(target)
-                st.settings.recent_folders = config.add_recent(st.settings.recent_folders, target)
-                save_ide_config()
-                rebuild_recent_menus()
-                refresh_explorer()
-                refresh_welcome_html()
-                sb.set_text(f"Workspace | {target}", 0)
+                switch_workspace(target, True)
             end
         end
     end
@@ -4032,36 +2886,12 @@ def _resolve_target_dir(label: str) -> str
     return d if d != "" else st.workspace
 end
 
-def on_fa_cancel(_: int) -> void
-    fw = st.fa_win
-    if fw != None
-        fw.close()
-    end
-end
-
-def on_fa_ok(_: int) -> void
-    fi = st.fa_in
-    fw = st.fa_win
-    if fi == None or fw == None
-        return
-    end
-    name = fi.value().strip()
-    if name == ""
-        return
-    end
-    mode = st.fa_mode
-    target = st.fa_target
-    fw.close()
+def _do_file_action(mode: str, target: str, name: str, tpl: str) -> void
     if mode == "new_file"
         full = path.join(target, name)
         if fs.exists(full)
             gui.alert("New File", f"File already exists: {name}")
             return
-        end
-        tpl = "Module (empty)"
-        ft = st.fa_tpl
-        if ft != None
-            tpl = ft.value().strip()
         end
         body = ""
         if tpl == "Runnable Script (main)"
@@ -4071,7 +2901,12 @@ def on_fa_ok(_: int) -> void
         elif full.lower().endswith(".np")
             body = f"# {name}\n\n"
         end
-        fs.write_text(full, body)
+        try
+            fs.write_text(full, body)
+        catch err
+            gui.alert("New File", f"Failed to create file: {err}")
+            return
+        end
         refresh_explorer()
         open_file_path(full)
         sb.set_text(f"Created | {full}", 0)
@@ -4091,9 +2926,10 @@ def on_fa_ok(_: int) -> void
             return
         end
         if fs.rename(target, new_p)
+            t_norm = tabs.norm_path(target)
             i = 0
             while i < len(st.tabs)
-                if st.tabs[i].path == target
+                if tabs.norm_path(st.tabs[i].path) == t_norm
                     st.tabs[i].path = new_p
                     update_tab_title(i)
                 end
@@ -4108,45 +2944,7 @@ def on_fa_ok(_: int) -> void
 end
 
 def _open_file_action_dialog(title: str, prompt: str, default_val: str, mode: str, target: str, show_tpl: bool, default_tpl: str) -> void
-    h = 195 if show_tpl else 155
-    fw = gui.Window(title, 440, h)
-    dialogs.center_dialog(win, fw, 440, h)
-    flbl = fw.label(prompt, x=0, y=0, w=396, h=20)
-    fi = fw.input(default_val, x=0, y=0, w=396, h=26)
-    ft: gui.Input? = None
-    root = gui.VBox(padding=14, gap=8)
-    root.add(flbl.handle, height=20)
-    root.add(fi.handle, height=26)
-    if show_tpl
-        tlbl = fw.label("Template:", x=0, y=0, w=76, h=22)
-        sel = fw.select(["Module (empty)", "Runnable Script (main)", "Unit Test (*_test.np)"], x=0, y=0, w=314, h=26)
-        sel.set_value(default_tpl)
-        ft = sel
-        trow = gui.HBox(padding=0, gap=8)
-        trow.add(tlbl.handle, width=76, height=22, align="center")
-        trow.add(sel.handle, weight=1, height=26, align="center")
-        root.add_hbox(trow, height=28)
-    end
-    fok = fw.button("OK", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_fa_ok))
-    fcan = fw.button("Cancel", x=0, y=0, w=84, h=28, on_click=fn_ptr(on_fa_cancel))
-    brow = gui.HBox(padding=0, gap=8)
-    brow.add_spacer(weight=1)
-    brow.add(fok.handle, width=84, height=28)
-    brow.add(fcan.handle, width=84, height=28)
-    root.add_spacer(weight=1)
-    root.add_hbox(brow, height=28)
-    fw.set_vbox(root)
-    st.fa_win = fw
-    st.fa_in = fi
-    st.fa_tpl = ft
-    st.fa_mode = mode
-    st.fa_target = target
-    fw.set_theme(st.settings.theme)
-    fi.focus()
-    fw.show_modal()
-    st.fa_win = None
-    st.fa_in = None
-    st.fa_tpl = None
+    palettes_ui.open_file_action_dialog(win, st, title, prompt, default_val, show_tpl, default_tpl, fn(name: str, tpl: str) -> void => _do_file_action(mode, target, name, tpl))
 end
 
 def on_tree_ctx_new_file(label: str) -> void
@@ -4188,9 +2986,10 @@ def on_tree_ctx_delete(label: str) -> void
     end
     ok = fs.remove_all(p) if fs.is_dir(p) else fs.remove(p)
     if ok
+        p_norm = tabs.norm_path(p)
         i = 0
         while i < len(st.tabs)
-            if st.tabs[i].path == p
+            if tabs.norm_path(st.tabs[i].path) == p_norm
                 st.tabs[i].is_open = False
                 st.tabs[i].dirty = False
                 dock.close_pane(st.tabs[i].pane)

@@ -180,10 +180,16 @@ def _parse_str_list(raw: str) -> list[str]
     cur = ""
     in_q = False
     qch = ""
+    esc = False
     for i in range(len(inner))
         ch = inner[i]
         if in_q
-            if ch == qch
+            if esc
+                cur = cur + ch
+                esc = False
+            elif ch == "\\"
+                esc = True
+            elif ch == qch
                 in_q = False
             else
                 cur = cur + ch
@@ -371,11 +377,13 @@ def default_plugin_dirs(workspace: str) -> list[str]
     if sys.is_windows()
         appdata = os.getenv_or("APPDATA", "")
         if appdata != ""
+            dirs.append(path.join(path.join(appdata, "NewPyMiniIDE"), "plugins"))
             dirs.append(path.join(path.join(appdata, "mini_ide"), "plugins"))
         end
     else
         home = os.getenv_or("HOME", "")
         if home != ""
+            dirs.append(path.join(path.join(path.join(home, ".config"), "NewPyMiniIDE"), "plugins"))
             dirs.append(path.join(path.join(path.join(home, ".config"), "mini_ide"), "plugins"))
         end
     end

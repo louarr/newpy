@@ -138,54 +138,6 @@ class CallHierEntry
     end
 end
 
-class SettingsDlg
-    win: gui.Window
-    p_app: gui.Panel
-    p_ed: gui.Panel
-    p_search: gui.Panel
-    p_tool: gui.Panel
-    sel_theme: gui.Input
-    sel_out_sz: gui.Input
-    sel_ed_font: gui.Input
-    sel_ed_sz: gui.Input
-    sel_tab_sz: gui.Input
-    chk_line_nums: gui.Checkbox
-    chk_fmt_save: gui.Checkbox
-    chk_search_case: gui.Checkbox
-    sel_search_max: gui.Input
-    in_search_excl: gui.Input
-    in_compiler: gui.Input
-    sel_opt: gui.Input
-    chk_ac_dot: gui.Checkbox
-    chk_inlay_hints: gui.Checkbox
-
-    def __init__(self, win: gui.Window, p_app: gui.Panel, p_ed: gui.Panel, p_search: gui.Panel, p_tool: gui.Panel,
-                 sel_theme: gui.Input, sel_out_sz: gui.Input, sel_ed_font: gui.Input, sel_ed_sz: gui.Input,
-                 sel_tab_sz: gui.Input, chk_line_nums: gui.Checkbox, chk_fmt_save: gui.Checkbox,
-                 chk_search_case: gui.Checkbox, sel_search_max: gui.Input, in_search_excl: gui.Input,
-                 in_compiler: gui.Input, sel_opt: gui.Input, chk_ac_dot: gui.Checkbox, chk_inlay_hints: gui.Checkbox)
-        self.win = win
-        self.p_app = p_app
-        self.p_ed = p_ed
-        self.p_search = p_search
-        self.p_tool = p_tool
-        self.sel_theme = sel_theme
-        self.sel_out_sz = sel_out_sz
-        self.sel_ed_font = sel_ed_font
-        self.sel_ed_sz = sel_ed_sz
-        self.sel_tab_sz = sel_tab_sz
-        self.chk_line_nums = chk_line_nums
-        self.chk_fmt_save = chk_fmt_save
-        self.chk_search_case = chk_search_case
-        self.sel_search_max = sel_search_max
-        self.in_search_excl = in_search_excl
-        self.in_compiler = in_compiler
-        self.sel_opt = sel_opt
-        self.chk_ac_dot = chk_ac_dot
-        self.chk_inlay_hints = chk_inlay_hints
-    end
-end
-
 class IdeState
     settings: config.IdeSettings
     workspace: str
@@ -199,8 +151,6 @@ class IdeState
     running_proc: subprocess.Popen?
     running_label: str
     running_output: str
-    find_in: gui.Input?
-    replace_in: gui.Input?
     m_rec_files: gui.Menu?
     m_rec_folders: gui.Menu?
     comp_prefix: str
@@ -225,65 +175,32 @@ class IdeState
     dbg_bp_reqs: list[BpSyncReq]
     eval_in: gui.Input?
     search_hits: list[SearchHit]
-    qo_win: gui.Window?
-    qo_in: gui.Input?
-    qo_tbl: gui.Table?
-    qo_all_paths: list[str]
-    qo_all_rels: list[str]
-    qo_shown_paths: list[str]
     ch_entries: list[CallHierEntry]
     ch_in_node: ptr?
     ch_out_node: ptr?
-    settings_dlg: SettingsDlg?
     welcome_pane: int
     welcome_hl: gui.HtmlLite?
     welcome_paths: list[str]
     welcome_is_dir: list[bool]
-    fa_win: gui.Window?
-    fa_in: gui.Input?
-    fa_tpl: gui.Input?
-    fa_mode: str
-    fa_target: str
     term_proc: subprocess.Popen?
     term_cwd: str
     term_output: str
     term_history: list[str]
     term_hist_idx: int
     term_draft: str
-    gl_win: gui.Window?
-    gl_in: gui.Input?
-    gs_win: gui.Window?
-    gs_in: gui.Input?
-    gs_tbl: gui.Table?
-    gs_lines: list[int]
     git_branch: str
     git_status: dict[str, str]
     git_icons: dict[str, int]
-    rn_win: gui.Window?
-    rn_in: gui.Input?
-    rn_old: str
-    git_commit_win: gui.Window?
-    git_commit_in: gui.Input?
     term_err_idx: int
     watch_exprs: list[str]
     watch_vals: list[str]
     split_path: str
     split_pane: int
     split_ed: gui.CodeEditor?
-    ws_win: gui.Window?
-    ws_in: gui.Input?
-    ws_tbl: gui.Table?
-    ws_paths: list[str]
-    ws_lines: list[int]
     plugin_specs: list[plugins.PluginSpec]
-    pl_win: gui.Window?
-    pl_in: gui.Input?
-    pl_tbl: gui.Table?
-    pl_shown_cmds: list[plugins.PluginCommand]
     plugin_daemons: list[plugins.PluginDaemon]
-    pm_win: gui.Window?
-    pm_tbl: gui.Table?
-    pm_sel_name: str
+    edit_dirty_lsp: bool
+    edit_last_ms: int
 
     def __init__(self)
         self.settings = config.load_settings(os.getcwd())
@@ -298,8 +215,6 @@ class IdeState
         self.running_proc = None
         self.running_label = ""
         self.running_output = ""
-        self.find_in = None
-        self.replace_in = None
         self.m_rec_files = None
         self.m_rec_folders = None
         self.comp_prefix = ""
@@ -324,25 +239,13 @@ class IdeState
         self.dbg_bp_reqs = []
         self.eval_in = None
         self.search_hits = []
-        self.qo_win = None
-        self.qo_in = None
-        self.qo_tbl = None
-        self.qo_all_paths = []
-        self.qo_all_rels = []
-        self.qo_shown_paths = []
         self.ch_entries = []
         self.ch_in_node = None
         self.ch_out_node = None
-        self.settings_dlg = None
         self.welcome_pane = -1
         self.welcome_hl = None
         self.welcome_paths = []
         self.welcome_is_dir = []
-        self.fa_win = None
-        self.fa_in = None
-        self.fa_tpl = None
-        self.fa_mode = ""
-        self.fa_target = ""
         self.term_proc = None
         self.term_cwd = self.workspace
         self.term_output = ""
@@ -352,39 +255,18 @@ class IdeState
         end
         self.term_hist_idx = len(self.term_history)
         self.term_draft = ""
-        self.gl_win = None
-        self.gl_in = None
-        self.gs_win = None
-        self.gs_in = None
-        self.gs_tbl = None
-        self.gs_lines = []
         self.git_branch = ""
         self.git_status = {}
         self.git_icons = {}
-        self.rn_win = None
-        self.rn_in = None
-        self.rn_old = ""
-        self.git_commit_win = None
-        self.git_commit_in = None
         self.term_err_idx = 0
         self.watch_exprs = []
         self.watch_vals = []
         self.split_path = ""
         self.split_pane = -1
         self.split_ed = None
-        self.ws_win = None
-        self.ws_in = None
-        self.ws_tbl = None
-        self.ws_paths = []
-        self.ws_lines = []
         self.plugin_specs = []
-        self.pl_win = None
-        self.pl_in = None
-        self.pl_tbl = None
-        self.pl_shown_cmds = []
         self.plugin_daemons = []
-        self.pm_win = None
-        self.pm_tbl = None
-        self.pm_sel_name = ""
+        self.edit_dirty_lsp = False
+        self.edit_last_ms = 0
     end
 end

@@ -2,6 +2,10 @@
 import path
 import state
 
+def norm_path(p: str) -> str
+    return p.replace("\\", "/").lower()
+end
+
 def format_tab_title(fpath: str, dirty: bool) -> str
     name = "Untitled.np"
     if fpath != ""
@@ -25,10 +29,10 @@ def find_tab_by_pane(tabs: list[state.EditorTab], pane_idx: int) -> int
 end
 
 def find_open_tab_by_path(tabs: list[state.EditorTab], fpath: str) -> int
-    target = fpath.lower()
+    target = norm_path(fpath)
     i = 0
     while i < len(tabs)
-        if tabs[i].is_open and tabs[i].path.lower() == target
+        if tabs[i].is_open and norm_path(tabs[i].path) == target
             return i
         end
         i = i + 1

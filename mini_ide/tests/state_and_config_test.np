@@ -1,5 +1,6 @@
 import state
 import config
+import tabs
 
 def main() -> void
     # 1. IdeState initialization (empty runtime collections, theme synced with settings)
@@ -18,6 +19,11 @@ def main() -> void
     xs = config.add_recent(xs, "y.np", 2)
     xs = config.add_recent(xs, "z.np", 2)
     assert(len(xs) == 2 and xs[0] == "z.np" and xs[1] == "y.np", "add_recent LRU")
+
+    # 4. Exclude parsing & path normalization
+    excl = config.parse_excludes(".git, Build , , target")
+    assert(len(excl) == 3 and config.is_excluded_name("BUILD", excl) and not config.is_excluded_name("src", excl), "parse_excludes")
+    assert(tabs.norm_path("C:\\Proj\\Src\\Main.np") == "c:/proj/src/main.np", "norm_path")
 end
 
 main()

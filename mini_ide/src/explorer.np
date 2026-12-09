@@ -3,6 +3,7 @@ import fs
 import path
 import state
 import git
+import config
 
 def find_project_dir(workspace: str) -> str
     if fs.exists(path.join(workspace, "newpy.toml"))
@@ -27,13 +28,18 @@ def _unique_label(st: state.IdeState, name: str, rel_prefix: str) -> str
     return f"{name} ({rel_prefix})"
 end
 
-def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_path: str, rel_prefix: str, depth: int, ico_folder: int, ico_file: int) -> void
+def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_path: str, rel_prefix: str, depth: int, ico_folder: int, ico_file: int, excludes: list[str]) -> void
     if depth > 5
         return
     end
-    entries = fs.listdir(dir_path)
+    entries: list[str] = []
+    try
+        entries = fs.listdir(dir_path)
+    catch _
+        return
+    end
     for name in entries
-        if name == "target" or name == ".git" or name == "build" or name == "node_modules" or name == "__pycache__" or name == ".vs"
+        if config.is_excluded_name(name, excludes)
             continue
         end
         full = path.join(dir_path, name)
@@ -42,7 +48,7 @@ def _populate_dir(st: state.IdeState, tv: gui.TreeView, parent_node: ptr, dir_pa
         if fs.is_dir(full)
             node = tv.add_child(parent_node, disp, ico_folder)
             st.tree_entries.append(state.TreeEntry(disp, full))
-            _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file)
+            _populate_dir(st, tv, node, full, rel_lbl, depth + 1, ico_folder, ico_file, excludes)
         else
             file_ico = ico_file
             if rel_lbl in st.git_status
@@ -71,7 +77,8 @@ def refresh(st: state.IdeState, tv: gui.TreeView, ico_folder: int, ico_file: int
     end
     root = tv.add_root(root_name, ico_folder)
     st.tree_entries.append(state.TreeEntry(root_name, st.workspace))
-    _populate_dir(st, tv, root, st.workspace, "", 0, ico_folder, ico_file)
+    excludes = config.parse_excludes(st.settings.search_excludes)
+    _populate_dir(st, tv, root, st.workspace, "", 0, ico_folder, ico_file, excludes)
     tv.expand(root)
 end
 

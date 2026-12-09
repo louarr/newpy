@@ -1,23 +1,35 @@
 import fs
 import path
 import explorer
+import config
 
 def lang_display_name(fpath: str) -> str
-    lang = explorer.detect_language(fpath)
-    if lang == "newpy"
-        return "NewPy"
-    elif lang == "json"
-        return "JSON"
-    elif lang == "toml"
+    lo = fpath.lower()
+    if lo.endswith(".toml")
         return "TOML"
+    elif lo.endswith(".md")
+        return "Markdown"
+    end
+    lang = explorer.detect_language(fpath)
+    if lang == "json"
+        return "JSON"
     elif lang == "c"
         return "C / C++"
     elif lang == "python"
         return "Python"
+    elif lang == "js"
+        return "JavaScript / TypeScript"
+    elif lang == "sql"
+        return "SQL"
+    elif lang == "html"
+        return "HTML"
     elif lang == "xml"
         return "XML"
-    elif lang == "markdown"
-        return "Markdown"
+    elif lang == "newpy"
+        if fpath == "" or lo.endswith(".np")
+            return "NewPy"
+        end
+        return "Plain Text"
     end
     return "Plain Text"
 end
@@ -57,18 +69,25 @@ def filter_indices(items: list[str], query: str) -> list[int]
     return out
 end
 
-def collect_ws_files(dir_path: str, prefix: str, depth: int, out_paths: list[str], out_rels: list[str]) -> void
+def collect_ws_files(dir_path: str, prefix: str, depth: int, out_paths: list[str], out_rels: list[str], excludes: list[str] = []) -> void
     if depth > 5 or len(out_paths) >= 400
         return
     end
-    for name in fs.listdir(dir_path)
-        if name == ".git" or name == "build" or name == "target" or name == "node_modules" or name == "__pycache__" or name == ".vs"
+    eff_excl = excludes if len(excludes) > 0 else config.parse_excludes(".git, build, target, node_modules, __pycache__, .vs")
+    entries: list[str] = []
+    try
+        entries = fs.listdir(dir_path)
+    catch _
+        return
+    end
+    for name in entries
+        if config.is_excluded_name(name, eff_excl)
             continue
         end
         full = path.join(dir_path, name)
         rel = name if prefix == "" else prefix + "/" + name
         if fs.is_dir(full)
-            collect_ws_files(full, rel, depth + 1, out_paths, out_rels)
+            collect_ws_files(full, rel, depth + 1, out_paths, out_rels, eff_excl)
         else
             if explorer.is_supported_file(full) or is_image_file(full)
                 out_paths.append(full)

@@ -2,6 +2,7 @@ import fs
 import json
 import subprocess
 import time
+import url
 
 class _LspClient
     proc: subprocess.Popen?
@@ -14,6 +15,7 @@ class _LspClient
     pending_ids: list[int]
     pending_kinds: list[str]
     pending_meta: list[str]
+    queued_msgs: list[str]
 
     def __init__(self)
         self.proc = None
@@ -26,6 +28,7 @@ class _LspClient
         self.pending_ids = []
         self.pending_kinds = []
         self.pending_meta = []
+        self.queued_msgs = []
     end
 end
 
@@ -48,6 +51,7 @@ def shutdown() -> void
         _client.pending_ids = []
         _client.pending_kinds = []
         _client.pending_meta = []
+        _client.queued_msgs = []
     end
 end
 
@@ -68,12 +72,19 @@ def _path_to_uri(fpath: str) -> str
     if fpath == ""
         return "file:///untitled.np"
     end
-    return "file:///" + fpath.replace("\\", "/")
+    return url.from_file_path(fpath).to_str()
 end
 
 def _uri_to_path(uri: str) -> str
     if uri == ""
         return ""
+    end
+    pr = url.try_parse(uri)
+    if pr.is_ok()
+        fr = url.to_file_path(pr.unwrap())
+        if fr.is_ok()
+            return fr.unwrap()
+        end
     end
     p = uri
     if p.startswith("file:///")
@@ -117,6 +128,10 @@ def _pop_lsp_messages() -> list[str]
             _client.buf = _client.buf[hdr_end + sep_len:]
             continue
         end
+        if cl < 0
+            _client.buf = _client.buf[hdr_end + sep_len:]
+            continue
+        end
         body_start = hdr_end + sep_len
         if len(_client.buf) < body_start + cl
             break
@@ -141,6 +156,7 @@ def _wait_response_by_id(p: subprocess.Popen, target_id: int, max_tries: int) ->
                     if json.get_int(root, "id", -1) == target_id
                         return msg
                     end
+                    _client.queued_msgs.append(msg)
                 catch err
                 end
             end
@@ -182,6 +198,7 @@ def _ensure_client(compiler: str) -> bool
     _client.pending_ids = []
     _client.pending_kinds = []
     _client.pending_meta = []
+    _client.queued_msgs = []
     proc = subprocess.Popen([compiler, "lsp"])
     _client.proc = proc
     root_part = ""
@@ -297,16 +314,24 @@ end
 
 def poll_responses() -> list[tuple[str, str, str]]
     out: list[tuple[str, str, str]] = []
+    msgs: list[str] = []
+    for qm in _client.queued_msgs
+        msgs.append(qm)
+    end
+    _client.queued_msgs = []
     p = _client.proc
-    if p == None
+    if p != None
+        chunk = p.read_available()
+        if chunk != ""
+            _client.buf = _client.buf + chunk
+            for pm in _pop_lsp_messages()
+                msgs.append(pm)
+            end
+        end
+    end
+    if len(msgs) == 0
         return out
     end
-    chunk = p.read_available()
-    if chunk == ""
-        return out
-    end
-    _client.buf = _client.buf + chunk
-    msgs = _pop_lsp_messages()
     for msg in msgs
         try
             root = json.parse(msg)
@@ -670,8 +695,14 @@ def parse_ch_calls_resp(resp: str, item_key: str) -> list[tuple[str, str, int, i
     return out
 end
 
+def _split_preserving(text: str) -> tuple[list[str], str]
+    eol = "\r\n" if ("\r\n" in text) else "\n"
+    norm = text.replace("\r\n", "\n")
+    return (norm.split("\n"), eol)
+end
+
 def apply_line_edit(text: str, line0: int, col_start: int, col_end: int, new_text: str) -> str
-    lines = text.splitlines()
+    lines, eol = _split_preserving(text)
     if line0 < 0 or line0 >= len(lines)
         return text
     end
@@ -691,7 +722,53 @@ def apply_line_edit(text: str, line0: int, col_start: int, col_end: int, new_tex
         ce = len(ln)
     end
     lines[line0] = ln[0:cs] + new_text + ln[ce:]
-    return "\n".join(lines)
+    return eol.join(lines)
+end
+
+def apply_file_edits(text: str, edits: list[tuple[int, int, int, str]]) -> str
+    if len(edits) == 0
+        return text
+    end
+    sorted_e: list[tuple[int, int, int, str]] = []
+    for ed in edits
+        sorted_e.append(ed)
+    end
+    # Sort descending by (line0, col_start) so earlier offsets remain valid
+    i = 1
+    while i < len(sorted_e)
+        cur = sorted_e[i]
+        cl0, ccs, _ce1, _nt1 = cur
+        j = i - 1
+        while j >= 0
+            jl0, jcs, _ce2, _nt2 = sorted_e[j]
+            if jl0 < cl0 or (jl0 == cl0 and jcs < ccs)
+                sorted_e[j + 1] = sorted_e[j]
+                j = j - 1
+            else
+                break
+            end
+        end
+        sorted_e[j + 1] = cur
+        i = i + 1
+    end
+    lines, eol = _split_preserving(text)
+    for ed in sorted_e
+        l0, cs, ce, nt = ed
+        if l0 < 0 or l0 >= len(lines)
+            continue
+        end
+        ln = lines[l0]
+        s_i = cs if cs >= 0 else 0
+        if s_i > len(ln)
+            s_i = len(ln)
+        end
+        e_i = ce if ce >= s_i else s_i
+        if e_i > len(ln)
+            e_i = len(ln)
+        end
+        lines[l0] = ln[0:s_i] + nt + ln[e_i:]
+    end
+    return eol.join(lines)
 end
 
 def notify_close(fpath: str) -> void

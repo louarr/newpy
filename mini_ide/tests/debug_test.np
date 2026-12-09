@@ -1,0 +1,37 @@
+import state
+import debug
+
+def main() -> void
+    # 1. _esc escapes backslash, quotes, CR, LF, TAB
+    escaped = debug._esc("a\\b\"c\r\n\td")
+    assert(escaped == "a\\\\b\\\"c\\r\\n\\td", "debug _esc")
+
+    # 2. pop_messages: valid Content-Length, partial trailing frame, \n\n sep, negative Content-Length
+    st = state.IdeState()
+    f1 = "{\"seq\":1}"
+    f2 = "{\"seq\":2}"
+    st.dbg_buf = f"Content-Length: {len(f1)}\r\n\r\n{f1}Content-Length: -5\r\n\r\nContent-Length: 20\r\n\r\npart"
+    msgs = debug.pop_messages(st)
+    assert(len(msgs) == 1 and msgs[0] == f1, "pop_messages crlf + neg cl")
+    assert(st.dbg_buf == "Content-Length: 20\r\n\r\npart", "partial frame preserved")
+
+    st.dbg_buf = f"Content-Length: {len(f2)}\n\n{f2}"
+    msgs2 = debug.pop_messages(st)
+    assert(len(msgs2) == 1 and msgs2[0] == f2, "pop_messages lf")
+
+    # 3. Request pruning helpers
+    st.dbg_var_reqs.append(state.VarRequest(10, "Locals"))
+    st.dbg_var_reqs.append(state.VarRequest(11, "Globals"))
+    assert(debug.take_var_req_scope(st, 10) == "Locals", "take_var_req_scope hit")
+    assert(len(st.dbg_var_reqs) == 1, "var_reqs pruned")
+    assert(debug.take_var_req_scope(st, 99) == "Variables", "take_var_req_scope miss")
+
+    st.dbg_eval_reqs.append(state.EvalRequest(20, "x + 1", "watch"))
+    ex, md = debug.take_eval_req(st, 20)
+    assert(ex == "x + 1" and md == "watch" and len(st.dbg_eval_reqs) == 0, "take_eval_req pruned")
+
+    st.dbg_bp_reqs.append(state.BpSyncReq(30, "C:/proj/main.np"))
+    assert(debug.take_bp_req_file(st, 30) == "C:/proj/main.np" and len(st.dbg_bp_reqs) == 0, "take_bp_req_file pruned")
+end
+
+main()

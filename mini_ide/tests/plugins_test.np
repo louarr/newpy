@@ -120,5 +120,49 @@ def main()
     end
     plugins.stop_all_daemons(daemons)
 
+    # 7. _parse_str_list escaped quotes & default_plugin_dirs NewPyMiniIDE
+    parsed_args = plugins._parse_str_list("[\"--msg=\\\"hi\\\"\", \"plain\"]")
+    assert(len(parsed_args) == 2 and parsed_args[0] == "--msg=\"hi\"" and parsed_args[1] == "plain", "_parse_str_list escapes")
+    pdirs = plugins.default_plugin_dirs("")
+    has_newpy_dir = False
+    for pd in pdirs
+        if "NewPyMiniIDE" in pd
+            has_newpy_dir = True
+        end
+    end
+    assert(has_newpy_dir, "default_plugin_dirs includes NewPyMiniIDE")
+
+    # 8. End-to-end text_tools oneshot plugin
+    tt_toml = path.join(path.join(path.join("mini_ide", "plugins"), "text_tools"), "plugin.toml")
+    if not fs.exists(tt_toml)
+        tt_toml = path.join(path.join("plugins", "text_tools"), "plugin.toml")
+    end
+    assert(fs.exists(tt_toml))
+    if let tt_spec = plugins.parse_manifest(fs.read_text(tt_toml), path.dirname(tt_toml))
+        tt_res = plugins.invoke_plugin_managed(tt_spec, daemons, "command", "text.sort_lines", "", "a.txt", "c\na\nb", "", 1, 1)
+        assert(tt_res.ok and len(tt_res.actions) >= 1 and tt_res.actions[0].kind == "replace_document" and tt_res.actions[0].text == "a\nb\nc", "text_tools sort_lines")
+        jp_res = plugins.invoke_plugin_managed(tt_spec, daemons, "command", "text.json_pretty", "", "a.json", "{\"a\":1}", "", 1, 1)
+        assert(jp_res.ok and len(jp_res.actions) >= 1 and "\"a\": 1" in jp_res.actions[0].text, "text_tools json_pretty")
+    else
+        assert(False)
+    end
+
+    # 9. End-to-end todo_scanner oneshot plugin
+    td_toml = path.join(path.join(path.join("mini_ide", "plugins"), "todo_scanner"), "plugin.toml")
+    if not fs.exists(td_toml)
+        td_toml = path.join(path.join("plugins", "todo_scanner"), "plugin.toml")
+    end
+    assert(fs.exists(td_toml))
+    if let td_spec = plugins.parse_manifest(fs.read_text(td_toml), path.dirname(td_toml))
+        td_ws = path.join(os.temp_dir(), "mini_ide_todo_ws")
+        fs.mkdir_all(td_ws)
+        fs.write_text(path.join(td_ws, "sample.np"), "# TODO: fix me\nx = 1\n")
+        td_res = plugins.invoke_plugin_managed(td_spec, daemons, "command", "todo.scan", td_ws, "", "", "", 1, 1)
+        fs.remove_all(td_ws)
+        assert(td_res.ok and len(td_res.actions) == 3 and td_res.actions[1].kind == "show_html_panel" and "TODO" in td_res.actions[1].text, "todo_scanner scan")
+    else
+        assert(False)
+    end
+
     print("plugins_test ok")
 end

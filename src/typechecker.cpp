@@ -1248,7 +1248,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     }
 
     // Pass 3: Resolve class field types & default values
-    for (const auto& ckey : class_order_) {
+    const std::vector<std::string> initial_classes = class_order_;
+    for (const auto& ckey : initial_classes) {
         int owner_m = class_owner_mod_[ckey];
         ModGuard guard(cur_mod_, owner_m);
         const auto& ms = mod_states_[owner_m];
@@ -1289,7 +1290,8 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
     }
 
     // Pass 3b: Resolve enum variant payloads
-    for (const auto& ekey : enum_order_) {
+    const std::vector<std::string> initial_enums = enum_order_;
+    for (const auto& ekey : initial_enums) {
         int owner_m = enum_owner_mod_[ekey];
         ModGuard guard(cur_mod_, owner_m);
         const auto& ms = mod_states_[owner_m];
@@ -1429,7 +1431,7 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
                 }
             } else if (auto* cls = std::get_if<ClassDecl>(&stmt->node)) {
                 if (!cls->type_params.empty()) continue;
-                const std::string& ckey = mod_states_[m].class_keys.at(cls->name);
+                std::string ckey = mod_states_[m].class_keys.at(cls->name);
                 for (const auto& meth : cls->methods) {
                     if (meth.name == "__str__") {
                         if (meth.params.size() != 1) {
@@ -1489,22 +1491,22 @@ TypedProgram TypeChecker::check(const ModuleGraph& graph) {
         std::string ekey = enum_order_[ei];
         auto emit = enum_methods_.find(ekey);
         if (emit == enum_methods_.end()) continue;
+        const FuncDecl* str_meth = nullptr;
+        const FuncDecl* eq_meth = nullptr;
+        if (auto it = emit->second.find("__str__"); it != emit->second.end()) str_meth = it->second;
+        if (auto it = emit->second.find("__eq__"); it != emit->second.end()) eq_meth = it->second;
         int owner_m = enum_owner_mod_[ekey];
         ModGuard guard(cur_mod_, owner_m);
-        auto str_it = emit->second.find("__str__");
-        if (str_it != emit->second.end()) {
-            const FuncDecl* meth = str_it->second;
-            if (meth->params.size() != 1) throw CompileError(meth->loc, "'__str__' must take exactly 1 parameter (self)");
-            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_enum(ekey)}, meth->loc);
-            te_.unify(te_.t_str(), sig.return_type, meth->loc, "'__str__' must return 'str'");
+        if (str_meth) {
+            if (str_meth->params.size() != 1) throw CompileError(str_meth->loc, "'__str__' must take exactly 1 parameter (self)");
+            FuncSig sig = instantiate_function(*str_meth, owner_m, {te_.t_enum(ekey)}, str_meth->loc);
+            te_.unify(te_.t_str(), sig.return_type, str_meth->loc, "'__str__' must return 'str'");
             typed_enums_[ekey].str_symbol = sig.symbol;
         }
-        auto eq_it = emit->second.find("__eq__");
-        if (eq_it != emit->second.end()) {
-            const FuncDecl* meth = eq_it->second;
-            if (meth->params.size() != 2) throw CompileError(meth->loc, "'__eq__' must take exactly 2 parameters (self, other)");
-            FuncSig sig = instantiate_function(*meth, owner_m, {te_.t_enum(ekey), te_.t_enum(ekey)}, meth->loc);
-            te_.unify(te_.t_bool(), sig.return_type, meth->loc, "'__eq__' must return 'bool'");
+        if (eq_meth) {
+            if (eq_meth->params.size() != 2) throw CompileError(eq_meth->loc, "'__eq__' must take exactly 2 parameters (self, other)");
+            FuncSig sig = instantiate_function(*eq_meth, owner_m, {te_.t_enum(ekey), te_.t_enum(ekey)}, eq_meth->loc);
+            te_.unify(te_.t_bool(), sig.return_type, eq_meth->loc, "'__eq__' must return 'bool'");
             typed_enums_[ekey].eq_symbol = sig.symbol;
         }
     }

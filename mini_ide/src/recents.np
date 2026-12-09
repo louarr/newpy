@@ -3,13 +3,17 @@ import gui
 def _noop_menu(_: int) -> void
 end
 
+def _add_item(menu: gui.Menu, p: str, cb: (str) -> void) -> void
+    menu.item_fn(p, fn() -> void => cb(p))
+end
+
 def rebuild_menus(
     m_rec_files: gui.Menu,
     m_rec_folders: gui.Menu,
     recent_files: list[str],
     recent_folders: list[str],
-    rf_cb: (int) -> ptr,
-    rd_cb: (int) -> ptr
+    on_file: (str) -> void,
+    on_folder: (str) -> void
 ) -> void
     m_rec_files.clear()
     if len(recent_files) == 0
@@ -17,7 +21,7 @@ def rebuild_menus(
     else
         i = 0
         while i < len(recent_files) and i < 8
-            m_rec_files.item(recent_files[i], rf_cb(i))
+            _add_item(m_rec_files, recent_files[i], on_file)
             i = i + 1
         end
     end
@@ -27,7 +31,7 @@ def rebuild_menus(
     else
         i = 0
         while i < len(recent_folders) and i < 8
-            m_rec_folders.item(recent_folders[i], rd_cb(i))
+            _add_item(m_rec_folders, recent_folders[i], on_folder)
             i = i + 1
         end
     end

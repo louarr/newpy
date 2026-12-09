@@ -1,0 +1,515 @@
+import gui
+import fs
+import json
+import path
+import debug
+import lsp
+import tabs
+import watch
+import state
+
+class DapUiHooks
+    dbg_tbl: gui.Table
+    vars_tbl: gui.Table
+    eval_out_lbl: gui.Label
+    on_append_raw: (str) -> void
+    on_append_line: (str) -> void
+    on_status: (str) -> void
+    on_show_debug: () -> void
+    on_show_vars: () -> void
+    on_open_file: (str) -> void
+    on_active_tab: () -> int
+    on_set_exec_marker: (str, int) -> void
+    on_clear_debug_ui: () -> void
+    on_eval_watches: () -> void
+
+    def __init__(
+        self,
+        dbg_tbl: gui.Table,
+        vars_tbl: gui.Table,
+        eval_out_lbl: gui.Label,
+        on_append_raw: (str) -> void,
+        on_append_line: (str) -> void,
+        on_status: (str) -> void,
+        on_show_debug: () -> void,
+        on_show_vars: () -> void,
+        on_open_file: (str) -> void,
+        on_active_tab: () -> int,
+        on_set_exec_marker: (str, int) -> void,
+        on_clear_debug_ui: () -> void,
+        on_eval_watches: () -> void
+    )
+        self.dbg_tbl = dbg_tbl
+        self.vars_tbl = vars_tbl
+        self.eval_out_lbl = eval_out_lbl
+        self.on_append_raw = on_append_raw
+        self.on_append_line = on_append_line
+        self.on_status = on_status
+        self.on_show_debug = on_show_debug
+        self.on_show_vars = on_show_vars
+        self.on_open_file = on_open_file
+        self.on_active_tab = on_active_tab
+        self.on_set_exec_marker = on_set_exec_marker
+        self.on_clear_debug_ui = on_clear_debug_ui
+        self.on_eval_watches = on_eval_watches
+    end
+end
+
+class LspUiHooks
+    tv_ch: gui.TreeView
+    ico_folder: int
+    ico_file: int
+    on_active_tab: () -> int
+    on_replace_lsp_diags: (str, list[state.ProblemEntry]) -> void
+    on_status: (str) -> void
+    on_set_output: (str) -> void
+    on_show_output: () -> void
+    on_lookup_doc: (str) -> void
+    on_show_completions: (gui.CodeEditor, str, bool) -> void
+    on_show_callhier: () -> void
+    on_open_file: (str) -> void
+
+    def __init__(
+        self,
+        tv_ch: gui.TreeView,
+        ico_folder: int,
+        ico_file: int,
+        on_active_tab: () -> int,
+        on_replace_lsp_diags: (str, list[state.ProblemEntry]) -> void,
+        on_status: (str) -> void,
+        on_set_output: (str) -> void,
+        on_show_output: () -> void,
+        on_lookup_doc: (str) -> void,
+        on_show_completions: (gui.CodeEditor, str, bool) -> void,
+        on_show_callhier: () -> void,
+        on_open_file: (str) -> void
+    )
+        self.tv_ch = tv_ch
+        self.ico_folder = ico_folder
+        self.ico_file = ico_file
+        self.on_active_tab = on_active_tab
+        self.on_replace_lsp_diags = on_replace_lsp_diags
+        self.on_status = on_status
+        self.on_set_output = on_set_output
+        self.on_show_output = on_show_output
+        self.on_lookup_doc = on_lookup_doc
+        self.on_show_completions = on_show_completions
+        self.on_show_callhier = on_show_callhier
+        self.on_open_file = on_open_file
+    end
+end
+
+def poll_terminal_proc(st: state.IdeState, on_append: (str) -> void, on_status: (str) -> void) -> void
+    tp = st.term_proc
+    if tp == None
+        return
+    end
+    tchunk = tp.read_available()
+    if tchunk != ""
+        on_append(tchunk)
+    end
+    tcode = tp.poll()
+    if tcode != None
+        ttail = tp.read_available()
+        if ttail != ""
+            on_append(ttail)
+        end
+        st.term_proc = None
+        if tcode != 0
+            on_append(f"[Exited with code {tcode}]\r\n")
+        end
+        on_status(f"Terminal command finished (exit {tcode})")
+    end
+end
+
+def poll_running_proc(st: state.IdeState, on_set_output: (str) -> void, on_status: (str) -> void, on_show_output: () -> void) -> void
+    p = st.running_proc
+    if p == None
+        return
+    end
+    chunk = p.read_available()
+    if chunk != ""
+        norm = chunk.replace("\r\n", "\n").replace("\n", "\r\n")
+        st.running_output = st.running_output + norm
+        if len(st.running_output) > 120000
+            st.running_output = st.running_output[len(st.running_output) - 100000:]
+        end
+        on_set_output(st.running_output)
+    end
+    code = p.poll()
+    if code != None
+        tail = p.read_available()
+        if tail != ""
+            st.running_output = st.running_output + tail.replace("\r\n", "\n").replace("\n", "\r\n")
+        end
+        st.running_proc = None
+        st.running_output = st.running_output + f"\r\n[Exited with code {code}]\r\n"
+        on_set_output(st.running_output)
+        on_status(f"{st.running_label} finished (exit {code})")
+        on_show_output()
+    end
+end
+
+def poll_dap_proc(st: state.IdeState, ui: DapUiHooks) -> void
+    dp = st.dbg_proc
+    if dp == None
+        return
+    end
+    dchunk = dp.read_available()
+    if dchunk == ""
+        return
+    end
+    st.dbg_buf = st.dbg_buf + dchunk
+    msgs = debug.pop_messages(st)
+    for raw_msg in msgs
+        try
+            parsed = json.parse(raw_msg)
+            mtype = json.get_str(parsed, "type", "")
+            if mtype == "event"
+                ev_name = json.get_str(parsed, "event", "")
+                body = json.get(parsed, "body")
+                if ev_name == "output"
+                    if body != None
+                        out_txt = json.get_str(body, "output", "")
+                        if out_txt != ""
+                            ui.on_append_raw(out_txt.replace("\r\n", "\n").replace("\n", "\r\n"))
+                        end
+                    end
+                elif ev_name == "stopped"
+                    st.dbg_paused = True
+                    reason = "paused"
+                    desc = ""
+                    if body != None
+                        st.dbg_thread_id = json.get_int(body, "threadId", 1)
+                        reason = json.get_str(body, "reason", "paused")
+                        desc = json.get_str(body, "description", "")
+                    end
+                    debug.send_req(st, "stackTrace", "{\"threadId\":" + f"{st.dbg_thread_id}" + "}")
+                    if desc != ""
+                        ui.on_status(f"Debugger {reason}: {desc}")
+                    else
+                        ui.on_status(f"Debugger stopped ({reason})")
+                    end
+                    if reason != "step"
+                        ui.on_append_line(f"[Debug] Stopped ({reason}) on thread {st.dbg_thread_id}")
+                    end
+                    ui.on_show_debug()
+                elif ev_name == "exited"
+                    ec = 0
+                    if body != None
+                        ec = json.get_int(body, "exitCode", 0)
+                    end
+                    ui.on_status(f"Debug target exited (code {ec})")
+                    ui.on_append_line(f"[Debug] Target exited with code {ec}")
+                elif ev_name == "terminated"
+                    ui.on_clear_debug_ui()
+                    debug.stop_session(st)
+                    ui.on_status("Debug session terminated")
+                    ui.on_append_line("[Debug] Session terminated")
+                end
+            elif mtype == "response"
+                cmd_name = json.get_str(parsed, "command", "")
+                req_seq = json.get_int(parsed, "request_seq", 0)
+                body = json.get(parsed, "body")
+                if cmd_name == "stackTrace" and body != None
+                    ui.dbg_tbl.clear()
+                    st.dbg_frames = []
+                    if let frames_v = json.get(body, "stackFrames")
+                        if let arr = json.as_array(frames_v)
+                            for fi in range(len(arr))
+                                fr = arr[fi]
+                                fid = json.get_int(fr, "id", fi + 1)
+                                fn_name = json.get_str(fr, "name", "?")
+                                ln_num = json.get_int(fr, "line", 0)
+                                src_p = ""
+                                if let src_obj = json.get(fr, "source")
+                                    src_p = json.get_str(src_obj, "path", "")
+                                end
+                                st.dbg_frames.append(state.DebugFrame(fid, src_p, ln_num))
+                                ui.dbg_tbl.add_row([f"#{fi}", fn_name, path.basename(src_p), f"{ln_num}"])
+                                if fi == 0
+                                    st.dbg_active_frame_id = fid
+                                    if src_p != "" and fs.exists(src_p)
+                                        ui.on_open_file(src_p)
+                                    end
+                                    if src_p != "" and ln_num > 0
+                                        ui.on_set_exec_marker(src_p, ln_num)
+                                    end
+                                    tidx = ui.on_active_tab()
+                                    if tidx >= 0 and tidx < len(st.tabs) and ln_num > 0
+                                        st.tabs[tidx].editor.goto_line(ln_num, 1)
+                                        st.tabs[tidx].editor.focus()
+                                    end
+                                    debug.send_req(st, "scopes", "{\"frameId\":" + f"{fid}" + "}")
+                                end
+                            end
+                        end
+                    end
+                elif cmd_name == "scopes"
+                    if body != None
+                        ui.vars_tbl.clear()
+                        st.dbg_var_row_refs = []
+                        st.dbg_var_row_names = []
+                        st.dbg_var_reqs = []
+                        ui.on_eval_watches()
+                        if let scopes_v = json.get(body, "scopes")
+                            if let sarr = json.as_array(scopes_v)
+                                for sc in sarr
+                                    sname = json.get_str(sc, "name", "Scope")
+                                    vref = json.get_int(sc, "variablesReference", 0)
+                                    if vref > 0
+                                        vseq = debug.send_req_seq(st, "variables", "{\"variablesReference\":" + f"{vref}" + "}")
+                                        if vseq > 0
+                                            st.dbg_var_reqs.append(state.VarRequest(vseq, sname))
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                elif cmd_name == "variables"
+                    if body != None
+                        scope_lbl = debug.take_var_req_scope(st, req_seq)
+                        if let vars_v = json.get(body, "variables")
+                            if let varr = json.as_array(vars_v)
+                                for vr in varr
+                                    vname = json.get_str(vr, "name", "?")
+                                    vval = json.get_str(vr, "value", "")
+                                    vchild_ref = json.get_int(vr, "variablesReference", 0)
+                                    disp_name = ("+ " + vname) if vchild_ref > 0 else vname
+                                    ui.vars_tbl.add_row([scope_lbl, disp_name, vval])
+                                    st.dbg_var_row_refs.append(vchild_ref)
+                                    st.dbg_var_row_names.append(vname)
+                                end
+                            end
+                        end
+                    end
+                elif cmd_name == "evaluate"
+                    if body != None
+                        eval_res = json.get_str(body, "result", "")
+                        ev_expr, ev_mode = debug.take_eval_req(st, req_seq)
+                        ev_ref = json.get_int(body, "variablesReference", 0)
+                        ev_disp = ("+ " + ev_expr) if ev_ref > 0 else ev_expr
+                        if ev_mode == "watch"
+                            watch.update_watch_value(st.watch_exprs, st.watch_vals, ev_expr, eval_res)
+                            ui.vars_tbl.add_row(["Watch", ev_disp, eval_res])
+                            st.dbg_var_row_refs.append(ev_ref)
+                            st.dbg_var_row_names.append(ev_expr)
+                        elif ev_mode == "hover"
+                            if eval_res != "" and eval_res != "<not available>"
+                                tidx = ui.on_active_tab()
+                                if tidx >= 0 and tidx < len(st.tabs)
+                                    tip = f"{ev_expr} = {eval_res}"
+                                    st.tabs[tidx].editor.show_tooltip(tip)
+                                    ui.on_status(f"Debug | {tip}")
+                                end
+                            end
+                        else
+                            ui.eval_out_lbl.set_text(f"{ev_expr} = {eval_res}")
+                            ui.vars_tbl.add_row(["Eval", ev_disp, eval_res])
+                            st.dbg_var_row_refs.append(ev_ref)
+                            st.dbg_var_row_names.append(ev_expr)
+                            ui.on_show_vars()
+                            ui.on_status(f"Eval | {ev_expr} = {eval_res}")
+                        end
+                    end
+                elif cmd_name == "setBreakpoints"
+                    if body != None
+                        bp_file = debug.take_bp_req_file(st, req_seq)
+                        if let bps_v = json.get(body, "breakpoints")
+                        if bp_file != ""
+                            if let barr = json.as_array(bps_v)
+                                unverified = 0
+                                bp_fn = tabs.norm_path(bp_file)
+                                for tab in st.tabs
+                                    if tabs.norm_path(tab.path) == bp_fn
+                                        tab.editor.clear_markers()
+                                    end
+                                end
+                                new_bps: list[state.BreakpointEntry] = []
+                                for old_bp in st.breakpoints
+                                    if tabs.norm_path(old_bp.file) != bp_fn
+                                        new_bps.append(old_bp)
+                                    end
+                                end
+                                for bobj in barr
+                                    is_ver = False
+                                    if let ver_v = json.get(bobj, "verified")
+                                        is_ver = json.as_bool(ver_v) ?? False
+                                    end
+                                    rln = json.get_int(bobj, "line", 0)
+                                    if is_ver and rln > 0
+                                        new_bps.append(state.BreakpointEntry(bp_file, rln))
+                                        for tab in st.tabs
+                                            if tabs.norm_path(tab.path) == bp_fn
+                                                tab.editor.set_marker(rln, 1)
+                                            end
+                                        end
+                                    else
+                                        unverified = unverified + 1
+                                    end
+                                end
+                                st.breakpoints = new_bps
+                                if st.dbg_paused and tabs.norm_path(st.dbg_cur_file) == bp_fn and st.dbg_cur_line > 0
+                                    ui.on_set_exec_marker(bp_file, st.dbg_cur_line)
+                                end
+                                if unverified > 0
+                                    ui.on_status(f"Breakpoint: {unverified} unverified line(s) in {path.basename(bp_file)}")
+                                end
+                            end
+                        end
+                    end
+                    end
+                end
+            end
+        catch err
+        end
+    end
+end
+
+def poll_lsp_responses(st: state.IdeState, ui: LspUiHooks) -> void
+    lsp_resps = lsp.poll_responses()
+    for (rkind, rmeta, rbody) in lsp_resps
+        if rkind == "diag"
+            try
+                droot = json.parse(rbody)
+                if let dparams = json.get(droot, "params")
+                    if let darr_v = json.get(dparams, "diagnostics")
+                        if let darr = json.as_array(darr_v)
+                            lsp_entries: list[state.ProblemEntry] = []
+                            for ditem in darr
+                                dln = 1
+                                dcol = 1
+                                if let drng = json.get(ditem, "range")
+                                    if let dst = json.get(drng, "start")
+                                        dln = json.get_int(dst, "line", 0) + 1
+                                        dcol = json.get_int(dst, "character", 0) + 1
+                                    end
+                                end
+                                dsev = json.get_int(ditem, "severity", 1)
+                                sev_str = "error"
+                                if dsev == 2
+                                    sev_str = "warning"
+                                elif dsev == 3
+                                    sev_str = "info"
+                                elif dsev >= 4
+                                    sev_str = "hint"
+                                end
+                                dmsg = json.get_str(ditem, "message", "Error")
+                                lsp_entries.append(state.ProblemEntry(rmeta, dln, dcol, dmsg, sev_str, dsev, "lsp"))
+                            end
+                            ui.on_replace_lsp_diags(rmeta, lsp_entries)
+                        end
+                    end
+                end
+            catch err
+            end
+            continue
+        end
+        tidx = ui.on_active_tab()
+        if tidx < 0 or tidx >= len(st.tabs)
+            continue
+        end
+        ed = st.tabs[tidx].editor
+        if rkind == "hover"
+            info = lsp.parse_hover_resp(rbody)
+            if info != ""
+                clean = info.replace("```newpy\n", "").replace("\n```", "").replace("\n", " ")
+                ui.on_status(f"Hover | {clean}")
+                ed.show_tooltip(clean)
+            end
+        elif rkind == "hover_cmd"
+            info = lsp.parse_hover_resp(rbody)
+            if info != ""
+                ui.on_status("LSP Hover (see Output)")
+                ui.on_set_output(f"[LSP Hover]\r\n{info}\r\n")
+                ui.on_show_output()
+            elif rmeta != ""
+                ui.on_lookup_doc(rmeta)
+                ui.on_status(f"Docs lookup | {rmeta}")
+            else
+                ui.on_status("LSP: No hover info at cursor")
+            end
+        elif rkind == "sig"
+            sig = lsp.parse_signature_resp(rbody)
+            if sig != ""
+                ed.show_caret_tooltip(sig)
+                ui.on_status(f"Sig | {sig}")
+            end
+        elif rkind == "complete" or rkind == "complete_silent"
+            st.comp_all_items = lsp.parse_completion_resp(rbody)
+            ui.on_show_completions(ed, rmeta, rkind == "complete_silent")
+        elif rkind == "ch_prepare"
+            (ch_name, ch_uri, ch_fpath, ch_ln) = lsp.parse_ch_prepare_resp(rbody)
+            ui.tv_ch.clear()
+            st.ch_entries = []
+            st.ch_in_node = None
+            st.ch_out_node = None
+            if ch_name == "" or ch_ln < 0
+                ui.tv_ch.add_root("No symbol under cursor")
+                ui.on_status("LSP: No Call Hierarchy symbol at cursor")
+            else
+                bn = path.basename(ch_fpath) if ch_fpath != "" else "Untitled"
+                root_lbl = f"{ch_name} ({bn}:{ch_ln})"
+                rn = ui.tv_ch.add_root(root_lbl, ui.ico_file)
+                st.ch_entries.append(state.CallHierEntry(root_lbl, ch_fpath, ch_ln))
+                in_n = ui.tv_ch.add_child(rn, "Incoming Calls (Callers)", ui.ico_folder)
+                out_n = ui.tv_ch.add_child(rn, "Outgoing Calls (Callees)", ui.ico_folder)
+                st.ch_in_node = in_n
+                st.ch_out_node = out_n
+                ui.tv_ch.expand(rn)
+                ui.on_show_callhier()
+                lsp.request_incoming_calls(ch_name, ch_uri)
+                lsp.request_outgoing_calls(ch_name, ch_uri)
+                ui.on_status(f"Call Hierarchy | {ch_name}")
+            end
+        elif rkind == "ch_incoming"
+            if let inc_node = st.ch_in_node
+                calls = lsp.parse_ch_calls_resp(rbody, "from")
+                if len(calls) == 0
+                    ui.tv_ch.add_child(inc_node, "(no callers found)")
+                else
+                    for (cn, cpath, _, cln) in calls
+                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
+                        clbl = f"<- {cn} ({cbn}:{cln})"
+                        ui.tv_ch.add_child(inc_node, clbl, ui.ico_file)
+                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, cln))
+                    end
+                end
+                ui.tv_ch.expand(inc_node)
+            end
+        elif rkind == "ch_outgoing"
+            if let out_node = st.ch_out_node
+                calls = lsp.parse_ch_calls_resp(rbody, "to")
+                if len(calls) == 0
+                    ui.tv_ch.add_child(out_node, "(no callees found)")
+                else
+                    for (cn, cpath, dln, _) in calls
+                        cbn = path.basename(cpath) if cpath != "" else "Untitled"
+                        clbl = f"-> {cn} ({cbn}:{dln})"
+                        ui.tv_ch.add_child(out_node, clbl, ui.ico_file)
+                        st.ch_entries.append(state.CallHierEntry(clbl, cpath, dln))
+                    end
+                end
+                ui.tv_ch.expand(out_node)
+            end
+        elif rkind == "def"
+            (def_path, ln) = lsp.parse_definition_resp(rbody)
+            if ln > 0
+                fpath = st.tabs[tidx].path
+                if def_path != "" and def_path != fpath and fs.exists(def_path)
+                    ui.on_open_file(def_path)
+                    tidx = ui.on_active_tab()
+                    if tidx >= 0 and tidx < len(st.tabs)
+                        ed = st.tabs[tidx].editor
+                    end
+                end
+                ed.goto_line(ln, 1)
+                ed.focus()
+                ui.on_status(f"LSP Definition -> line {ln}")
+            else
+                ui.on_status("LSP: Definition not found")
+            end
+        end
+    end
+end

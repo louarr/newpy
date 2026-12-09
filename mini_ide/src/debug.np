@@ -4,7 +4,9 @@ import state
 import time
 
 def _esc(s: str) -> str
-    return s.replace("\\", "\\\\").replace("\"", "\\\"")
+    out = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    out = out.replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    return out
 end
 
 def _frame(body: str) -> str
@@ -127,6 +129,10 @@ def pop_messages(st: state.IdeState) -> list[str]
             st.dbg_buf = st.dbg_buf[hdr_end + sep_len:]
             continue
         end
+        if cl < 0
+            st.dbg_buf = st.dbg_buf[hdr_end + sep_len:]
+            continue
+        end
         body_start = hdr_end + sep_len
         if len(st.dbg_buf) < body_start + cl
             break
@@ -169,4 +175,50 @@ def send_eval(st: state.IdeState, expr: str, frame_id: int, mode: str) -> int
         st.dbg_eval_reqs.append(state.EvalRequest(eseq, expr, mode))
     end
     return eseq
+end
+
+def take_var_req_scope(st: state.IdeState, req_seq: int) -> str
+    scope_lbl = "Variables"
+    kept: list[state.VarRequest] = []
+    for vr in st.dbg_var_reqs
+        if vr.seq == req_seq and scope_lbl == "Variables"
+            scope_lbl = vr.scope
+        else
+            kept.append(vr)
+        end
+    end
+    st.dbg_var_reqs = kept
+    return scope_lbl
+end
+
+def take_eval_req(st: state.IdeState, req_seq: int) -> tuple[str, str]
+    ev_expr = ""
+    ev_mode = "panel"
+    found = False
+    kept: list[state.EvalRequest] = []
+    for er in st.dbg_eval_reqs
+        if er.seq == req_seq and not found
+            ev_expr = er.expr
+            ev_mode = er.mode
+            found = True
+        else
+            kept.append(er)
+        end
+    end
+    st.dbg_eval_reqs = kept
+    return (ev_expr, ev_mode)
+end
+
+def take_bp_req_file(st: state.IdeState, req_seq: int) -> str
+    bp_file = ""
+    kept: list[state.BpSyncReq] = []
+    for br in st.dbg_bp_reqs
+        if br.seq == req_seq and bp_file == ""
+            bp_file = br.file
+        else
+            kept.append(br)
+        end
+    end
+    st.dbg_bp_reqs = kept
+    return bp_file
 end

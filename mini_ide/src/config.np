@@ -172,7 +172,15 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + f"  \"show_inlay_hints\": {sih_s}\n"
     body = body + "}\n"
     try
-        fs.write_text(config_path(), body)
+        target = config_path()
+        tmp = target + ".tmp"
+        fs.write_text(tmp, body)
+        if not fs.rename(tmp, target)
+            fs.write_text(target, body)
+            if fs.exists(tmp)
+                fs.remove(tmp)
+            end
+        end
     catch err
     end
 end
@@ -312,4 +320,25 @@ end
 
 def load_workspace(default_ws: str) -> str
     return load_settings(default_ws).workspace
+end
+
+def parse_excludes(raw: str) -> list[str]
+    out: list[str] = []
+    for part in raw.split(",")
+        item = part.strip().lower()
+        if item != ""
+            out.append(item)
+        end
+    end
+    return out
+end
+
+def is_excluded_name(name: str, excludes: list[str]) -> bool
+    low = name.lower()
+    for ex in excludes
+        if low == ex
+            return True
+        end
+    end
+    return False
 end

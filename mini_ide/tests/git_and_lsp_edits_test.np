@@ -24,6 +24,25 @@ def main() -> void
 
     prefixed = lsp.apply_line_edit("def f() -> int\n    tmp = 1\n    return 0\nend", 1, 4, 7, "_tmp")
     assert("    _tmp = 1" in prefixed, "apply_line_edit unused prefix")
+
+    # 4. CRLF & trailing newline preservation + multi-edit apply_file_edits
+    crlf_src = "a = x + x\r\nb = x\r\n"
+    crlf_one = lsp.apply_line_edit(crlf_src, 1, 4, 5, "y")
+    assert(crlf_one == "a = x + x\r\nb = y\r\n", "apply_line_edit preserves CRLF and trailing newline")
+
+    multi = lsp.apply_file_edits(crlf_src, [(0, 4, 5, "yy"), (1, 4, 5, "yy"), (0, 8, 9, "yy")])
+    assert(multi == "a = yy + yy\r\nb = yy\r\n", "apply_file_edits sorts & batches")
+
+    # 5. std/url-backed _path_to_uri / _uri_to_path round-trip with spaces & '#'
+    special_p = "C:/Users/my user/proj#1/main.np"
+    uri = lsp._path_to_uri(special_p)
+    assert("my%20user" in uri and "%231" in uri, "_path_to_uri percent-encodes")
+    assert(lsp._uri_to_path(uri) == special_p, "_uri_to_path round-trips")
+
+    # 6. Negative Content-Length guard in _pop_lsp_messages
+    lsp._client.buf = "Content-Length: -10\r\n\r\nContent-Length: 2\r\n\r\n{}"
+    pmsgs = lsp._pop_lsp_messages()
+    assert(len(pmsgs) == 1 and pmsgs[0] == "{}", "negative Content-Length skipped")
 end
 
 main()

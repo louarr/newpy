@@ -1,0 +1,157 @@
+import gui
+import config
+import dialogs
+import state
+import lsp
+import palettes
+
+def open_settings_dialog(
+    win: gui.Window,
+    st: state.IdeState,
+    il: gui.ImageList,
+    ico_folder: int,
+    on_applied: () -> void,
+    on_status: (str) -> void
+) -> void
+    sw = gui.Window("Settings (Ctrl+,)", 640, 440)
+    dialogs.center_dialog(win, sw, 640, 440, fallback=40)
+
+    # Left Category TreeView
+    stv = sw.treeview(x=12, y=12, w=176, h=338)
+    stv.set_image_list(il)
+    stv.add_root("Appearance", ico_folder)
+    stv.add_root("Editor", ico_folder)
+    stv.add_root("Search", ico_folder)
+    stv.add_root("Toolchain & LSP", ico_folder)
+
+    # 1. Appearance Panel
+    p_app = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_app.label("Appearance", x=10, y=8, w=200, h=22)
+    p_app.label("IDE & Editor Theme:", x=10, y=44, w=150, h=22)
+    sel_theme = p_app.select(["dark", "light", "monokai", "dracula", "nord"], x=168, y=40, w=220, h=26)
+    p_app.label("Output Console Font Size:", x=10, y=82, w=150, h=22)
+    sel_out_sz = p_app.select(["9", "10", "11", "12", "13", "14"], x=168, y=78, w=100, h=26)
+
+    # 2. Editor Panel
+    p_ed = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_ed.label("Editor", x=10, y=8, w=200, h=22)
+    p_ed.label("Font Family:", x=10, y=44, w=140, h=22)
+    sel_ed_font = p_ed.select(["Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New"], x=158, y=40, w=230, h=26)
+    p_ed.label("Font Size:", x=10, y=82, w=140, h=22)
+    sel_ed_sz = p_ed.select(["9", "10", "11", "12", "13", "14", "16", "18", "20"], x=158, y=78, w=100, h=26)
+    p_ed.label("Tab Size (spaces):", x=10, y=120, w=140, h=22)
+    sel_tab_sz = p_ed.select(["2", "4", "8"], x=158, y=116, w=100, h=26)
+    chk_line_nums = p_ed.checkbox("Show Line Numbers", x=10, y=160, w=220, h=24, checked=True)
+    chk_fmt_save = p_ed.checkbox("Format .np File on Save", x=10, y=192, w=220, h=24, checked=False)
+
+    # 3. Search Panel
+    p_search_s = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_search_s.label("Search", x=10, y=8, w=200, h=22)
+    chk_search_case = p_search_s.checkbox("Case-Sensitive Search by Default", x=10, y=44, w=280, h=24, checked=False)
+    p_search_s.label("Max Search Results:", x=10, y=84, w=150, h=22)
+    sel_search_max = p_search_s.select(["100", "300", "500", "1000"], x=168, y=80, w=100, h=26)
+    p_search_s.label("Exclude Folders:", x=10, y=122, w=150, h=22)
+    in_search_excl = p_search_s.input("", x=10, y=148, w=384, h=26)
+
+    # 4. Toolchain & LSP Panel
+    p_tool = sw.panel(x=198, y=12, w=414, h=338, border=False)
+    p_tool.label("Toolchain & LSP", x=10, y=8, w=200, h=22)
+    p_tool.label("Compiler Path (blank = auto-detect):", x=10, y=44, w=260, h=22)
+    in_compiler = p_tool.input("", x=10, y=68, w=384, h=26)
+    p_tool.label("Default Optimization:", x=10, y=108, w=150, h=22)
+    sel_opt = p_tool.select(["-O0", "-O1", "-O2", "-O3"], x=168, y=104, w=100, h=26)
+    chk_ac_dot = p_tool.checkbox("Auto-Trigger LSP Completion on '.'", x=10, y=148, w=280, h=24, checked=True)
+    chk_inlay_hints = p_tool.checkbox("Show Inferred Type Inlay Hints (LSP)", x=10, y=180, w=300, h=24, checked=True)
+
+    show_cat = fn(cat: str) -> void
+        p_app.set_visible(cat == "Appearance")
+        p_ed.set_visible(cat == "Editor")
+        p_search_s.set_visible(cat == "Search")
+        p_tool.set_visible(cat == "Toolchain & LSP")
+    end
+
+    populate = fn() -> void
+        cfg = st.settings
+        sel_theme.set_value(cfg.theme)
+        sel_out_sz.set_value(f"{cfg.output_font_size}")
+        sel_ed_font.set_value(cfg.editor_font)
+        sel_ed_sz.set_value(f"{cfg.editor_font_size}")
+        sel_tab_sz.set_value(f"{cfg.tab_size}")
+        chk_line_nums.set_checked(cfg.show_line_numbers)
+        chk_fmt_save.set_checked(cfg.format_on_save)
+        chk_search_case.set_checked(cfg.search_case_sensitive)
+        sel_search_max.set_value(f"{cfg.search_max_results}")
+        in_search_excl.set_value(cfg.search_excludes)
+        in_compiler.set_value(cfg.compiler_path)
+        sel_opt.set_value(cfg.default_opt)
+        chk_ac_dot.set_checked(cfg.auto_complete_dot)
+        chk_inlay_hints.set_checked(cfg.show_inlay_hints)
+    end
+
+    commit = fn() -> void
+        cfg = st.settings
+        th = sel_theme.value().strip()
+        if th != ""
+            cfg.theme = th
+        end
+        cfg.output_font_size = palettes.parse_int_or(sel_out_sz.value(), 10)
+        ef = sel_ed_font.value().strip()
+        if ef != ""
+            cfg.editor_font = ef
+        end
+        cfg.editor_font_size = palettes.parse_int_or(sel_ed_sz.value(), 11)
+        cfg.tab_size = palettes.parse_int_or(sel_tab_sz.value(), 4)
+        cfg.show_line_numbers = chk_line_nums.is_checked()
+        cfg.format_on_save = chk_fmt_save.is_checked()
+        cfg.search_case_sensitive = chk_search_case.is_checked()
+        cfg.search_max_results = palettes.parse_int_or(sel_search_max.value(), 300)
+        cfg.search_excludes = in_search_excl.value().strip()
+        cfg.compiler_path = in_compiler.value().strip()
+        opt = sel_opt.value().strip()
+        if opt != ""
+            cfg.default_opt = opt
+        end
+        cfg.auto_complete_dot = chk_ac_dot.is_checked()
+        cfg.show_inlay_hints = chk_inlay_hints.is_checked()
+        lsp.notify_inlay_hints_config(st.compiler, cfg.show_inlay_hints)
+        on_applied()
+        sw.set_theme(cfg.theme)
+        on_status("Settings applied")
+    end
+
+    reset_defaults = fn() -> void
+        def_cfg = config.IdeSettings(st.workspace)
+        st.settings.theme = def_cfg.theme
+        st.settings.editor_font = def_cfg.editor_font
+        st.settings.editor_font_size = def_cfg.editor_font_size
+        st.settings.output_font_size = def_cfg.output_font_size
+        st.settings.tab_size = def_cfg.tab_size
+        st.settings.show_line_numbers = def_cfg.show_line_numbers
+        st.settings.format_on_save = def_cfg.format_on_save
+        st.settings.search_case_sensitive = def_cfg.search_case_sensitive
+        st.settings.search_max_results = def_cfg.search_max_results
+        st.settings.search_excludes = def_cfg.search_excludes
+        st.settings.compiler_path = def_cfg.compiler_path
+        st.settings.default_opt = def_cfg.default_opt
+        st.settings.auto_complete_dot = def_cfg.auto_complete_dot
+        st.settings.show_inlay_hints = def_cfg.show_inlay_hints
+        populate()
+        on_applied()
+        sw.set_theme(st.settings.theme)
+        on_status("Settings reset to defaults")
+    end
+
+    stv.on_select_fn(fn(label: str) -> void => show_cat(label))
+    sw.button_fn("Reset Defaults", x=12, y=362, w=116, h=28, on_click=reset_defaults)
+    sw.button_fn("Apply", x=364, y=362, w=76, h=28, on_click=commit)
+    sw.button_fn("OK", x=446, y=362, w=76, h=28, on_click=fn() -> void
+        commit()
+        sw.close()
+    end)
+    sw.button_fn("Cancel", x=528, y=362, w=82, h=28, on_click=fn() -> void => sw.close())
+
+    populate()
+    show_cat("Appearance")
+    sw.set_theme(st.settings.theme)
+    sw.show_modal()
+end

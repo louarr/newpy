@@ -10050,20 +10050,137 @@ def main()
 end
 "@ "stdlib_url ok"
 
+Run-Inline "generic_field_class_order_reallocation" @"
+class Box[T]
+    val: T
+    def __init__(self, v: T)
+        self.val = v
+    end
+end
+
+enum Maybe[T]
+    Just(T)
+    Nothing
+end
+
+class Holder
+    b: Box[int]
+    def __init__(self, x: int)
+        self.b = Box[int](x)
+    end
+end
+
+enum Wrap
+    Some(Maybe[int])
+end
+
+class D1
+    x: int
+end
+class D2
+    x: int
+end
+class D3
+    x: int
+end
+class D4
+    x: int
+end
+class D5
+    x: int
+end
+class D6
+    x: int
+end
+class D7
+    x: int
+end
+class D8
+    x: int
+end
+class D9
+    x: int
+end
+class D10
+    x: int
+end
+class D11
+    x: int
+end
+class D12
+    x: int
+end
+class D13
+    x: int
+end
+class D14
+    x: int
+end
+class D15
+    x: int
+end
+class D16
+    x: int
+end
+
+enum E1
+    A
+end
+enum E2
+    A
+end
+enum E3
+    A
+end
+enum E4
+    A
+end
+enum E5
+    A
+end
+enum E6
+    A
+end
+enum E7
+    A
+end
+enum E8
+    A
+end
+
+def main() -> void
+    h = Holder(42)
+    assert(h.b.val == 42)
+    w = Wrap.Some(Maybe[int].Just(99))
+    match w
+        case Wrap.Some(m)
+            match m
+                case Maybe.Just(v)
+                    assert(v == 99)
+                case Maybe.Nothing
+                    assert(False)
+            end
+    end
+    print("generic_field_class_order_reallocation ok")
+end
+"@ "generic_field_class_order_reallocation ok"
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
-foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {
+foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np", "debug_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
     if (Test-MatchesFilter $tlabel) {
         Write-Host -NoNewline "Test: $tlabel ..."
         if ($mtest -eq "plugins_test.np") {
-            $styleLinterBinDir = Join-Path $Root "mini_ide\plugins\style_linter\bin"
-            New-Item -ItemType Directory -Force -Path $styleLinterBinDir | Out-Null
-            $styleLinterExe = Join-Path $styleLinterBinDir "style_linter.exe"
-            & $Compiler (Join-Path $Root "mini_ide\plugins\style_linter\src\main.np") -O0 -o $styleLinterExe | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host " FAIL (style_linter build failed with exit $LASTEXITCODE)" -ForegroundColor Red
-                $Failed++
-                continue
+            foreach ($pname in @("style_linter", "text_tools", "todo_scanner")) {
+                $pBinDir = Join-Path $Root "mini_ide\plugins\$pname\bin"
+                New-Item -ItemType Directory -Force -Path $pBinDir | Out-Null
+                $pExe = Join-Path $pBinDir "$pname.exe"
+                & $Compiler (Join-Path $Root "mini_ide\plugins\$pname\src\main.np") -O0 -o $pExe | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host " FAIL ($pname build failed with exit $LASTEXITCODE)" -ForegroundColor Red
+                    $Failed++
+                    continue
+                }
             }
         }
         $mexe = Join-Path $TmpDir ("mini_ide_" + [System.IO.Path]::GetFileNameWithoutExtension($mtest) + ".exe")
