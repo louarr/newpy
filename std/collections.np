@@ -1,0 +1,1577 @@
+# NewPy Standard Library: collections (Deque, MinHeap, MaxHeap, PriorityQueue, LruCache, Counter, DefaultDict, OrderedSet, BitSet, Trie)
+
+# =========================================================================
+# Deque[T] — Amortized O(1) Double-Ended Queue with optional bounded maxlen
+# =========================================================================
+
+class Deque[T]
+    _front: list[T]
+    _back: list[T]
+    _maxlen: int
+
+    def __init__(self, maxlen: int = 0)
+        if maxlen < 0
+            raise f"ValueError: Deque maxlen cannot be negative ({maxlen})"
+        end
+        self._front = []
+        self._back = []
+        self._maxlen = maxlen
+    end
+
+    def len(self) -> int
+        return len(self._front) + len(self._back)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._front) == 0 and len(self._back) == 0
+    end
+
+    def max_len(self) -> int
+        return self._maxlen
+    end
+
+    def _rebalance_front(self) -> void
+        if len(self._front) == 0 and len(self._back) > 0
+            i = len(self._back) - 1
+            while i >= 0
+                self._front.append(self._back[i])
+                i -= 1
+            end
+            self._back = []
+        end
+    end
+
+    def _rebalance_back(self) -> void
+        if len(self._back) == 0 and len(self._front) > 0
+            i = len(self._front) - 1
+            while i >= 0
+                self._back.append(self._front[i])
+                i -= 1
+            end
+            self._front = []
+        end
+    end
+
+    def push_back(self, val: T) -> void
+        if self._maxlen > 0 and self.len() >= self._maxlen
+            _ = self.pop_front()
+        end
+        self._back.append(val)
+    end
+
+    def push_front(self, val: T) -> void
+        if self._maxlen > 0 and self.len() >= self._maxlen
+            _ = self.pop_back()
+        end
+        self._front.append(val)
+    end
+
+    def pop_back(self) -> T
+        if self.is_empty()
+            raise "IndexError: pop_back from empty Deque"
+        end
+        self._rebalance_back()
+        return self._back.pop()
+    end
+
+    def pop_front(self) -> T
+        if self.is_empty()
+            raise "IndexError: pop_front from empty Deque"
+        end
+        self._rebalance_front()
+        return self._front.pop()
+    end
+
+    def try_pop_back(self) -> T?
+        if self.is_empty()
+            return None
+        end
+        return self.pop_back()
+    end
+
+    def try_pop_front(self) -> T?
+        if self.is_empty()
+            return None
+        end
+        return self.pop_front()
+    end
+
+    def peek_front(self) -> T
+        if self.is_empty()
+            raise "IndexError: peek_front on empty Deque"
+        end
+        self._rebalance_front()
+        return self._front[len(self._front) - 1]
+    end
+
+    def peek_back(self) -> T
+        if self.is_empty()
+            raise "IndexError: peek_back on empty Deque"
+        end
+        self._rebalance_back()
+        return self._back[len(self._back) - 1]
+    end
+
+    def try_peek_front(self) -> T?
+        if self.is_empty()
+            return None
+        end
+        return self.peek_front()
+    end
+
+    def try_peek_back(self) -> T?
+        if self.is_empty()
+            return None
+        end
+        return self.peek_back()
+    end
+
+    def __getitem__(self, idx: int) -> T
+        n = self.len()
+        i = idx
+        if i < 0
+            i += n
+        end
+        if i < 0 or i >= n
+            raise f"IndexError: Deque index {idx} out of bounds for size {n}"
+        end
+        flen = len(self._front)
+        if i < flen
+            return self._front[flen - 1 - i]
+        end
+        return self._back[i - flen]
+    end
+
+    def __setitem__(self, idx: int, val: T) -> void
+        n = self.len()
+        i = idx
+        if i < 0
+            i += n
+        end
+        if i < 0 or i >= n
+            raise f"IndexError: Deque index {idx} out of bounds for size {n}"
+        end
+        flen = len(self._front)
+        if i < flen
+            self._front[flen - 1 - i] = val
+        else
+            self._back[i - flen] = val
+        end
+    end
+
+    def clear(self) -> void
+        self._front = []
+        self._back = []
+    end
+
+    def rotate(self, n: int = 1) -> void
+        sz = self.len()
+        if sz <= 1
+            return
+        end
+        k = n % sz
+        if k < 0
+            k += sz
+        end
+        for _i in range(k)
+            self.push_front(self.pop_back())
+        end
+    end
+
+    def extend(self, items: list[T]) -> void
+        for it in items
+            self.push_back(it)
+        end
+    end
+
+    def extend_left(self, items: list[T]) -> void
+        for it in items
+            self.push_front(it)
+        end
+    end
+
+    def to_list(self) -> list[T]
+        out: list[T] = []
+        i = len(self._front) - 1
+        while i >= 0
+            out.append(self._front[i])
+            i -= 1
+        end
+        for it in self._back
+            out.append(it)
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return f"Deque(len={self.len()})"
+    end
+end
+
+def deque[T](maxlen: int = 0) -> Deque[T]
+    return Deque[T](maxlen)
+end
+
+def deque_from[T](items: list[T], maxlen: int = 0) -> Deque[T]
+    d = Deque[T](maxlen)
+    d.extend(items)
+    return d
+end
+
+# =========================================================================
+# MinHeap[T] & MaxHeap[T] — O(log N) Binary Heaps
+# =========================================================================
+
+class MinHeap[T]
+    _data: list[T]
+
+    def __init__(self)
+        self._data = []
+    end
+
+    def len(self) -> int
+        return len(self._data)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._data) == 0
+    end
+
+    def clear(self) -> void
+        self._data = []
+    end
+
+    def _sift_up(self, idx: int) -> void
+        i = idx
+        while i > 0
+            p = (i - 1) // 2
+            if self._data[i] < self._data[p]
+                tmp = self._data[i]
+                self._data[i] = self._data[p]
+                self._data[p] = tmp
+                i = p
+            else
+                break
+            end
+        end
+    end
+
+    def _sift_down(self, idx: int) -> void
+        n = len(self._data)
+        i = idx
+        while True
+            l = i * 2 + 1
+            r = i * 2 + 2
+            sm = i
+            if l < n and self._data[l] < self._data[sm]
+                sm = l
+            end
+            if r < n and self._data[r] < self._data[sm]
+                sm = r
+            end
+            if sm == i
+                break
+            end
+            tmp = self._data[i]
+            self._data[i] = self._data[sm]
+            self._data[sm] = tmp
+            i = sm
+        end
+    end
+
+    def push(self, val: T) -> void
+        self._data.append(val)
+        self._sift_up(len(self._data) - 1)
+    end
+
+    def pop(self) -> T
+        n = len(self._data)
+        if n == 0
+            raise "IndexError: pop from empty MinHeap"
+        end
+        top = self._data[0]
+        last = self._data.pop()
+        if n > 1
+            self._data[0] = last
+            self._sift_down(0)
+        end
+        return top
+    end
+
+    def try_pop(self) -> T?
+        if len(self._data) == 0
+            return None
+        end
+        return self.pop()
+    end
+
+    def peek(self) -> T
+        if len(self._data) == 0
+            raise "IndexError: peek on empty MinHeap"
+        end
+        return self._data[0]
+    end
+
+    def try_peek(self) -> T?
+        if len(self._data) == 0
+            return None
+        end
+        return self._data[0]
+    end
+
+    def push_pop(self, val: T) -> T
+        if len(self._data) > 0 and self._data[0] < val
+            top = self._data[0]
+            self._data[0] = val
+            self._sift_down(0)
+            return top
+        end
+        return val
+    end
+
+    def to_sorted_list(self) -> list[T]
+        copy = MinHeap[T]()
+        for x in self._data
+            copy._data.append(x)
+        end
+        out: list[T] = []
+        while not copy.is_empty()
+            out.append(copy.pop())
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return f"MinHeap(len={len(self._data)})"
+    end
+end
+
+class MaxHeap[T]
+    _data: list[T]
+
+    def __init__(self)
+        self._data = []
+    end
+
+    def len(self) -> int
+        return len(self._data)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._data) == 0
+    end
+
+    def clear(self) -> void
+        self._data = []
+    end
+
+    def _sift_up(self, idx: int) -> void
+        i = idx
+        while i > 0
+            p = (i - 1) // 2
+            if self._data[i] > self._data[p]
+                tmp = self._data[i]
+                self._data[i] = self._data[p]
+                self._data[p] = tmp
+                i = p
+            else
+                break
+            end
+        end
+    end
+
+    def _sift_down(self, idx: int) -> void
+        n = len(self._data)
+        i = idx
+        while True
+            l = i * 2 + 1
+            r = i * 2 + 2
+            lg = i
+            if l < n and self._data[l] > self._data[lg]
+                lg = l
+            end
+            if r < n and self._data[r] > self._data[lg]
+                lg = r
+            end
+            if lg == i
+                break
+            end
+            tmp = self._data[i]
+            self._data[i] = self._data[lg]
+            self._data[lg] = tmp
+            i = lg
+        end
+    end
+
+    def push(self, val: T) -> void
+        self._data.append(val)
+        self._sift_up(len(self._data) - 1)
+    end
+
+    def pop(self) -> T
+        n = len(self._data)
+        if n == 0
+            raise "IndexError: pop from empty MaxHeap"
+        end
+        top = self._data[0]
+        last = self._data.pop()
+        if n > 1
+            self._data[0] = last
+            self._sift_down(0)
+        end
+        return top
+    end
+
+    def try_pop(self) -> T?
+        if len(self._data) == 0
+            return None
+        end
+        return self.pop()
+    end
+
+    def peek(self) -> T
+        if len(self._data) == 0
+            raise "IndexError: peek on empty MaxHeap"
+        end
+        return self._data[0]
+    end
+
+    def try_peek(self) -> T?
+        if len(self._data) == 0
+            return None
+        end
+        return self._data[0]
+    end
+
+    def push_pop(self, val: T) -> T
+        if len(self._data) > 0 and self._data[0] > val
+            top = self._data[0]
+            self._data[0] = val
+            self._sift_down(0)
+            return top
+        end
+        return val
+    end
+
+    def to_sorted_list(self) -> list[T]
+        copy = MaxHeap[T]()
+        for x in self._data
+            copy._data.append(x)
+        end
+        out: list[T] = []
+        while not copy.is_empty()
+            out.append(copy.pop())
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return f"MaxHeap(len={len(self._data)})"
+    end
+end
+
+def min_heap[T]() -> MinHeap[T]
+    return MinHeap[T]()
+end
+
+def max_heap[T]() -> MaxHeap[T]
+    return MaxHeap[T]()
+end
+
+# =========================================================================
+# PriorityQueue[T] — FIFO-stable O(log N) priority queue
+# =========================================================================
+
+class PriorityQueue[T]
+    _prios: list[int]
+    _seqs: list[int]
+    _items: list[T]
+    _next_seq: int
+    _max_first: bool
+
+    def __init__(self, max_first: bool = False)
+        self._prios = []
+        self._seqs = []
+        self._items = []
+        self._next_seq = 0
+        self._max_first = max_first
+    end
+
+    def len(self) -> int
+        return len(self._items)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._items) == 0
+    end
+
+    def clear(self) -> void
+        self._prios = []
+        self._seqs = []
+        self._items = []
+        self._next_seq = 0
+    end
+
+    def _higher(self, i: int, j: int) -> bool
+        pi = self._prios[i]
+        pj = self._prios[j]
+        if pi != pj
+            return (pi > pj) if self._max_first else (pi < pj)
+        end
+        return self._seqs[i] < self._seqs[j]
+    end
+
+    def _swap(self, i: int, j: int) -> void
+        tp = self._prios[i]
+        self._prios[i] = self._prios[j]
+        self._prios[j] = tp
+        ts = self._seqs[i]
+        self._seqs[i] = self._seqs[j]
+        self._seqs[j] = ts
+        ti = self._items[i]
+        self._items[i] = self._items[j]
+        self._items[j] = ti
+    end
+
+    def _sift_up(self, idx: int) -> void
+        i = idx
+        while i > 0
+            p = (i - 1) // 2
+            if self._higher(i, p)
+                self._swap(i, p)
+                i = p
+            else
+                break
+            end
+        end
+    end
+
+    def _sift_down(self, idx: int) -> void
+        n = len(self._items)
+        i = idx
+        while True
+            l = i * 2 + 1
+            r = i * 2 + 2
+            best = i
+            if l < n and self._higher(l, best)
+                best = l
+            end
+            if r < n and self._higher(r, best)
+                best = r
+            end
+            if best == i
+                break
+            end
+            self._swap(i, best)
+            i = best
+        end
+    end
+
+    def push(self, priority: int, item: T) -> void
+        self._prios.append(priority)
+        self._seqs.append(self._next_seq)
+        self._items.append(item)
+        self._next_seq += 1
+        self._sift_up(len(self._items) - 1)
+    end
+
+    def pop_with_priority(self) -> tuple[int, T]
+        n = len(self._items)
+        if n == 0
+            raise "IndexError: pop from empty PriorityQueue"
+        end
+        p0 = self._prios[0]
+        v0 = self._items[0]
+        lp = self._prios.pop()
+        ls = self._seqs.pop()
+        lv = self._items.pop()
+        if n > 1
+            self._prios[0] = lp
+            self._seqs[0] = ls
+            self._items[0] = lv
+            self._sift_down(0)
+        end
+        return (p0, v0)
+    end
+
+    def pop(self) -> T
+        _p, v = self.pop_with_priority()
+        return v
+    end
+
+    def try_pop(self) -> T?
+        if len(self._items) == 0
+            return None
+        end
+        return self.pop()
+    end
+
+    def peek(self) -> T
+        if len(self._items) == 0
+            raise "IndexError: peek on empty PriorityQueue"
+        end
+        return self._items[0]
+    end
+
+    def try_peek(self) -> T?
+        if len(self._items) == 0
+            return None
+        end
+        return self._items[0]
+    end
+
+    def peek_priority(self) -> int
+        if len(self._items) == 0
+            raise "IndexError: peek_priority on empty PriorityQueue"
+        end
+        return self._prios[0]
+    end
+
+    def to_sorted_list(self) -> list[T]
+        copy = PriorityQueue[T](self._max_first)
+        for i in range(len(self._items))
+            copy._prios.append(self._prios[i])
+            copy._seqs.append(self._seqs[i])
+            copy._items.append(self._items[i])
+        end
+        copy._next_seq = self._next_seq
+        out: list[T] = []
+        while not copy.is_empty()
+            out.append(copy.pop())
+        end
+        return out
+    end
+
+    def __str__(self) -> str
+        return f"PriorityQueue(len={len(self._items)})"
+    end
+end
+
+def priority_queue[T](max_first: bool = False) -> PriorityQueue[T]
+    return PriorityQueue[T](max_first)
+end
+
+# =========================================================================
+# LruCache[K, V] — O(1) Least-Recently-Used Cache
+# =========================================================================
+
+class LruCache[K, V]
+    _cap: int
+    _index: dict[K, int]
+    _keys: list[K]
+    _vals: list[V]
+    _prev: list[int]
+    _next: list[int]
+    _alive: list[bool]
+    _free: list[int]
+    _head: int
+    _tail: int
+    _count: int
+    _hits: int
+    _misses: int
+
+    def __init__(self, capacity: int)
+        if capacity <= 0
+            raise f"ValueError: LruCache capacity must be positive ({capacity})"
+        end
+        self._cap = capacity
+        self._index = {}
+        self._keys = []
+        self._vals = []
+        self._prev = []
+        self._next = []
+        self._alive = []
+        self._free = []
+        self._head = -1
+        self._tail = -1
+        self._count = 0
+        self._hits = 0
+        self._misses = 0
+    end
+
+    def _unlink(self, idx: int) -> void
+        p = self._prev[idx]
+        n = self._next[idx]
+        if p >= 0
+            self._next[p] = n
+        else
+            self._head = n
+        end
+        if n >= 0
+            self._prev[n] = p
+        else
+            self._tail = p
+        end
+        self._prev[idx] = -1
+        self._next[idx] = -1
+    end
+
+    def _push_front(self, idx: int) -> void
+        self._prev[idx] = -1
+        self._next[idx] = self._head
+        if self._head >= 0
+            self._prev[self._head] = idx
+        else
+            self._tail = idx
+        end
+        self._head = idx
+    end
+
+    def _move_to_front(self, idx: int) -> void
+        if self._head == idx
+            return
+        end
+        self._unlink(idx)
+        self._push_front(idx)
+    end
+
+    def get(self, key: K) -> V?
+        if key in self._index
+            idx = self._index[key]
+            self._hits += 1
+            self._move_to_front(idx)
+            return self._vals[idx]
+        end
+        self._misses += 1
+        return None
+    end
+
+    def get_or(self, key: K, default: V) -> V
+        v = self.get(key)
+        if v != None
+            return v
+        end
+        return default
+    end
+
+    def peek(self, key: K) -> V?
+        if key in self._index
+            return self._vals[self._index[key]]
+        end
+        return None
+    end
+
+    def put(self, key: K, val: V) -> void
+        if key in self._index
+            idx = self._index[key]
+            self._vals[idx] = val
+            self._move_to_front(idx)
+            return
+        end
+        if self._count >= self._cap and self._tail >= 0
+            evict_idx = self._tail
+            evict_key = self._keys[evict_idx]
+            self._unlink(evict_idx)
+            _ = self._index.pop(evict_key)
+            self._alive[evict_idx] = False
+            self._free.append(evict_idx)
+            self._count -= 1
+        end
+        slot = -1
+        if len(self._free) > 0
+            slot = self._free.pop()
+            self._keys[slot] = key
+            self._vals[slot] = val
+            self._prev[slot] = -1
+            self._next[slot] = -1
+            self._alive[slot] = True
+        else
+            slot = len(self._keys)
+            self._keys.append(key)
+            self._vals.append(val)
+            self._prev.append(-1)
+            self._next.append(-1)
+            self._alive.append(True)
+        end
+        self._index[key] = slot
+        self._push_front(slot)
+        self._count += 1
+    end
+
+    def remove(self, key: K) -> bool
+        if key not in self._index
+            return False
+        end
+        idx = self._index.pop(key)
+        self._unlink(idx)
+        self._alive[idx] = False
+        self._free.append(idx)
+        self._count -= 1
+        return True
+    end
+
+    def contains(self, key: K) -> bool
+        return key in self._index
+    end
+
+    def len(self) -> int
+        return self._count
+    end
+
+    def capacity(self) -> int
+        return self._cap
+    end
+
+    def is_empty(self) -> bool
+        return self._count == 0
+    end
+
+    def clear(self) -> void
+        self._index = {}
+        self._keys = []
+        self._vals = []
+        self._prev = []
+        self._next = []
+        self._alive = []
+        self._free = []
+        self._head = -1
+        self._tail = -1
+        self._count = 0
+    end
+
+    def keys(self) -> list[K]
+        out: list[K] = []
+        cur = self._head
+        while cur >= 0
+            out.append(self._keys[cur])
+            cur = self._next[cur]
+        end
+        return out
+    end
+
+    def values(self) -> list[V]
+        out: list[V] = []
+        cur = self._head
+        while cur >= 0
+            out.append(self._vals[cur])
+            cur = self._next[cur]
+        end
+        return out
+    end
+
+    def hits(self) -> int
+        return self._hits
+    end
+
+    def misses(self) -> int
+        return self._misses
+    end
+
+    def hit_rate(self) -> float
+        tot = self._hits + self._misses
+        if tot == 0
+            return 0.0
+        end
+        return float(self._hits) / float(tot)
+    end
+
+    def reset_stats(self) -> void
+        self._hits = 0
+        self._misses = 0
+    end
+
+    def __str__(self) -> str
+        return f"LruCache(len={self._count}/{self._cap})"
+    end
+end
+
+def lru_cache[K, V](capacity: int) -> LruCache[K, V]
+    return LruCache[K, V](capacity)
+end
+
+# =========================================================================
+# Counter[T] — Frequency Map
+# =========================================================================
+
+class Counter[T]
+    _counts: dict[T, int]
+
+    def __init__(self)
+        self._counts = {}
+    end
+
+    def add(self, item: T, n: int = 1) -> void
+        cur = self._counts[item] if (item in self._counts) else 0
+        nxt = cur + n
+        if nxt <= 0
+            if item in self._counts
+                _ = self._counts.pop(item)
+            end
+        else
+            self._counts[item] = nxt
+        end
+    end
+
+    def sub(self, item: T, n: int = 1) -> void
+        self.add(item, -n)
+    end
+
+    def update(self, items: list[T]) -> void
+        for it in items
+            self.add(it, 1)
+        end
+    end
+
+    def get(self, item: T) -> int
+        if item in self._counts
+            return self._counts[item]
+        end
+        return 0
+    end
+
+    def set(self, item: T, count: int) -> void
+        if count <= 0
+            if item in self._counts
+                _ = self._counts.pop(item)
+            end
+        else
+            self._counts[item] = count
+        end
+    end
+
+    def remove(self, item: T) -> int
+        if item in self._counts
+            return self._counts.pop(item)
+        end
+        return 0
+    end
+
+    def contains(self, item: T) -> bool
+        return item in self._counts
+    end
+
+    def total(self) -> int
+        s = 0
+        for k in self._counts
+            s += self._counts[k]
+        end
+        return s
+    end
+
+    def len(self) -> int
+        return len(self._counts)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._counts) == 0
+    end
+
+    def clear(self) -> void
+        self._counts = {}
+    end
+
+    def keys(self) -> list[T]
+        out: list[T] = []
+        for k in self._counts
+            out.append(k)
+        end
+        return out
+    end
+
+    def _sorted_pairs(self, desc: bool) -> list[tuple[T, int]]
+        pairs: list[tuple[T, int]] = []
+        for k in self._counts
+            pairs.append((k, self._counts[k]))
+        end
+        n = len(pairs)
+        for i in range(n)
+            best = i
+            for j in range(i + 1, n)
+                _, cj = pairs[j]
+                _, cb = pairs[best]
+                if (desc and cj > cb) or (not desc and cj < cb)
+                    best = j
+                end
+            end
+            if best != i
+                tmp = pairs[i]
+                pairs[i] = pairs[best]
+                pairs[best] = tmp
+            end
+        end
+        return pairs
+    end
+
+    def most_common(self, n: int = -1) -> list[tuple[T, int]]
+        pairs = self._sorted_pairs(True)
+        if n >= 0 and n < len(pairs)
+            return pairs[:n]
+        end
+        return pairs
+    end
+
+    def least_common(self, n: int = -1) -> list[tuple[T, int]]
+        pairs = self._sorted_pairs(False)
+        if n >= 0 and n < len(pairs)
+            return pairs[:n]
+        end
+        return pairs
+    end
+
+    def elements(self) -> list[T]
+        out: list[T] = []
+        for k in self._counts
+            c = self._counts[k]
+            for _i in range(c)
+                out.append(k)
+            end
+        end
+        return out
+    end
+
+    def merge(self, other: Counter[T]) -> Counter[T]
+        res = Counter[T]()
+        for k in self._counts
+            res.add(k, self._counts[k])
+        end
+        for k in other._counts
+            res.add(k, other._counts[k])
+        end
+        return res
+    end
+
+    def __str__(self) -> str
+        return f"Counter(keys={len(self._counts)}, total={self.total()})"
+    end
+end
+
+def counter[T]() -> Counter[T]
+    return Counter[T]()
+end
+
+def counter_from[T](items: list[T]) -> Counter[T]
+    c = Counter[T]()
+    c.update(items)
+    return c
+end
+
+# =========================================================================
+# DefaultDict[K, V] — Dictionary with factory on missing key
+# =========================================================================
+
+class DefaultDict[K, V]
+    _map: dict[K, V]
+    _factory: () -> V
+
+    def __init__(self, factory: () -> V)
+        self._map = {}
+        self._factory = factory
+    end
+
+    def get(self, key: K) -> V
+        if key in self._map
+            return self._map[key]
+        end
+        v = self._factory()
+        self._map[key] = v
+        return v
+    end
+
+    def peek(self, key: K) -> V?
+        if key in self._map
+            return self._map[key]
+        end
+        return None
+    end
+
+    def set(self, key: K, val: V) -> void
+        self._map[key] = val
+    end
+
+    def contains(self, key: K) -> bool
+        return key in self._map
+    end
+
+    def remove(self, key: K) -> bool
+        if key in self._map
+            _ = self._map.pop(key)
+            return True
+        end
+        return False
+    end
+
+    def pop(self, key: K) -> V?
+        if key in self._map
+            return self._map.pop(key)
+        end
+        return None
+    end
+
+    def len(self) -> int
+        return len(self._map)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._map) == 0
+    end
+
+    def clear(self) -> void
+        self._map = {}
+    end
+
+    def keys(self) -> list[K]
+        out: list[K] = []
+        for k in self._map
+            out.append(k)
+        end
+        return out
+    end
+
+    def values(self) -> list[V]
+        out: list[V] = []
+        for k in self._map
+            out.append(self._map[k])
+        end
+        return out
+    end
+
+    def __getitem__(self, key: K) -> V
+        return self.get(key)
+    end
+
+    def __setitem__(self, key: K, val: V) -> void
+        self._map[key] = val
+    end
+
+    def __str__(self) -> str
+        return f"DefaultDict(len={len(self._map)})"
+    end
+end
+
+def default_dict[K, V](factory: () -> V) -> DefaultDict[K, V]
+    return DefaultDict[K, V](factory)
+end
+
+# =========================================================================
+# OrderedSet[T] — Insertion-Ordered Deduplicated Set
+# =========================================================================
+
+class OrderedSet[T]
+    _index: dict[T, int]
+    _items: list[T]
+
+    def __init__(self)
+        self._index = {}
+        self._items = []
+    end
+
+    def add(self, item: T) -> bool
+        if item in self._index
+            return False
+        end
+        self._index[item] = len(self._items)
+        self._items.append(item)
+        return True
+    end
+
+    def remove(self, item: T) -> bool
+        if item not in self._index
+            return False
+        end
+        idx = self._index.pop(item)
+        new_items: list[T] = []
+        for i in range(len(self._items))
+            if i != idx
+                v = self._items[i]
+                self._index[v] = len(new_items)
+                new_items.append(v)
+            end
+        end
+        self._items = new_items
+        return True
+    end
+
+    def discard(self, item: T) -> void
+        _ = self.remove(item)
+    end
+
+    def contains(self, item: T) -> bool
+        return item in self._index
+    end
+
+    def len(self) -> int
+        return len(self._items)
+    end
+
+    def is_empty(self) -> bool
+        return len(self._items) == 0
+    end
+
+    def clear(self) -> void
+        self._index = {}
+        self._items = []
+    end
+
+    def first(self) -> T?
+        if len(self._items) == 0
+            return None
+        end
+        return self._items[0]
+    end
+
+    def last(self) -> T?
+        if len(self._items) == 0
+            return None
+        end
+        return self._items[len(self._items) - 1]
+    end
+
+    def pop(self) -> T?
+        if len(self._items) == 0
+            return None
+        end
+        v = self._items.pop()
+        _ = self._index.pop(v)
+        return v
+    end
+
+    def to_list(self) -> list[T]
+        out: list[T] = []
+        for it in self._items
+            out.append(it)
+        end
+        return out
+    end
+
+    def union(self, other: OrderedSet[T]) -> OrderedSet[T]
+        res = OrderedSet[T]()
+        for it in self._items
+            _ = res.add(it)
+        end
+        for it in other._items
+            _ = res.add(it)
+        end
+        return res
+    end
+
+    def intersection(self, other: OrderedSet[T]) -> OrderedSet[T]
+        res = OrderedSet[T]()
+        for it in self._items
+            if other.contains(it)
+                _ = res.add(it)
+            end
+        end
+        return res
+    end
+
+    def difference(self, other: OrderedSet[T]) -> OrderedSet[T]
+        res = OrderedSet[T]()
+        for it in self._items
+            if not other.contains(it)
+                _ = res.add(it)
+            end
+        end
+        return res
+    end
+
+    def __str__(self) -> str
+        return f"OrderedSet(len={len(self._items)})"
+    end
+end
+
+def ordered_set[T]() -> OrderedSet[T]
+    return OrderedSet[T]()
+end
+
+def ordered_set_from[T](items: list[T]) -> OrderedSet[T]
+    s = OrderedSet[T]()
+    for it in items
+        _ = s.add(it)
+    end
+    return s
+end
+
+# =========================================================================
+# BitSet — Compact 62-bit-word Bit Vector
+# =========================================================================
+
+class BitSet
+    _words: list[int]
+
+    def __init__(self)
+        self._words = []
+    end
+
+    def _ensure_word(self, w: int) -> void
+        while len(self._words) <= w
+            self._words.append(0)
+        end
+    end
+
+    def set(self, bit: int) -> void
+        if bit < 0
+            raise f"ValueError: BitSet index cannot be negative ({bit})"
+        end
+        w = bit // 62
+        b = bit % 62
+        self._ensure_word(w)
+        self._words[w] = self._words[w] | (1 << b)
+    end
+
+    def clear_bit(self, bit: int) -> void
+        if bit < 0
+            raise f"ValueError: BitSet index cannot be negative ({bit})"
+        end
+        w = bit // 62
+        if w >= len(self._words)
+            return
+        end
+        b = bit % 62
+        mask = 1 << b
+        if (self._words[w] & mask) != 0
+            self._words[w] = self._words[w] ^ mask
+        end
+    end
+
+    def toggle(self, bit: int) -> void
+        if bit < 0
+            raise f"ValueError: BitSet index cannot be negative ({bit})"
+        end
+        w = bit // 62
+        b = bit % 62
+        self._ensure_word(w)
+        self._words[w] = self._words[w] ^ (1 << b)
+    end
+
+    def test(self, bit: int) -> bool
+        if bit < 0
+            return False
+        end
+        w = bit // 62
+        if w >= len(self._words)
+            return False
+        end
+        b = bit % 62
+        return (self._words[w] & (1 << b)) != 0
+    end
+
+    def count(self) -> int
+        total = 0
+        for w in self._words
+            x = w
+            while x > 0
+                x = x & (x - 1)
+                total += 1
+            end
+        end
+        return total
+    end
+
+    def len(self) -> int
+        return self.count()
+    end
+
+    def is_empty(self) -> bool
+        for w in self._words
+            if w != 0
+                return False
+            end
+        end
+        return True
+    end
+
+    def clear(self) -> void
+        self._words = []
+    end
+
+    def to_list(self) -> list[int]
+        out: list[int] = []
+        for wi in range(len(self._words))
+            w = self._words[wi]
+            if w == 0
+                continue
+            end
+            base = wi * 62
+            for b in range(62)
+                if (w & (1 << b)) != 0
+                    out.append(base + b)
+                end
+            end
+        end
+        return out
+    end
+
+    def union(self, other: BitSet) -> BitSet
+        res = BitSet()
+        n = len(self._words) if len(self._words) > len(other._words) else len(other._words)
+        for i in range(n)
+            a = self._words[i] if i < len(self._words) else 0
+            b = other._words[i] if i < len(other._words) else 0
+            res._words.append(a | b)
+        end
+        return res
+    end
+
+    def intersection(self, other: BitSet) -> BitSet
+        res = BitSet()
+        n = len(self._words) if len(self._words) < len(other._words) else len(other._words)
+        for i in range(n)
+            res._words.append(self._words[i] & other._words[i])
+        end
+        return res
+    end
+
+    def difference(self, other: BitSet) -> BitSet
+        res = BitSet()
+        for i in range(len(self._words))
+            a = self._words[i]
+            b = other._words[i] if i < len(other._words) else 0
+            res._words.append(a & (a ^ b))
+        end
+        return res
+    end
+
+    def equals(self, other: BitSet) -> bool
+        n = len(self._words) if len(self._words) > len(other._words) else len(other._words)
+        for i in range(n)
+            a = self._words[i] if i < len(self._words) else 0
+            b = other._words[i] if i < len(other._words) else 0
+            if a != b
+                return False
+            end
+        end
+        return True
+    end
+
+    def __str__(self) -> str
+        return f"BitSet(count={self.count()})"
+    end
+end
+
+def bit_set() -> BitSet
+    return BitSet()
+end
+
+# =========================================================================
+# Trie — Prefix Tree for string keys + optional string values
+# =========================================================================
+
+class Trie
+    _children: list[dict[str, int]]
+    _is_end: list[bool]
+    _vals: list[str]
+    _count: int
+
+    def __init__(self)
+        self._children = [{}]
+        self._is_end = [False]
+        self._vals = [""]
+        self._count = 0
+    end
+
+    def insert(self, word: str, value: str = "") -> void
+        node = 0
+        for i in range(len(word))
+            ch = word[i]
+            chmap = self._children[node]
+            if ch in chmap
+                node = chmap[ch]
+            else
+                nxt = len(self._children)
+                self._children.append({})
+                self._is_end.append(False)
+                self._vals.append("")
+                chmap[ch] = nxt
+                node = nxt
+            end
+        end
+        if not self._is_end[node]
+            self._is_end[node] = True
+            self._count += 1
+        end
+        self._vals[node] = value
+    end
+
+    def _find_node(self, prefix: str) -> int
+        node = 0
+        for i in range(len(prefix))
+            ch = prefix[i]
+            chmap = self._children[node]
+            if ch not in chmap
+                return -1
+            end
+            node = chmap[ch]
+        end
+        return node
+    end
+
+    def contains(self, word: str) -> bool
+        node = self._find_node(word)
+        return node >= 0 and self._is_end[node]
+    end
+
+    def get(self, word: str) -> str?
+        node = self._find_node(word)
+        if node >= 0 and self._is_end[node]
+            return self._vals[node]
+        end
+        return None
+    end
+
+    def starts_with(self, prefix: str) -> bool
+        return self._find_node(prefix) >= 0
+    end
+
+    def remove(self, word: str) -> bool
+        node = self._find_node(word)
+        if node < 0 or not self._is_end[node]
+            return False
+        end
+        self._is_end[node] = False
+        self._vals[node] = ""
+        self._count -= 1
+        return True
+    end
+
+    def _collect(self, node: int, prefix: str, limit: int, out: list[str]) -> void
+        if limit >= 0 and len(out) >= limit
+            return
+        end
+        if self._is_end[node]
+            out.append(prefix)
+            if limit >= 0 and len(out) >= limit
+                return
+            end
+        end
+        chmap = self._children[node]
+        for ch in chmap
+            self._collect(chmap[ch], prefix + ch, limit, out)
+            if limit >= 0 and len(out) >= limit
+                return
+            end
+        end
+    end
+
+    def keys_with_prefix(self, prefix: str, limit: int = -1) -> list[str]
+        out: list[str] = []
+        node = self._find_node(prefix)
+        if node < 0
+            return out
+        end
+        self._collect(node, prefix, limit, out)
+        return out
+    end
+
+    def len(self) -> int
+        return self._count
+    end
+
+    def is_empty(self) -> bool
+        return self._count == 0
+    end
+
+    def clear(self) -> void
+        self._children = [{}]
+        self._is_end = [False]
+        self._vals = [""]
+        self._count = 0
+    end
+
+    def __str__(self) -> str
+        return f"Trie(len={self._count})"
+    end
+end
+
+def trie() -> Trie
+    return Trie()
+end

@@ -1,0 +1,527 @@
+# NewPy Standard Library: log (Structured, Thread-Safe, Multi-Sink Logging)
+import datetime
+import io
+import fs
+import os
+import thread
+import time
+import json
+
+TRACE = 10
+DEBUG = 20
+INFO = 30
+WARN = 40
+ERROR = 50
+FATAL = 60
+OFF = 100
+
+def level_name(level: int) -> str
+    if level <= TRACE
+        return "TRACE"
+    elif level <= DEBUG
+        return "DEBUG"
+    elif level <= INFO
+        return "INFO"
+    elif level <= WARN
+        return "WARN"
+    elif level <= ERROR
+        return "ERROR"
+    elif level <= FATAL
+        return "FATAL"
+    end
+    return "OFF"
+end
+
+def parse_level(name: str, default: int = INFO) -> int
+    s = name.strip().upper()
+    if s == "TRACE"
+        return TRACE
+    elif s == "DEBUG"
+        return DEBUG
+    elif s == "INFO"
+        return INFO
+    elif s == "WARN" or s == "WARNING"
+        return WARN
+    elif s == "ERROR" or s == "ERR"
+        return ERROR
+    elif s == "FATAL" or s == "CRITICAL"
+        return FATAL
+    elif s == "OFF" or s == "NONE"
+        return OFF
+    end
+    return default
+end
+
+class Record
+    timestamp: str
+    level: int
+    level_str: str
+    logger: str
+    message: str
+    fields: dict[str, str]
+    thread_id: int
+
+    def __str__(self) -> str
+        return format_text(self, False, False)
+    end
+end
+
+def _needs_quotes(v: str) -> bool
+    if len(v) == 0
+        return True
+    end
+    for i in range(len(v))
+        ch = v[i]
+        if ch == " " or ch == "\"" or ch == "=" or ch == "\n" or ch == "\t"
+            return True
+        end
+    end
+    return False
+end
+
+def _quote_val(v: str) -> str
+    if not _needs_quotes(v)
+        return v
+    end
+    esc = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+    return f"\"{esc}\""
+end
+
+def _level_color(level: int) -> str
+    esc = chr(27)
+    if level <= TRACE
+        return f"{esc}[90m"
+    elif level <= DEBUG
+        return f"{esc}[36m"
+    elif level <= INFO
+        return f"{esc}[32m"
+    elif level <= WARN
+        return f"{esc}[33m"
+    elif level <= ERROR
+        return f"{esc}[31m"
+    end
+    return f"{esc}[35;1m"
+end
+
+def format_text(rec: Record, colored: bool = False, show_thread: bool = False) -> str
+    lvl = rec.level_str
+    if colored
+        esc = chr(27)
+        lvl = f"{_level_color(rec.level)}{lvl}{esc}[0m"
+    end
+    tid_part = f" [t:{rec.thread_id}]" if show_thread else ""
+    line = f"{rec.timestamp} [{lvl}] [{rec.logger}]{tid_part} {rec.message}"
+    for k in rec.fields
+        line = line + f" {k}={_quote_val(rec.fields[k])}"
+    end
+    return line
+end
+
+def format_json(rec: Record) -> str
+    obj: dict[str, json.Json] = {}
+    obj["ts"] = json.Json.Str(rec.timestamp)
+    obj["level"] = json.Json.Str(rec.level_str)
+    obj["logger"] = json.Json.Str(rec.logger)
+    obj["msg"] = json.Json.Str(rec.message)
+    obj["tid"] = json.Json.Int(rec.thread_id)
+    if len(rec.fields) > 0
+        fobj: dict[str, json.Json] = {}
+        for k in rec.fields
+            fobj[k] = json.Json.Str(rec.fields[k])
+        end
+        obj["fields"] = json.Json.Object(fobj)
+    end
+    return json.stringify(json.Json.Object(obj), 0)
+end
+
+def _noop_rec(_r: Record) -> void
+    return
+end
+
+class Sink
+    kind: str
+    min_level: int
+    json_mode: bool
+    use_stderr: bool
+    colored: bool
+    file_path: str
+    max_bytes: int
+    max_backups: int
+    _records: list[Record]
+    _lines: list[str]
+    _handler: (Record) -> void
+
+    def __init__(
+        self,
+        kind: str,
+        min_level: int = TRACE,
+        json_mode: bool = False,
+        use_stderr: bool = True,
+        colored: bool = False,
+        file_path: str = "",
+        max_bytes: int = 0,
+        max_backups: int = 3,
+        handler: (Record) -> void = _noop_rec
+    )
+        self.kind = kind
+        self.min_level = min_level
+        self.json_mode = json_mode
+        self.use_stderr = use_stderr
+        self.colored = colored
+        self.file_path = file_path
+        self.max_bytes = max_bytes
+        self.max_backups = max_backups
+        self._records = []
+        self._lines = []
+        self._handler = handler
+    end
+
+    def _rotate_if_needed(self, next_bytes: int) -> void
+        if self.max_bytes <= 0 or len(self.file_path) == 0
+            return
+        end
+        if not fs.exists(self.file_path)
+            return
+        end
+        cur_sz = fs.file_size(self.file_path)
+        if cur_sz + next_bytes <= self.max_bytes
+            return
+        end
+        if self.max_backups <= 0
+            fs.write_text(self.file_path, "")
+            return
+        end
+        oldest = f"{self.file_path}.{self.max_backups}"
+        if fs.exists(oldest)
+            _ = fs.try_remove(oldest)
+        end
+        idx = self.max_backups - 1
+        while idx >= 1
+            src = f"{self.file_path}.{idx}"
+            dst = f"{self.file_path}.{idx + 1}"
+            if fs.exists(src)
+                _ = fs.try_move(src, dst)
+            end
+            idx -= 1
+        end
+        _ = fs.try_move(self.file_path, f"{self.file_path}.1")
+    end
+
+    def write(self, rec: Record, show_thread: bool = False) -> void
+        if rec.level < self.min_level
+            return
+        end
+        if self.kind == "callback"
+            self._handler(rec)
+            return
+        end
+        line = format_json(rec) if self.json_mode else format_text(rec, self.colored and self.kind == "console", show_thread)
+        if self.kind == "console"
+            if self.use_stderr
+                io.ewriteln(line)
+            else
+                io.writeln(line)
+            end
+        elif self.kind == "file"
+            payload = line + "\n"
+            self._rotate_if_needed(len(payload))
+            fs.append_text(self.file_path, payload)
+        elif self.kind == "memory"
+            self._records.append(rec)
+            self._lines.append(line)
+        end
+    end
+
+    def records(self) -> list[Record]
+        return self._records
+    end
+
+    def lines(self) -> list[str]
+        return self._lines
+    end
+
+    def clear(self) -> void
+        self._records = []
+        self._lines = []
+    end
+
+    def count(self) -> int
+        return len(self._records)
+    end
+end
+
+def console_sink(use_stderr: bool = True, colored: bool = True, json_mode: bool = False, min_level: int = TRACE) -> Sink
+    no_color = os.has_env("NO_COLOR")
+    is_tty = io.stderr_is_tty() if use_stderr else io.stdout_is_tty()
+    use_color = colored and (not no_color) and is_tty and (not json_mode)
+    return Sink("console", min_level, json_mode, use_stderr, use_color)
+end
+
+def file_sink(path: str, json_mode: bool = False, min_level: int = TRACE, max_bytes: int = 0, max_backups: int = 3) -> Sink
+    fs.ensure_parent_dir(path)
+    return Sink("file", min_level, json_mode, False, False, path, max_bytes, max_backups)
+end
+
+def memory_sink(min_level: int = TRACE, json_mode: bool = False) -> Sink
+    return Sink("memory", min_level, json_mode, False, False)
+end
+
+def callback_sink(handler: (Record) -> void, min_level: int = TRACE) -> Sink
+    return Sink("callback", min_level, False, False, False, "", 0, 3, handler)
+end
+
+class Logger
+    name: str
+    _level: int
+    _mu: thread.Mutex
+    _sinks: list[Sink]
+    _context: dict[str, str]
+    _use_utc: bool
+    _show_thread: bool
+
+    def __init__(self, name: str = "app", level: int = INFO)
+        self.name = name
+        self._level = level
+        self._mu = thread.Mutex()
+        self._sinks = []
+        self._context = {}
+        self._use_utc = True
+        self._show_thread = False
+    end
+
+    def set_level(self, level: int) -> void
+        self._mu.lock()
+        self._level = level
+        self._mu.unlock()
+    end
+
+    def get_level(self) -> int
+        self._mu.lock()
+        l = self._level
+        self._mu.unlock()
+        return l
+    end
+
+    def is_enabled(self, level: int) -> bool
+        return level >= self.get_level()
+    end
+
+    def set_utc(self, use_utc: bool) -> void
+        self._mu.lock()
+        self._use_utc = use_utc
+        self._mu.unlock()
+    end
+
+    def set_show_thread(self, show: bool) -> void
+        self._mu.lock()
+        self._show_thread = show
+        self._mu.unlock()
+    end
+
+    def add_sink(self, sink: Sink) -> void
+        self._mu.lock()
+        self._sinks.append(sink)
+        self._mu.unlock()
+    end
+
+    def clear_sinks(self) -> void
+        self._mu.lock()
+        self._sinks = []
+        self._mu.unlock()
+    end
+
+    def _clone_with(self, new_name: str, extra_fields: dict[str, str]?) -> Logger
+        child_log = Logger(new_name, self.get_level())
+        child_log._mu = self._mu
+        child_log._sinks = self._sinks
+        child_log._use_utc = self._use_utc
+        child_log._show_thread = self._show_thread
+        merged: dict[str, str] = {}
+        for k in self._context
+            merged[k] = self._context[k]
+        end
+        if extra_fields != None
+            for k in extra_fields
+                merged[k] = extra_fields[k]
+            end
+        end
+        child_log._context = merged
+        return child_log
+    end
+
+    def with_field(self, key: str, val: str) -> Logger
+        ef: dict[str, str] = {}
+        ef[key] = val
+        return self._clone_with(self.name, ef)
+    end
+
+    def with_fields(self, fields: dict[str, str]) -> Logger
+        return self._clone_with(self.name, fields)
+    end
+
+    def child(self, sub_name: str, extra_fields: dict[str, str]? = None) -> Logger
+        full = sub_name if len(self.name) == 0 else f"{self.name}.{sub_name}"
+        return self._clone_with(full, extra_fields)
+    end
+
+    def log(self, level: int, msg: str, fields: dict[str, str]? = None) -> void
+        if level < self.get_level()
+            return
+        end
+        merged: dict[str, str] = {}
+        for k in self._context
+            merged[k] = self._context[k]
+        end
+        if fields != None
+            for k in fields
+                merged[k] = fields[k]
+            end
+        end
+        dt = datetime.utcnow() if self._use_utc else datetime.now()
+        rec = Record(dt.iso_ms(), level, level_name(level), self.name, msg, merged, thread.current_id())
+        self._mu.lock()
+        sinks = self._sinks
+        show_t = self._show_thread
+        for s in sinks
+            s.write(rec, show_t)
+        end
+        self._mu.unlock()
+    end
+
+    def trace(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(TRACE, msg, fields)
+    end
+
+    def debug(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(DEBUG, msg, fields)
+    end
+
+    def info(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(INFO, msg, fields)
+    end
+
+    def warn(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(WARN, msg, fields)
+    end
+
+    def error(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(ERROR, msg, fields)
+    end
+
+    def fatal(self, msg: str, fields: dict[str, str]? = None) -> void
+        self.log(FATAL, msg, fields)
+    end
+
+    def timed(self, msg: str, body: () -> void, level: int = INFO, fields: dict[str, str]? = None) -> int
+        t0 = time.monotonic_ms()
+        body()
+        elapsed = time.monotonic_ms() - t0
+        merged: dict[str, str] = {}
+        if fields != None
+            for k in fields
+                merged[k] = fields[k]
+            end
+        end
+        merged["elapsed_ms"] = str(elapsed)
+        self.log(level, msg, merged)
+        return elapsed
+    end
+
+    def close(self) -> void
+        io.eflush()
+        io.flush()
+    end
+
+    def __exit__(self) -> void
+        self.close()
+    end
+
+    def __str__(self) -> str
+        return f"Logger('{self.name}', level={level_name(self.get_level())})"
+    end
+end
+
+def new(name: str = "app", level: int = INFO) -> Logger
+    return Logger(name, level)
+end
+
+_default_log: Logger? = None
+
+def default_logger() -> Logger
+    global _default_log
+    cur = _default_log
+    if cur != None
+        return cur
+    end
+    lvl = INFO
+    env_lvl = os.getenv("LOG_LEVEL")
+    if env_lvl != None
+        lvl = parse_level(env_lvl, INFO)
+    end
+    lg = Logger("app", lvl)
+    lg.add_sink(console_sink(True, True, False, TRACE))
+    _default_log = lg
+    return lg
+end
+
+def configure(
+    level: int = INFO,
+    json_mode: bool = False,
+    file_path: str = "",
+    max_bytes: int = 0,
+    max_backups: int = 3,
+    use_stderr: bool = True,
+    colored: bool = True
+) -> Logger
+    lg = default_logger()
+    lg.set_level(level)
+    lg.clear_sinks()
+    lg.add_sink(console_sink(use_stderr, colored, json_mode, TRACE))
+    if len(file_path) > 0
+        lg.add_sink(file_sink(file_path, json_mode, TRACE, max_bytes, max_backups))
+    end
+    return lg
+end
+
+def configure_from_env(env_var: str = "LOG_LEVEL", default_level: int = INFO) -> Logger
+    lvl = default_level
+    raw = os.getenv(env_var)
+    if raw != None
+        lvl = parse_level(raw, default_level)
+    end
+    lg = default_logger()
+    lg.set_level(lvl)
+    return lg
+end
+
+def get_logger(name: str) -> Logger
+    return default_logger().child(name)
+end
+
+def set_level(level: int) -> void
+    default_logger().set_level(level)
+end
+
+def trace(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().trace(msg, fields)
+end
+
+def debug(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().debug(msg, fields)
+end
+
+def info(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().info(msg, fields)
+end
+
+def warn(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().warn(msg, fields)
+end
+
+def error(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().error(msg, fields)
+end
+
+def fatal(msg: str, fields: dict[str, str]? = None) -> void
+    default_logger().fatal(msg, fields)
+end

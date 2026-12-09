@@ -1,10 +1,11 @@
 # NewPy Standard Library Reference (`std/`)
 
-Auto-generated from `std/*.np` by `newpyc doc` (34 built-in modules).
+Auto-generated from `std/*.np` by `newpyc doc` (36 built-in modules).
 
 ## Modules
 
 - [`std/cli`](#stdcli)
+- [`std/collections`](#stdcollections)
 - [`std/com`](#stdcom)
 - [`std/csv`](#stdcsv)
 - [`std/datetime`](#stddatetime)
@@ -18,6 +19,7 @@ Auto-generated from `std/*.np` by `newpyc doc` (34 built-in modules).
 - [`std/image`](#stdimage)
 - [`std/io`](#stdio)
 - [`std/json`](#stdjson)
+- [`std/log`](#stdlog)
 - [`std/math`](#stdmath)
 - [`std/ndarray`](#stdndarray)
 - [`std/net`](#stdnet)
@@ -77,6 +79,197 @@ class CliParser
   def parse(self, argv: list[str]) -> CliResult
   def try_parse(self, argv: list[str]) -> Result[CliResult, str]
   def usage(self, prog: str = "app") -> str
+```
+
+## `std/collections`
+
+```ruby
+# NewPy Standard Library: collections (Deque, MinHeap, MaxHeap, PriorityQueue, LruCache, Counter, DefaultDict, OrderedSet, BitSet, Trie)
+
+class Deque[T]
+  def __init__(self, maxlen: int = 0)
+  def push_back(self, val: T) -> void
+  def push_front(self, val: T) -> void
+  def pop_back(self) -> T
+  def pop_front(self) -> T
+  def try_pop_back(self) -> T?
+  def try_pop_front(self) -> T?
+  def peek_front(self) -> T
+  def peek_back(self) -> T
+  def try_peek_front(self) -> T?
+  def try_peek_back(self) -> T?
+  def __getitem__(self, idx: int) -> T
+  def __setitem__(self, idx: int, val: T) -> void
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def max_len(self) -> int
+  def clear(self) -> void
+  def rotate(self, n: int = 1) -> void
+  def extend(self, items: list[T]) -> void
+  def extend_left(self, items: list[T]) -> void
+  def to_list(self) -> list[T]
+  def __str__(self) -> str
+
+def deque[T](maxlen: int = 0) -> Deque[T]
+def deque_from[T](items: list[T], maxlen: int = 0) -> Deque[T]
+
+class MinHeap[T]
+  def __init__(self)
+  def push(self, val: T) -> void
+  def pop(self) -> T
+  def try_pop(self) -> T?
+  def peek(self) -> T
+  def try_peek(self) -> T?
+  def push_pop(self, val: T) -> T
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def to_sorted_list(self) -> list[T]
+
+class MaxHeap[T]
+  def __init__(self)
+  def push(self, val: T) -> void
+  def pop(self) -> T
+  def try_pop(self) -> T?
+  def peek(self) -> T
+  def try_peek(self) -> T?
+  def push_pop(self, val: T) -> T
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def to_sorted_list(self) -> list[T]
+
+def min_heap[T]() -> MinHeap[T]
+def max_heap[T]() -> MaxHeap[T]
+
+class PriorityQueue[T]
+  def __init__(self, max_first: bool = False)
+  def push(self, priority: int, item: T) -> void
+  def pop(self) -> T
+  def try_pop(self) -> T?
+  def pop_with_priority(self) -> tuple[int, T]
+  def peek(self) -> T
+  def try_peek(self) -> T?
+  def peek_priority(self) -> int
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def to_sorted_list(self) -> list[T]
+
+def priority_queue[T](max_first: bool = False) -> PriorityQueue[T]
+
+class LruCache[K, V]
+  def __init__(self, capacity: int)
+  def get(self, key: K) -> V?
+  def get_or(self, key: K, default: V) -> V
+  def peek(self, key: K) -> V?
+  def put(self, key: K, val: V) -> void
+  def remove(self, key: K) -> bool
+  def contains(self, key: K) -> bool
+  def len(self) -> int
+  def capacity(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def keys(self) -> list[K]
+  def values(self) -> list[V]
+  def hits(self) -> int
+  def misses(self) -> int
+  def hit_rate(self) -> float
+  def reset_stats(self) -> void
+
+def lru_cache[K, V](capacity: int) -> LruCache[K, V]
+
+class Counter[T]
+  def __init__(self)
+  def add(self, item: T, n: int = 1) -> void
+  def sub(self, item: T, n: int = 1) -> void
+  def update(self, items: list[T]) -> void
+  def get(self, item: T) -> int
+  def set(self, item: T, count: int) -> void
+  def remove(self, item: T) -> int
+  def contains(self, item: T) -> bool
+  def total(self) -> int
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def keys(self) -> list[T]
+  def most_common(self, n: int = -1) -> list[tuple[T, int]]
+  def least_common(self, n: int = -1) -> list[tuple[T, int]]
+  def elements(self) -> list[T]
+  def merge(self, other: Counter[T]) -> Counter[T]
+
+def counter[T]() -> Counter[T]
+def counter_from[T](items: list[T]) -> Counter[T]
+
+class DefaultDict[K, V]
+  def __init__(self, factory: () -> V)
+  def get(self, key: K) -> V
+  def peek(self, key: K) -> V?
+  def set(self, key: K, val: V) -> void
+  def contains(self, key: K) -> bool
+  def remove(self, key: K) -> bool
+  def pop(self, key: K) -> V?
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def keys(self) -> list[K]
+  def values(self) -> list[V]
+  def __getitem__(self, key: K) -> V
+  def __setitem__(self, key: K, val: V) -> void
+
+def default_dict[K, V](factory: () -> V) -> DefaultDict[K, V]
+
+class OrderedSet[T]
+  def __init__(self)
+  def add(self, item: T) -> bool
+  def remove(self, item: T) -> bool
+  def discard(self, item: T) -> void
+  def contains(self, item: T) -> bool
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def first(self) -> T?
+  def last(self) -> T?
+  def pop(self) -> T?
+  def to_list(self) -> list[T]
+  def union(self, other: OrderedSet[T]) -> OrderedSet[T]
+  def intersection(self, other: OrderedSet[T]) -> OrderedSet[T]
+  def difference(self, other: OrderedSet[T]) -> OrderedSet[T]
+
+def ordered_set[T]() -> OrderedSet[T]
+def ordered_set_from[T](items: list[T]) -> OrderedSet[T]
+
+class BitSet
+  def __init__(self)
+  def set(self, bit: int) -> void
+  def clear_bit(self, bit: int) -> void
+  def toggle(self, bit: int) -> void
+  def test(self, bit: int) -> bool
+  def count(self) -> int
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+  def to_list(self) -> list[int]
+  def union(self, other: BitSet) -> BitSet
+  def intersection(self, other: BitSet) -> BitSet
+  def difference(self, other: BitSet) -> BitSet
+  def equals(self, other: BitSet) -> bool
+
+def bit_set() -> BitSet
+
+class Trie
+  def __init__(self)
+  def insert(self, word: str, value: str = "") -> void
+  def contains(self, word: str) -> bool
+  def get(self, word: str) -> str?
+  def starts_with(self, prefix: str) -> bool
+  def remove(self, word: str) -> bool
+  def keys_with_prefix(self, prefix: str, limit: int = -1) -> list[str]
+  def len(self) -> int
+  def is_empty(self) -> bool
+  def clear(self) -> void
+
+def trie() -> Trie
 ```
 
 ## `std/com`
@@ -1852,6 +2045,83 @@ impl Json
   def get_float(self, key: str, default: float = 0.0) -> float
   def get_bool(self, key: str, default: bool = False) -> bool
   def stringify(self, indent: int = 0) -> str
+```
+
+## `std/log`
+
+```ruby
+# NewPy Standard Library: log (Structured, Thread-Safe, Multi-Sink Logging)
+TRACE = 10
+DEBUG = 20
+INFO = 30
+WARN = 40
+ERROR = 50
+FATAL = 60
+OFF = 100
+
+def level_name(level: int) -> str
+def parse_level(name: str, default: int = INFO) -> int
+
+class Record
+  timestamp: str
+  level: int
+  level_str: str
+  logger: str
+  message: str
+  fields: dict[str, str]
+  thread_id: int
+
+def format_text(rec: Record, colored: bool = False, show_thread: bool = False) -> str
+def format_json(rec: Record) -> str
+
+class Sink
+  def write(self, rec: Record, show_thread: bool = False) -> void
+  def records(self) -> list[Record]
+  def lines(self) -> list[str]
+  def clear(self) -> void
+  def count(self) -> int
+
+def console_sink(use_stderr: bool = True, colored: bool = True, json_mode: bool = False, min_level: int = TRACE) -> Sink
+def file_sink(path: str, json_mode: bool = False, min_level: int = TRACE, max_bytes: int = 0, max_backups: int = 3) -> Sink
+def memory_sink(min_level: int = TRACE, json_mode: bool = False) -> Sink
+def callback_sink(handler: (Record) -> void, min_level: int = TRACE) -> Sink
+
+class Logger
+  name: str
+  def __init__(self, name: str = "app", level: int = INFO)
+  def set_level(self, level: int) -> void
+  def get_level(self) -> int
+  def is_enabled(self, level: int) -> bool
+  def set_utc(self, use_utc: bool) -> void
+  def set_show_thread(self, show: bool) -> void
+  def add_sink(self, sink: Sink) -> void
+  def clear_sinks(self) -> void
+  def with_field(self, key: str, val: str) -> Logger
+  def with_fields(self, fields: dict[str, str]) -> Logger
+  def child(self, sub_name: str, extra_fields: dict[str, str]? = None) -> Logger
+  def log(self, level: int, msg: str, fields: dict[str, str]? = None) -> void
+  def trace(self, msg: str, fields: dict[str, str]? = None) -> void
+  def debug(self, msg: str, fields: dict[str, str]? = None) -> void
+  def info(self, msg: str, fields: dict[str, str]? = None) -> void
+  def warn(self, msg: str, fields: dict[str, str]? = None) -> void
+  def error(self, msg: str, fields: dict[str, str]? = None) -> void
+  def fatal(self, msg: str, fields: dict[str, str]? = None) -> void
+  def timed(self, msg: str, body: () -> void, level: int = INFO, fields: dict[str, str]? = None) -> int
+  def close(self) -> void
+  def __exit__(self) -> void
+
+def new(name: str = "app", level: int = INFO) -> Logger
+def default_logger() -> Logger
+def configure(level: int = INFO, json_mode: bool = False, file_path: str = "", max_bytes: int = 0, max_backups: int = 3, use_stderr: bool = True, colored: bool = True) -> Logger
+def configure_from_env(env_var: str = "LOG_LEVEL", default_level: int = INFO) -> Logger
+def get_logger(name: str) -> Logger
+def set_level(level: int) -> void
+def trace(msg: str, fields: dict[str, str]? = None) -> void
+def debug(msg: str, fields: dict[str, str]? = None) -> void
+def info(msg: str, fields: dict[str, str]? = None) -> void
+def warn(msg: str, fields: dict[str, str]? = None) -> void
+def error(msg: str, fields: dict[str, str]? = None) -> void
+def fatal(msg: str, fields: dict[str, str]? = None) -> void
 ```
 
 ## `std/math`

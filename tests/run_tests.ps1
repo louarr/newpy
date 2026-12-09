@@ -9685,6 +9685,185 @@ assert(datetime.try_parse_rfc2822("not a date").is_err())
 print("stdlib_time_and_datetime_hardening ok")
 "@ "stdlib_time_and_datetime_hardening ok"
 
+# std/collections
+Run-Inline "stdlib_collections" @"
+import collections
+
+# 1. Deque
+dq = collections.deque_from([1, 2, 3])
+dq.push_front(0)
+dq.push_back(4)
+assert(dq.len() == 5 and dq[0] == 0 and dq[-1] == 4)
+dq[1] = 10
+assert(dq.pop_front() == 0 and dq.pop_back() == 4 and dq.to_list() == [10, 2, 3])
+dq.rotate(1)
+assert(dq.to_list() == [3, 10, 2])
+dq.rotate(-1)
+assert(dq.to_list() == [10, 2, 3])
+bdq = collections.deque[int](3)
+bdq.extend([1, 2, 3, 4, 5])
+assert(bdq.to_list() == [3, 4, 5])
+
+# 2. MinHeap & MaxHeap
+mh = collections.min_heap[int]()
+for x in [5, 1, 4, 2, 3]
+    mh.push(x)
+end
+assert(mh.peek() == 1 and mh.to_sorted_list() == [1, 2, 3, 4, 5])
+assert(mh.push_pop(6) == 1 and mh.peek() == 2)
+xh = collections.max_heap[int]()
+for x in [1, 5, 2, 4, 3]
+    xh.push(x)
+end
+assert(xh.peek() == 5 and xh.to_sorted_list() == [5, 4, 3, 2, 1])
+
+# 3. PriorityQueue (FIFO tie-breaking)
+pq = collections.priority_queue[str]()
+pq.push(2, "b1")
+pq.push(1, "a1")
+pq.push(2, "b2")
+pq.push(1, "a2")
+assert(pq.pop() == "a1" and pq.pop() == "a2")
+p_val, item_val = pq.pop_with_priority()
+assert(p_val == 2 and item_val == "b1" and pq.pop() == "b2")
+
+# 4. LruCache
+lru = collections.lru_cache[str, int](2)
+lru.put("a", 1)
+lru.put("b", 2)
+assert(lru.get("a") == 1) # "a" is now MRU, "b" is LRU
+lru.put("c", 3) # evicts "b"
+assert(lru.get("b") == None and lru.peek("c") == 3)
+assert(lru.keys() == ["c", "a"] and lru.hits() == 1 and lru.misses() == 1)
+assert(lru.remove("a") and not lru.contains("a"))
+
+# 5. Counter
+cnt = collections.counter_from(["a", "b", "a", "c", "a", "b"])
+assert(cnt.get("a") == 3 and cnt.get("z") == 0 and cnt.total() == 6)
+mc = cnt.most_common(2)
+mk0, mv0 = mc[0]
+assert(mk0 == "a" and mv0 == 3)
+cnt.sub("b", 2)
+assert(not cnt.contains("b"))
+
+# 6. DefaultDict
+dd = collections.default_dict[str, int](fn() -> int => 100)
+assert(dd.peek("x") == None)
+assert(dd["x"] == 100)
+dd["x"] = 250
+assert(dd.get("x") == 250 and dd.len() == 1)
+
+# 7. OrderedSet
+oset = collections.ordered_set_from(["x", "y", "x", "z"])
+assert(oset.to_list() == ["x", "y", "z"] and oset.first() == "x" and oset.last() == "z")
+oset2 = collections.ordered_set_from(["y", "w"])
+assert(oset.union(oset2).to_list() == ["x", "y", "z", "w"])
+assert(oset.intersection(oset2).to_list() == ["y"])
+assert(oset.difference(oset2).to_list() == ["x", "z"])
+
+# 8. BitSet
+bs = collections.bit_set()
+bs.set(0)
+bs.set(65)
+bs.set(130)
+assert(bs.test(0) and bs.test(65) and bs.test(130) and not bs.test(64))
+assert(bs.count() == 3 and bs.to_list() == [0, 65, 130])
+bs.toggle(65)
+assert(not bs.test(65) and bs.count() == 2)
+bs2 = collections.bit_set()
+bs2.set(130)
+bs2.set(200)
+assert(bs.intersection(bs2).to_list() == [130])
+
+# 9. Trie
+tr = collections.trie()
+tr.insert("apple", "fruit")
+tr.insert("app", "soft")
+tr.insert("apricot", "fruit2")
+tr.insert("banana", "yellow")
+assert(tr.contains("app") and tr.get("apple") == "fruit" and tr.starts_with("apr"))
+pref = tr.keys_with_prefix("app")
+assert(len(pref) == 2 and tr.remove("app") and not tr.contains("app") and tr.len() == 3)
+
+print("stdlib_collections ok")
+"@ "stdlib_collections ok"
+
+# std/log
+Run-Inline "stdlib_log" @"
+import log
+import json
+import fs
+import path
+import os
+import thread
+
+# 1. Levels
+assert(log.level_name(log.WARN) == "WARN")
+assert(log.parse_level("debug") == log.DEBUG and log.parse_level("unknown", log.ERROR) == log.ERROR)
+
+# 2. Memory sink (text + JSON + filtering + child context)
+ms_txt = log.memory_sink(log.INFO, False)
+ms_json = log.memory_sink(log.WARN, True)
+lg = log.new("srv", log.INFO)
+lg.add_sink(ms_txt)
+lg.add_sink(ms_json)
+
+lg.debug("ignored")
+f1: dict[str, str] = {}
+f1["user"] = "alice smith"
+lg.info("login", f1)
+child = lg.child("auth").with_field("req", "r-42")
+child.warn("slow", None)
+
+assert(ms_txt.count() == 2 and ms_json.count() == 1)
+assert("user=\"alice smith\"" in ms_txt.lines()[0])
+parsed = json.parse(ms_json.lines()[0])
+assert(json.get_str(parsed, "level") == "WARN" and json.get_str(parsed, "logger") == "srv.auth")
+
+# 3. Timed + callback sink
+cb_msgs: list[str] = []
+def _on_rec(r: log.Record) -> void
+    cb_msgs.append(r.message)
+end
+lg2 = log.new("t", log.INFO)
+lg2.add_sink(log.callback_sink(_on_rec, log.INFO))
+_ms = lg2.timed("work", fn() => thread.sleep_ms(1))
+assert(len(cb_msgs) == 1 and cb_msgs[0] == "work")
+
+# 4. File sink with rotation
+log_dir = path.join(fs.temp_dir(), "newpy_log_test")
+_ = fs.remove_all(log_dir)
+_ = fs.mkdir_all(log_dir)
+log_path = path.join(log_dir, "app.log")
+fl = log.new("file", log.INFO)
+fl.add_sink(log.file_sink(log_path, False, log.INFO, 80, 2))
+for i in range(6)
+    fl.info(f"line number {i} padding for rotation")
+end
+assert(fs.exists(log_path) and fs.exists(f"{log_path}.1"))
+_ = fs.remove_all(log_dir)
+
+# 5. Thread-safe concurrent logging
+ms_conc = log.memory_sink(log.INFO, False)
+clg = log.new("conc", log.INFO)
+clg.add_sink(ms_conc)
+def _log_worker() -> void
+    for i in range(25)
+        clg.info("tick")
+    end
+end
+ts = thread.spawn_all([_log_worker, _log_worker, _log_worker, _log_worker])
+_codes = thread.join_all(ts)
+assert(ms_conc.count() == 100)
+
+# 6. Env configuration
+os.setenv("NP_TEST_LOG_LVL", "ERROR")
+_dlg = log.configure_from_env("NP_TEST_LOG_LVL", log.INFO)
+assert(log.default_logger().get_level() == log.ERROR)
+
+print("stdlib_log ok")
+"@ "stdlib_log ok"
+
 # Mini-IDE unit tests (mini_ide/tests/*_test.np)
 foreach ($mtest in @("basic_test.np", "terminal_test.np", "welcome_and_palettes_test.np", "state_and_config_test.np", "git_and_lsp_edits_test.np", "watch_test.np", "workspace_symbols_test.np", "dialogs_layout_test.np", "lsp_m52_test.np", "m64_modules_test.np", "plugins_test.np")) {
     $tlabel = "mini_ide/tests/$mtest"
