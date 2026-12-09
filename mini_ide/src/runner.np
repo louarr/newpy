@@ -1,6 +1,26 @@
 import fs
 import subprocess
 import state
+import config
+
+def build_run_args(proj: str, file_path: str, opt: str, raw_args: str) -> list[str]
+    out: list[str] = []
+    if proj != ""
+        out.append("run")
+    else
+        out.append(file_path)
+        out.append(opt)
+        out.append("--run")
+    end
+    extra = config.parse_args(raw_args)
+    if len(extra) > 0
+        out.append("--")
+        for a in extra
+            out.append(a)
+        end
+    end
+    return out
+end
 
 def run_sync(st: state.IdeState, args: list[str], cwd: str, label: str) -> tuple[int, str]
     if not fs.exists(st.compiler)

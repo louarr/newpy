@@ -1,6 +1,10 @@
 import state
 import config
 import tabs
+import runner
+import fs
+import path
+import os
 
 def main() -> void
     # 1. IdeState initialization (empty runtime collections, theme synced with settings)
@@ -12,6 +16,7 @@ def main() -> void
     cfg = config.IdeSettings("C:/ws")
     assert(cfg.workspace == "C:/ws" and cfg.theme == "dark" and cfg.editor_font_size == 11 and cfg.tab_size == 4, "IdeSettings defaults")
     assert(cfg.show_line_numbers and cfg.auto_complete_dot, "IdeSettings flags")
+    assert(cfg.run_args == "", "IdeSettings run_args default")
 
     # 3. Recent list management
     xs: list[str] = []
@@ -24,6 +29,52 @@ def main() -> void
     excl = config.parse_excludes(".git, Build , , target")
     assert(len(excl) == 3 and config.is_excluded_name("BUILD", excl) and not config.is_excluded_name("src", excl), "parse_excludes")
     assert(tabs.norm_path("C:\\Proj\\Src\\Main.np") == "c:/proj/src/main.np", "norm_path")
+
+    # 5. parse_args
+    assert(len(config.parse_args("")) == 0 and len(config.parse_args("   \t\n ")) == 0, "parse_args empty")
+    pa = config.parse_args("one \"two words\" 'three words' C:\\My\\Path.zip \"a\\\"b\" \"\"")
+    assert(len(pa) == 6, "parse_args len")
+    assert(pa[0] == "one" and pa[1] == "two words" and pa[2] == "three words", "parse_args quotes")
+    assert(pa[3] == "C:\\My\\Path.zip" and pa[4] == "a\"b" and pa[5] == "", "parse_args winpath + esc + empty")
+
+    # 6. runner.build_run_args
+    r1 = runner.build_run_args("C:/proj", "", "-O0", "")
+    assert(len(r1) == 1 and r1[0] == "run", "build_run_args proj empty")
+    r2 = runner.build_run_args("C:/proj", "", "-O0", "--flag \"hi there\"")
+    assert(len(r2) == 4 and r2[0] == "run" and r2[1] == "--" and r2[2] == "--flag" and r2[3] == "hi there", "build_run_args proj")
+    r3 = runner.build_run_args("", "C:/a.np", "-O2", "x.zip")
+    assert(len(r3) == 5 and r3[0] == "C:/a.np" and r3[1] == "-O2" and r3[2] == "--run" and r3[3] == "--" and r3[4] == "x.zip", "build_run_args file")
+
+    # 7. resolve_startup_args
+    base = path.join(fs.temp_dir(), f"mini_ide_startup_test_{os.pid()}")
+    ws_cur = path.join(base, "cur_ws")
+    ws_proj = path.join(base, "proj_ws")
+    ws_proj_sub = path.join(ws_proj, "src")
+    ws_loose = path.join(base, "loose")
+    fs.mkdir_all(ws_cur)
+    fs.mkdir_all(ws_proj_sub)
+    fs.mkdir_all(ws_loose)
+    f_in_cur = path.join(ws_cur, "a.np")
+    f_in_proj = path.join(ws_proj_sub, "main.np")
+    f_loose = path.join(ws_loose, "hello.np")
+    fs.write_text(f_in_cur, "print(1)\n")
+    fs.write_text(path.join(ws_proj, "newpy.toml"), "[package]\nname=\"p\"\n")
+    fs.write_text(f_in_proj, "print(2)\n")
+    fs.write_text(f_loose, "print(3)\n")
+
+    sw1, sf1 = config.resolve_startup_args(["mini_ide.exe", "--unknown-flag", f_in_cur], ws_cur)
+    assert(sw1 == "" and len(sf1) == 1 and tabs.norm_path(sf1[0]) == tabs.norm_path(f_in_cur), "startup in current ws")
+
+    sw2, sf2 = config.resolve_startup_args(["mini_ide.exe", f_in_proj], ws_cur)
+    assert(tabs.norm_path(sw2) == tabs.norm_path(ws_proj) and len(sf2) == 1, "startup outside ws with newpy.toml")
+
+    sw3, sf3 = config.resolve_startup_args(["mini_ide.exe", f_loose, f_loose], ws_cur)
+    assert(tabs.norm_path(sw3) == tabs.norm_path(ws_loose) and len(sf3) == 1, "startup loose file + dedup")
+
+    sw4, sf4 = config.resolve_startup_args(["mini_ide.exe", ws_proj, f_loose], ws_cur)
+    assert(tabs.norm_path(sw4) == tabs.norm_path(ws_proj) and len(sf4) == 1, "startup explicit dir")
+
+    fs.remove_all(base)
 end
 
 main()

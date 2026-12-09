@@ -1714,7 +1714,7 @@ class Window
   def dialog(self, title: str, width: int = 400, height: int = 260, resizable: bool = False) -> Window
   def show(self) -> void
   def is_alive(self) -> bool
-  def show_modal(self) -> int
+  def show_modal(self) -> int  # hides on exit & defers HWND destroy so child values remain readable
   def end_modal(self, result: int = 0) -> void
   def release_callbacks(self) -> void
   def close(self) -> void

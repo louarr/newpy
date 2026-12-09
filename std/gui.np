@@ -4496,6 +4496,10 @@ class Window
         return np_gui_window_is_alive(self.handle) != 0
     end
 
+    # Blocks parent window until end_modal(rc) is called.
+    # On exit, the dialog is hidden and native HWND destruction is deferred
+    # to the next event-loop turn so child control values remain readable
+    # immediately after show_modal() returns.
     def show_modal(self) -> int
         _gui_ensure_destroy_dispatch()
         res = np_gui_dialog_show_modal(self.handle)

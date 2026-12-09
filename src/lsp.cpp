@@ -1680,7 +1680,7 @@ int run_lsp_server(const std::string& self_exe) {
                 "\"renameProvider\":{\"prepareProvider\":true},"
                 "\"codeActionProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\"]}"
-                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.50.1\"}}}";
+                "},\"serverInfo\":{\"name\":\"newpyc-lsp\",\"version\":\"0.50.2\"}}}";
             send_lsp_message(resp);
         } else if (method == "shutdown") {
             shutdown_requested = true;

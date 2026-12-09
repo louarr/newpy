@@ -62,6 +62,8 @@ def open_settings_dialog(
     sel_opt = p_tool.select(["-O0", "-O1", "-O2", "-O3"], x=168, y=104, w=100, h=26)
     chk_ac_dot = p_tool.checkbox("Auto-Trigger LSP Completion on '.'", x=10, y=148, w=280, h=24, checked=True)
     chk_inlay_hints = p_tool.checkbox("Show Inferred Type Inlay Hints (LSP)", x=10, y=180, w=300, h=24, checked=True)
+    p_tool.label("Run / Debug Arguments:", x=10, y=216, w=200, h=22)
+    in_run_args = p_tool.input("", x=10, y=240, w=384, h=26)
 
     show_cat = fn(cat: str) -> void
         p_app.set_visible(cat == "Appearance")
@@ -86,6 +88,7 @@ def open_settings_dialog(
         sel_opt.set_value(cfg.default_opt)
         chk_ac_dot.set_checked(cfg.auto_complete_dot)
         chk_inlay_hints.set_checked(cfg.show_inlay_hints)
+        in_run_args.set_value(cfg.run_args)
     end
 
     commit = fn() -> void
@@ -113,6 +116,7 @@ def open_settings_dialog(
         end
         cfg.auto_complete_dot = chk_ac_dot.is_checked()
         cfg.show_inlay_hints = chk_inlay_hints.is_checked()
+        cfg.run_args = in_run_args.value().strip()
         lsp.notify_inlay_hints_config(st.compiler, cfg.show_inlay_hints)
         on_applied()
         sw.set_theme(cfg.theme)
@@ -135,6 +139,7 @@ def open_settings_dialog(
         st.settings.default_opt = def_cfg.default_opt
         st.settings.auto_complete_dot = def_cfg.auto_complete_dot
         st.settings.show_inlay_hints = def_cfg.show_inlay_hints
+        st.settings.run_args = def_cfg.run_args
         populate()
         on_applied()
         sw.set_theme(st.settings.theme)

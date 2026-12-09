@@ -232,6 +232,7 @@ void np_gui_invoke_resize_cb(void* cb, int64_t w, int64_t h) {
 #ifdef _WIN32
 #define NP_GUI_WM_POST_FN (WM_APP + 0x41)
 #define NP_GUI_WM_TRAY (WM_APP + 0x42)
+#define NP_GUI_WM_DESTROY_MODAL (WM_APP + 0x43)
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
@@ -275,7 +276,7 @@ int64_t np_gui_window_client_rect(void* wh, int64_t which) {
 int64_t np_gui_window_post(void* wh, int64_t slot) {
     if (!wh) return 0;
     NpGuiWindow* w = ((NpGuiWindow*)wh)->root ? ((NpGuiWindow*)wh)->root : (NpGuiWindow*)wh;
-    if (!w->hwnd) return 0;
+    if (!w->hwnd || w->modal_deferred_destroy) return 0;
     return PostMessageW(w->hwnd, NP_GUI_WM_POST_FN, (WPARAM)slot, 0) ? 1 : 0;
 }
 
@@ -810,7 +811,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     NpGuiWindow* w = (NpGuiWindow*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_COMMAND:
-            if (w) {
+            if (w && !w->modal_deferred_destroy) {
                 int id = LOWORD(wp);
                 int code = HIWORD(wp);
                 HWND ctrl = (HWND)lp;
@@ -873,7 +874,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_HSCROLL:
-            if (w && lp) {
+            if (w && !w->modal_deferred_destroy && lp) {
                 HWND src = (HWND)lp;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 4 && e->hwnd == src && e->fn) {
@@ -1104,6 +1105,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         return CDRF_DODEFAULT;
                     }
                 }
+                if (w->modal_deferred_destroy) return 0;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 7 && e->hwnd == hdr->hwndFrom &&
                         (e->code == -1 || e->code == (int)hdr->code) && e->nfn) {
@@ -1454,7 +1456,10 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case NP_GUI_WM_POST_FN:
-            if (g_gui_post_dispatch) g_gui_post_dispatch((int64_t)wp);
+            if ((!w || !w->modal_deferred_destroy) && g_gui_post_dispatch) g_gui_post_dispatch((int64_t)wp);
+            return 0;
+        case NP_GUI_WM_DESTROY_MODAL:
+            DestroyWindow(hwnd);
             return 0;
         case NP_GUI_WM_TRAY:
             for (int i = 0; i < 16; ++i) {
@@ -1506,7 +1511,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
-            if (w) {
+            if (w && !w->modal_deferred_destroy) {
                 int mods = ((GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0) |
                            ((GetKeyState(VK_SHIFT) & 0x8000) ? 2 : 0) |
                            ((GetKeyState(VK_MENU) & 0x8000) ? 4 : 0);
@@ -1520,7 +1525,7 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_TIMER:
-            if (w) {
+            if (w && !w->modal_deferred_destroy) {
                 int tid = (int)wp;
                 for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
                     if (e->kind == 8 && e->id == tid && e->fn) {
@@ -1539,10 +1544,16 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         case WM_CLOSE:
-            if (w && w->on_close_fn) {
+            if (w && !w->modal_deferred_destroy && w->on_close_fn) {
                 if (np_gui_invoke_close_cb((void*)w->on_close_fn) == 0) {
                     return 0;
                 }
+            }
+            if (w && w->modal_active) {
+                w->modal_result = 0;
+                w->modal_active = 0;
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                return 0;
             }
             DestroyWindow(hwnd);
             return 0;
@@ -1553,8 +1564,11 @@ static LRESULT CALLBACK np_gui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             if (w && w->is_dialog) {
                 w->modal_active = 0;
-                if (w->owner_hwnd) {
+                if (w->modal_owner_disabled && w->owner_hwnd) {
+                    w->modal_owner_disabled = 0;
                     EnableWindow(w->owner_hwnd, TRUE);
+                    SetForegroundWindow(w->owner_hwnd);
+                } else if (!w->modal_deferred_destroy && w->owner_hwnd && IsWindowEnabled(w->owner_hwnd)) {
                     SetForegroundWindow(w->owner_hwnd);
                 }
                 while (w->cmds) {
@@ -1807,7 +1821,7 @@ void* np_gui_dialog_new(void* owner_wh, const char* title, int64_t width, int64_
 void np_gui_dialog_show(void* dh) {
     if (!dh) return;
     NpGuiWindow* w = (NpGuiWindow*)dh;
-    if (!w->hwnd) return;
+    if (!w->hwnd || w->modal_deferred_destroy) return;
     ShowWindow(w->hwnd, SW_SHOW);
     UpdateWindow(w->hwnd);
 }
@@ -1815,9 +1829,10 @@ void np_gui_dialog_show(void* dh) {
 int64_t np_gui_dialog_show_modal(void* dh) {
     if (!dh) return 0;
     NpGuiWindow* w = (NpGuiWindow*)dh;
-    if (!w->hwnd) return 0;
+    if (!w->hwnd || w->modal_deferred_destroy) return 0;
     if (w->owner_hwnd) {
         EnableWindow(w->owner_hwnd, FALSE);
+        w->modal_owner_disabled = 1;
     }
     w->is_dialog = 1;
     w->modal_active = 1;
@@ -1851,13 +1866,19 @@ int64_t np_gui_dialog_show_modal(void* dh) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (w->owner_hwnd) {
+    if (w->modal_owner_disabled && w->owner_hwnd) {
+        w->modal_owner_disabled = 0;
         EnableWindow(w->owner_hwnd, TRUE);
         SetForegroundWindow(w->owner_hwnd);
     }
     int64_t res = w->modal_result;
     if (w->hwnd) {
-        DestroyWindow(w->hwnd);
+        for (NpGuiCmdEntry* e = w->cmds; e; e = e->next) {
+            if (e->kind == 8) KillTimer(w->hwnd, (UINT_PTR)e->id);
+        }
+        w->modal_deferred_destroy = 1;
+        ShowWindow(w->hwnd, SW_HIDE);
+        PostMessageW(w->hwnd, NP_GUI_WM_DESTROY_MODAL, 0, 0);
     }
     return res;
 }
@@ -4641,7 +4662,7 @@ void np_gui_window_on_close(void* wh, void* fn_ptr) {
 int64_t np_gui_window_is_alive(void* wh) {
     if (!wh) return 0;
     NpGuiWindow* w = (NpGuiWindow*)wh;
-    return (w->hwnd && IsWindow(w->hwnd)) ? 1 : 0;
+    return (w->hwnd && !w->modal_deferred_destroy && IsWindow(w->hwnd)) ? 1 : 0;
 }
 
 void np_gui_window_on_resize(void* wh, void* fn_ptr) {

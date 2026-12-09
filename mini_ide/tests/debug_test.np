@@ -32,6 +32,13 @@ def main() -> void
 
     st.dbg_bp_reqs.append(state.BpSyncReq(30, "C:/proj/main.np"))
     assert(debug.take_bp_req_file(st, 30) == "C:/proj/main.np" and len(st.dbg_bp_reqs) == 0, "take_bp_req_file pruned")
+
+    # 4. build_launch_json with & without prog_args
+    lj1 = debug.build_launch_json("C:\\app.exe", "C:\\ws", False, [])
+    assert(lj1.find("\"args\"") < 0 and lj1.find("\"program\":\"C:\\\\app.exe\"") >= 0, "launch json no args")
+    lj2 = debug.build_launch_json("C:\\app.exe", "C:\\ws", True, ["C:\\in.zip", "a \"b\""])
+    assert(lj2.find("\"args\":[\"C:\\\\in.zip\", \"a \\\"b\\\"\"]") >= 0, "launch json with args")
+    assert(lj2.find("\"stopOnEntry\":true") >= 0, "launch json stopOnEntry")
 end
 
 main()

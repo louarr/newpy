@@ -116,8 +116,12 @@ end
 def on_open_modeless(_: int) -> void
     existing = st.tool_dlg
     if existing != None
-        existing.show()
-        return
+        if existing.is_alive()
+            existing.show()
+            return
+        end
+        st.tool_dlg = None
+        st.tool_msg_in = None
     end
     td = win.dialog("Live Tool (Modeless)", 340, 195, resizable=True)
     td.set_bounds(win.x() + win.width() + 12, win.y(), 340, 195)

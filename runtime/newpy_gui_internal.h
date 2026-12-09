@@ -108,6 +108,8 @@ typedef struct NpGuiWindow {
     int is_dialog;
     int modal_active;
     int64_t modal_result;
+    int modal_owner_disabled;
+    int modal_deferred_destroy;
     NpGuiCloseFn on_close_fn;
     NpGuiResizeFn on_resize_fn;
     NpGuiStrFn on_drop_fn;

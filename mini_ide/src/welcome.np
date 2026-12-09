@@ -101,6 +101,7 @@ def build_html(app_version: str, workspace: str, recent_files: list[str], recent
     html = html + "<tr><td>Go to Definition (LSP)</td><td><code>F12</code></td><td>Start Debugging</td><td><code>Ctrl+F5</code></td></tr>"
     html = html + "<tr><td>Call Hierarchy (LSP)</td><td><code>Shift+Alt+H</code></td><td>Toggle Breakpoint</td><td><code>F9</code></td></tr>"
     html = html + "<tr><td>Autocomplete (LSP)</td><td><code>Ctrl+Space</code></td><td>Step Over / Into / Out</td><td><code>F10 / F11 / Shift+F11</code></td></tr>"
+    html = html + "<tr><td>Run / Debug with Args</td><td><code>Alt+F5 / Ctrl+Shift+F5</code></td><td>Set Run / Debug Args</td><td><code>Toolbar: Args</code></td></tr>"
     html = html + "</table></div>"
     return html
 end

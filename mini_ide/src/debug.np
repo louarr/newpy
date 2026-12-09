@@ -45,7 +45,26 @@ def sync_breakpoints_for_file(st: state.IdeState, file_path: str) -> void
     end
 end
 
-def start_session(st: state.IdeState, exe_path: str, cwd: str, stop_on_entry: bool = False) -> bool
+def build_launch_json(exe_path: str, cwd: str = "", stop_on_entry: bool = False, prog_args: list[str] = []) -> str
+    launch_args = "{\"program\":\"" + _esc(exe_path) + "\""
+    if cwd != ""
+        launch_args = launch_args + ",\"cwd\":\"" + _esc(cwd) + "\""
+    end
+    if len(prog_args) > 0
+        arg_parts: list[str] = []
+        for a in prog_args
+            arg_parts.append("\"" + _esc(a) + "\"")
+        end
+        launch_args = launch_args + ",\"args\":[" + ", ".join(arg_parts) + "]"
+    end
+    if stop_on_entry
+        launch_args = launch_args + ",\"stopOnEntry\":true"
+    end
+    launch_args = launch_args + "}"
+    return launch_args
+end
+
+def start_session(st: state.IdeState, exe_path: str, cwd: str, stop_on_entry: bool = False, prog_args: list[str] = []) -> bool
     if not fs.exists(st.compiler) or not fs.exists(exe_path)
         return False
     end
@@ -67,14 +86,7 @@ def start_session(st: state.IdeState, exe_path: str, cwd: str, stop_on_entry: bo
     p = subprocess.Popen([st.compiler, "dap"])
     st.dbg_proc = p
     send_req(st, "initialize", "{}")
-    launch_args = "{\"program\":\"" + _esc(exe_path) + "\""
-    if cwd != ""
-        launch_args = launch_args + ",\"cwd\":\"" + _esc(cwd) + "\""
-    end
-    if stop_on_entry
-        launch_args = launch_args + ",\"stopOnEntry\":true"
-    end
-    launch_args = launch_args + "}"
+    launch_args = build_launch_json(exe_path, cwd, stop_on_entry, prog_args)
     send_req(st, "launch", launch_args)
 
     synced: list[str] = []

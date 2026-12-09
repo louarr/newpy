@@ -1,7 +1,7 @@
 import image
 import gui
 import fs
-import json
+import sys
 import path
 import subprocess
 import config
@@ -29,7 +29,7 @@ import palettes_ui
 import plugins_ui
 import poll_handlers
 
-APP_VERSION = "0.11.1"
+APP_VERSION = "0.12.0"
 
 st = state.IdeState()
 
@@ -1187,11 +1187,33 @@ def on_build(_: int) -> void
     start_async_compiler([p, opt], run_cwd, f"newpyc {opt} {p}")
 end
 
+def prompt_run_args(title: str) -> bool
+    val = gui.prompt_text(win, title, "Program arguments (supports quotes):", st.settings.run_args)
+    if val == None
+        return False
+    end
+    st.settings.run_args = val.strip()
+    save_ide_config()
+    if st.settings.run_args == ""
+        sb.set_text("Run/Debug args cleared")
+    else
+        sb.set_text(f"Run/Debug args: {st.settings.run_args}")
+    end
+    return True
+end
+
+def on_set_run_args(_: int) -> void
+    prompt_run_args("Run / Debug Arguments")
+end
+
 def on_run(_: int) -> void
     proj = find_project_dir()
+    raw_args = st.settings.run_args.strip()
+    args_sfx = f" -- {raw_args}" if raw_args != "" else ""
     if proj != ""
         save_all_open_files()
-        start_async_compiler(["run"], proj, f"newpyc run ({proj})")
+        rargs = runner.build_run_args(proj, "", "", raw_args)
+        start_async_compiler(rargs, proj, f"newpyc run ({proj}){args_sfx}")
         return
     end
     idx = active_tab_index()
@@ -1205,7 +1227,14 @@ def on_run(_: int) -> void
         run_cwd = st.workspace
     end
     opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
-    start_async_compiler([p, opt, "--run"], run_cwd, f"newpyc {opt} --run {p}")
+    rargs = runner.build_run_args("", p, opt, raw_args)
+    start_async_compiler(rargs, run_cwd, f"newpyc {opt} --run {p}{args_sfx}")
+end
+
+def on_run_with_args(_: int) -> void
+    if prompt_run_args("Run with Arguments")
+        on_run(0)
+    end
 end
 
 def on_test(_: int) -> void
@@ -1972,6 +2001,10 @@ def on_run_in_terminal(_: int) -> void
     end
     opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
     cmd = "\"" + st.compiler + "\" \"" + tab.path + "\" " + opt + " --run"
+    raw_args = st.settings.run_args.strip()
+    if raw_args != ""
+        cmd = cmd + " -- " + raw_args
+    end
     term_append(f"{st.term_cwd}> {cmd}\r\n")
     try
         st.term_proc = subprocess.popen_shell(cmd, cwd=st.term_cwd)
@@ -2271,12 +2304,23 @@ def on_debug_start(_: int) -> void
         return
     end
     clear_debug_ui()
-    if debug.start_session(st, dbg_exe, run_cwd, st.dbg_stop_on_entry)
+    prog_args = config.parse_args(st.settings.run_args)
+    if debug.start_session(st, dbg_exe, run_cwd, st.dbg_stop_on_entry, prog_args)
         sb.set_text("Debugging started")
-        append_output("[Debug] Session started (waiting for breakpoint...)")
+        if len(prog_args) > 0
+            append_output(f"[Debug] Session started with args: {st.settings.run_args} (waiting for breakpoint...)")
+        else
+            append_output("[Debug] Session started (waiting for breakpoint...)")
+        end
         dock.show_pane(PANE_DEBUG)
     else
         sb.set_text("Failed to start debugger")
+    end
+end
+
+def on_debug_with_args(_: int) -> void
+    if prompt_run_args("Debug with Arguments")
+        on_debug_start(0)
     end
 end
 
@@ -2384,6 +2428,8 @@ m_proj = win.menu("Project")
 m_proj.item_icon("Check Syntax\tCtrl+Shift+C", "check", fn_ptr(on_check))
 m_proj.item_icon("Build\tCtrl+B", "build", fn_ptr(on_build))
 m_proj.item_icon("Run\tF5", "run", fn_ptr(on_run))
+m_proj.item("Run with Arguments...\tAlt+F5", fn_ptr(on_run_with_args))
+m_proj.item("Set Run / Debug Arguments...", fn_ptr(on_set_run_args))
 m_proj.item_icon("Stop\tShift+F5", "stop", fn_ptr(on_stop))
 m_proj.separator()
 m_proj.item_icon("Run Tests\tCtrl+T", "test", fn_ptr(on_test))
@@ -2391,6 +2437,8 @@ m_proj.item_icon("Clean", "clean", fn_ptr(on_clean))
 
 m_dbg = win.menu("Debug")
 m_dbg.item_icon("Start Debugging\tCtrl+F5", "debug", fn_ptr(on_debug_start))
+m_dbg.item("Debug with Arguments...\tCtrl+Shift+F5", fn_ptr(on_debug_with_args))
+m_dbg.item("Set Run / Debug Arguments...", fn_ptr(on_set_run_args))
 m_dbg.item_fn("Toggle Stop on Entry", fn() => toggle_stop_on_entry())
 m_dbg.item_icon("Toggle Breakpoint\tF9", "breakpoint", fn_ptr(on_toggle_breakpoint))
 m_dbg.item("Evaluate at Cursor", fn_ptr(on_eval_cursor))
@@ -2441,6 +2489,8 @@ win.add_shortcut(66, fn_ptr(on_build), ctrl=True)
 win.add_shortcut(116, fn_ptr(on_f5))
 win.add_shortcut(116, fn_ptr(on_shift_f5), shift=True)
 win.add_shortcut(116, fn_ptr(on_debug_start), ctrl=True)
+win.add_shortcut(116, fn_ptr(on_run_with_args), alt=True)
+win.add_shortcut(116, fn_ptr(on_debug_with_args), ctrl=True, shift=True)
 win.add_shortcut(84, fn_ptr(on_test), ctrl=True)
 win.add_shortcut(120, fn_ptr(on_toggle_breakpoint))
 win.add_shortcut(121, fn_ptr(on_debug_next))
@@ -2664,6 +2714,7 @@ TB_CONT = tb_il.add_bitmap(gui.action_bitmap("continue"))
 TB_OVER = tb_il.add_bitmap(gui.action_bitmap("step_over"))
 TB_INTO = tb_il.add_bitmap(gui.action_bitmap("step_into"))
 TB_OUT = tb_il.add_bitmap(gui.action_bitmap("step_out"))
+TB_ARGS = tb_il.add_icon(gui.stock_icon("settings"))
 
 tb = win.toolbar()
 tb.set_image_list(tb_il)
@@ -2677,6 +2728,7 @@ tb.add_button("Format", TB_FMT, fn_ptr(on_format))
 tb.add_separator()
 tb.add_button("Build", TB_BUILD, fn_ptr(on_build))
 tb.add_button("Run", TB_RUN, fn_ptr(on_run))
+tb.add_button("Args", TB_ARGS, fn_ptr(on_set_run_args))
 tb.add_button("Stop", TB_STOP, fn_ptr(on_stop))
 tb.add_button("Test", TB_TEST, fn_ptr(on_test))
 tb.add_separator()
@@ -3007,7 +3059,11 @@ def on_tree_ctx_run(label: str) -> void
     p = explorer.resolve_label(st, label)
     if p != "" and p.lower().endswith(".np")
         open_file_path(p)
-        start_async_compiler(["run", p], path.dirname(p), f"newpyc run {p}")
+        opt = st.settings.default_opt if st.settings.default_opt != "" else "-O0"
+        raw_args = st.settings.run_args.strip()
+        args_sfx = f" -- {raw_args}" if raw_args != "" else ""
+        rargs = runner.build_run_args("", p, opt, raw_args)
+        start_async_compiler(rargs, path.dirname(p), f"newpyc {opt} --run {p}{args_sfx}")
     end
 end
 
@@ -3127,10 +3183,21 @@ vars_tbl.add_context_item("Expand Selected Variable", fn_ptr(on_vars_expand))
 vars_tbl.add_context_item("Refresh Variables", fn_ptr(on_vars_ctx_refresh))
 vars_tbl.add_context_item("Clear Eval", fn_ptr(on_vars_ctx_clear_eval))
 
+if st.settings.compiler_path != ""
+    st.compiler = st.settings.compiler_path
+end
+startup_ws, startup_files = config.resolve_startup_args(sys.args(), st.workspace)
+if startup_ws != ""
+    switch_workspace(startup_ws, False)
+else
+    reload_plugins()
+end
+for sf in startup_files
+    open_file_path(sf)
+end
 if len(st.tabs) == 0
     show_welcome_page(0)
 end
-reload_plugins()
 apply_all_settings()
 update_status_meta()
 win.run()

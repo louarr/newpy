@@ -91,6 +91,7 @@ class IdeSettings
     search_excludes: str
     compiler_path: str
     default_opt: str
+    run_args: str
     auto_complete_dot: bool
     show_inlay_hints: bool
 
@@ -119,6 +120,7 @@ class IdeSettings
         self.search_excludes = ".git, build, target, node_modules, __pycache__, .vs"
         self.compiler_path = ""
         self.default_opt = "-O0"
+        self.run_args = ""
         self.auto_complete_dot = True
         self.show_inlay_hints = True
     end
@@ -168,6 +170,7 @@ def save_settings(cfg: IdeSettings) -> void
     body = body + "  \"search_excludes\": \"" + _esc(cfg.search_excludes) + "\",\n"
     body = body + "  \"compiler_path\": \"" + _esc(cfg.compiler_path) + "\",\n"
     body = body + "  \"default_opt\": \"" + _esc(cfg.default_opt) + "\",\n"
+    body = body + "  \"run_args\": \"" + _esc(cfg.run_args) + "\",\n"
     body = body + f"  \"auto_complete_dot\": {acd_s},\n"
     body = body + f"  \"show_inlay_hints\": {sih_s}\n"
     body = body + "}\n"
@@ -305,6 +308,7 @@ def load_settings(default_ws: str) -> IdeSettings
         if dopt == "-O0" or dopt == "-O1" or dopt == "-O2" or dopt == "-O3"
             cfg.default_opt = dopt
         end
+        cfg.run_args = json.get_str(parsed, "run_args", "")
         cfg.auto_complete_dot = json.get_bool(parsed, "auto_complete_dot", True)
         cfg.show_inlay_hints = json.get_bool(parsed, "show_inlay_hints", True)
     catch err
@@ -341,4 +345,146 @@ def is_excluded_name(name: str, excludes: list[str]) -> bool
         end
     end
     return False
+end
+
+def parse_args(raw: str) -> list[str]
+    out: list[str] = []
+    n = len(raw)
+    i = 0
+    while i < n
+        while i < n and (raw[i] == " " or raw[i] == "\t" or raw[i] == "\r" or raw[i] == "\n")
+            i += 1
+        end
+        if i >= n
+            break
+        end
+        tok = ""
+        in_dq = False
+        in_sq = False
+        has_tok = False
+        while i < n
+            ch = raw[i]
+            if in_dq
+                if ch == "\\" and i + 1 < n and raw[i + 1] == "\""
+                    tok += "\""
+                    i += 2
+                elif ch == "\""
+                    in_dq = False
+                    has_tok = True
+                    i += 1
+                else
+                    tok += ch
+                    i += 1
+                end
+            elif in_sq
+                if ch == "'"
+                    in_sq = False
+                    has_tok = True
+                    i += 1
+                else
+                    tok += ch
+                    i += 1
+                end
+            else
+                if ch == " " or ch == "\t" or ch == "\r" or ch == "\n"
+                    break
+                elif ch == "\""
+                    in_dq = True
+                    has_tok = True
+                    i += 1
+                elif ch == "'"
+                    in_sq = True
+                    has_tok = True
+                    i += 1
+                else
+                    tok += ch
+                    has_tok = True
+                    i += 1
+                end
+            end
+        end
+        if has_tok
+            out.append(tok)
+        end
+    end
+    return out
+end
+
+def _norm_ws_prefix(p: str) -> str
+    out = p.replace("\\", "/").lower()
+    while len(out) > 1 and out.endswith("/")
+        out = out[0:len(out) - 1]
+    end
+    return out
+end
+
+def _find_project_or_parent(file_path: str) -> str
+    cur = path.dirname(file_path)
+    if cur == ""
+        return ""
+    end
+    probe = cur
+    i = 0
+    while i < 6
+        if fs.exists(path.join(probe, "newpy.toml"))
+            return probe
+        end
+        parent = path.parent(probe)
+        if parent == "" or parent == probe
+            break
+        end
+        probe = parent
+        i += 1
+    end
+    return cur
+end
+
+def resolve_startup_args(argv: list[str], current_ws: str) -> tuple[str, list[str]]
+    explicit_dir = ""
+    files: list[str] = []
+    end_opts = False
+    i = 1
+    while i < len(argv)
+        arg = argv[i].strip()
+        i += 1
+        if arg == ""
+            continue
+        end
+        if not end_opts and arg == "--"
+            end_opts = True
+            continue
+        end
+        if not end_opts and arg.startswith("-") and not fs.exists(arg)
+            continue
+        end
+        abs_p = path.abspath(arg)
+        if fs.is_dir(abs_p)
+            explicit_dir = abs_p
+        elif fs.is_file(abs_p)
+            norm_p = _norm_ws_prefix(abs_p)
+            seen = False
+            for f in files
+                if _norm_ws_prefix(f) == norm_p
+                    seen = True
+                    break
+                end
+            end
+            if not seen
+                files.append(abs_p)
+            end
+        end
+    end
+
+    target_ws = ""
+    if explicit_dir != ""
+        target_ws = explicit_dir
+    elif len(files) > 0
+        cur_norm = _norm_ws_prefix(current_ws)
+        first_norm = _norm_ws_prefix(files[0])
+        in_current = cur_norm != "" and (first_norm == cur_norm or first_norm.startswith(cur_norm + "/"))
+        if not in_current
+            target_ws = _find_project_or_parent(files[0])
+        end
+    end
+    return (target_ws, files)
 end

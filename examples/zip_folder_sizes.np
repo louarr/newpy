@@ -1,0 +1,110 @@
+# NewPy App: Print all folder names and sizes in a ZIP file (sorted by size descending)
+# Build & run: build\newpyc examples\zip_folder_sizes.np --run -- path\to\archive.zip
+
+import sys
+import fs
+import zip
+
+class FolderStat
+    name: str
+    size: int
+
+    def __init__(self, name: str, size: int)
+        self.name = name
+        self.size = size
+    end
+end
+
+def format_size(n: int) -> str
+    if n >= 1073741824
+        return f"{float(n) / 1073741824.0:.2f} GB"
+    elif n >= 1048576
+        return f"{float(n) / 1048576.0:.2f} MB"
+    elif n >= 1024
+        return f"{float(n) / 1024.0:.2f} KB"
+    else
+        return f"{n} B"
+    end
+end
+
+def analyze_zip(zip_path: str) -> void
+    if not fs.exists(zip_path)
+        print(f"Error: file not found: {zip_path}")
+        sys.exit(1)
+    end
+
+    folder_sizes: dict[str, int] = {}
+    total_size = 0
+
+    try
+        zr = zip.ZipReader(zip_path)
+        for raw_name in zr.names()
+            info = zr.info(raw_name)
+            norm = raw_name.replace("\\", "/")
+            if info.is_dir()
+                dir_name = norm
+                while dir_name.endswith("/")
+                    dir_name = dir_name[0:len(dir_name) - 1]
+                end
+                if dir_name != "" and not (dir_name in folder_sizes)
+                    folder_sizes[dir_name] = 0
+                end
+            else
+                total_size += info.size
+                parts = norm.split("/")
+                if len(parts) <= 1
+                    cur = folder_sizes["(root)"] if "(root)" in folder_sizes else 0
+                    folder_sizes["(root)"] = cur + info.size
+                else
+                    # Accumulate file size into every ancestor folder
+                    prefix = ""
+                    for i in range(len(parts) - 1)
+                        seg = parts[i]
+                        if seg == ""
+                            continue
+                        end
+                        prefix = seg if prefix == "" else (prefix + "/" + seg)
+                        cur = folder_sizes[prefix] if prefix in folder_sizes else 0
+                        folder_sizes[prefix] = cur + info.size
+                    end
+                end
+            end
+        end
+        zr.close()
+    catch e
+        print(f"Error reading zip '{zip_path}': {e}")
+        sys.exit(1)
+    end
+
+    stats: list[FolderStat] = []
+    for k in folder_sizes.keys()
+        stats.append(FolderStat(k, folder_sizes[k]))
+    end
+    stats.sort(fn(s: FolderStat) -> str => s.name)
+    stats.sort(fn(s: FolderStat) -> int => -s.size)
+
+    print(f"ZIP: {zip_path}")
+    print(f"Total uncompressed size: {format_size(total_size)} ({total_size} bytes)")
+    print("")
+    if len(stats) == 0
+        print("(no folders found)")
+        return
+    end
+
+    print(f"{'Size':>12}  {'Bytes':>12}  Folder")
+    print("------------------------------------------------------------")
+    for s in stats
+        print(f"{format_size(s.size):>12}  {s.size:>12}  {s.name}")
+    end
+end
+
+def main() -> void
+    argv = sys.args()
+    if len(argv) < 2
+        print("Usage: zip_folder_sizes <archive.zip>")
+        sys.exit(1)
+    end
+    analyze_zip(argv[1])
+end
+
+main()
