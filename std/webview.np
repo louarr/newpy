@@ -2,10 +2,12 @@
 from err import Result
 import json
 import path
+import time
 
 extern
     def np_webview_is_available() -> int
     def np_webview_new(title: str, width: int, height: int, resizable: int, debug: int) -> ptr
+    def np_webview_new_ex(title: str, width: int, height: int, resizable: int, debug: int, data_dir: str) -> ptr
     def np_webview_set_title(h: ptr, title: str) -> void
     def np_webview_set_size(h: ptr, width: int, height: int) -> void
     def np_webview_center(h: ptr) -> void
@@ -15,13 +17,79 @@ extern
     def np_webview_set_html(h: ptr, html: str) -> void
     def np_webview_navigate(h: ptr, url: str) -> void
     def np_webview_eval_js(h: ptr, js: str) -> void
+    def np_webview_eval_js_id(h: ptr, js: str, cb_id: int) -> void
+    def np_webview_eval_js_sync(h: ptr, js: str, timeout_ms: int) -> str
+    def np_webview_last_eval_ok() -> int
     def np_webview_init_js(h: ptr, js: str) -> void
     def np_webview_emit(h: ptr, event_name: str, data: str) -> void
+    def np_webview_emit_json(h: ptr, event_name: str, json_str: str) -> void
+    def np_webview_map_dir(h: ptr, host: str, dir_path: str) -> void
+    def np_webview_url(h: ptr) -> str
+    def np_webview_document_title(h: ptr) -> str
+    def np_webview_reload(h: ptr) -> void
+    def np_webview_go_back(h: ptr) -> void
+    def np_webview_go_forward(h: ptr) -> void
+    def np_webview_stop(h: ptr) -> void
+    def np_webview_open_devtools(h: ptr) -> void
+    def np_webview_show(h: ptr) -> void
+    def np_webview_hide(h: ptr) -> void
+    def np_webview_poll(h: ptr) -> int
+    def np_webview_allow_origin(h: ptr, prefix: str) -> void
+    def np_webview_clear_allowed_origins(h: ptr) -> void
+
+    def np_webview_set_dispatch_error(err: str) -> void
     def np_webview_set_closure_dispatcher(dispatch_fn: ptr) -> void
     def np_webview_set_close_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_eval_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_load_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_nav_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_title_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_js_err_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_void_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_timer_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_post_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_destroy_dispatcher(dispatch_fn: ptr) -> void
+
+    def np_webview_set_async_dispatcher(dispatch_fn: ptr) -> void
+    def np_webview_set_new_window_dispatcher(dispatch_fn: ptr) -> void
+
     def np_webview_bind(h: ptr, name: str, handler: ptr) -> void
     def np_webview_bind_id(h: ptr, name: str, cb_id: int) -> void
+    def np_webview_bind_json_id(h: ptr, name: str, cb_id: int) -> void
+    def np_webview_bind_async_id(h: ptr, name: str, cb_id: int, is_json: int) -> void
+    def np_webview_unbind(h: ptr, name: str) -> void
+    def np_webview_unbind_ret_id(h: ptr, name: str) -> int
+    def np_webview_resolve_req(h: ptr, req_id: int, value: str, is_json: int, is_err: int) -> void
     def np_webview_on_close_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_ready_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_load_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_nav_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_title_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_js_err_id(h: ptr, cb_id: int) -> void
+    def np_webview_on_new_window_id(h: ptr, cb_id: int) -> void
+
+    def np_webview_set_background_color(h: ptr, r: int, g: int, b: int, a: int) -> void
+    def np_webview_set_zoom(h: ptr, factor: float) -> void
+    def np_webview_capture_png(h: ptr, file_path: str, timeout_ms: int) -> int
+    def np_webview_maximize(h: ptr) -> void
+    def np_webview_minimize(h: ptr) -> void
+    def np_webview_restore(h: ptr) -> void
+    def np_webview_focus(h: ptr) -> void
+    def np_webview_is_open(h: ptr) -> int
+    def np_webview_set_always_on_top(h: ptr, enabled: int) -> void
+    def np_webview_get_width(h: ptr) -> int
+    def np_webview_get_height(h: ptr) -> int
+    def np_webview_serve_bytes(h: ptr, url: str, data: ptr, length: int, content_type: str, status: int) -> void
+    def np_webview_serve_text(h: ptr, url: str, body: str, content_type: str, status: int) -> void
+    def np_webview_clear_served(h: ptr) -> void
+    def np_webview_print_to_pdf(h: ptr, file_path: str, timeout_ms: int) -> int
+
+    def np_webview_post_lock() -> void
+    def np_webview_post_unlock() -> void
+    def np_webview_post(h: ptr, slot: int) -> int
+    def np_webview_set_timer(h: ptr, timer_id: int, ms: int) -> void
+    def np_webview_kill_timer(h: ptr, timer_id: int) -> void
+
     def np_webview_close(h: ptr) -> void
     def np_webview_run(h: ptr) -> void
 
@@ -63,13 +131,66 @@ def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.
     return res
 end
 
+class Reply
+    _win: ptr
+    _req_id: int
+    _is_json: bool
+    _done: bool
+
+    def __init__(self, win: ptr, req_id: int, is_json: bool)
+        self._win = win
+        self._req_id = req_id
+        self._is_json = is_json
+        self._done = False
+    end
+
+    def ok(self, value: str) -> void
+        if self._done
+            return
+        end
+        self._done = True
+        w = self._win
+        rid = self._req_id
+        ij = 1 if self._is_json else 0
+        _wv_post_on(w, fn() -> void
+            np_webview_resolve_req(w, rid, value, ij, 0)
+        end)
+    end
+
+    def ok_json(self, value: json.Json) -> void
+        if self._done
+            return
+        end
+        self._done = True
+        w = self._win
+        rid = self._req_id
+        s = value.stringify()
+        _wv_post_on(w, fn() -> void
+            np_webview_resolve_req(w, rid, s, 1, 0)
+        end)
+    end
+
+    def err(self, message: str) -> void
+        if self._done
+            return
+        end
+        self._done = True
+        w = self._win
+        rid = self._req_id
+        _wv_post_on(w, fn() -> void
+            np_webview_resolve_req(w, rid, message, 0, 1)
+        end)
+    end
+end
+
 class Window
     handle: ptr
 
-    def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
+    def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False, data_dir: str = "")
+        _wv_ensure_destroy_dispatch()
         r = 1 if resizable else 0
         d = 1 if debug else 0
-        self.handle = np_webview_new(title, width, height, r, d)
+        self.handle = np_webview_new_ex(title, width, height, r, d, data_dir)
     end
 
     def set_title(self, title: str) -> void
@@ -106,12 +227,102 @@ class Window
 
     def load_file(self, file_path: str) -> void
         ap = path.abspath(file_path).replace("\\", "/")
-        url = f"file:///{ap}" if not ap.startswith("/") else f"file://{ap}"
-        np_webview_navigate(self.handle, url)
+        u = f"file:///{ap}" if not ap.startswith("/") else f"file://{ap}"
+        np_webview_navigate(self.handle, u)
+    end
+
+    def map_dir(self, host: str, dir_path: str) -> void
+        np_webview_map_dir(self.handle, host, path.abspath(dir_path))
+    end
+
+    def serve_bytes(self, url: str, data: bytes, content_type: str = "application/octet-stream", status: int = 200) -> void
+        np_webview_serve_bytes(self.handle, url, data.ptr(), len(data), content_type, status)
+    end
+
+    def serve_text(self, url: str, body: str, content_type: str = "text/html; charset=utf-8", status: int = 200) -> void
+        np_webview_serve_text(self.handle, url, body, content_type, status)
+    end
+
+    def clear_served(self) -> void
+        np_webview_clear_served(self.handle)
+    end
+
+    def print_to_pdf(self, file_path: str, timeout_ms: int = 10000) -> Result[bool, str]
+        ok = np_webview_print_to_pdf(self.handle, path.abspath(file_path), timeout_ms) != 0
+        if not ok
+            return Result[bool, str].Err("WebViewError: print_to_pdf failed")
+        end
+        return Result[bool, str].Ok(True)
+    end
+
+    def url(self) -> str
+        return np_webview_url(self.handle)
+    end
+
+    def document_title(self) -> str
+        return np_webview_document_title(self.handle)
+    end
+
+    def reload(self) -> void
+        np_webview_reload(self.handle)
+    end
+
+    def go_back(self) -> void
+        np_webview_go_back(self.handle)
+    end
+
+    def go_forward(self) -> void
+        np_webview_go_forward(self.handle)
+    end
+
+    def stop(self) -> void
+        np_webview_stop(self.handle)
+    end
+
+    def open_devtools(self) -> void
+        np_webview_open_devtools(self.handle)
     end
 
     def eval_js(self, js: str) -> void
         np_webview_eval_js(self.handle, js)
+    end
+
+    def eval_js_raw_async(self, js: str, cb: (str, bool) -> void) -> void
+        cid = _wv_register_eval_cb(self.handle, cb)
+        np_webview_eval_js_id(self.handle, js, cid)
+    end
+
+    def eval_js_async(self, js: str, cb: (json.Json) -> void) -> void
+        wrapper = fn(raw: str, ok: bool) -> void
+            if not ok
+                cb(json.Json.Null())
+                return
+            end
+            parsed = json.try_parse(raw)
+            cb(parsed.unwrap_or(json.Json.Str(raw)))
+        end
+        self.eval_js_raw_async(js, wrapper)
+    end
+
+    def eval_js_sync(self, js: str, timeout_ms: int = 5000) -> Result[json.Json, str]
+        raw = np_webview_eval_js_sync(self.handle, js, timeout_ms)
+        if np_webview_last_eval_ok() == 0
+            return Result[json.Json, str].Err(raw)
+        end
+        parsed = json.try_parse(raw)
+        if parsed.is_ok()
+            return Result[json.Json, str].Ok(parsed.unwrap())
+        end
+        return Result[json.Json, str].Ok(json.Json.Str(raw))
+    end
+
+    def call_js(self, fn_expr: str, args: list[json.Json] = []) -> void
+        parts: list[str] = []
+        for a in args
+            parts.append(a.stringify())
+        end
+        joined = ", ".join(parts)
+        np_webview_eval_js(self.handle, f"({fn_expr})({joined});")
     end
 
     def init_js(self, js: str) -> void
@@ -123,7 +334,7 @@ class Window
     end
 
     def emit_json(self, event: str, value: json.Json) -> void
-        np_webview_emit(self.handle, event, value.stringify())
+        np_webview_emit_json(self.handle, event, value.stringify())
     end
 
     def bind(self, name: str, handler: ptr) -> void
@@ -131,7 +342,7 @@ class Window
     end
 
     def bind_fn(self, name: str, handler: (str) -> str) -> void
-        cid = _wv_register_cb(handler)
+        cid = _wv_register_cb(self.handle, handler)
         np_webview_bind_id(self.handle, name, cid)
     end
 
@@ -151,12 +362,246 @@ class Window
             out = handler(inp)
             return out.stringify()
         end
+        cid = _wv_register_cb(self.handle, wrapper)
+        np_webview_bind_json_id(self.handle, name, cid)
+    end
+
+    def bind_result_fn(self, name: str, handler: (str) -> Result[str, str]) -> void
+        wrapper = fn(arg: str) -> str
+            res = handler(arg)
+            if res.is_ok()
+                return res.unwrap()
+            end
+            np_webview_set_dispatch_error(res.unwrap_err())
+            return ""
+        end
         self.bind_fn(name, wrapper)
     end
 
+    def bind_json_result_fn(self, name: str, handler: (json.Json) -> Result[json.Json, str]) -> void
+        wrapper = fn(arg: str) -> str
+            parsed = json.try_parse(arg)
+            inp = parsed.unwrap_or(json.Json.Str(arg))
+            res = handler(inp)
+            if res.is_ok()
+                return res.unwrap().stringify()
+            end
+            np_webview_set_dispatch_error(res.unwrap_err())
+            return ""
+        end
+        cid = _wv_register_cb(self.handle, wrapper)
+        np_webview_bind_json_id(self.handle, name, cid)
+    end
+
+    def unbind(self, name: str) -> void
+        old_id = np_webview_unbind_ret_id(self.handle, name)
+        if old_id >= 0 and old_id < len(_wv_cb_owners) and _wv_cb_owners[old_id] == self.handle
+            _wv_cbs[old_id] = _wv_noop_str
+            _wv_cb_owners[old_id] = null_ptr()
+            _wv_cb_free.append(old_id)
+        end
+    end
+
+    def bind_async_fn(self, name: str, handler: (str, Reply) -> void) -> void
+        cid = _wv_register_async_cb(self.handle, handler)
+        np_webview_bind_async_id(self.handle, name, cid, 0)
+    end
+
+    def bind_json_async_fn(self, name: str, handler: (json.Json, Reply) -> void) -> void
+        wrapper = fn(arg: str, rep: Reply) -> void
+            parsed = json.try_parse(arg)
+            inp = parsed.unwrap_or(json.Json.Str(arg))
+            handler(inp, rep)
+        end
+        cid = _wv_register_async_cb(self.handle, wrapper)
+        np_webview_bind_async_id(self.handle, name, cid, 1)
+    end
+
+    def allow_origin(self, prefix: str) -> void
+        np_webview_allow_origin(self.handle, prefix)
+    end
+
+    def clear_allowed_origins(self) -> void
+        np_webview_clear_allowed_origins(self.handle)
+    end
+
     def on_close_fn(self, handler: () -> bool) -> void
-        cid = _wv_register_close_cb(handler)
+        cid = _wv_register_close_cb(self.handle, handler)
         np_webview_on_close_id(self.handle, cid)
+    end
+
+    def on_ready_fn(self, handler: () -> void) -> void
+        cid = _wv_register_void_cb(self.handle, handler)
+        np_webview_on_ready_id(self.handle, cid)
+    end
+
+    def on_load_fn(self, handler: (str, bool) -> void) -> void
+        cid = _wv_register_load_cb(self.handle, handler)
+        np_webview_on_load_id(self.handle, cid)
+    end
+
+    def on_navigate_fn(self, handler: (str) -> bool) -> void
+        cid = _wv_register_nav_cb(self.handle, handler)
+        np_webview_on_nav_id(self.handle, cid)
+    end
+
+    def on_title_changed_fn(self, handler: (str) -> void) -> void
+        cid = _wv_register_str_cb(self.handle, handler, True)
+        np_webview_on_title_id(self.handle, cid)
+    end
+
+    def on_js_error_fn(self, handler: (str) -> void) -> void
+        cid = _wv_register_str_cb(self.handle, handler, False)
+        np_webview_on_js_err_id(self.handle, cid)
+    end
+
+    def on_new_window_fn(self, handler: (str) -> bool) -> void
+        cid = _wv_register_newwin_cb(self.handle, handler)
+        np_webview_on_new_window_id(self.handle, cid)
+    end
+
+    def set_background_color(self, r: int, g: int, b: int, a: int = 255) -> void
+        np_webview_set_background_color(self.handle, r, g, b, a)
+    end
+
+    def set_zoom(self, factor: float) -> void
+        np_webview_set_zoom(self.handle, factor)
+    end
+
+    def capture_png(self, file_path: str, timeout_ms: int = 5000) -> Result[bool, str]
+        ok = np_webview_capture_png(self.handle, path.abspath(file_path), timeout_ms) != 0
+        if not ok
+            return Result[bool, str].Err("WebViewError: capture_png failed")
+        end
+        return Result[bool, str].Ok(True)
+    end
+
+    def maximize(self) -> void
+        np_webview_maximize(self.handle)
+    end
+
+    def minimize(self) -> void
+        np_webview_minimize(self.handle)
+    end
+
+    def restore(self) -> void
+        np_webview_restore(self.handle)
+    end
+
+    def focus(self) -> void
+        np_webview_focus(self.handle)
+    end
+
+    def is_open(self) -> bool
+        return np_webview_is_open(self.handle) != 0
+    end
+
+    def set_always_on_top(self, enabled: bool = True) -> void
+        np_webview_set_always_on_top(self.handle, 1 if enabled else 0)
+    end
+
+    def get_size(self) -> tuple[int, int]
+        return (np_webview_get_width(self.handle), np_webview_get_height(self.handle))
+    end
+
+    def query_text(self, selector: str, timeout_ms: int = 5000) -> Result[str?, str]
+        sel_js = json.Json.Str(selector).stringify()
+        res = self.eval_js_sync(f"(() => {{ const el = document.querySelector({sel_js}); return el ? el.textContent : null; }})()", timeout_ms)
+        if res.is_err()
+            return Result[str?, str].Err(res.unwrap_err())
+        end
+        v = res.unwrap()
+        if v.is_null()
+            return Result[str?, str].Ok(None)
+        end
+        return Result[str?, str].Ok(v.as_str())
+    end
+
+    def set_text(self, selector: str, text: str) -> void
+        sel_js = json.Json.Str(selector).stringify()
+        txt_js = json.Json.Str(text).stringify()
+        self.eval_js(f"(() => {{ const el = document.querySelector({sel_js}); if (el) el.textContent = {txt_js}; }})()")
+    end
+
+    def query_value(self, selector: str, timeout_ms: int = 5000) -> Result[str?, str]
+        sel_js = json.Json.Str(selector).stringify()
+        res = self.eval_js_sync(f"(() => {{ const el = document.querySelector({sel_js}); return el ? String(el.value ?? '') : null; }})()", timeout_ms)
+        if res.is_err()
+            return Result[str?, str].Err(res.unwrap_err())
+        end
+        v = res.unwrap()
+        if v.is_null()
+            return Result[str?, str].Ok(None)
+        end
+        return Result[str?, str].Ok(v.as_str())
+    end
+
+    def set_value(self, selector: str, value: str) -> void
+        sel_js = json.Json.Str(selector).stringify()
+        val_js = json.Json.Str(value).stringify()
+        self.eval_js(f"(() => {{ const el = document.querySelector({sel_js}); if (el) el.value = {val_js}; }})()")
+    end
+
+    def set_html_at(self, selector: str, html: str) -> void
+        sel_js = json.Json.Str(selector).stringify()
+        html_js = json.Json.Str(html).stringify()
+        self.eval_js(f"(() => {{ const el = document.querySelector({sel_js}); if (el) el.innerHTML = {html_js}; }})()")
+    end
+
+    def click(self, selector: str) -> void
+        sel_js = json.Json.Str(selector).stringify()
+        self.eval_js(f"(() => {{ const el = document.querySelector({sel_js}); if (el) el.click(); }})()")
+    end
+
+    def add_css(self, css: str) -> void
+        css_js = json.Json.Str(css).stringify()
+        self.eval_js(f"(() => {{ const s = document.createElement('style'); s.textContent = {css_js}; (document.head || document.documentElement).appendChild(s); }})()")
+    end
+
+    def wait_for_selector(self, selector: str, timeout_ms: int = 5000) -> Result[bool, str]
+        sel_js = json.Json.Str(selector).stringify()
+        deadline = time.monotonic_ms() + timeout_ms
+        while True
+            if not self.is_open()
+                return Result[bool, str].Err("WebViewError: window closed")
+            end
+            res = self.eval_js_sync(f"document.querySelector({sel_js}) !== null", 500)
+            if res.is_ok() and (res.unwrap().as_bool() ?? False)
+                return Result[bool, str].Ok(True)
+            end
+            if time.monotonic_ms() >= deadline
+                return Result[bool, str].Ok(False)
+            end
+            _ = self.poll()
+            time.sleep_ms(20)
+        end
+        return Result[bool, str].Ok(False)
+    end
+
+    def post_fn(self, cb: () -> void) -> bool
+        return _wv_post_on(self.handle, cb)
+    end
+
+    def set_interval_fn(self, ms: int, cb: () -> void) -> int
+        tid = _wv_register_timer_cb(self.handle, cb, False)
+        np_webview_set_timer(self.handle, tid, ms)
+        return tid
+    end
+
+    def set_timeout_fn(self, ms: int, cb: () -> void) -> int
+        tid = _wv_register_timer_cb(self.handle, cb, True)
+        np_webview_set_timer(self.handle, tid, ms)
+        return tid
+    end
+
+    def clear_timer(self, timer_id: int) -> void
+        np_webview_kill_timer(self.handle, timer_id)
+        if timer_id >= 0 and timer_id < len(_wv_timer_owners) and _wv_timer_owners[timer_id] == self.handle
+            _wv_timer_cbs[timer_id] = _wv_noop_void
+            _wv_timer_owners[timer_id] = null_ptr()
+            _wv_timer_oneshot[timer_id] = False
+            _wv_timer_free.append(timer_id)
+        end
     end
 
     def alert(self, title: str, message: str) -> void
@@ -183,6 +628,18 @@ class Window
         return res
     end
 
+    def show(self) -> void
+        np_webview_show(self.handle)
+    end
+
+    def hide(self) -> void
+        np_webview_hide(self.handle)
+    end
+
+    def poll(self) -> bool
+        return np_webview_poll(self.handle) != 0
+    end
+
     def close(self) -> void
         np_webview_close(self.handle)
     end
@@ -190,55 +647,547 @@ class Window
     def run(self) -> void
         np_webview_run(self.handle)
     end
+
+    def __exit__(self) -> void
+        self.close()
+    end
 end
 
-def try_new(title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False) -> Result[Window, str]
+def try_new(title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False, data_dir: str = "") -> Result[Window, str]
     try
-        return Result[Window, str].Ok(Window(title, width, height, resizable, debug))
+        return Result[Window, str].Ok(Window(title, width, height, resizable, debug, data_dir))
     catch e
         return Result[Window, str].Err(e)
     end
 end
 
+# ---- Internal Closure Pools & Exception-Safe Dispatchers ----
+
+def _wv_noop_str(arg: str) -> str
+    _ = arg
+    return ""
+end
+
+def _wv_noop_bool() -> bool
+    return True
+end
+
+def _wv_noop_void() -> void
+end
+
+def _wv_noop_eval(raw: str, ok: bool) -> void
+    _ = raw
+    _ok = ok
+end
+
+def _wv_noop_load(u: str, ok: bool) -> void
+    _ = u
+    _ok = ok
+end
+
+def _wv_noop_nav(u: str) -> bool
+    _ = u
+    return True
+end
+
+def _wv_noop_vstr(s: str) -> void
+    _ = s
+end
+
 _wv_cbs: list[(str) -> str] = []
+_wv_cb_owners: list[ptr] = []
+_wv_cb_free: list[int] = []
 _wv_dispatch_ready: bool = False
+
 _wv_close_cbs: list[() -> bool] = []
+_wv_close_owners: list[ptr] = []
+_wv_close_free: list[int] = []
 _wv_close_dispatch_ready: bool = False
+
+_wv_eval_cbs: list[(str, bool) -> void] = []
+_wv_eval_owners: list[ptr] = []
+_wv_eval_free: list[int] = []
+_wv_eval_ready: bool = False
+
+_wv_load_cbs: list[(str, bool) -> void] = []
+_wv_load_owners: list[ptr] = []
+_wv_load_free: list[int] = []
+_wv_load_ready: bool = False
+
+_wv_nav_cbs: list[(str) -> bool] = []
+_wv_nav_owners: list[ptr] = []
+_wv_nav_free: list[int] = []
+_wv_nav_ready: bool = False
+
+_wv_str_cbs: list[(str) -> void] = []
+_wv_str_owners: list[ptr] = []
+_wv_str_free: list[int] = []
+_wv_title_ready: bool = False
+_wv_jserr_ready: bool = False
+
+_wv_void_cbs: list[() -> void] = []
+_wv_void_owners: list[ptr] = []
+_wv_void_free: list[int] = []
+_wv_void_ready: bool = False
+
+_wv_timer_cbs: list[() -> void] = []
+_wv_timer_owners: list[ptr] = []
+_wv_timer_oneshot: list[bool] = []
+_wv_timer_free: list[int] = []
+_wv_timer_ready: bool = False
+
+_wv_post_cbs: list[() -> void] = []
+_wv_post_free: list[int] = []
+_wv_post_ready: bool = False
+
+def _wv_noop_async(arg: str, rep: Reply) -> void
+    _ = arg
+    _rep = rep
+end
+
+_wv_async_cbs: list[(str, Reply) -> void] = []
+_wv_async_owners: list[ptr] = []
+_wv_async_free: list[int] = []
+_wv_async_ready: bool = False
+
+_wv_newwin_cbs: list[(str) -> bool] = []
+_wv_newwin_owners: list[ptr] = []
+_wv_newwin_free: list[int] = []
+_wv_newwin_ready: bool = False
+
+_wv_destroy_ready: bool = False
+
+def _wv_on_destroy(win: ptr) -> void
+    for i in range(len(_wv_cb_owners))
+        if _wv_cb_owners[i] == win
+            _wv_cbs[i] = _wv_noop_str
+            _wv_cb_owners[i] = null_ptr()
+            _wv_cb_free.append(i)
+        end
+    end
+    for i in range(len(_wv_close_owners))
+        if _wv_close_owners[i] == win
+            _wv_close_cbs[i] = _wv_noop_bool
+            _wv_close_owners[i] = null_ptr()
+            _wv_close_free.append(i)
+        end
+    end
+    for i in range(len(_wv_eval_owners))
+        if _wv_eval_owners[i] == win
+            _wv_eval_cbs[i] = _wv_noop_eval
+            _wv_eval_owners[i] = null_ptr()
+            _wv_eval_free.append(i)
+        end
+    end
+    for i in range(len(_wv_load_owners))
+        if _wv_load_owners[i] == win
+            _wv_load_cbs[i] = _wv_noop_load
+            _wv_load_owners[i] = null_ptr()
+            _wv_load_free.append(i)
+        end
+    end
+    for i in range(len(_wv_nav_owners))
+        if _wv_nav_owners[i] == win
+            _wv_nav_cbs[i] = _wv_noop_nav
+            _wv_nav_owners[i] = null_ptr()
+            _wv_nav_free.append(i)
+        end
+    end
+    for i in range(len(_wv_str_owners))
+        if _wv_str_owners[i] == win
+            _wv_str_cbs[i] = _wv_noop_vstr
+            _wv_str_owners[i] = null_ptr()
+            _wv_str_free.append(i)
+        end
+    end
+    for i in range(len(_wv_void_owners))
+        if _wv_void_owners[i] == win
+            _wv_void_cbs[i] = _wv_noop_void
+            _wv_void_owners[i] = null_ptr()
+            _wv_void_free.append(i)
+        end
+    end
+    for i in range(len(_wv_timer_owners))
+        if _wv_timer_owners[i] == win
+            np_webview_kill_timer(win, i)
+            _wv_timer_cbs[i] = _wv_noop_void
+            _wv_timer_owners[i] = null_ptr()
+            _wv_timer_oneshot[i] = False
+            _wv_timer_free.append(i)
+        end
+    end
+    for i in range(len(_wv_async_owners))
+        if _wv_async_owners[i] == win
+            _wv_async_cbs[i] = _wv_noop_async
+            _wv_async_owners[i] = null_ptr()
+            _wv_async_free.append(i)
+        end
+    end
+    for i in range(len(_wv_newwin_owners))
+        if _wv_newwin_owners[i] == win
+            _wv_newwin_cbs[i] = _wv_noop_nav
+            _wv_newwin_owners[i] = null_ptr()
+            _wv_newwin_free.append(i)
+        end
+    end
+end
+
+def _wv_ensure_destroy_dispatch() -> void
+    global _wv_destroy_ready
+    if not _wv_destroy_ready
+        np_webview_set_destroy_dispatcher(fn_ptr(_wv_on_destroy))
+        _wv_destroy_ready = True
+    end
+end
 
 def _wv_dispatch(cb_id: int, arg: str) -> str
     if cb_id >= 0 and cb_id < len(_wv_cbs)
         f = _wv_cbs[cb_id]
-        return f(arg)
+        try
+            return f(arg)
+        catch e
+            np_webview_set_dispatch_error(e)
+            return ""
+        end
     end
     return ""
 end
 
-def _wv_register_cb(handler: (str) -> str) -> int
+def _wv_register_cb(owner: ptr, handler: (str) -> str) -> int
     global _wv_dispatch_ready
     if not _wv_dispatch_ready
         np_webview_set_closure_dispatcher(fn_ptr(_wv_dispatch))
         _wv_dispatch_ready = True
     end
+    if len(_wv_cb_free) > 0
+        cid = _wv_cb_free.pop()
+        _wv_cbs[cid] = handler
+        _wv_cb_owners[cid] = owner
+        return cid
+    end
     cid = len(_wv_cbs)
     _wv_cbs.append(handler)
+    _wv_cb_owners.append(owner)
     return cid
 end
 
 def _wv_dispatch_close(cb_id: int) -> int
     if cb_id >= 0 and cb_id < len(_wv_close_cbs)
         f = _wv_close_cbs[cb_id]
-        return 1 if f() else 0
+        try
+            return 1 if f() else 0
+        catch _
+            return 1
+        end
     end
     return 1
 end
 
-def _wv_register_close_cb(handler: () -> bool) -> int
+def _wv_register_close_cb(owner: ptr, handler: () -> bool) -> int
     global _wv_close_dispatch_ready
     if not _wv_close_dispatch_ready
         np_webview_set_close_dispatcher(fn_ptr(_wv_dispatch_close))
         _wv_close_dispatch_ready = True
     end
+    if len(_wv_close_free) > 0
+        cid = _wv_close_free.pop()
+        _wv_close_cbs[cid] = handler
+        _wv_close_owners[cid] = owner
+        return cid
+    end
     cid = len(_wv_close_cbs)
     _wv_close_cbs.append(handler)
+    _wv_close_owners.append(owner)
     return cid
+end
+
+def _wv_dispatch_eval(cb_id: int, raw: str, ok: int) -> void
+    if cb_id >= 0 and cb_id < len(_wv_eval_cbs)
+        f = _wv_eval_cbs[cb_id]
+        _wv_eval_cbs[cb_id] = _wv_noop_eval
+        _wv_eval_owners[cb_id] = null_ptr()
+        _wv_eval_free.append(cb_id)
+        try
+            f(raw, ok != 0)
+        catch _
+        end
+    end
+end
+
+def _wv_register_eval_cb(owner: ptr, handler: (str, bool) -> void) -> int
+    global _wv_eval_ready
+    if not _wv_eval_ready
+        np_webview_set_eval_dispatcher(fn_ptr(_wv_dispatch_eval))
+        _wv_eval_ready = True
+    end
+    if len(_wv_eval_free) > 0
+        cid = _wv_eval_free.pop()
+        _wv_eval_cbs[cid] = handler
+        _wv_eval_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_eval_cbs)
+    _wv_eval_cbs.append(handler)
+    _wv_eval_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_load(cb_id: int, u: str, ok: int) -> void
+    if cb_id >= 0 and cb_id < len(_wv_load_cbs)
+        f = _wv_load_cbs[cb_id]
+        try
+            f(u, ok != 0)
+        catch _
+        end
+    end
+end
+
+def _wv_register_load_cb(owner: ptr, handler: (str, bool) -> void) -> int
+    global _wv_load_ready
+    if not _wv_load_ready
+        np_webview_set_load_dispatcher(fn_ptr(_wv_dispatch_load))
+        _wv_load_ready = True
+    end
+    if len(_wv_load_free) > 0
+        cid = _wv_load_free.pop()
+        _wv_load_cbs[cid] = handler
+        _wv_load_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_load_cbs)
+    _wv_load_cbs.append(handler)
+    _wv_load_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_nav(cb_id: int, u: str) -> int
+    if cb_id >= 0 and cb_id < len(_wv_nav_cbs)
+        f = _wv_nav_cbs[cb_id]
+        try
+            return 1 if f(u) else 0
+        catch _
+            return 1
+        end
+    end
+    return 1
+end
+
+def _wv_register_nav_cb(owner: ptr, handler: (str) -> bool) -> int
+    global _wv_nav_ready
+    if not _wv_nav_ready
+        np_webview_set_nav_dispatcher(fn_ptr(_wv_dispatch_nav))
+        _wv_nav_ready = True
+    end
+    if len(_wv_nav_free) > 0
+        cid = _wv_nav_free.pop()
+        _wv_nav_cbs[cid] = handler
+        _wv_nav_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_nav_cbs)
+    _wv_nav_cbs.append(handler)
+    _wv_nav_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_str(cb_id: int, s: str) -> void
+    if cb_id >= 0 and cb_id < len(_wv_str_cbs)
+        f = _wv_str_cbs[cb_id]
+        try
+            f(s)
+        catch _
+        end
+    end
+end
+
+def _wv_register_str_cb(owner: ptr, handler: (str) -> void, is_title: bool) -> int
+    global _wv_title_ready, _wv_jserr_ready
+    if is_title and not _wv_title_ready
+        np_webview_set_title_dispatcher(fn_ptr(_wv_dispatch_str))
+        _wv_title_ready = True
+    elif not is_title and not _wv_jserr_ready
+        np_webview_set_js_err_dispatcher(fn_ptr(_wv_dispatch_str))
+        _wv_jserr_ready = True
+    end
+    if len(_wv_str_free) > 0
+        cid = _wv_str_free.pop()
+        _wv_str_cbs[cid] = handler
+        _wv_str_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_str_cbs)
+    _wv_str_cbs.append(handler)
+    _wv_str_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_void(cb_id: int) -> void
+    if cb_id >= 0 and cb_id < len(_wv_void_cbs)
+        f = _wv_void_cbs[cb_id]
+        try
+            f()
+        catch _
+        end
+    end
+end
+
+def _wv_register_void_cb(owner: ptr, handler: () -> void) -> int
+    global _wv_void_ready
+    if not _wv_void_ready
+        np_webview_set_void_dispatcher(fn_ptr(_wv_dispatch_void))
+        _wv_void_ready = True
+    end
+    if len(_wv_void_free) > 0
+        cid = _wv_void_free.pop()
+        _wv_void_cbs[cid] = handler
+        _wv_void_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_void_cbs)
+    _wv_void_cbs.append(handler)
+    _wv_void_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_timer(tid: int) -> void
+    if tid >= 0 and tid < len(_wv_timer_cbs)
+        f = _wv_timer_cbs[tid]
+        if _wv_timer_oneshot[tid]
+            win = _wv_timer_owners[tid]
+            if win != null_ptr()
+                np_webview_kill_timer(win, tid)
+            end
+            _wv_timer_cbs[tid] = _wv_noop_void
+            _wv_timer_owners[tid] = null_ptr()
+            _wv_timer_oneshot[tid] = False
+            _wv_timer_free.append(tid)
+        end
+        try
+            f()
+        catch _
+        end
+    end
+end
+
+def _wv_register_timer_cb(owner: ptr, handler: () -> void, oneshot: bool) -> int
+    global _wv_timer_ready
+    if not _wv_timer_ready
+        np_webview_set_timer_dispatcher(fn_ptr(_wv_dispatch_timer))
+        _wv_timer_ready = True
+    end
+    if len(_wv_timer_free) > 0
+        tid = _wv_timer_free.pop()
+        _wv_timer_cbs[tid] = handler
+        _wv_timer_owners[tid] = owner
+        _wv_timer_oneshot[tid] = oneshot
+        return tid
+    end
+    tid = len(_wv_timer_cbs)
+    _wv_timer_cbs.append(handler)
+    _wv_timer_owners.append(owner)
+    _wv_timer_oneshot.append(oneshot)
+    return tid
+end
+
+def _wv_post_on(win: ptr, cb: () -> void) -> bool
+    global _wv_post_ready
+    np_webview_post_lock()
+    if not _wv_post_ready
+        np_webview_set_post_dispatcher(fn_ptr(_wv_dispatch_post))
+        _wv_post_ready = True
+    end
+    slot = -1
+    if len(_wv_post_free) > 0
+        slot = _wv_post_free.pop()
+        _wv_post_cbs[slot] = cb
+    else
+        slot = len(_wv_post_cbs)
+        _wv_post_cbs.append(cb)
+    end
+    np_webview_post_unlock()
+    ok = np_webview_post(win, slot) != 0
+    if not ok
+        np_webview_post_lock()
+        if slot >= 0 and slot < len(_wv_post_cbs)
+            _wv_post_cbs[slot] = _wv_noop_void
+            _wv_post_free.append(slot)
+        end
+        np_webview_post_unlock()
+    end
+    return ok
+end
+
+def _wv_dispatch_async(cb_id: int, win: ptr, req_id: int, arg: str, is_json: int) -> void
+    if cb_id >= 0 and cb_id < len(_wv_async_cbs)
+        f = _wv_async_cbs[cb_id]
+        rep = Reply(win, req_id, is_json != 0)
+        try
+            f(arg, rep)
+        catch e
+            np_webview_set_dispatch_error(e)
+        end
+    end
+end
+
+def _wv_register_async_cb(owner: ptr, handler: (str, Reply) -> void) -> int
+    global _wv_async_ready
+    if not _wv_async_ready
+        np_webview_set_async_dispatcher(fn_ptr(_wv_dispatch_async))
+        _wv_async_ready = True
+    end
+    if len(_wv_async_free) > 0
+        cid = _wv_async_free.pop()
+        _wv_async_cbs[cid] = handler
+        _wv_async_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_async_cbs)
+    _wv_async_cbs.append(handler)
+    _wv_async_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_newwin(cb_id: int, u: str) -> int
+    if cb_id >= 0 and cb_id < len(_wv_newwin_cbs)
+        f = _wv_newwin_cbs[cb_id]
+        try
+            return 1 if f(u) else 0
+        catch _
+            return 1
+        end
+    end
+    return 1
+end
+
+def _wv_register_newwin_cb(owner: ptr, handler: (str) -> bool) -> int
+    global _wv_newwin_ready
+    if not _wv_newwin_ready
+        np_webview_set_new_window_dispatcher(fn_ptr(_wv_dispatch_newwin))
+        _wv_newwin_ready = True
+    end
+    if len(_wv_newwin_free) > 0
+        cid = _wv_newwin_free.pop()
+        _wv_newwin_cbs[cid] = handler
+        _wv_newwin_owners[cid] = owner
+        return cid
+    end
+    cid = len(_wv_newwin_cbs)
+    _wv_newwin_cbs.append(handler)
+    _wv_newwin_owners.append(owner)
+    return cid
+end
+
+def _wv_dispatch_post(slot: int) -> void
+    np_webview_post_lock()
+    f = _wv_noop_void
+    if slot >= 0 and slot < len(_wv_post_cbs)
+        f = _wv_post_cbs[slot]
+        _wv_post_cbs[slot] = _wv_noop_void
+        _wv_post_free.append(slot)
+    end
+    np_webview_post_unlock()
+    try
+        f()
+    catch _
+    end
 end

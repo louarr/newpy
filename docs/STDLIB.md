@@ -1645,6 +1645,11 @@ class DockHost
   def center(self) -> Panel
   def hwnd(self) -> ptr
 
+class Reply
+  def ok(self, value: str) -> void
+  def ok_json(self, value: json.Json) -> void
+  def err(self, message: str) -> void
+
 class Window
   handle: ptr
   def __init__(self, title: str, width: int = 760, height: int = 480, _handle: ptr = None)
@@ -1721,6 +1726,7 @@ class Window
   def on_command(self, ctrl_hwnd: ptr, code: int, cb: ptr) -> void
   def set_theme(self, name: str) -> void
   def run(self) -> void
+  def __exit__(self) -> void
 ```
 
 ## `std/http`
@@ -3604,6 +3610,13 @@ class App
   def open_file_dialog(self, title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
   def save_file_dialog(self, title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
   def toast(self, message: str, duration_ms: int = 2500) -> void
+  def post_fn(self, cb: () -> void) -> bool
+  def set_interval_fn(self, ms: int, cb: () -> void) -> int
+  def set_timeout_fn(self, ms: int, cb: () -> void) -> int
+  def clear_timer(self, timer_id: int) -> void
+  def eval_js_sync(self, js: str, timeout_ms: int = 5000) -> Result[json.Json, str]
+  def capture_png(self, file_path: str, timeout_ms: int = 5000) -> Result[bool, str]
+  def print_to_pdf(self, file_path: str, timeout_ms: int = 10000) -> Result[bool, str]
   def begin_row(self) -> void
   def end_row(self) -> void
   def begin_col(self, width_px: int = 0) -> void
@@ -3631,6 +3644,7 @@ class App
   def treeview(self, nodes: list[TreeNode], on_select: ptr? = None) -> TreeView
   def treeview_fn(self, nodes: list[TreeNode], on_select: (str) -> void) -> TreeView
   def run(self) -> void
+  def __exit__(self) -> void
 def try_app(title: str, width: int = 960, height: int = 620, debug: bool = False) -> Result[App, str]
 ```
 
@@ -3727,9 +3741,14 @@ def confirm(title: str, message: str) -> bool
 def open_file_dialog(title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
 def save_file_dialog(title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
 
+class Reply
+  def ok(self, value: str) -> void
+  def ok_json(self, value: json.Json) -> void
+  def err(self, message: str) -> void
+
 class Window
   handle: ptr
-  def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False)
+  def __init__(self, title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False, data_dir: str = "")
   def set_title(self, title: str) -> void
   def set_size(self, width: int, height: int) -> void
   def center(self) -> void
@@ -3739,7 +3758,23 @@ class Window
   def set_html(self, html: str) -> void
   def navigate(self, url: str) -> void
   def load_file(self, file_path: str) -> void
+  def map_dir(self, host: str, dir_path: str) -> void
+  def serve_bytes(self, url: str, data: bytes, content_type: str = "application/octet-stream", status: int = 200) -> void
+  def serve_text(self, url: str, body: str, content_type: str = "text/html; charset=utf-8", status: int = 200) -> void
+  def clear_served(self) -> void
+  def print_to_pdf(self, file_path: str, timeout_ms: int = 10000) -> Result[bool, str]
+  def url(self) -> str
+  def document_title(self) -> str
+  def reload(self) -> void
+  def go_back(self) -> void
+  def go_forward(self) -> void
+  def stop(self) -> void
+  def open_devtools(self) -> void
   def eval_js(self, js: str) -> void
+  def eval_js_raw_async(self, js: str, cb: (str, bool) -> void) -> void
+  def eval_js_async(self, js: str, cb: (json.Json) -> void) -> void
+  def eval_js_sync(self, js: str, timeout_ms: int = 5000) -> Result[json.Json, str]
+  def call_js(self, fn_expr: str, args: list[json.Json] = []) -> void
   def init_js(self, js: str) -> void
   def emit(self, event: str, data: str = "") -> void
   def emit_json(self, event: str, value: json.Json) -> void
@@ -3747,14 +3782,53 @@ class Window
   def bind_fn(self, name: str, handler: (str) -> str) -> void
   def bind_void_fn(self, name: str, handler: () -> void) -> void
   def bind_json_fn(self, name: str, handler: (json.Json) -> json.Json) -> void
+  def bind_result_fn(self, name: str, handler: (str) -> Result[str, str]) -> void
+  def bind_json_result_fn(self, name: str, handler: (json.Json) -> Result[json.Json, str]) -> void
+  def bind_async_fn(self, name: str, handler: (str, Reply) -> void) -> void
+  def bind_json_async_fn(self, name: str, handler: (json.Json, Reply) -> void) -> void
+  def unbind(self, name: str) -> void
+  def allow_origin(self, prefix: str) -> void
+  def clear_allowed_origins(self) -> void
   def on_close_fn(self, handler: () -> bool) -> void
+  def on_ready_fn(self, handler: () -> void) -> void
+  def on_load_fn(self, handler: (str, bool) -> void) -> void
+  def on_navigate_fn(self, handler: (str) -> bool) -> void
+  def on_title_changed_fn(self, handler: (str) -> void) -> void
+  def on_js_error_fn(self, handler: (str) -> void) -> void
+  def on_new_window_fn(self, handler: (str) -> bool) -> void
+  def set_background_color(self, r: int, g: int, b: int, a: int = 255) -> void
+  def set_zoom(self, factor: float) -> void
+  def capture_png(self, file_path: str, timeout_ms: int = 5000) -> Result[bool, str]
+  def maximize(self) -> void
+  def minimize(self) -> void
+  def restore(self) -> void
+  def focus(self) -> void
+  def is_open(self) -> bool
+  def set_always_on_top(self, enabled: bool = True) -> void
+  def get_size(self) -> tuple[int, int]
+  def query_text(self, selector: str, timeout_ms: int = 5000) -> Result[str?, str]
+  def set_text(self, selector: str, text: str) -> void
+  def query_value(self, selector: str, timeout_ms: int = 5000) -> Result[str?, str]
+  def set_value(self, selector: str, value: str) -> void
+  def set_html_at(self, selector: str, html: str) -> void
+  def click(self, selector: str) -> void
+  def add_css(self, css: str) -> void
+  def wait_for_selector(self, selector: str, timeout_ms: int = 5000) -> Result[bool, str]
+  def post_fn(self, cb: () -> void) -> bool
+  def set_interval_fn(self, ms: int, cb: () -> void) -> int
+  def set_timeout_fn(self, ms: int, cb: () -> void) -> int
+  def clear_timer(self, timer_id: int) -> void
   def alert(self, title: str, message: str) -> void
   def confirm(self, title: str, message: str) -> bool
   def open_file_dialog(self, title: str = "Open File", filter: str = "All Files (*.*)|*.*") -> str?
   def save_file_dialog(self, title: str = "Save File", filter: str = "All Files (*.*)|*.*") -> str?
+  def show(self) -> void
+  def hide(self) -> void
+  def poll(self) -> bool
   def close(self) -> void
   def run(self) -> void
-def try_new(title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False) -> Result[Window, str]
+  def __exit__(self) -> void
+def try_new(title: str, width: int = 900, height: int = 600, resizable: bool = True, debug: bool = False, data_dir: str = "") -> Result[Window, str]
 ```
 
 ## `std/zip`

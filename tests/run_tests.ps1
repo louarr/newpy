@@ -8361,6 +8361,426 @@ end
 print("m73 ok")
 "@ "m73 ok"
 
+Run-Inline "webview_scriptability_e2e" @"
+import webview
+import json
+import fs
+import os
+import path
+import thread
+from err import Result
+
+assert(webview.is_available())
+
+tmp_dir = path.join(os.temp_dir(), "newpy_wv_e2e")
+if not fs.exists(tmp_dir)
+    fs.mkdir(tmp_dir)
+end
+html_path = path.join(tmp_dir, "index.html")
+fs.write_text(html_path, """<!doctype html>
+<html><head><title>E2E Title</title></head>
+<body>
+<script>
+window.__got_emit = null;
+window.__got_call = null;
+window.newpy.on('tick', (d) => { window.__got_emit = d; });
+window.on_call_js = (s, n) => { window.__got_call = s + ':' + n; };
+async function runChecks() {
+  const s = await window.sum_nums(10, 32);
+  const ok_res = await window.check_res({id: 5});
+  let err_msg = '';
+  try { await window.check_res({id: -1}); } catch (e) { err_msg = e.message; }
+  let boom_msg = '';
+  try { await window.boom(); } catch (e) { boom_msg = e.message; }
+  await window.report_js({
+    boot: window.__boot === true,
+    sum: s,
+    ok_val: ok_res.v,
+    err_msg: err_msg,
+    boom_msg: boom_msg,
+    emit_ok: (typeof window.__got_emit === 'object' && window.__got_emit !== null && window.__got_emit.count === 7),
+    call_val: window.__got_call
+  });
+}
+</script>
+</body></html>""")
+
+w = webview.Window("E2E", width=360, height=240)
+w.allow_origin("https://newpy-test.local")
+
+loaded_url = ""
+loaded_ok = False
+nav_blocked = False
+js_err = ""
+report_ok = False
+
+w.bind_json_fn("sum_nums", fn(arg: json.Json) -> json.Json
+    arr = arg.as_array() ?? []
+    a = arr[0].as_int() ?? 0
+    b = arr[1].as_int() ?? 0
+    return json.Json.Int(a + b)
+end)
+
+w.bind_json_result_fn("check_res", fn(arg: json.Json) -> Result[json.Json, str]
+    id = arg.get_int("id", -1)
+    if id < 0
+        return Result[json.Json, str].Err("bad_input")
+    end
+    return Result[json.Json, str].Ok(json.Json.Object({"v": json.Json.Int(id * 2)}))
+end)
+
+w.bind_fn("boom", fn(arg: str) -> str
+    _ = arg
+    if True
+        raise "boom_err"
+    end
+    return ""
+end)
+
+w.bind_json_fn("report_js", fn(arg: json.Json) -> json.Json
+    global report_ok
+    assert(arg.get_bool("boot", False))
+    assert(arg.get_int("sum", 0) == 42)
+    assert(arg.get_int("ok_val", 0) == 10)
+    assert("bad_input" in arg.get_str("err_msg", ""))
+    assert("boom_err" in arg.get_str("boom_msg", ""))
+    assert(arg.get_bool("emit_ok", False))
+    assert(arg.get_str("call_val", "") == "hi'\"\\:9")
+    report_ok = True
+    return json.Json.Bool(True)
+end)
+
+w.on_navigate_fn(fn(u: str) -> bool
+    global nav_blocked
+    if u.startswith("https://blocked.example")
+        nav_blocked = True
+        return False
+    end
+    return True
+end)
+
+w.on_js_error_fn(fn(msg: str) -> void
+    global js_err
+    js_err = msg
+end)
+
+def bg_close(arg: int) -> int
+    _ = arg
+    w.post_fn(fn() -> void
+        w.close()
+    end)
+    return 0
+end
+
+w.on_load_fn(fn(u: str, ok: bool) -> void
+    global loaded_url, loaded_ok
+    if loaded_ok or not ok
+        return
+    end
+    loaded_url = u
+    loaded_ok = ok
+    w.emit_json("tick", json.Json.Object({"count": json.Json.Int(7)}))
+    w.call_js("window.on_call_js", [json.Json.Str("hi'\"\\"), json.Json.Int(9)])
+    w.eval_js("runChecks();")
+    w.navigate("https://blocked.example/")
+    w.set_timeout_fn(450, fn() -> void
+        _t = thread.spawn(fn_ptr(bg_close), 0)
+    end)
+end)
+
+w.map_dir("newpy-test.local", tmp_dir)
+w.navigate("https://newpy-test.local/index.html")
+w.init_js("window.__boot = true;")
+
+sync_res = w.eval_js_sync("1 + 2")
+assert(sync_res.is_ok() and (sync_res.unwrap().as_int() ?? 0) == 3)
+assert("newpy-test.local" in w.url())
+assert(w.document_title() == "E2E Title")
+
+w.run()
+
+assert(loaded_ok and "newpy-test.local" in loaded_url)
+assert(report_ok)
+assert(nav_blocked)
+print("webview_e2e_ok")
+"@ "webview_e2e_ok"
+
+Run-Inline "webview_batch1_e2e" @"
+import webview
+import json
+import fs
+import os
+import path
+import thread
+from err import Result
+
+assert(webview.is_available())
+
+tmp_dir = path.join(os.temp_dir(), "newpy_wv_b1")
+if not fs.exists(tmp_dir)
+    fs.mkdir(tmp_dir)
+end
+png_path = path.join(tmp_dir, "shot.png")
+
+w = webview.Window("Batch1", width=400, height=300)
+w.set_background_color(15, 23, 42, 255)
+w.set_zoom(1.0)
+assert(w.is_open())
+sz_w, sz_h = w.get_size()
+assert(sz_w > 0 and sz_h > 0)
+
+strict_ok = False
+async_ok = False
+title_seen = ""
+eval_async_val = 0
+btn_clicked = False
+
+w.bind_json_fn("check_strict", fn(arg: json.Json) -> json.Json
+    global strict_ok
+    arr = arg.as_array() ?? []
+    s_ok = (arr[0].as_str() ?? "") == "42"
+    n_ok = (arr[1].as_int() ?? 0) == 42
+    strict_ok = s_ok and n_ok
+    return json.Json.Bool(strict_ok)
+end)
+
+def async_worker(rep: webview.Reply, should_err: bool) -> void
+    thread.sleep_ms(20)
+    if should_err
+        rep.err("async_fail")
+    else
+        rep.ok_json(json.Json.Object({"async": json.Json.Int(99)}))
+    end
+end
+
+w.bind_json_async_fn("do_async", fn(arg: json.Json, rep: webview.Reply) -> void
+    fail = arg.as_bool() ?? False
+    _t = thread.spawn_fn(fn() => async_worker(rep, fail))
+end)
+
+w.bind_void_fn("on_btn", fn() -> void
+    global btn_clicked
+    btn_clicked = True
+end)
+
+w.bind_fn("temp_fn", fn(a: str) -> str => a)
+w.unbind("temp_fn")
+
+w.on_title_changed_fn(fn(t: str) -> void
+    global title_seen
+    title_seen = t
+end)
+
+w.on_new_window_fn(fn(u: str) -> bool
+    _ = u
+    return False
+end)
+
+tid = w.set_interval_fn(50, fn() -> void
+end)
+w.clear_timer(tid)
+w.clear_timer(tid)
+
+w.set_html("""<!doctype html>
+<html><head><title>Initial</title></head>
+<body>
+  <div id="lbl">old</div>
+  <input id="inp" value="v0" />
+  <div id="box"></div>
+  <button id="btn" onclick="window.on_btn()">Go</button>
+  <script>
+    async function runB1() {
+      await window.check_strict("42", 42);
+      const r1 = await window.do_async(false);
+      let r2_err = "";
+      try { await window.do_async(true); } catch (e) { r2_err = e.message; }
+      const unb_ok = (typeof window.temp_fn === "undefined");
+      document.title = "Updated Title";
+      await window.report_b1(r1.async === 99 && r2_err.includes("async_fail") && unb_ok);
+    }
+  </script>
+</body></html>""")
+
+w.bind_json_fn("report_b1", fn(arg: json.Json) -> json.Json
+    global async_ok
+    async_ok = arg.as_bool() ?? False
+    return json.Json.Bool(True)
+end)
+
+w.on_load_fn(fn(u: str, ok: bool) -> void
+    _ = u
+    if ok
+        w.eval_js("runB1();")
+        w.eval_js_async("21 * 2", fn(res: json.Json) -> void
+            global eval_async_val
+            eval_async_val = res.as_int() ?? 0
+        end)
+    end
+end)
+
+# DOM helpers + wait_for_selector + capture_png before main loop
+wf = w.wait_for_selector("#lbl", 3000)
+assert(wf.is_ok() and wf.unwrap())
+w.set_text("#lbl", "new_txt")
+w.set_value("#inp", "v1")
+w.set_html_at("#box", "<span id='inner'>ok</span>")
+w.add_css("#lbl { color: red; }")
+w.click("#btn")
+
+qt = w.query_text("#lbl")
+assert(qt.is_ok() and (qt.unwrap() ?? "") == "new_txt")
+qv = w.query_value("#inp")
+assert(qv.is_ok() and (qv.unwrap() ?? "") == "v1")
+
+cap = w.capture_png(png_path, 3000)
+assert(cap.is_ok() and cap.unwrap())
+assert(fs.exists(png_path))
+raw = fs.read_bytes(png_path)
+assert(len(raw) > 8 and raw[0] == 137 and raw[1] == 80 and raw[2] == 78 and raw[3] == 71)
+
+w.set_timeout_fn(350, fn() -> void
+    w.close()
+end)
+
+w.run()
+
+assert(strict_ok)
+assert(async_ok)
+assert(eval_async_val == 42)
+assert(btn_clicked)
+assert(title_seen == "Updated Title")
+print("webview_b1_ok")
+"@ "webview_b1_ok"
+
+Run-Inline "webview_batch2_e2e" @"
+import webview
+import json
+import fs
+import os
+import path
+import time
+
+assert(webview.is_available())
+
+tmp_dir = path.join(os.temp_dir(), "newpy_wv_b2")
+if not fs.exists(tmp_dir)
+    fs.mkdir(tmp_dir)
+end
+pdf_path = path.join(tmp_dir, "out.pdf")
+
+w = webview.Window("Batch2", width=400, height=300)
+
+w.serve_text("https://mem.newpy.local/mod.js", "export const magic = 777;", "application/javascript")
+w.serve_bytes("https://mem.newpy.local/bin.dat", b"NPBIN", "application/octet-stream")
+w.serve_text("https://mem.newpy.local/index.html", """<!doctype html>
+<html><head><title>MemApp</title></head>
+<body>
+  <h1>Hello PDF</h1>
+  <script type="module">
+    import { magic } from '/mod.js';
+    const resp = await fetch('/bin.dat');
+    const txt = await resp.text();
+    window.__mem_ok = (magic === 777 && txt === 'NPBIN');
+  </script>
+  <script>
+    async function runOriginCheck() {
+      window.__origin_res = null;
+      try {
+        window.__origin_res = await window.secret_op();
+      } catch (e) {
+        window.__origin_res = 'ERR:' + e.message;
+      }
+    }
+  </script>
+</body></html>""")
+
+secret_calls = 0
+w.bind_fn("secret_op", fn(a: str) -> str
+    _ = a
+    global secret_calls
+    secret_calls += 1
+    return "SECRET_OK"
+end)
+
+js_err_seen = ""
+w.on_js_error_fn(fn(m: str) -> void
+    global js_err_seen
+    js_err_seen = m
+end)
+
+w.navigate("https://mem.newpy.local/index.html")
+
+# Wait for ES module + fetch to complete
+wf = w.eval_js_sync("window.__mem_ok === true")
+# Give module script a moment if needed
+for _i in range(50)
+    if wf.is_ok() and (wf.unwrap().as_bool() ?? False)
+        break
+    end
+    _ = w.poll()
+    time.sleep_ms(30)
+    wf = w.eval_js_sync("window.__mem_ok === true")
+end
+assert(wf.is_ok() and (wf.unwrap().as_bool() ?? False))
+
+# Test allow_origin prefix-spoof rejection
+w.allow_origin("https://mem.newpy.loc")
+w.eval_js("runOriginCheck();")
+r_rej_str = ""
+for _i in range(50)
+    rv = w.eval_js_sync("window.__origin_res")
+    if rv.is_ok() and not rv.unwrap().is_null()
+        r_rej_str = rv.unwrap().as_str() ?? ""
+        break
+    end
+    _ = w.poll()
+    time.sleep_ms(20)
+end
+assert("origin not allowed" in r_rej_str)
+assert(secret_calls == 0)
+
+# Clear and allow actual origin
+w.clear_allowed_origins()
+w.allow_origin("https://mem.newpy.local")
+w.eval_js("runOriginCheck();")
+r_ok_str = ""
+for _i in range(50)
+    rv = w.eval_js_sync("window.__origin_res")
+    if rv.is_ok() and not rv.unwrap().is_null()
+        r_ok_str = rv.unwrap().as_str() ?? ""
+        break
+    end
+    _ = w.poll()
+    time.sleep_ms(20)
+end
+assert(r_ok_str == "SECRET_OK")
+assert(secret_calls == 1)
+
+# Test print_to_pdf
+pdf_res = w.print_to_pdf(pdf_path, 10000)
+assert(pdf_res.is_ok() and pdf_res.unwrap())
+assert(fs.exists(pdf_path))
+pdf_bytes = fs.read_bytes(pdf_path)
+assert(len(pdf_bytes) > 5 and pdf_bytes[0] == 37 and pdf_bytes[1] == 80 and pdf_bytes[2] == 68 and pdf_bytes[3] == 70 and pdf_bytes[4] == 45)
+
+# Test on_js_error_fn + poll()
+w.eval_js("window.dispatchEvent(new ErrorEvent('error', { message: 'b2_js_err' }));")
+w.show()
+for _i in range(50)
+    if "b2_js_err" in js_err_seen
+        break
+    end
+    _ = w.poll()
+    time.sleep_ms(20)
+end
+assert("b2_js_err" in js_err_seen)
+
+w.clear_served()
+w.close()
+_ = w.poll()
+print("webview_b2_ok")
+"@ "webview_b2_ok"
+
 # M74: Core stdlib polish (math, time, path, datetime, os, sys)
 Run-Inline "m74_core_stdlib_polish" @"
 import math

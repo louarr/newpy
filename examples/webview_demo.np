@@ -3,21 +3,37 @@
 
 import webview
 import datetime
+import json
+from err import Result
 
 click_count = 0
 
-def on_greet(name: str) -> str
+app = webview.Window("NewPy Desktop App", width=720, height=500, debug=True)
+app.set_dark_titlebar(True)
+app.center()
+
+app.bind_json_result_fn("greet", fn(req: json.Json) -> Result[json.Json, str]
+    global click_count
+    who = (req.as_str() ?? "").strip()
+    if who == ""
+        return Result[json.Json, str].Err("Please enter a name first.")
+    end
     click_count += 1
     now = datetime.now().format("%H:%M:%S")
-    who = name.strip()
-    if who == ""
-        who = "World"
-    end
-    return f"Hello, {who}! (call #{click_count} at {now} from native NewPy)"
-end
+    payload = json.Json.Object({
+        "greeting": json.Json.Str(f"Hello, {who}! (call #{click_count} at {now} from native NewPy)"),
+        "count": json.Json.Int(click_count)
+    })
+    app.emit_json("status", payload)
+    return Result[json.Json, str].Ok(payload)
+end)
 
-app = webview.Window("NewPy Desktop App", width=720, height=480, debug=True)
-app.bind("greet", fn_ptr(on_greet))
+app.on_load_fn(fn(url: str, ok: bool) -> void
+    _ = url
+    if ok
+        app.emit_json("status", json.Json.Object({"ready": json.Json.Bool(True)}))
+    end
+end)
 
 html = """<!doctype html>
 <html>
@@ -62,9 +78,16 @@ html = """<!doctype html>
   <script>
     async function callNative() {
       const name = document.getElementById('name').value;
-      const reply = await window.greet(name);
-      document.getElementById('out').textContent = reply;
+      try {
+        const reply = await window.greet(name);
+        document.getElementById('out').textContent = reply.greeting;
+      } catch (err) {
+        document.getElementById('out').textContent = 'Error: ' + err.message;
+      }
     }
+    window.newpy.on('status', (data) => {
+      console.log('NewPy status event:', data);
+    });
   </script>
 </body>
 </html>"""

@@ -1,6 +1,7 @@
 # NewPy Standard Library: ui (Pure-NewPy Desktop Controls, TreeView & Table on std/webview)
 
 import webview
+import json
 from err import Result
 
 def _esc_html(s: str) -> str
@@ -28,7 +29,7 @@ class Label
     id: str
 
     def set_text(self, text: str) -> void
-        self.win.eval_js(f"document.getElementById('{self.id}').textContent = '{_esc_js(text)}';")
+        self.win.set_text(f"#{self.id}", text)
     end
 end
 
@@ -45,7 +46,7 @@ class Input
 
     def set_value(self, val: str) -> void
         _ui_values[self.id] = val
-        self.win.eval_js(f"document.getElementById('{self.id}').value = '{_esc_js(val)}';")
+        self.win.set_value(f"#{self.id}", val)
     end
 end
 
@@ -85,7 +86,7 @@ class Select
 
     def set_value(self, val: str) -> void
         _ui_values[self.id] = val
-        self.win.eval_js(f"document.getElementById('{self.id}').value = '{_esc_js(val)}';")
+        self.win.set_value(f"#{self.id}", val)
     end
 end
 
@@ -129,7 +130,7 @@ class Table
     def set_rows(self, rows: list[list[str]]) -> void
         self.rows = rows
         tb = self._render_tbody()
-        self.win.eval_js(f"document.querySelector('#{self.id} tbody').innerHTML = '{_esc_js(tb)}';")
+        self.win.set_html_at(f"#{self.id} tbody", tb)
     end
 
     def add_row(self, row: list[str]) -> void
@@ -200,7 +201,7 @@ class TreeView
 
     def set_nodes(self, nodes: list[TreeNode]) -> void
         html = _render_tree_nodes(self.id, nodes, self.cb_name)
-        self.win.eval_js(f"document.getElementById('{self.id}').innerHTML = '{_esc_js(html)}';")
+        self.win.set_html_at(f"#{self.id}", html)
     end
 end
 
@@ -212,7 +213,9 @@ class App
 
     def __init__(self, title: str, width: int = 960, height: int = 620, debug: bool = False)
         self.win = webview.Window(title, width=width, height=height, debug=debug)
-        self.win.bind("__ui_sync", fn_ptr(_on_ui_sync))
+        self.win.set_dark_titlebar(True)
+        self.win.set_background_color(15, 23, 42, 255)
+        self.win.bind_fn("__ui_sync", _on_ui_sync)
         self.seq = 0
         self.parts = []
         self.theme = "dark"
@@ -225,7 +228,13 @@ class App
 
     def set_theme(self, theme: str) -> void
         self.theme = "light" if theme.lower() == "light" else "dark"
-        self.win.set_dark_titlebar(self.theme == "dark")
+        is_dark = self.theme == "dark"
+        self.win.set_dark_titlebar(is_dark)
+        if is_dark
+            self.win.set_background_color(15, 23, 42, 255)
+        else
+            self.win.set_background_color(248, 250, 252, 255)
+        end
     end
 
     def set_title(self, title: str) -> void
@@ -277,7 +286,35 @@ class App
     end
 
     def toast(self, message: str, duration_ms: int = 2500) -> void
-        self.win.eval_js(f"if (window.__np_toast) window.__np_toast('{_esc_js(message)}', {duration_ms});")
+        self.win.call_js("window.__np_toast", [json.Json.Str(message), json.Json.Int(duration_ms)])
+    end
+
+    def post_fn(self, cb: () -> void) -> bool
+        return self.win.post_fn(cb)
+    end
+
+    def set_interval_fn(self, ms: int, cb: () -> void) -> int
+        return self.win.set_interval_fn(ms, cb)
+    end
+
+    def set_timeout_fn(self, ms: int, cb: () -> void) -> int
+        return self.win.set_timeout_fn(ms, cb)
+    end
+
+    def clear_timer(self, timer_id: int) -> void
+        self.win.clear_timer(timer_id)
+    end
+
+    def eval_js_sync(self, js: str, timeout_ms: int = 5000) -> Result[json.Json, str]
+        return self.win.eval_js_sync(js, timeout_ms)
+    end
+
+    def capture_png(self, file_path: str, timeout_ms: int = 5000) -> Result[bool, str]
+        return self.win.capture_png(file_path, timeout_ms)
+    end
+
+    def print_to_pdf(self, file_path: str, timeout_ms: int = 10000) -> Result[bool, str]
+        return self.win.print_to_pdf(file_path, timeout_ms)
     end
 
     def begin_row(self) -> void
