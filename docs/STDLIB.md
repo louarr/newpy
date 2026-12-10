@@ -831,12 +831,16 @@ def call_ptr(fn_p: ptr, args: list[int] = []) -> ptr
 def call_void(fn_p: ptr, args: list[int] = []) -> void
 def call_f64_1(fn_p: ptr, a0: float) -> float
 def call_f64_2(fn_p: ptr, a0: float, a1: float) -> float
+def call_i32(fn_p: ptr, args: list[int] = []) -> int
+def call_u32(fn_p: ptr, args: list[int] = []) -> int
 
 class Fn
   handle: ptr
   name: str
   def __init__(self, handle: ptr, name: str = "<fn>")
   def ptr(self) -> ptr
+  def call_i32(self, args: list[int] = []) -> int
+  def call_u32(self, args: list[int] = []) -> int
   def call_i64(self, args: list[int] = []) -> int
   def call_ptr(self, args: list[int] = []) -> ptr
   def call_void(self, args: list[int] = []) -> void
@@ -1047,6 +1051,7 @@ class Arena
   def f32_array(self, items: list[float]) -> ptr
   def f64_array(self, items: list[float]) -> ptr
   def ptr_array(self, items: list[ptr], null_terminated: bool = False) -> ptr
+  def view(self, raw: ptr, size: int) -> View
   def reset(self) -> void
   def close(self) -> void
   def __exit__(self) -> void
@@ -2306,6 +2311,7 @@ class Server
   def set_max_sse_clients(self, limit: int) -> void
   def set_read_timeout_ms(self, timeout_ms: int) -> void
   def set_max_connections(self, limit: int) -> void
+  def set_json_response(self, enabled: bool) -> void
   def remove_tool(self, name: str) -> bool
   def remove_resource(self, uri: str) -> bool
   def remove_prompt(self, name: str) -> bool

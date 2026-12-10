@@ -1905,13 +1905,24 @@ class SseWriter
         self._closed = False
         self._mu = thread.Mutex()
         conn.set_nodelay(True)
+        has_acao = False
+        if extra_headers != None
+            for k in extra_headers
+                if k.lower() == "access-control-allow-origin"
+                    has_acao = True
+                    break
+                end
+            end
+        end
         lines: list[str] = [
             "HTTP/1.1 200 OK",
             "Content-Type: text/event-stream",
             "Cache-Control: no-cache",
-            "Connection: keep-alive",
-            "Access-Control-Allow-Origin: *"
+            "Connection: keep-alive"
         ]
+        if not has_acao
+            lines.append("Access-Control-Allow-Origin: *")
+        end
         if extra_headers != None
             for k in extra_headers
                 v = extra_headers[k]

@@ -296,6 +296,7 @@ class Server
     _max_body_bytes: int
     _max_sse_clients: int
     _read_timeout_ms: int
+    _json_response: thread.AtomicBool
 
     def __init__(self, name: str, version: str = "1.0.0", instructions: str = "")
         self.name = name
@@ -318,6 +319,11 @@ class Server
         self._max_body_bytes = 4194304
         self._max_sse_clients = 64
         self._read_timeout_ms = 30000
+        self._json_response = thread.AtomicBool(False)
+    end
+
+    def set_json_response(self, enabled: bool) -> void
+        self._json_response.store(enabled)
     end
 
     def set_max_connections(self, limit: int) -> void
@@ -512,17 +518,23 @@ class Server
         return self.broadcast_notification("notifications/prompts/list_changed", json.Json.Object({}))
     end
 
+    def _write_stdio_line(self, line: str) -> void
+        self._stdio_mu.lock()
+        defer self._stdio_mu.unlock()
+        io.write(line + "\n")
+        io.flush()
+    end
+
     def broadcast_notification(self, method: str, params: json.Json) -> int
         pkt = json.Json.Object({
             "jsonrpc": json.Json.Str("2.0"),
             "method": json.Json.Str(method),
             "params": params
         })
+        sent = 0
         if self._stdio_active.load()
-            self._stdio_mu.lock()
-            io.write(pkt.stringify() + "\n")
-            io.flush()
-            self._stdio_mu.unlock()
+            self._write_stdio_line(pkt.stringify())
+            sent += 1
         end
         self._sse_mu.lock()
         writers: list[http.SseWriter] = []
@@ -533,7 +545,6 @@ class Server
         end
         self._sse_mu.unlock()
 
-        sent = 0
         dead: list[http.SseWriter] = []
         for w in writers
             if w.send_json(pkt, "message")
@@ -567,6 +578,13 @@ class Server
 
     def _reserve_sse_slot(self) -> bool
         self._sse_mu.lock()
+        alive: list[_SseClient] = []
+        for sc in self._sse_clients
+            if sc.writer.is_open()
+                alive.append(sc)
+            end
+        end
+        self._sse_clients = alive
         if len(self._sse_clients) + self._sse_reserved >= self._max_sse_clients
             self._sse_mu.unlock()
             return False
@@ -656,39 +674,26 @@ class Server
     end
 
     def _send_to_session(self, sid: str, pkt: json.Json) -> bool
-        if sid != ""
-            self._sse_mu.lock()
-            target: http.SseWriter? = None
-            for sc in self._sse_clients
-                if sc.sid == sid and sc.writer.is_open()
-                    target = sc.writer
-                    break
-                end
-            end
-            self._sse_mu.unlock()
-            if let tw = target
-                ok = tw.send_json(pkt, "message")
-                if not ok
-                    self._remove_sse_client(tw)
-                end
-                return ok
-            end
+        if sid == ""
             return False
         end
         self._sse_mu.lock()
-        writers: list[http.SseWriter] = []
+        target: http.SseWriter? = None
         for sc in self._sse_clients
-            if sc.writer.is_open()
-                writers.append(sc.writer)
+            if sc.sid == sid and sc.writer.is_open()
+                target = sc.writer
+                break
             end
         end
         self._sse_mu.unlock()
-        for w in writers
-            if not w.send_json(pkt, "message")
-                self._remove_sse_client(w)
+        if let tw = target
+            ok = tw.send_json(pkt, "message")
+            if not ok
+                self._remove_sse_client(tw)
             end
+            return ok
         end
-        return True
+        return False
     end
 
     def _is_valid_rpc_id(self, v: json.Json) -> bool
@@ -773,7 +778,14 @@ class Server
             return _rpc_ok(id_val, json.Json.Object({"tools": json.Json.Array(arr)}))
         elif method == "tools/call"
             tname = params.get_str("name", "")
-            targs = params.get("arguments") ?? json.Json.Object({})
+            targs_opt = params.get("arguments")
+            targs = json.Json.Object({})
+            if targs_opt != None and not targs_opt.is_null()
+                if targs_opt.as_object() == None
+                    return _rpc_err(id_val, ERR_INVALID_PARAMS, "Invalid params: arguments must be an object")
+                end
+                targs = targs_opt
+            end
             meta = params.get("_meta")
             ptok: json.Json? = None
             if meta != None
@@ -863,7 +875,14 @@ class Server
             return _rpc_ok(id_val, json.Json.Object({"prompts": json.Json.Array(arr)}))
         elif method == "prompts/get"
             pname = params.get_str("name", "")
-            pargs = params.get("arguments") ?? json.Json.Object({})
+            pargs_opt = params.get("arguments")
+            pargs = json.Json.Object({})
+            if pargs_opt != None and not pargs_opt.is_null()
+                if pargs_opt.as_object() == None
+                    return _rpc_err(id_val, ERR_INVALID_PARAMS, "Invalid params: arguments must be an object")
+                end
+                pargs = pargs_opt
+            end
             found_prm: _PromptEntry? = None
             self._reg_mu.lock()
             for p in self._prompts
@@ -931,11 +950,9 @@ class Server
 
     def run_stdio(self) -> void
         self._stdio_active.store(True)
+        defer self._stdio_active.store(False)
         sink = fn(pkt: json.Json) -> void
-            self._stdio_mu.lock()
-            io.write(pkt.stringify() + "\n")
-            io.flush()
-            self._stdio_mu.unlock()
+            self._write_stdio_line(pkt.stringify())
         end
         while True
             line_opt = io.try_read_line()
@@ -947,36 +964,23 @@ class Server
                 continue
             end
             if len(trimmed) > self._max_body_bytes
-                self._stdio_mu.lock()
-                io.write(_rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Request too large").stringify() + "\n")
-                io.flush()
-                self._stdio_mu.unlock()
+                self._write_stdio_line(_rpc_err(json.Json.Null(), ERR_INVALID_REQUEST, "Request too large").stringify())
                 continue
             end
             parsed = json.try_parse(trimmed)
             if parsed.is_err()
-                self._stdio_mu.lock()
-                io.write(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error").stringify() + "\n")
-                io.flush()
-                self._stdio_mu.unlock()
+                self._write_stdio_line(_rpc_err(json.Json.Null(), ERR_PARSE, "Parse error").stringify())
                 continue
             end
             try
                 resp = self.handle_json(parsed.unwrap(), sink)
                 if resp != None
-                    self._stdio_mu.lock()
-                    io.write(resp.stringify() + "\n")
-                    io.flush()
-                    self._stdio_mu.unlock()
+                    self._write_stdio_line(resp.stringify())
                 end
             catch e
-                self._stdio_mu.lock()
-                io.write(_rpc_err(json.Json.Null(), ERR_INTERNAL, e).stringify() + "\n")
-                io.flush()
-                self._stdio_mu.unlock()
+                self._write_stdio_line(_rpc_err(json.Json.Null(), ERR_INTERNAL, e).stringify())
             end
         end
-        self._stdio_active.store(False)
     end
 
     def _normalize_origin(self, o: str) -> str
@@ -1067,7 +1071,7 @@ class Server
         hdrs: dict[str, str] = {
             "Access-Control-Allow-Origin": allow_orig,
             "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-            "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, Mcp-Session-Id",
+            "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
             "Access-Control-Expose-Headers": "Mcp-Session-Id",
             "Vary": "Origin"
         }
@@ -1089,7 +1093,7 @@ class Server
             return True
         end
         auth = req.header("authorization", "")
-        if not auth.startswith("Bearer ")
+        if len(auth) < 7 or auth[:7].lower() != "bearer "
             return False
         end
         provided = auth[7:]
@@ -1124,13 +1128,13 @@ class Server
             sid = raw_sid if self._is_valid_session_id(raw_sid) else encoding.token_hex(16)
 
             if rm == "OPTIONS"
-                resp = http.ServerResponse(204, self._cors_headers(sid, origin), b"")
+                resp = http.ServerResponse(204, self._cors_headers("", origin), b"")
                 http.write_response(conn, resp)
                 return
             end
 
             if not self._check_auth(req)
-                unauth_hdrs = self._cors_headers(sid, origin)
+                unauth_hdrs = self._cors_headers("", origin)
                 unauth_hdrs["WWW-Authenticate"] = "Bearer"
                 http.write_response(conn, http.ServerResponse(401, unauth_hdrs, bytes("Unauthorized")))
                 return
@@ -1166,7 +1170,7 @@ class Server
                     return
                 end
                 accept = req.header("accept", "").lower()
-                if "text/event-stream" in accept
+                if not self._json_response.load() and "text/event-stream" in accept
                     with http.SseWriter(conn, self._cors_headers(sid, origin)) as sse
                         sink = fn(pkt: json.Json) -> void
                             _ok = sse.send_json(pkt, "message")
@@ -1191,6 +1195,12 @@ class Server
             end
 
             if rm == "GET" and (req.path == mcp_path or req.path == sse_path)
+                if self._json_response.load() and req.path == mcp_path
+                    err_405 = http.text_response("Method Not Allowed", 405)
+                    self._apply_cors(err_405, sid, origin)
+                    http.write_response(conn, err_405)
+                    return
+                end
                 if not self._reserve_sse_slot()
                     err_cap = http.text_response("Service Unavailable: too many SSE clients", 503)
                     self._apply_cors(err_cap, "", origin)
@@ -1199,10 +1209,12 @@ class Server
                 end
                 sse_sid = encoding.token_hex(16) if req.path == sse_path else sid
                 committed = False
+                committed_sse: http.SseWriter? = None
                 try
                     with http.SseWriter(conn, self._cors_headers(sse_sid, origin)) as sse
                         self._commit_sse_slot(sse_sid, sse)
                         committed = True
+                        committed_sse = sse
                         if req.path == sse_path
                             _ok = sse.send(f"{messages_path}?sessionId={sse_sid}", "endpoint")
                         end
@@ -1217,11 +1229,17 @@ class Server
                                 end
                             end
                         end
-                        self._remove_sse_client(sse)
+                    end
+                    if let cs = committed_sse
+                        self._remove_sse_client(cs)
                     end
                 catch _
-                    if not committed
-                        self._release_sse_slot()
+                    if let cs = committed_sse
+                        self._remove_sse_client(cs)
+                    else
+                        if not committed
+                            self._release_sse_slot()
+                        end
                     end
                 end
                 return
@@ -1244,7 +1262,13 @@ class Server
                 end
                 qp = req.query_params()
                 target_sid = qp["sessionId"] if "sessionId" in qp else raw_sid
-                if target_sid != "" and not self._has_sse_session(target_sid)
+                if target_sid == ""
+                    err_ms = http.text_response("Bad Request: missing sessionId", 400)
+                    self._apply_cors(err_ms, "", origin)
+                    http.write_response(conn, err_ms)
+                    return
+                end
+                if not self._has_sse_session(target_sid)
                     err_nf = http.text_response("Session not found", 404)
                     self._apply_cors(err_nf, sid, origin)
                     http.write_response(conn, err_nf)

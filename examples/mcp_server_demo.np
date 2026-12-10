@@ -106,15 +106,44 @@ srv.prompt(
 )
 
 use_http = False
-for a in sys.args()
+json_only = False
+host = "127.0.0.1"
+port = 3333
+cli_args = sys.args()
+i = 1
+while i < len(cli_args)
+    a = cli_args[i]
     if a == "--http"
         use_http = True
+    elif a == "--json-only"
+        use_http = True
+        json_only = True
+    elif a == "--host" and i + 1 < len(cli_args)
+        i += 1
+        host = cli_args[i]
+    elif a == "--port" and i + 1 < len(cli_args)
+        i += 1
+        if cli_args[i].isdigit()
+            port = int(cli_args[i])
+        end
+    elif a == "--allow-origin" and i + 1 < len(cli_args)
+        i += 1
+        srv.allow_origin(cli_args[i])
+    elif a == "--token" and i + 1 < len(cli_args)
+        i += 1
+        srv.set_auth_token(cli_args[i])
     end
+    i += 1
 end
 
 if use_http
-    io.ewriteln("Starting NewPy MCP Server on http://127.0.0.1:3333/mcp (SSE: /sse)")
-    srv.serve_http("127.0.0.1", 3333)
+    if json_only
+        srv.set_json_response(True)
+        io.ewriteln(f"Starting NewPy MCP Server (Streamable HTTP, JSON-only) on http://{host}:{port}/mcp")
+    else
+        io.ewriteln(f"Starting NewPy MCP Server (Streamable HTTP + SSE) on http://{host}:{port}/mcp (SSE: /sse)")
+    end
+    srv.serve_http(host, port)
 else
     srv.run_stdio()
 end

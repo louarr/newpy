@@ -3082,7 +3082,7 @@ static LRESULT CALLBACK np_gui_statusbar_proc(HWND hwnd, UINT msg, WPARAM wp, LP
         InvalidateRect(hwnd, NULL, TRUE);
         return r;
     }
-    if (msg == WM_ERASEBKGND) {
+    if (msg == WM_ERASEBKGND && g_np_theme.br_bg) {
         return 1;
     }
     if (msg == WM_PAINT && g_np_theme.br_bg) {
@@ -3156,6 +3156,7 @@ void np_gui_statusbar_set_text(void* sb, const char* text, int64_t part) {
     wchar_t* wt = np_gui_u8_to_w(text ? text : "");
     SendMessageW((HWND)sb, SB_SETTEXTW, (WPARAM)part, (LPARAM)wt);
     free(wt);
+    InvalidateRect((HWND)sb, NULL, TRUE);
 }
 
 typedef struct NpImageView {

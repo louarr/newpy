@@ -1,0 +1,664 @@
+# Sandboxed filesystem access for MCP Local Folders
+
+from err import Result
+import fs
+import path
+import sys
+import thread
+import re
+
+def _norm_for_cmp(p: str) -> str
+    n = path.normalize(p)
+    if sys.platform() == "windows"
+        n = n.replace("/", "\\").lower()
+        if len(n) > 3 and n.endswith("\\")
+            n = n[:len(n) - 1]
+        end
+    else
+        if len(n) > 1 and n.endswith("/")
+            n = n[:len(n) - 1]
+        end
+    end
+    return n
+end
+
+def _is_within_root(target: str, root: str) -> bool
+    nt = _norm_for_cmp(target)
+    nr = _norm_for_cmp(root)
+    if nt == nr
+        return True
+    end
+    sep = "\\"
+    if sys.platform() != "windows"
+        sep = "/"
+    end
+    if nr.endswith(sep)
+        return nt.startswith(nr)
+    end
+    return nt.startswith(nr + sep)
+end
+
+def _is_ignored_dir(name: str) -> bool
+    l = name.lower()
+    return l == ".git" or l == "node_modules" or l == "build" or l == ".venv" or l == "__pycache__" or l == "target" or l == ".next"
+end
+
+def _sort_strings(xs: list[str]) -> void
+    n = len(xs)
+    i = 1
+    while i < n
+        key = xs[i]
+        j = i - 1
+        while j >= 0 and xs[j].lower() > key.lower()
+            xs[j + 1] = xs[j]
+            j -= 1
+        end
+        xs[j + 1] = key
+        i += 1
+    end
+end
+
+def _is_binary_file(file_p: str) -> bool
+    try
+        sample = fs.read_bytes_range(file_p, 0, 512)
+        for i in range(0, len(sample))
+            if sample[i] == 0
+                return True
+            end
+        end
+    catch _
+        return False
+    end
+    return False
+end
+
+def _glob_to_regex(pat: str) -> str
+    norm = pat.replace("\\", "/")
+    out = "^"
+    i = 0
+    n = len(norm)
+    while i < n
+        ch = norm[i]
+        if ch == "*"
+            if i + 1 < n and norm[i + 1] == "*"
+                if i + 2 < n and norm[i + 2] == "/"
+                    out += "(?:.*/)?"
+                    i += 3
+                    continue
+                end
+                out += ".*"
+                i += 2
+                continue
+            end
+            out += "[^/]*"
+        elif ch == "?"
+            out += "[^/]"
+        elif ch == "." or ch == "+" or ch == "(" or ch == ")" or ch == "[" or ch == "]" or ch == "{" or ch == "}" or ch == "^" or ch == "$" or ch == "|" or ch == "\\"
+            out += "\\" + ch
+        else
+            out += ch
+        end
+        i += 1
+    end
+    out += "$"
+    return out
+end
+
+class FolderSandbox
+    roots: list[str]
+    writable: bool
+    max_read_bytes: int
+    _mtx: thread.Mutex
+
+    def is_writable(self) -> bool
+        self._mtx.lock()
+        w = self.writable
+        self._mtx.unlock()
+        return w
+    end
+
+    def set_writable(self, w: bool) -> void
+        self._mtx.lock()
+        self.writable = w
+        self._mtx.unlock()
+    end
+
+    def add_root(self, p: str) -> Result[str, str]
+        abs_p = path.normalize(path.abspath(p))
+        if not fs.exists(abs_p) or not fs.is_dir(abs_p)
+            return Result[str, str].Err(f"Directory does not exist: {abs_p}")
+        end
+        if fs.is_symlink(abs_p)
+            return Result[str, str].Err(f"Symlink/junction cannot be added as a root: {abs_p}")
+        end
+        self._mtx.lock()
+        for r in self.roots
+            if _norm_for_cmp(r) == _norm_for_cmp(abs_p)
+                self._mtx.unlock()
+                return Result[str, str].Ok(abs_p)
+            end
+        end
+        self.roots.append(abs_p)
+        self._mtx.unlock()
+        return Result[str, str].Ok(abs_p)
+    end
+
+    def remove_root(self, p: str) -> bool
+        target = _norm_for_cmp(p)
+        self._mtx.lock()
+        kept: list[str] = []
+        removed = False
+        for r in self.roots
+            if _norm_for_cmp(r) == target
+                removed = True
+            else
+                kept.append(r)
+            end
+        end
+        self.roots = kept
+        self._mtx.unlock()
+        return removed
+    end
+
+    def list_roots(self) -> list[str]
+        self._mtx.lock()
+        out: list[str] = []
+        for r in self.roots
+            out.append(r)
+        end
+        self._mtx.unlock()
+        return out
+    end
+
+    def _check_no_symlinks(self, root: str, resolved: str) -> bool
+        if fs.is_symlink(root)
+            return False
+        end
+        nr = _norm_for_cmp(root)
+        nt = _norm_for_cmp(resolved)
+        if nt == nr
+            return True
+        end
+        rel = resolved[len(root):]
+        rel = rel.replace("\\", "/")
+        parts = rel.split("/")
+        cur = root
+        for seg in parts
+            if seg == "" or seg == "."
+                continue
+            end
+            cur = path.join(cur, seg)
+            if fs.exists(cur) and fs.is_symlink(cur)
+                return False
+            end
+        end
+        return True
+    end
+
+    def resolve_path(self, user_path: str) -> Result[str, str]
+        roots_snap = self.list_roots()
+        if len(roots_snap) == 0
+            return Result[str, str].Err("No allowed root folders are configured.")
+        end
+        trimmed = user_path.strip()
+        if trimmed == ""
+            if len(roots_snap) == 1
+                return Result[str, str].Ok(roots_snap[0])
+            end
+            return Result[str, str].Err("Path is required when multiple root folders are configured.")
+        end
+        if trimmed.startswith("\\\\") or trimmed.startswith("//")
+            return Result[str, str].Err("Access denied: UNC/network paths are not allowed.")
+        end
+        if sys.platform() == "windows" and len(trimmed) > 2
+            if trimmed[2:].find(":") >= 0
+                return Result[str, str].Err("Access denied: invalid colon in path.")
+            end
+        end
+        candidate = trimmed
+        if not path.is_abs(candidate)
+            if len(roots_snap) == 1
+                candidate = path.join(roots_snap[0], candidate)
+            else
+                return Result[str, str].Err("Relative paths are only allowed when a single root folder is configured. Pass an absolute path.")
+            end
+        end
+        resolved = path.normalize(path.abspath(candidate))
+        for r in roots_snap
+            if _is_within_root(resolved, r)
+                if not self._check_no_symlinks(r, resolved)
+                    return Result[str, str].Err("Access denied: symlinks/junctions are not allowed inside sandboxed roots.")
+                end
+                return Result[str, str].Ok(resolved)
+            end
+        end
+        return Result[str, str].Err(f"Access denied: path '{resolved}' is outside allowed root folders.")
+    end
+
+    def list_dir(self, user_path: str) -> Result[list[dict[str, str]], str]
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[list[dict[str, str]], str].Err(res.unwrap_err())
+        end
+        dir_p = res.unwrap()
+        if not fs.exists(dir_p) or not fs.is_dir(dir_p)
+            return Result[list[dict[str, str]], str].Err(f"Not a directory: {dir_p}")
+        end
+        entries_res = fs.try_listdir(dir_p)
+        if entries_res.is_err()
+            return Result[list[dict[str, str]], str].Err(entries_res.unwrap_err())
+        end
+        names = entries_res.unwrap()
+        _sort_strings(names)
+        out: list[dict[str, str]] = []
+        for name in names
+            full = path.join(dir_p, name)
+            if fs.is_symlink(full)
+                continue
+            end
+            kind = "file"
+            size_str = "0"
+            if fs.is_dir(full)
+                kind = "dir"
+            elif fs.is_file(full)
+                size_str = str(fs.file_size(full))
+            end
+            out.append({
+                "name": name,
+                "path": full,
+                "type": kind,
+                "size": size_str
+            })
+        end
+        return Result[list[dict[str, str]], str].Ok(out)
+    end
+
+    def _walk_tree(self, dir_p: str, prefix: str, depth: int, max_depth: int, max_entries: int, lines: list[str]) -> void
+        if depth > max_depth or len(lines) >= max_entries
+            return
+        end
+        entries_res = fs.try_listdir(dir_p)
+        if entries_res.is_err()
+            return
+        end
+        names = entries_res.unwrap()
+        _sort_strings(names)
+        for name in names
+            if len(lines) >= max_entries
+                lines.append(f"{prefix}... (truncated at {max_entries} entries)")
+                return
+            end
+            full = path.join(dir_p, name)
+            if fs.is_symlink(full)
+                continue
+            end
+            if fs.is_dir(full)
+                if _is_ignored_dir(name)
+                    continue
+                end
+                lines.append(f"{prefix}{name}/")
+                if depth < max_depth
+                    self._walk_tree(full, prefix + "  ", depth + 1, max_depth, max_entries, lines)
+                end
+            else
+                sz = fs.file_size(full)
+                lines.append(f"{prefix}{name} ({sz} B)")
+            end
+        end
+    end
+
+    def build_tree(self, user_path: str, max_depth: int = 3, max_entries: int = 200) -> Result[str, str]
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[str, str].Err(res.unwrap_err())
+        end
+        dir_p = res.unwrap()
+        if not fs.exists(dir_p) or not fs.is_dir(dir_p)
+            return Result[str, str].Err(f"Not a directory: {dir_p}")
+        end
+        if max_depth < 1
+            max_depth = 1
+        end
+        if max_entries < 1
+            max_entries = 1
+        end
+        lines: list[str] = [dir_p]
+        self._walk_tree(dir_p, "  ", 1, max_depth, max_entries, lines)
+        return Result[str, str].Ok("\n".join(lines))
+    end
+
+    def read_text_range(self, user_path: str, start_line: int = 1, end_line: int = 0) -> Result[str, str]
+        if end_line > 0 and end_line < start_line
+            return Result[str, str].Err("end_line must be >= start_line")
+        end
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[str, str].Err(res.unwrap_err())
+        end
+        file_p = res.unwrap()
+        if not fs.exists(file_p) or not fs.is_file(file_p)
+            return Result[str, str].Err(f"Not a file: {file_p}")
+        end
+        if _is_binary_file(file_p)
+            return Result[str, str].Err(f"Refusing to read binary file as text: {file_p}")
+        end
+        sz = fs.file_size(file_p)
+        if sz <= self.max_read_bytes
+            text_res = fs.try_read_text(file_p)
+            if text_res.is_err()
+                return Result[str, str].Err(text_res.unwrap_err())
+            end
+            content = text_res.unwrap()
+            if start_line <= 1 and end_line <= 0
+                return Result[str, str].Ok(content)
+            end
+            lines = content.split("\n")
+            total = len(lines)
+            s = start_line
+            if s < 1
+                s = 1
+            end
+            e = end_line
+            if e <= 0 or e > total
+                e = total
+            end
+            if s > total
+                return Result[str, str].Ok("")
+            end
+            return Result[str, str].Ok("\n".join(lines[s - 1 : e]))
+        end
+
+        if start_line <= 1 and end_line <= 0
+            return Result[str, str].Err(f"File is {sz} bytes (limit {self.max_read_bytes}). Pass start_line and end_line to read a slice.")
+        end
+
+        # Stream bounded line range for large files
+        f_res = fs.try_open(file_p, "r")
+        if f_res.is_err()
+            return Result[str, str].Err(f_res.unwrap_err())
+        end
+        f = f_res.unwrap()
+        collected: list[str] = []
+        total_bytes = 0
+        ln = 1
+        s = start_line
+        if s < 1
+            s = 1
+        end
+        while True
+            line_opt = f.read_line()
+            if line_opt == None
+                break
+            end
+            if end_line > 0 and ln > end_line
+                break
+            end
+            if ln >= s
+                line_s = line_opt
+                total_bytes += len(line_s) + 1
+                if total_bytes > self.max_read_bytes
+                    f.close()
+                    return Result[str, str].Err(f"Selected line range exceeds {self.max_read_bytes} byte limit.")
+                end
+                collected.append(line_s)
+            end
+            ln += 1
+        end
+        f.close()
+        return Result[str, str].Ok("\n".join(collected))
+    end
+
+    def _glob_walk(self, dir_p: str, rel_prefix: str, rx_pat: str, match_base: bool, max_results: int, out: list[str]) -> void
+        if len(out) >= max_results
+            return
+        end
+        entries_res = fs.try_listdir(dir_p)
+        if entries_res.is_err()
+            return
+        end
+        names = entries_res.unwrap()
+        _sort_strings(names)
+        for name in names
+            if len(out) >= max_results
+                return
+            end
+            full = path.join(dir_p, name)
+            if fs.is_symlink(full)
+                continue
+            end
+            rel = name
+            if rel_prefix != ""
+                rel = rel_prefix + "/" + name
+            end
+            if fs.is_dir(full)
+                if _is_ignored_dir(name)
+                    continue
+                end
+                self._glob_walk(full, rel, rx_pat, match_base, max_results, out)
+            elif fs.is_file(full)
+                target = rel
+                if match_base
+                    target = name
+                end
+                if re.full_match(rx_pat, target) != None
+                    out.append(full)
+                end
+            end
+        end
+    end
+
+    def search_glob(self, user_path: str, pattern: str, max_results: int = 100) -> Result[list[str], str]
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[list[str], str].Err(res.unwrap_err())
+        end
+        dir_p = res.unwrap()
+        if not fs.exists(dir_p) or not fs.is_dir(dir_p)
+            return Result[list[str], str].Err(f"Not a directory: {dir_p}")
+        end
+        if max_results < 1
+            max_results = 1
+        end
+        norm_pat = pattern.replace("\\", "/")
+        match_base = norm_pat.find("/") < 0 and norm_pat.find("**") < 0
+        rx_pat = _glob_to_regex(norm_pat)
+        out: list[str] = []
+        self._glob_walk(dir_p, "", rx_pat, match_base, max_results, out)
+        return Result[list[str], str].Ok(out)
+    end
+
+    def _grep_walk(self, dir_p: str, query_lower: str, max_results: int, out: list[str]) -> void
+        if len(out) >= max_results
+            return
+        end
+        entries_res = fs.try_listdir(dir_p)
+        if entries_res.is_err()
+            return
+        end
+        names = entries_res.unwrap()
+        _sort_strings(names)
+        for name in names
+            if len(out) >= max_results
+                return
+            end
+            full = path.join(dir_p, name)
+            if fs.is_symlink(full)
+                continue
+            end
+            if fs.is_dir(full)
+                if _is_ignored_dir(name)
+                    continue
+                end
+                self._grep_walk(full, query_lower, max_results, out)
+            elif fs.is_file(full)
+                if fs.file_size(full) <= self.max_read_bytes and not _is_binary_file(full)
+                    t_res = fs.try_read_text(full)
+                    if t_res.is_ok()
+                        lines = t_res.unwrap().split("\n")
+                        ln = 1
+                        for line in lines
+                            if line.lower().find(query_lower) >= 0
+                                out.append(f"{full}:{ln}: {line.strip()}")
+                                if len(out) >= max_results
+                                    return
+                                end
+                            end
+                            ln += 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    def grep_text(self, user_path: str, query: str, max_results: int = 50) -> Result[list[str], str]
+        if query == ""
+            return Result[list[str], str].Err("query must not be empty")
+        end
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[list[str], str].Err(res.unwrap_err())
+        end
+        dir_p = res.unwrap()
+        if not fs.exists(dir_p) or not fs.is_dir(dir_p)
+            return Result[list[str], str].Err(f"Not a directory: {dir_p}")
+        end
+        if max_results < 1
+            max_results = 1
+        end
+        out: list[str] = []
+        self._grep_walk(dir_p, query.lower(), max_results, out)
+        return Result[list[str], str].Ok(out)
+    end
+
+    def get_file_info(self, user_path: str) -> Result[dict[str, str], str]
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[dict[str, str], str].Err(res.unwrap_err())
+        end
+        p = res.unwrap()
+        ex = fs.exists(p)
+        is_f = fs.is_file(p)
+        is_d = fs.is_dir(p)
+        sz = 0
+        if is_f
+            sz = fs.file_size(p)
+        end
+        return Result[dict[str, str], str].Ok({
+            "path": p,
+            "exists": str(ex),
+            "is_file": str(is_f),
+            "is_dir": str(is_d),
+            "size": str(sz),
+            "ext": path.ext(p)
+        })
+    end
+
+    def write_text(self, user_path: str, content: str) -> Result[str, str]
+        if not self.is_writable()
+            return Result[str, str].Err("Write mode is disabled (server is read-only).")
+        end
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[str, str].Err(res.unwrap_err())
+        end
+        p = res.unwrap()
+        if fs.exists(p) and fs.is_dir(p)
+            return Result[str, str].Err(f"Cannot overwrite directory: {p}")
+        end
+        parent_d = path.dirname(p)
+        if parent_d != "" and not fs.exists(parent_d)
+            _ = fs.mkdir_all(parent_d)
+        end
+        w_res = fs.try_write_text(p, content)
+        if w_res.is_err()
+            return Result[str, str].Err(w_res.unwrap_err())
+        end
+        return Result[str, str].Ok(f"Wrote {len(content)} bytes to {p}")
+    end
+
+    def mkdir_all(self, user_path: str) -> Result[str, str]
+        if not self.is_writable()
+            return Result[str, str].Err("Write mode is disabled (server is read-only).")
+        end
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[str, str].Err(res.unwrap_err())
+        end
+        p = res.unwrap()
+        ok = fs.mkdir_all(p)
+        if not ok
+            return Result[str, str].Err(f"Failed to create directory: {p}")
+        end
+        return Result[str, str].Ok(f"Created directory: {p}")
+    end
+
+    def move_path(self, src_path: str, dst_path: str) -> Result[str, str]
+        if not self.is_writable()
+            return Result[str, str].Err("Write mode is disabled (server is read-only).")
+        end
+        s_res = self.resolve_path(src_path)
+        if s_res.is_err()
+            return Result[str, str].Err(s_res.unwrap_err())
+        end
+        d_res = self.resolve_path(dst_path)
+        if d_res.is_err()
+            return Result[str, str].Err(d_res.unwrap_err())
+        end
+        s = s_res.unwrap()
+        d = d_res.unwrap()
+        for r in self.list_roots()
+            if _norm_for_cmp(s) == _norm_for_cmp(r)
+                return Result[str, str].Err("Cannot move an allowed root folder itself.")
+            end
+            if _norm_for_cmp(d) == _norm_for_cmp(r)
+                return Result[str, str].Err("Cannot overwrite an allowed root folder.")
+            end
+        end
+        if not fs.exists(s)
+            return Result[str, str].Err(f"Source does not exist: {s}")
+        end
+        parent_d = path.dirname(d)
+        if parent_d != "" and not fs.exists(parent_d)
+            _ = fs.mkdir_all(parent_d)
+        end
+        ok = fs.rename(s, d)
+        if not ok
+            return Result[str, str].Err(f"Failed to move {s} to {d}")
+        end
+        return Result[str, str].Ok(f"Moved {s} -> {d}")
+    end
+
+    def delete_path(self, user_path: str) -> Result[str, str]
+        if not self.is_writable()
+            return Result[str, str].Err("Write mode is disabled (server is read-only).")
+        end
+        res = self.resolve_path(user_path)
+        if res.is_err()
+            return Result[str, str].Err(res.unwrap_err())
+        end
+        p = res.unwrap()
+        for r in self.list_roots()
+            if _norm_for_cmp(p) == _norm_for_cmp(r)
+                return Result[str, str].Err("Cannot delete an allowed root folder itself.")
+            end
+        end
+        if not fs.exists(p)
+            return Result[str, str].Err(f"Path does not exist: {p}")
+        end
+        ok = False
+        if fs.is_dir(p)
+            ok = fs.rmdir(p)
+        else
+            ok = fs.remove(p)
+        end
+        if not ok
+            return Result[str, str].Err(f"Failed to delete: {p}")
+        end
+        return Result[str, str].Ok(f"Deleted: {p}")
+    end
+end
+
+def new_sandbox(writable: bool = False) -> FolderSandbox
+    return FolderSandbox([], writable, 524288, thread.Mutex())
+end

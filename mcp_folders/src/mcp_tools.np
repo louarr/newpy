@@ -1,0 +1,260 @@
+# MCP Server & Tool Registrations for Local Folders
+
+from err import Result
+import mcp
+import json
+import fs_sandbox
+
+def _format_entries_json(entries: list[dict[str, str]]) -> json.Json
+    arr: list[json.Json] = []
+    for e in entries
+        arr.append(json.Json.Object({
+            "name": json.Json.Str(e["name"]),
+            "path": json.Json.Str(e["path"]),
+            "type": json.Json.Str(e["type"]),
+            "size": json.Json.Int(int(e["size"]))
+        }))
+    end
+    return json.Json.Array(arr)
+end
+
+def _format_str_list_json(items: list[str]) -> json.Json
+    arr: list[json.Json] = []
+    for s in items
+        arr.append(json.Json.Str(s))
+    end
+    return json.Json.Array(arr)
+end
+
+def build_mcp_server(
+    sandbox: fs_sandbox.FolderSandbox,
+    token: str,
+    origins: list[str],
+    on_log: (str) -> void
+) -> mcp.Server
+    srv = mcp.server(
+        "newpy-local-folders",
+        "0.1.0",
+        "Sandboxed local folder access for Gemini Web and MCP clients."
+    )
+    if token != ""
+        srv.set_auth_token(token)
+    end
+    for org in origins
+        if org != ""
+            srv.allow_origin(org)
+        end
+    end
+
+    # ---- Read-only tools ----
+
+    srv.tool_text(
+        "list_roots",
+        "List all allowed local root folders and whether write mode is enabled.",
+        mcp.schema_object({}, []),
+        fn(_args: json.Json) -> Result[str, str]
+            on_log("tool: list_roots")
+            roots = sandbox.list_roots()
+            info = json.Json.Object({
+                "roots": _format_str_list_json(roots),
+                "writable": json.Json.Bool(sandbox.is_writable())
+            })
+            return Result[str, str].Ok(info.stringify())
+        end
+    )
+
+    srv.tool_text(
+        "list_directory",
+        "List files and subdirectories inside an allowed directory.",
+        mcp.schema_object({
+            "path": mcp.prop_str("Directory path (absolute, or relative if a single root is configured)")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            on_log(f"tool: list_directory({p})")
+            res = sandbox.list_dir(p)
+            if res.is_err()
+                return Result[str, str].Err(res.unwrap_err())
+            end
+            return Result[str, str].Ok(_format_entries_json(res.unwrap()).stringify())
+        end
+    )
+
+    srv.tool_text(
+        "directory_tree",
+        "Return a recursive tree view of an allowed directory.",
+        mcp.schema_object({
+            "path": mcp.prop_str("Directory path"),
+            "max_depth": mcp.prop_int("Maximum recursion depth (default 3)"),
+            "max_entries": mcp.prop_int("Maximum entries to return (default 200)")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            md = args.get_int("max_depth", 3)
+            me = args.get_int("max_entries", 200)
+            on_log(f"tool: directory_tree({p}, depth={md})")
+            return sandbox.build_tree(p, md, me)
+        end
+    )
+
+    srv.tool_text(
+        "read_file",
+        "Read text contents of a file within an allowed folder (optionally by line range).",
+        mcp.schema_object({
+            "path": mcp.prop_str("File path"),
+            "start_line": mcp.prop_int("1-based start line (default 1)"),
+            "end_line": mcp.prop_int("1-based end line, 0 for EOF (default 0)")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            s = args.get_int("start_line", 1)
+            e = args.get_int("end_line", 0)
+            on_log(f"tool: read_file({p}, {s}..{e})")
+            return sandbox.read_text_range(p, s, e)
+        end
+    )
+
+    srv.tool_text(
+        "search_files",
+        "Search for files matching a glob pattern (e.g. **/*.np) inside an allowed directory.",
+        mcp.schema_object({
+            "path": mcp.prop_str("Root directory to search"),
+            "pattern": mcp.prop_str("Glob pattern, e.g. *.md or **/*.py"),
+            "max_results": mcp.prop_int("Maximum matches to return (default 100)")
+        }, ["path", "pattern"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            pat = args.get_str("pattern", "*")
+            mr = args.get_int("max_results", 100)
+            on_log(f"tool: search_files({p}, {pat})")
+            res = sandbox.search_glob(p, pat, mr)
+            if res.is_err()
+                return Result[str, str].Err(res.unwrap_err())
+            end
+            return Result[str, str].Ok(_format_str_list_json(res.unwrap()).stringify())
+        end
+    )
+
+    srv.tool_text(
+        "grep_files",
+        "Case-insensitive text search across files in an allowed directory.",
+        mcp.schema_object({
+            "path": mcp.prop_str("Directory to search"),
+            "query": mcp.prop_str("Text substring to search for"),
+            "max_results": mcp.prop_int("Maximum matching lines (default 50)")
+        }, ["path", "query"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            q = args.get_str("query", "")
+            mr = args.get_int("max_results", 50)
+            on_log(f"tool: grep_files({p}, {q})")
+            res = sandbox.grep_text(p, q, mr)
+            if res.is_err()
+                return Result[str, str].Err(res.unwrap_err())
+            end
+            return Result[str, str].Ok(_format_str_list_json(res.unwrap()).stringify())
+        end
+    )
+
+    srv.tool_text(
+        "file_info",
+        "Get metadata (exists, is_file, is_dir, size, extension) for a path.",
+        mcp.schema_object({
+            "path": mcp.prop_str("File or directory path")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            on_log(f"tool: file_info({p})")
+            res = sandbox.get_file_info(p)
+            if res.is_err()
+                return Result[str, str].Err(res.unwrap_err())
+            end
+            info = res.unwrap()
+            obj = json.Json.Object({
+                "path": json.Json.Str(info["path"]),
+                "exists": json.Json.Bool(info["exists"] == "True"),
+                "is_file": json.Json.Bool(info["is_file"] == "True"),
+                "is_dir": json.Json.Bool(info["is_dir"] == "True"),
+                "size": json.Json.Int(int(info["size"])),
+                "ext": json.Json.Str(info["ext"])
+            })
+            return Result[str, str].Ok(obj.stringify())
+        end
+    )
+
+    # ---- Write tools (gated by sandbox.writable) ----
+
+    srv.tool_text(
+        "write_file",
+        "Write or overwrite a text file inside an allowed folder (requires writable mode).",
+        mcp.schema_object({
+            "path": mcp.prop_str("Destination file path"),
+            "content": mcp.prop_str("Full text content to write")
+        }, ["path", "content"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            c = args.get_str("content", "")
+            on_log(f"tool: write_file({p})")
+            return sandbox.write_text(p, c)
+        end
+    )
+
+    srv.tool_text(
+        "create_directory",
+        "Create a directory (including parents) inside an allowed folder (requires writable mode).",
+        mcp.schema_object({
+            "path": mcp.prop_str("Directory path to create")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            on_log(f"tool: create_directory({p})")
+            return sandbox.mkdir_all(p)
+        end
+    )
+
+    srv.tool_text(
+        "move_file",
+        "Move or rename a file/directory within allowed folders (requires writable mode).",
+        mcp.schema_object({
+            "src": mcp.prop_str("Source path"),
+            "dst": mcp.prop_str("Destination path")
+        }, ["src", "dst"]),
+        fn(args: json.Json) -> Result[str, str]
+            s = args.get_str("src", "")
+            d = args.get_str("dst", "")
+            on_log(f"tool: move_file({s} -> {d})")
+            return sandbox.move_path(s, d)
+        end
+    )
+
+    srv.tool_text(
+        "delete_file",
+        "Delete a file or empty directory inside an allowed folder (requires writable mode).",
+        mcp.schema_object({
+            "path": mcp.prop_str("Path to delete")
+        }, ["path"]),
+        fn(args: json.Json) -> Result[str, str]
+            p = args.get_str("path", "")
+            on_log(f"tool: delete_file({p})")
+            return sandbox.delete_path(p)
+        end
+    )
+
+    # ---- MCP Resource ----
+
+    srv.resource(
+        "local-folders://roots",
+        "Allowed Local Folders",
+        "Current list of allowed local root folders and write mode status",
+        "application/json",
+        fn() -> Result[str, str]
+            info = json.Json.Object({
+                "roots": _format_str_list_json(sandbox.list_roots()),
+                "writable": json.Json.Bool(sandbox.is_writable())
+            })
+            return Result[str, str].Ok(info.stringify())
+        end
+    )
+
+    return srv
+end

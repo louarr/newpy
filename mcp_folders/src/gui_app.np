@@ -1,0 +1,235 @@
+# Native Win32 Desktop GUI for NewPy Local Folders MCP Server
+
+import gui
+import mcp
+import thread
+import encoding
+import fs_sandbox
+import mcp_tools
+
+class GuiState
+    http_srv: mcp.McpHttpServer?
+    start_btn: gui.Button?
+    regen_btn: gui.Button?
+    all_logs: list[str]
+    running_port: int
+end
+
+def run_gui(
+    sandbox: fs_sandbox.FolderSandbox,
+    init_host: str,
+    init_port: int,
+    init_token: str,
+    origins: list[str]
+) -> void
+    win = gui.Window("NewPy Local Folders — MCP Server", width=840, height=580)
+    win.set_icon(gui.stock_icon("app"))
+    sb = win.statusbar()
+    sb.set_text("Stopped — add at least one folder and click Start Server")
+
+    st = GuiState(None, None, None, ["Ready."], init_port)
+
+    # ---- Server Configuration ----
+    _l1 = win.label("Host:", x=16, y=16, w=40, h=22)
+    host_in = win.input(init_host, x=60, y=14, w=116, h=24)
+
+    _l2 = win.label("Port:", x=186, y=16, w=34, h=22)
+    port_in = win.input(str(init_port), x=224, y=14, w=58, h=24)
+
+    _l3 = win.label("Bearer Token:", x=292, y=16, w=88, h=22)
+    token_in = win.input(init_token, x=384, y=14, w=176, h=24)
+
+    regen_btn = win.button_fn("New Token", x=566, y=13, w=80, h=26, on_click=fn() -> void
+        token_in.set_value(encoding.token_hex(32))
+        sb.set_text("Generated new CSPRNG Bearer token")
+    end)
+    st.regen_btn = regen_btn
+
+    _copy_tok_btn = win.button_fn("Copy Token", x=652, y=13, w=86, h=26, on_click=fn() -> void
+        tok = token_in.value().strip()
+        gui.clipboard_set(tok)
+        sb.set_text("Bearer token copied to clipboard")
+    end)
+
+    _copy_url_btn = win.button_fn("Copy URL", x=744, y=13, w=80, h=26, on_click=fn() -> void
+        h = host_in.value().strip()
+        if h == ""
+            h = "127.0.0.1"
+        end
+        p_str = port_in.value().strip()
+        if st.http_srv != None
+            p_str = str(st.running_port)
+        end
+        url = f"http://{h}:{p_str}/mcp"
+        gui.clipboard_set(url)
+        sb.set_text(f"Copied {url} to clipboard")
+    end)
+
+    writable_chk = win.checkbox("Writable (allow edits)", x=16, y=46, w=180, h=24, checked=sandbox.is_writable())
+    origins_str = ", ".join(origins)
+    _l4 = win.label(f"CORS: {origins_str}", x=210, y=49, w=600, h=20)
+
+    # ---- Allowed Folders ----
+    _l5 = win.label("Allowed Local Folders:", x=16, y=80, w=180, h=20)
+    folders_lb = win.listbox(x=16, y=104, w=668, h=140)
+    for r in sandbox.list_roots()
+        folders_lb.add_item(r)
+    end
+
+    # ---- Live Activity Log ----
+    _l6 = win.label("Activity Log:", x=16, y=256, w=120, h=20)
+    log_ta = win.textarea("Ready.\r\n", x=16, y=280, w=808, h=246)
+    log_ta.set_mono_font(9)
+
+    # Thread-safe log queue drained by GUI timer
+    log_mtx = thread.Mutex()
+    pending_logs: list[str] = []
+
+    push_log = fn(msg: str) -> void
+        log_mtx.lock()
+        pending_logs.append(msg)
+        log_mtx.unlock()
+    end
+
+    _timer_id = win.set_timer_fn(200, fn() -> void
+        batch: list[str] = []
+        log_mtx.lock()
+        if len(pending_logs) > 0
+            for m in pending_logs
+                batch.append(m)
+            end
+            pending_logs.clear()
+        end
+        log_mtx.unlock()
+        if len(batch) > 0
+            for m in batch
+                st.all_logs.append(m)
+            end
+            if len(st.all_logs) > 200
+                st.all_logs = st.all_logs[len(st.all_logs) - 200 :]
+            end
+            log_ta.set_value("\r\n".join(st.all_logs) + "\r\n")
+            log_ta.scroll_to_end()
+        end
+    end)
+
+    # ---- Folder Add / Remove ----
+    _add_btn = win.button_fn("+ Add Folder", x=696, y=104, w=128, h=28, on_click=fn() -> void
+        picked = gui.open_folder_dialog("Select Allowed Local Folder")
+        if picked != None
+            dir_p = picked
+            res = sandbox.add_root(dir_p)
+            if res.is_ok()
+                folders_lb.clear()
+                for r in sandbox.list_roots()
+                    folders_lb.add_item(r)
+                end
+                push_log(f"Added root: {res.unwrap()}")
+            else
+                push_log(f"Error: {res.unwrap_err()}")
+            end
+        end
+    end)
+
+    _rem_btn = win.button_fn("Remove Selected", x=696, y=140, w=128, h=28, on_click=fn() -> void
+        idx = folders_lb.selected_index()
+        roots = sandbox.list_roots()
+        if idx >= 0 and idx < len(roots)
+            target = roots[idx]
+            _removed = sandbox.remove_root(target)
+            folders_lb.clear()
+            for r in sandbox.list_roots()
+                folders_lb.add_item(r)
+            end
+            push_log(f"Removed root: {target}")
+        end
+    end)
+
+    # ---- Server Start / Stop ----
+    start_btn = win.button_fn("Start Server", x=696, y=208, w=128, h=34, on_click=fn() -> void
+        hs_opt = st.http_srv
+        if hs_opt != None
+            hs_opt.close()
+            st.http_srv = None
+            btn_opt = st.start_btn
+            if btn_opt != None
+                btn_opt.set_text("Start Server")
+            end
+            host_in.set_enabled(True)
+            port_in.set_enabled(True)
+            token_in.set_enabled(True)
+            writable_chk.set_enabled(True)
+            rb_opt = st.regen_btn
+            if rb_opt != None
+                rb_opt.set_enabled(True)
+            end
+            sb.set_text("Stopped")
+            push_log("Server stopped.")
+            return
+        end
+
+        if len(sandbox.list_roots()) == 0
+            sb.set_text("Add at least one allowed folder first!")
+            push_log("Cannot start: no allowed folders configured.")
+            return
+        end
+
+        h = host_in.value().strip()
+        if h == ""
+            h = "127.0.0.1"
+        end
+        p_str = port_in.value().strip()
+        if not p_str.isdigit()
+            sb.set_text(f"Invalid port: {p_str}")
+            push_log(f"Error: invalid port '{p_str}'")
+            return
+        end
+        p = int(p_str)
+        if p < 0 or p > 65535
+            sb.set_text(f"Port out of range (0-65535): {p}")
+            push_log(f"Error: port out of range: {p}")
+            return
+        end
+        tok = token_in.value().strip()
+
+        sandbox.set_writable(writable_chk.is_checked())
+        srv = mcp_tools.build_mcp_server(sandbox, tok, origins, push_log)
+        try
+            hs = srv.start_http(h, p)
+            st.http_srv = hs
+            st.running_port = hs.port
+            btn_opt2 = st.start_btn
+            if btn_opt2 != None
+                btn_opt2.set_text("Stop Server")
+            end
+            host_in.set_enabled(False)
+            port_in.set_enabled(False)
+            token_in.set_enabled(False)
+            writable_chk.set_enabled(False)
+            rb_opt2 = st.regen_btn
+            if rb_opt2 != None
+                rb_opt2.set_enabled(False)
+            end
+            mode_str = "Read-Only"
+            if sandbox.is_writable()
+                mode_str = "Writable"
+            end
+            sb.set_text(f"Running: http://{h}:{hs.port}/mcp ({mode_str})")
+            push_log(f"Started MCP HTTP server on http://{h}:{hs.port}/mcp ({mode_str})")
+        catch e
+            sb.set_text(f"Failed to start on {h}:{p}")
+            push_log(f"Error starting server on {h}:{p}: {e}")
+        end
+    end)
+    st.start_btn = start_btn
+
+    win.on_close_fn(fn() -> void
+        hs_opt2 = st.http_srv
+        if hs_opt2 != None
+            hs_opt2.close()
+            st.http_srv = None
+        end
+    end)
+
+    win.run()
+end

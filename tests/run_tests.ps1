@@ -9011,9 +9011,21 @@ hs = srv.start_http("127.0.0.1", 0)
 port = hs.port
 time.sleep_ms(30)
 
-# Unauthenticated -> 401
+# Unauthenticated -> 401 (must not mint Mcp-Session-Id)
 r_unauth = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json"})
 assert(r_unauth.status == 401)
+assert(r_unauth.header("mcp-session-id", "") == "")
+
+# OPTIONS preflight -> 204, exposes MCP-Protocol-Version & Last-Event-ID, does not mint Mcp-Session-Id
+r_opt = http.request("OPTIONS", f"http://127.0.0.1:{port}/mcp", "", {"Origin": "http://localhost:3000"})
+assert(r_opt.status == 204)
+assert(r_opt.header("mcp-session-id", "") == "")
+assert("MCP-Protocol-Version" in r_opt.header("access-control-allow-headers", ""))
+assert("Last-Event-ID" in r_opt.header("access-control-allow-headers", ""))
+
+# Case-insensitive bearer scheme -> 200
+r_ci_auth = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Authorization": "bearer sec-tok-123"})
+assert(r_ci_auth.status == 200)
 
 # Disallowed Origin -> 403
 r_evil = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Origin": "https://evil.example", "Authorization": "Bearer sec-tok-123"})
@@ -9023,9 +9035,10 @@ assert(r_evil.status == 403)
 r_ok = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":1,"method":"ping"}', {"Content-Type": "application/json", "Origin": "http://localhost:3000", "Authorization": "Bearer sec-tok-123"})
 assert(r_ok.status == 200)
 
-# Legacy SSE with auth + max_sse_clients(1)
-lsse = http.open_sse("127.0.0.1", port, "/sse", {"Authorization": "Bearer sec-tok-123"}, 5000)
+# Legacy SSE with auth + max_sse_clients(1) + single CORS ACAO header
+lsse = http.open_sse("127.0.0.1", port, "/sse", {"Authorization": "Bearer sec-tok-123", "Origin": "http://localhost:3000"}, 5000)
 assert(lsse.status == 200)
+assert(lsse.header("access-control-allow-origin", "") == "http://localhost:3000")
 ep = lsse.next_event()
 assert(ep != None and ep.event == "endpoint")
 ep_path = ""
@@ -9102,9 +9115,26 @@ assert("Mcp-Session-Id" in r_notif.header("access-control-expose-headers", ""))
 csprng_sid = r_notif.header("mcp-session-id", "")
 assert(len(csprng_sid) == 32 and not csprng_sid.startswith("np-mcp-"))
 
+# Missing sessionId on POST /messages -> 400 (no broadcast leak)
+r_misssess = http.post(f"http://127.0.0.1:{port}/messages", '{"jsonrpc":"2.0","id":98,"method":"ping"}', {"Content-Type": "application/json", "Authorization": "Bearer sec-tok-123"})
+assert(r_misssess.status == 400)
+
 # Unknown sessionId on POST /messages -> 404 (no broadcast leak)
 r_nosess = http.post(f"http://127.0.0.1:{port}/messages?sessionId=nonexistent-sid", '{"jsonrpc":"2.0","id":99,"method":"ping"}', {"Content-Type": "application/json", "Authorization": "Bearer sec-tok-123"})
 assert(r_nosess.status == 404)
+
+# Non-object arguments on tools/call -> ERR_INVALID_PARAMS
+bad_targs = json.parse(srv.handle_line('{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"ping_t","arguments":[1,2]}}') ?? "{}")
+assert((bad_targs.get("error") ?? json.Json.Null()).get_int("code", 0) == mcp.ERR_INVALID_PARAMS)
+
+# JSON-only mode: forces application/json even with Accept: text/event-stream, and GET /mcp -> 405
+srv.set_json_response(True)
+r_jo = http.post(f"http://127.0.0.1:{port}/mcp", '{"jsonrpc":"2.0","id":55,"method":"ping"}', {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "Authorization": "Bearer sec-tok-123"})
+assert(r_jo.status == 200)
+assert("application/json" in r_jo.header("content-type", "").lower())
+assert(r_jo.json().get_int("id", 0) == 55)
+r_get405 = http.get(f"http://127.0.0.1:{port}/mcp", {"Authorization": "Bearer sec-tok-123"})
+assert(r_get405.status == 405)
 
 hs.close()
 print("mcp_hardening_ok")
@@ -10122,6 +10152,121 @@ end
 
 print("stdlib_ffi_batch4 ok")
 "@ "stdlib_ffi_batch4 ok"
+
+Run-Inline "stdlib_ffi_safety_and_abi_fixes" @"
+import ffi
+import sys
+
+# 1. Handle.view() keepalive across GC
+def _make_handle_view() -> ffi.View
+    h = ffi.managed_alloc(16, "hv_keep")
+    ffi.write_i64(h.ptr(), 0x1122334455667788, 0)
+    return h.view(16)
+end
+
+hv = _make_handle_view()
+gc_collect()
+assert(hv.read_i64(0) == 0x1122334455667788)
+
+# 2. Arena.view() keepalive across GC
+def _make_arena_view() -> ffi.View
+    ar = ffi.arena()
+    p = ar.alloc(8)
+    ffi.write_i64(p, 987654321, 0)
+    return ar.view(p, 8)
+end
+
+av = _make_arena_view()
+gc_collect()
+assert(av.read_i64(0) == 987654321)
+
+# 3. Library.func() keepalive across GC
+def _get_tick_fn() -> ffi.Fn
+    lib = ffi.open_library("kernel32.dll")
+    return lib.func("GetTickCount64")
+end
+if sys.is_windows()
+    tfn = _get_tick_fn()
+    gc_collect()
+    assert(tfn.call_i64([]) >= 0)
+end
+
+# 4. Overflow-safe bounds checks
+ov_buf = ffi.buffer(16)
+ov_hit1 = False
+try
+    _ = ov_buf.read_i64(9223372036854775800)
+catch _e
+    ov_hit1 = True
+end
+assert(ov_hit1)
+
+ov_view = ov_buf.view()
+ov_hit2 = False
+try
+    _ = ov_view.read_i64(9223372036854775800)
+catch _e
+    ov_hit2 = True
+end
+assert(ov_hit2)
+
+ov_cur = ov_view.cursor()
+ov_hit3 = False
+try
+    ov_cur.skip(9223372036854775800)
+catch _e
+    ov_hit3 = True
+end
+assert(ov_hit3)
+
+# 5. Negative-size & fill byte_val validation
+neg_cnt = 0
+try
+    _b = ffi.buffer(-1)
+catch _e
+    neg_cnt += 1
+end
+try
+    _bs = ffi.read_bytes(ov_buf.ptr(), -5)
+catch _e
+    neg_cnt += 1
+end
+try
+    ffi.copy(ov_buf.ptr(), ov_buf.ptr(), -1)
+catch _e
+    neg_cnt += 1
+end
+try
+    ffi.zero(ov_buf.ptr(), -1)
+catch _e
+    neg_cnt += 1
+end
+try
+    ov_buf.fill(300)
+catch _e
+    neg_cnt += 1
+end
+assert(neg_cnt == 5)
+
+# 6. call_i32 & call_u32
+def _ret_neg1_i32() -> i32
+    return -1
+end
+def _ret_u32_max() -> u32
+    return 4294967295
+end
+assert(ffi.call_i32(fn_ptr(_ret_neg1_i32), []) == -1)
+assert(ffi.call_u32(fn_ptr(_ret_u32_max), []) == 4294967295)
+assert(ffi.func(fn_ptr(_ret_neg1_i32), "neg1").call_i32([]) == -1)
+
+# 7. lib_name edge cases
+if sys.is_windows()
+    assert(ffi.lib_name("sqlite3") == "sqlite3.dll")
+    assert(ffi.lib_name("KERNEL32.DLL") == "KERNEL32.DLL")
+end
+
+print("stdlib_ffi_safety_and_abi_fixes ok")
+"@ "stdlib_ffi_safety_and_abi_fixes ok"
 
 # std/thread hardening + Batches 1-3
 Run-Inline "stdlib_thread_hardening_and_batches" @"

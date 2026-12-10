@@ -1,0 +1,153 @@
+# NewPy Local Folders MCP Server — Entrypoint (GUI + Headless + Stdio)
+
+import sys
+import io
+import os
+import encoding
+import fs_sandbox
+import mcp_tools
+import gui_app
+
+def _print_help() -> void
+    io.writeln("NewPy Local Folders MCP Server (v0.1.0)")
+    io.writeln("Usage: mcp_folders [options]")
+    io.writeln("")
+    io.writeln("Options:")
+    io.writeln("  --headless              Run HTTP/SSE server without GUI")
+    io.writeln("  --stdio                 Run MCP over stdio (for local CLI clients)")
+    io.writeln("  --root <dir>            Add allowed local root folder (repeatable)")
+    io.writeln("  --host <host>           HTTP bind host (default: 127.0.0.1)")
+    io.writeln("  --port <port>           HTTP bind port (default: 3333, 0 for ephemeral)")
+    io.writeln("  --token <token>         Bearer auth token (auto-generated if omitted)")
+    io.writeln("  --no-auth               Disable Bearer token authentication")
+    io.writeln("  --allow-origin <origin> Allow CORS origin (repeatable; default: https://gemini.google.com)")
+    io.writeln("  --writable              Enable write/create/move/delete tools (default: read-only)")
+    io.writeln("  -h, --help              Show this help message")
+end
+
+def _die(msg: str) -> void
+    io.ewriteln(f"Error: {msg}")
+    sys.exit(1)
+end
+
+def main() -> void
+    headless = False
+    use_stdio = False
+    writable = False
+    no_auth = False
+    host = "127.0.0.1"
+    port = 3333
+    token = ""
+    roots: list[str] = []
+    origins: list[str] = ["https://gemini.google.com"]
+
+    args = sys.args()
+    i = 1
+    while i < len(args)
+        a = args[i]
+        if a == "--headless"
+            headless = True
+        elif a == "--stdio"
+            use_stdio = True
+        elif a == "--writable"
+            writable = True
+        elif a == "--no-auth"
+            no_auth = True
+        elif a == "--root"
+            if i + 1 >= len(args)
+                _die("--root requires a directory argument")
+            end
+            i += 1
+            roots.append(args[i])
+        elif a == "--host"
+            if i + 1 >= len(args)
+                _die("--host requires a host argument")
+            end
+            i += 1
+            host = args[i]
+        elif a == "--port"
+            if i + 1 >= len(args)
+                _die("--port requires a port number")
+            end
+            i += 1
+            if not args[i].isdigit()
+                _die(f"Invalid port: {args[i]}")
+            end
+            port = int(args[i])
+            if port < 0 or port > 65535
+                _die(f"Port out of range (0-65535): {port}")
+            end
+        elif a == "--token"
+            if i + 1 >= len(args)
+                _die("--token requires a token value")
+            end
+            i += 1
+            token = args[i]
+        elif a == "--allow-origin"
+            if i + 1 >= len(args)
+                _die("--allow-origin requires an origin URL")
+            end
+            i += 1
+            origins.append(args[i])
+        elif a == "-h" or a == "--help"
+            _print_help()
+            return
+        else
+            _die(f"Unknown option: {a} (use --help for usage)")
+        end
+        i += 1
+    end
+
+    if no_auth
+        token = ""
+    elif token == "" and not use_stdio
+        token = encoding.token_hex(32)
+    end
+
+    sandbox = fs_sandbox.new_sandbox(writable)
+    for r in roots
+        res = sandbox.add_root(r)
+        if res.is_err()
+            io.ewriteln(f"Warning: {res.unwrap_err()}")
+        end
+    end
+
+    if use_stdio
+        if len(sandbox.list_roots()) == 0
+            _ = sandbox.add_root(os.getcwd())
+        end
+        srv = mcp_tools.build_mcp_server(sandbox, "", origins, fn(msg: str) -> void
+            io.ewriteln(f"[mcp] {msg}")
+        end)
+        srv.run_stdio()
+        return
+    end
+
+    if headless
+        if len(sandbox.list_roots()) == 0
+            cwd = os.getcwd()
+            _ = sandbox.add_root(cwd)
+            io.ewriteln(f"Warning: no --root specified; defaulting to {cwd}")
+        end
+        srv = mcp_tools.build_mcp_server(sandbox, token, origins, fn(msg: str) -> void
+            io.ewriteln(f"[mcp] {msg}")
+        end)
+        io.ewriteln(f"MCP Streamable HTTP: http://{host}:{port}/mcp")
+        io.ewriteln(f"MCP SSE endpoint:    http://{host}:{port}/sse")
+        if token != ""
+            io.ewriteln(f"Bearer Token:        {token}")
+        else
+            io.ewriteln("Bearer Token:        (disabled)")
+        end
+        try
+            srv.serve_http(host, port)
+        catch e
+            _die(f"Failed to start HTTP server on {host}:{port}: {e}")
+        end
+        return
+    end
+
+    gui_app.run_gui(sandbox, host, port, token, origins)
+end
+
+main()

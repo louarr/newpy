@@ -1,0 +1,5 @@
+[package]
+name = "mcp_folders"
+version = "0.1.0"
+entry = "src/main.np"
+opt = 2

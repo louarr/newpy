@@ -5023,16 +5023,33 @@ void np_ffi_free(void* p) {
 
 typedef void (*NpFfiDtorFn)(void*);
 
+#ifdef _WIN32
+typedef volatile LONG NpFfiAtomicFlag;
+static int np_ffi_try_close(NpFfiAtomicFlag* flag) {
+    return InterlockedExchange(flag, 1) == 0;
+}
+static int np_ffi_is_closed(NpFfiAtomicFlag* flag) {
+    return InterlockedCompareExchange(flag, 0, 0) != 0;
+}
+#else
+typedef volatile int NpFfiAtomicFlag;
+static int np_ffi_try_close(NpFfiAtomicFlag* flag) {
+    return __atomic_exchange_n(flag, 1, __ATOMIC_SEQ_CST) == 0;
+}
+static int np_ffi_is_closed(NpFfiAtomicFlag* flag) {
+    return __atomic_load_n(flag, __ATOMIC_SEQ_CST) != 0;
+}
+#endif
+
 typedef struct NpFfiHandle {
     void* raw;
     NpFfiDtorFn dtor;
-    int closed;
+    NpFfiAtomicFlag closed;
 } NpFfiHandle;
 
 static void np_ffi_handle_finalize(void* mem) {
     NpFfiHandle* h = (NpFfiHandle*)mem;
-    if (h && !h->closed) {
-        h->closed = 1;
+    if (h && np_ffi_try_close(&h->closed)) {
         void* raw = h->raw;
         NpFfiDtorFn dtor = h->dtor;
         h->raw = NULL;
@@ -5056,28 +5073,27 @@ void* np_ffi_handle_new(void* raw_ptr, void* dtor_fn) {
 
 void* np_ffi_handle_ptr(void* vh) {
     NpFfiHandle* h = (NpFfiHandle*)vh;
-    if (!h || h->closed) return NULL;
+    if (!h || np_ffi_is_closed(&h->closed)) return NULL;
     return h->raw;
 }
 
 int64_t np_ffi_handle_is_open(void* vh) {
     NpFfiHandle* h = (NpFfiHandle*)vh;
-    return (h && !h->closed && h->raw != NULL) ? 1 : 0;
+    return (h && !np_ffi_is_closed(&h->closed) && h->raw != NULL) ? 1 : 0;
 }
 
 void np_ffi_handle_close(void* vh) {
-    np_ffi_handle_finalize(vh);
     if (vh) np_gc_set_finalizer(vh, NULL);
+    np_ffi_handle_finalize(vh);
 }
 
 void* np_ffi_handle_release(void* vh) {
     NpFfiHandle* h = (NpFfiHandle*)vh;
-    if (!h || h->closed) return NULL;
+    if (!h || !np_ffi_try_close(&h->closed)) return NULL;
+    np_gc_set_finalizer(h, NULL);
     void* raw = h->raw;
-    h->closed = 1;
     h->raw = NULL;
     h->dtor = NULL;
-    np_gc_set_finalizer(h, NULL);
     return raw;
 }
 
@@ -5101,7 +5117,10 @@ int64_t np_ffi_ptr_diff(const void* a, const void* b) {
 }
 
 void np_ffi_copy(void* dst, const void* src, int64_t nbytes) {
-    if (nbytes <= 0) return;
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.copy size cannot be negative (%lld)", (long long)nbytes);
+    }
+    if (nbytes == 0) return;
     if (!dst || !src) {
         np_throw("RuntimeError: null pointer in ffi.copy");
     }
@@ -5109,7 +5128,10 @@ void np_ffi_copy(void* dst, const void* src, int64_t nbytes) {
 }
 
 void np_ffi_zero(void* dst, int64_t nbytes) {
-    if (nbytes <= 0) return;
+    if (nbytes < 0) {
+        np_throwf("ValueError: ffi.zero size cannot be negative (%lld)", (long long)nbytes);
+    }
+    if (nbytes == 0) return;
     if (!dst) {
         np_throw("RuntimeError: null pointer in ffi.zero");
     }
@@ -5422,13 +5444,12 @@ int64_t np_ffi_memcmp(const void* a, const void* b, int64_t nbytes) {
 typedef struct NpFfiLib {
     void* handle;
     int owned;
-    int closed;
+    NpFfiAtomicFlag closed;
 } NpFfiLib;
 
 static void np_ffi_lib_finalize(void* mem) {
     NpFfiLib* l = (NpFfiLib*)mem;
-    if (l && !l->closed) {
-        l->closed = 1;
+    if (l && np_ffi_try_close(&l->closed)) {
         void* h = l->handle;
         int owned = l->owned;
         l->handle = NULL;
@@ -5478,24 +5499,24 @@ void* np_ffi_lib_open_self(void) {
 
 void* np_ffi_lib_handle(void* vl) {
     NpFfiLib* l = (NpFfiLib*)vl;
-    if (!l || l->closed) return NULL;
+    if (!l || np_ffi_is_closed(&l->closed)) return NULL;
     return l->handle;
 }
 
 int64_t np_ffi_lib_is_open(void* vl) {
     NpFfiLib* l = (NpFfiLib*)vl;
-    return (l && !l->closed && l->handle != NULL) ? 1 : 0;
+    return (l && !np_ffi_is_closed(&l->closed) && l->handle != NULL) ? 1 : 0;
 }
 
 void* np_ffi_lib_sym(void* vl, const char* name) {
     NpFfiLib* l = (NpFfiLib*)vl;
-    if (!l || l->closed || !l->handle) return NULL;
+    if (!l || np_ffi_is_closed(&l->closed) || !l->handle) return NULL;
     return np_ffi_dlsym(l->handle, name);
 }
 
 void np_ffi_lib_close(void* vl) {
-    np_ffi_lib_finalize(vl);
     if (vl) np_gc_set_finalizer(vl, NULL);
+    np_ffi_lib_finalize(vl);
 }
 
 /* --- OS error helpers --- */
@@ -5604,13 +5625,14 @@ static int64_t np_ffi_utf8_encode_cp(uint32_t cp, char* dst) {
 }
 
 static uint16_t np_ffi_load_u16_ua(const uint8_t* raw, int64_t idx) {
-    uint16_t u = 0;
-    memcpy(&u, raw + idx * 2, 2);
-    return u;
+    int64_t off = idx * 2;
+    return (uint16_t)raw[off] | ((uint16_t)raw[off + 1] << 8);
 }
 
 static void np_ffi_store_u16_ua(uint8_t* raw, int64_t idx, uint16_t u) {
-    memcpy(raw + idx * 2, &u, 2);
+    int64_t off = idx * 2;
+    raw[off] = (uint8_t)(u & 0xFFu);
+    raw[off + 1] = (uint8_t)((u >> 8) & 0xFFu);
 }
 
 static char* np_ffi_read_wstr_impl(const void* p, int64_t max_units) {
@@ -5874,27 +5896,41 @@ typedef struct NpFfiArena {
     NpFfiArenaEntry* items;
     int64_t len;
     int64_t cap;
-    int closed;
+    NpFfiAtomicFlag closed;
 } NpFfiArena;
 
 static void np_ffi_arena_free_entries(NpFfiArena* a) {
     if (!a || !a->items) return;
-    for (int64_t i = a->len - 1; i >= 0; --i) {
-        if (a->items[i].ptr && a->items[i].dtor) {
-            a->items[i].dtor(a->items[i].ptr);
+    while (a->len > 0) {
+        int64_t i = a->len - 1;
+        a->len = i;
+        void* p = a->items[i].ptr;
+        NpFfiDtorFn dtor = a->items[i].dtor;
+        a->items[i].ptr = NULL;
+        a->items[i].dtor = NULL;
+        if (p && dtor) {
+            dtor(p);
         }
     }
-    a->len = 0;
 }
 
 static void np_ffi_arena_finalize(void* mem) {
     NpFfiArena* a = (NpFfiArena*)mem;
-    if (a && !a->closed) {
-        a->closed = 1;
+    if (a && np_ffi_try_close(&a->closed)) {
         np_ffi_arena_free_entries(a);
         free(a->items);
         a->items = NULL;
         a->cap = 0;
+    }
+}
+
+static void np_ffi_arena_reserve(NpFfiArena* a) {
+    if (a->len >= a->cap) {
+        int64_t new_cap = (a->cap == 0) ? 16 : a->cap * 2;
+        NpFfiArenaEntry* ni = (NpFfiArenaEntry*)realloc(a->items, (size_t)new_cap * sizeof(NpFfiArenaEntry));
+        if (!ni) np_throw("MemoryError: out of memory in ffi.Arena");
+        a->items = ni;
+        a->cap = new_cap;
     }
 }
 
@@ -5909,17 +5945,11 @@ void* np_ffi_arena_new(void) {
 
 void* np_ffi_arena_track(void* va, void* raw, void* dtor_fn) {
     NpFfiArena* a = (NpFfiArena*)va;
-    if (!a || a->closed) {
+    if (!a || np_ffi_is_closed(&a->closed)) {
         np_throw("FfiError: Arena is closed");
     }
     if (!raw) return NULL;
-    if (a->len >= a->cap) {
-        int64_t new_cap = (a->cap == 0) ? 16 : a->cap * 2;
-        NpFfiArenaEntry* ni = (NpFfiArenaEntry*)realloc(a->items, (size_t)new_cap * sizeof(NpFfiArenaEntry));
-        if (!ni) np_throw("MemoryError: out of memory in ffi.Arena");
-        a->items = ni;
-        a->cap = new_cap;
-    }
+    np_ffi_arena_reserve(a);
     NpFfiDtorFn fn = NULL;
     if (dtor_fn) memcpy(&fn, &dtor_fn, sizeof(fn));
     a->items[a->len].ptr = raw;
@@ -5930,37 +5960,39 @@ void* np_ffi_arena_track(void* va, void* raw, void* dtor_fn) {
 
 void* np_ffi_arena_alloc(void* va, int64_t nbytes) {
     NpFfiArena* a = (NpFfiArena*)va;
-    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    if (!a || np_ffi_is_closed(&a->closed)) np_throw("FfiError: Arena is closed");
+    np_ffi_arena_reserve(a);
     void* p = np_ffi_alloc(nbytes);
     return np_ffi_arena_track(va, p, np_ffi_free_fn_ptr());
 }
 
 void* np_ffi_arena_aligned_alloc(void* va, int64_t align, int64_t nbytes) {
     NpFfiArena* a = (NpFfiArena*)va;
-    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    if (!a || np_ffi_is_closed(&a->closed)) np_throw("FfiError: Arena is closed");
+    np_ffi_arena_reserve(a);
     void* p = np_ffi_aligned_alloc(align, nbytes);
     return np_ffi_arena_track(va, p, np_ffi_aligned_free_fn_ptr());
 }
 
 int64_t np_ffi_arena_count(void* va) {
     NpFfiArena* a = (NpFfiArena*)va;
-    return (a && !a->closed) ? a->len : 0;
+    return (a && !np_ffi_is_closed(&a->closed)) ? a->len : 0;
 }
 
 int64_t np_ffi_arena_is_open(void* va) {
     NpFfiArena* a = (NpFfiArena*)va;
-    return (a && !a->closed) ? 1 : 0;
+    return (a && !np_ffi_is_closed(&a->closed)) ? 1 : 0;
 }
 
 void np_ffi_arena_reset(void* va) {
     NpFfiArena* a = (NpFfiArena*)va;
-    if (!a || a->closed) np_throw("FfiError: Arena is closed");
+    if (!a || np_ffi_is_closed(&a->closed)) np_throw("FfiError: Arena is closed");
     np_ffi_arena_free_entries(a);
 }
 
 void np_ffi_arena_close(void* va) {
-    np_ffi_arena_finalize(va);
     if (va) np_gc_set_finalizer(va, NULL);
+    np_ffi_arena_finalize(va);
 }
 
 /* --- Dynamic function pointer invocation --- */
@@ -6108,6 +6140,92 @@ double np_ffi_call_f64_2d(void* fn, double a0, double a1) {
     double (*f)(double, double);
     memcpy(&f, &fn, sizeof(f));
     return f(a0, a1);
+}
+
+int64_t np_ffi_call_i32_0(void* fn) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(void);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f();
+}
+int64_t np_ffi_call_i32_1(void* fn, int64_t a0) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0);
+}
+int64_t np_ffi_call_i32_2(void* fn, int64_t a0, int64_t a1) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0, a1);
+}
+int64_t np_ffi_call_i32_3(void* fn, int64_t a0, int64_t a1, int64_t a2) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0, a1, a2);
+}
+int64_t np_ffi_call_i32_4(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0, a1, a2, a3);
+}
+int64_t np_ffi_call_i32_5(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0, a1, a2, a3, a4);
+}
+int64_t np_ffi_call_i32_6(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    NP_FFI_CHECK_FN(fn);
+    int32_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)f(a0, a1, a2, a3, a4, a5);
+}
+
+int64_t np_ffi_call_u32_0(void* fn) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(void);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f();
+}
+int64_t np_ffi_call_u32_1(void* fn, int64_t a0) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0);
+}
+int64_t np_ffi_call_u32_2(void* fn, int64_t a0, int64_t a1) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0, a1);
+}
+int64_t np_ffi_call_u32_3(void* fn, int64_t a0, int64_t a1, int64_t a2) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0, a1, a2);
+}
+int64_t np_ffi_call_u32_4(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0, a1, a2, a3);
+}
+int64_t np_ffi_call_u32_5(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0, a1, a2, a3, a4);
+}
+int64_t np_ffi_call_u32_6(void* fn, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5) {
+    NP_FFI_CHECK_FN(fn);
+    uint32_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+    memcpy(&f, &fn, sizeof(f));
+    return (int64_t)(uint64_t)f(a0, a1, a2, a3, a4, a5);
 }
 
 /* --- Security & OS page size --- */

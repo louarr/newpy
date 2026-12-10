@@ -1,4 +1,7 @@
 # NewPy Standard Library: ffi (Raw pointers, typed buffers, C strings, and dynamic libs)
+# Note: cstr_ptr(s) returns a borrowed pointer into GC-managed string memory; keep `s` alive.
+# Note: wstr helpers (read_wstr/write_wstr/wstr_buf/Arena.wstr) use 2-byte UTF-16LE code units
+#       (Win32 LPWSTR / char16_t), not 4-byte POSIX wchar_t.
 from err import Result
 import sys
 
@@ -137,6 +140,20 @@ extern
     def np_ffi_call_void_6(fn_p: ptr, a0: int, a1: int, a2: int, a3: int, a4: int, a5: int) -> void
     def np_ffi_call_f64_1d(fn_p: ptr, a0: float) -> float
     def np_ffi_call_f64_2d(fn_p: ptr, a0: float, a1: float) -> float
+    def np_ffi_call_i32_0(fn_p: ptr) -> int
+    def np_ffi_call_i32_1(fn_p: ptr, a0: int) -> int
+    def np_ffi_call_i32_2(fn_p: ptr, a0: int, a1: int) -> int
+    def np_ffi_call_i32_3(fn_p: ptr, a0: int, a1: int, a2: int) -> int
+    def np_ffi_call_i32_4(fn_p: ptr, a0: int, a1: int, a2: int, a3: int) -> int
+    def np_ffi_call_i32_5(fn_p: ptr, a0: int, a1: int, a2: int, a3: int, a4: int) -> int
+    def np_ffi_call_i32_6(fn_p: ptr, a0: int, a1: int, a2: int, a3: int, a4: int, a5: int) -> int
+    def np_ffi_call_u32_0(fn_p: ptr) -> int
+    def np_ffi_call_u32_1(fn_p: ptr, a0: int) -> int
+    def np_ffi_call_u32_2(fn_p: ptr, a0: int, a1: int) -> int
+    def np_ffi_call_u32_3(fn_p: ptr, a0: int, a1: int, a2: int) -> int
+    def np_ffi_call_u32_4(fn_p: ptr, a0: int, a1: int, a2: int, a3: int) -> int
+    def np_ffi_call_u32_5(fn_p: ptr, a0: int, a1: int, a2: int, a3: int, a4: int) -> int
+    def np_ffi_call_u32_6(fn_p: ptr, a0: int, a1: int, a2: int, a3: int, a4: int, a5: int) -> int
 end
 
 def alloc(nbytes: int) -> ptr
@@ -546,7 +563,10 @@ def read_f64_array(p: ptr, count: int) -> list[float]
 end
 
 def read_bytes(p: ptr, nbytes: int) -> bytes
-    if nbytes <= 0
+    if nbytes < 0
+        raise f"ValueError: ffi.read_bytes size cannot be negative ({nbytes})"
+    end
+    if nbytes == 0
         return b""
     end
     if p == null_ptr()
@@ -604,22 +624,32 @@ def is_little_endian() -> bool
 end
 
 def lib_name(base: str) -> str
+    slash_idx = base.rfind("/")
+    bslash_idx = base.rfind("\\")
+    sep_idx = slash_idx if slash_idx > bslash_idx else bslash_idx
+    dir_prefix = ""
+    name = base
+    if sep_idx >= 0
+        dir_prefix = base[:sep_idx + 1]
+        name = base[sep_idx + 1:]
+    end
     if sys.is_windows()
-        if base.endswith(".dll")
+        if name.lower().endswith(".dll")
             return base
         end
-        return f"{base}.dll"
+        return f"{dir_prefix}{name}.dll"
     end
+    prefixed = name if name.startswith("lib") else f"lib{name}"
     if sys.is_macos()
-        if base.endswith(".dylib")
+        if name.endswith(".dylib")
             return base
         end
-        return f"lib{base}.dylib"
+        return f"{dir_prefix}{prefixed}.dylib"
     end
-    if base.endswith(".so")
+    if name.endswith(".so") or name.find(".so.") >= 0
         return base
     end
-    return f"lib{base}.so"
+    return f"{dir_prefix}{prefixed}.so"
 end
 
 def dlopen(path: str) -> ptr
@@ -709,20 +739,70 @@ def call_f64_2(fn_p: ptr, a0: float, a1: float) -> float
     return np_ffi_call_f64_2d(fn_p, a0, a1)
 end
 
+def call_i32(fn_p: ptr, args: list[int] = []) -> int
+    n = len(args)
+    if n == 0
+        return np_ffi_call_i32_0(fn_p)
+    elif n == 1
+        return np_ffi_call_i32_1(fn_p, args[0])
+    elif n == 2
+        return np_ffi_call_i32_2(fn_p, args[0], args[1])
+    elif n == 3
+        return np_ffi_call_i32_3(fn_p, args[0], args[1], args[2])
+    elif n == 4
+        return np_ffi_call_i32_4(fn_p, args[0], args[1], args[2], args[3])
+    elif n == 5
+        return np_ffi_call_i32_5(fn_p, args[0], args[1], args[2], args[3], args[4])
+    elif n == 6
+        return np_ffi_call_i32_6(fn_p, args[0], args[1], args[2], args[3], args[4], args[5])
+    end
+    raise f"ValueError: ffi.call_i32 supports at most 6 arguments, got {n}"
+end
+
+def call_u32(fn_p: ptr, args: list[int] = []) -> int
+    n = len(args)
+    if n == 0
+        return np_ffi_call_u32_0(fn_p)
+    elif n == 1
+        return np_ffi_call_u32_1(fn_p, args[0])
+    elif n == 2
+        return np_ffi_call_u32_2(fn_p, args[0], args[1])
+    elif n == 3
+        return np_ffi_call_u32_3(fn_p, args[0], args[1], args[2])
+    elif n == 4
+        return np_ffi_call_u32_4(fn_p, args[0], args[1], args[2], args[3])
+    elif n == 5
+        return np_ffi_call_u32_5(fn_p, args[0], args[1], args[2], args[3], args[4])
+    elif n == 6
+        return np_ffi_call_u32_6(fn_p, args[0], args[1], args[2], args[3], args[4], args[5])
+    end
+    raise f"ValueError: ffi.call_u32 supports at most 6 arguments, got {n}"
+end
+
 class Fn
     handle: ptr
     name: str
+    _owner: ptr
 
-    def __init__(self, handle: ptr, name: str = "<fn>")
+    def __init__(self, handle: ptr, name: str = "<fn>", _owner: ptr = null_ptr())
         if handle == null_ptr()
             raise f"FfiError: null function pointer for '{name}'"
         end
         self.handle = handle
         self.name = name
+        self._owner = _owner
     end
 
     def ptr(self) -> ptr
         return self.handle
+    end
+
+    def call_i32(self, args: list[int] = []) -> int
+        return call_i32(self.handle, args)
+    end
+
+    def call_u32(self, args: list[int] = []) -> int
+        return call_u32(self.handle, args)
     end
 
     def call_i64(self, args: list[int] = []) -> int
@@ -838,7 +918,7 @@ class Library
     end
 
     def func(self, name: str) -> Fn
-        return Fn(self.sym(name), name)
+        return Fn(self.sym(name), name, self._box)
     end
 
     def try_func(self, name: str) -> Result[Fn, str]
@@ -926,12 +1006,15 @@ class Buffer
     _data: bytes
 
     def __init__(self, size: int)
+        if size < 0
+            raise f"ValueError: Buffer size cannot be negative ({size})"
+        end
         self._data = bytes(size)
     end
 
     def _check_range(self, offset: int, width: int, op: str) -> void
         n = len(self._data)
-        if offset < 0 or width < 0 or offset + width > n
+        if offset < 0 or width < 0 or offset > n or width > n - offset
             raise f"IndexError: Buffer.{op}({offset}, {width}) out of bounds for size {n}"
         end
     end
@@ -1009,7 +1092,13 @@ class Buffer
     end
 
     def fill(self, byte_val: int, offset: int = 0, length: int = -1) -> void
+        if byte_val < 0 or byte_val > 255
+            raise f"ValueError: Buffer.fill byte_val must be in 0..255, got {byte_val}"
+        end
         n = len(self._data)
+        if offset < 0 or offset > n
+            raise f"IndexError: Buffer.fill({offset}, {length}) out of bounds for size {n}"
+        end
         take = length
         if take < 0
             take = n - offset
@@ -1389,6 +1478,9 @@ class Buffer
 
     def view(self, offset: int = 0, length: int = -1) -> View
         n = len(self._data)
+        if offset < 0 or offset > n
+            raise f"IndexError: Buffer.view({offset}, {length}) out of bounds for size {n}"
+        end
         take = length
         if take < 0
             take = n - offset
@@ -1411,8 +1503,9 @@ class View
     _base: ptr
     _size: int
     _keepalive: bytes
+    _owner: ptr
 
-    def __init__(self, base: ptr, size: int, _keepalive: bytes = b"")
+    def __init__(self, base: ptr, size: int, _keepalive: bytes = b"", _owner: ptr = null_ptr())
         if size < 0
             raise f"ValueError: View size cannot be negative ({size})"
         end
@@ -1422,10 +1515,11 @@ class View
         self._base = base
         self._size = size
         self._keepalive = _keepalive
+        self._owner = _owner
     end
 
     def _check_range(self, offset: int, width: int, op: str) -> void
-        if offset < 0 or width < 0 or offset + width > self._size
+        if offset < 0 or width < 0 or offset > self._size or width > self._size - offset
             raise f"IndexError: View.{op}({offset}, {width}) out of bounds for size {self._size}"
         end
     end
@@ -1451,7 +1545,7 @@ class View
     def subview(self, offset: int, length: int) -> View
         self._check_range(offset, length, "subview")
         p = self._base if offset == 0 else np_ffi_ptr_add(self._base, offset)
-        return View(p, length, self._keepalive)
+        return View(p, length, self._keepalive, self._owner)
     end
 
     def to_bytes(self) -> bytes
@@ -1493,6 +1587,12 @@ class View
     end
 
     def fill(self, byte_val: int, offset: int = 0, length: int = -1) -> void
+        if byte_val < 0 or byte_val > 255
+            raise f"ValueError: View.fill byte_val must be in 0..255, got {byte_val}"
+        end
+        if offset < 0 or offset > self._size
+            raise f"IndexError: View.fill({offset}, {length}) out of bounds for size {self._size}"
+        end
         take = length
         if take < 0
             take = self._size - offset
@@ -1850,11 +1950,15 @@ class Cursor
     end
 
     def skip(self, n: int) -> void
-        np = self._pos + n
-        if np < 0 or np > self._view.len()
-            raise f"IndexError: Cursor.skip({n}) out of bounds for pos {self._pos}, size {self._view.len()}"
+        vlen = self._view.len()
+        if n < 0
+            if n < -self._pos
+                raise f"IndexError: Cursor.skip({n}) out of bounds for pos {self._pos}, size {vlen}"
+            end
+        elif n > vlen - self._pos
+            raise f"IndexError: Cursor.skip({n}) out of bounds for pos {self._pos}, size {vlen}"
         end
-        self._pos = np
+        self._pos = self._pos + n
     end
 
     def align(self, alignment: int) -> int
@@ -1866,7 +1970,10 @@ class Cursor
             return 0
         end
         pad = alignment - rem
-        self.skip(pad)
+        if pad > self._view.len() - self._pos
+            raise f"IndexError: Cursor.align({alignment}) out of bounds for pos {self._pos}, size {self._view.len()}"
+        end
+        self._pos = self._pos + pad
         return pad
     end
 
@@ -2273,7 +2380,7 @@ class Handle
     end
 
     def view(self, size: int) -> View
-        return View(self.ptr(), size)
+        return View(self.ptr(), size, b"", self._box)
     end
 
     def __exit__(self) -> void
@@ -2432,6 +2539,13 @@ class Arena
             np_ffi_write_ptr(arr, n * psize, null_ptr())
         end
         return arr
+    end
+
+    def view(self, raw: ptr, size: int) -> View
+        if not self.is_open()
+            raise "FfiError: Arena is closed"
+        end
+        return View(raw, size, b"", self._box)
     end
 
     def reset(self) -> void
